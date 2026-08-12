@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/atlas-core",
+    "crates/atlas-checkpoint",
+    "crates/atlas-models",
+    "crates/atlas-backends",
+    "crates/atlas-runtime",
+    "crates/atlas-utils",
+    "crates/atlas-cli",
+]
+
+[workspace.package]
+edition = "2024"
+license = "GPL-3.0-or-later"
+version = "0.1.0"
+
+[workspace.dependencies]
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3.23"
+cc = "1.2"
+clap = { version = "4.5", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

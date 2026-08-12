@@ -1,0 +1,222 @@
+mod config;
+
+pub use config::SyntheticMoeConfig;
+
+use atlas_checkpoint::CheckpointIndex;
+use atlas_core::{
+    ModelPlan, Operation, OperationKind, StoredDType, TensorRole, TensorSpec, WeightGroup,
+    WeightGroupId, WeightGroupKind, WeightGroupMember,
+};
+
+use crate::{
+    ModelAdapter, ModelError,
+    tensor_spec::{ModelTensorDeclaration, resolve_tensor_spec},
+};
+
+pub struct SyntheticMoeAdapter;
+
+impl ModelAdapter<SyntheticMoeConfig> for SyntheticMoeAdapter {
+    fn build_plan(
+        &self,
+        config: &SyntheticMoeConfig,
+        checkpoint: &CheckpointIndex,
+    ) -> Result<ModelPlan, ModelError> {
+        if let Err(error) = config.validate() {
+            return Err(error);
+        }
+        let mut tensors = Vec::new();
+        let mut groups = Vec::new();
+        let mut operations = Vec::new();
+        let mut next_group = 0_u64;
+
+        let embedding_group = match append_single(
+            checkpoint,
+            "token_embedding.weight",
+            vec![
+                u64::from(config.vocabulary_size()),
+                u64::from(config.hidden_size()),
+            ],
+            TensorRole::Weight,
+            WeightGroupKind::Embedding,
+            &mut next_group,
+            &mut tensors,
+            &mut groups,
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        operations.push(Operation::new(
+            OperationKind::Embedding,
+            vec![embedding_group],
+        ));
+
+        for layer in 0..config.layers() {
+            let attention_group = match append_single(
+                checkpoint,
+                &format!("layers.{layer}.attention.weight"),
+                vec![
+                    u64::from(config.hidden_size()),
+                    u64::from(config.hidden_size()),
+                ],
+                TensorRole::Weight,
+                WeightGroupKind::Attention { layer },
+                &mut next_group,
+                &mut tensors,
+                &mut groups,
+            ) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
+            operations.push(Operation::new(
+                OperationKind::Attention { layer },
+                vec![attention_group],
+            ));
+
+            let router_group = match append_single(
+                checkpoint,
+                &format!("layers.{layer}.router.weight"),
+                vec![u64::from(config.experts()), u64::from(config.hidden_size())],
+                TensorRole::Weight,
+                WeightGroupKind::Router { layer },
+                &mut next_group,
+                &mut tensors,
+                &mut groups,
+            ) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
+            operations.push(Operation::new(
+                OperationKind::Routing { layer },
+                vec![router_group],
+            ));
+
+            let mut expert_groups = Vec::new();
+            for expert in 0..config.experts() {
+                let group_id = WeightGroupId::new(next_group);
+                next_group = match next_group.checked_add(1) {
+                    Some(value) => value,
+                    None => return Err(ModelError::WeightGroupIdOverflow),
+                };
+                let mut members = Vec::new();
+                for (projection, role) in [
+                    ("gate", TensorRole::ExpertGateWeight),
+                    ("up", TensorRole::ExpertUpWeight),
+                    ("down", TensorRole::ExpertDownWeight),
+                ] {
+                    let name = format!("layers.{layer}.experts.{expert}.{projection}.weight");
+                    let tensor = match resolve_tensor_spec(
+                        checkpoint,
+                        ModelTensorDeclaration::new(
+                            name,
+                            vec![
+                                u64::from(config.hidden_size()),
+                                u64::from(config.hidden_size()),
+                            ],
+                            StoredDType::F32,
+                            None,
+                        ),
+                    ) {
+                        Ok(value) => value,
+                        Err(error) => return Err(error),
+                    };
+                    members.push(WeightGroupMember::new(tensor.id(), role));
+                    tensors.push(tensor);
+                }
+                groups.push(WeightGroup::new(
+                    group_id,
+                    WeightGroupKind::Expert { layer, expert },
+                    members,
+                ));
+                expert_groups.push(group_id);
+            }
+            operations.push(Operation::with_routed_weights(
+                OperationKind::SparseExperts { layer },
+                Vec::new(),
+                expert_groups,
+                config.top_k() as usize,
+            ));
+            operations.push(Operation::new(
+                OperationKind::Residual { layer },
+                Vec::new(),
+            ));
+        }
+
+        let norm_group = match append_single(
+            checkpoint,
+            "final_norm.weight",
+            vec![u64::from(config.hidden_size())],
+            TensorRole::Normalization,
+            WeightGroupKind::Normalization,
+            &mut next_group,
+            &mut tensors,
+            &mut groups,
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        operations.push(Operation::new(
+            OperationKind::FinalNormalization,
+            vec![norm_group],
+        ));
+        let head_group = match append_single(
+            checkpoint,
+            "lm_head.weight",
+            vec![
+                u64::from(config.vocabulary_size()),
+                u64::from(config.hidden_size()),
+            ],
+            TensorRole::Weight,
+            WeightGroupKind::LanguageModelHead,
+            &mut next_group,
+            &mut tensors,
+            &mut groups,
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        operations.push(Operation::new(
+            OperationKind::LanguageModelHead,
+            vec![head_group],
+        ));
+
+        match ModelPlan::new("synthetic-sparse-moe", tensors, groups, operations) {
+            Ok(value) => Ok(value),
+            Err(source) => Err(ModelError::Plan(source)),
+        }
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the arguments keep plan mutation and weight-group identity explicit"
+)]
+fn append_single(
+    checkpoint: &CheckpointIndex,
+    name: &str,
+    shape: Vec<u64>,
+    role: TensorRole,
+    kind: WeightGroupKind,
+    next_group: &mut u64,
+    tensors: &mut Vec<TensorSpec>,
+    groups: &mut Vec<WeightGroup>,
+) -> Result<WeightGroupId, ModelError> {
+    let spec = match resolve_tensor_spec(
+        checkpoint,
+        ModelTensorDeclaration::new(name, shape, StoredDType::F32, None),
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let group_id = WeightGroupId::new(*next_group);
+    *next_group = match next_group.checked_add(1) {
+        Some(value) => value,
+        None => return Err(ModelError::WeightGroupIdOverflow),
+    };
+    groups.push(WeightGroup::new(
+        group_id,
+        kind,
+        vec![WeightGroupMember::new(spec.id(), role)],
+    ));
+    tensors.push(spec);
+    Ok(group_id)
+}

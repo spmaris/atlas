@@ -1,0 +1,14 @@
+[package]
+name = "atlas-checkpoint"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+atlas-core = { path = "../atlas-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

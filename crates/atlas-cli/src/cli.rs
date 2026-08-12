@@ -1,0 +1,415 @@
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[cfg(feature = "rocm")]
+use atlas_backends::RocmBackend;
+use atlas_backends::{
+    BackendKind, CpuBackend, DeviceDiscovery, DeviceId, DeviceInfo, DeviceKind, DeviceSelection,
+};
+use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
+use atlas_models::{
+    ModelAdapter,
+    deepseek_v4::{DeepSeekV4FlashAdapter, DeepSeekV4FlashConfig},
+    synthetic::{SyntheticMoeAdapter, SyntheticMoeConfig},
+};
+use atlas_runtime::Runtime;
+use clap::{Parser, Subcommand, ValueEnum};
+
+use crate::error::CliError;
+
+#[derive(Parser)]
+#[command(name = "atlas-cli", version, about = "Atlas architecture diagnostics")]
+pub struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    Devices {
+        #[arg(long)]
+        backend: Option<BackendChoice>,
+        #[arg(long)]
+        select: Option<String>,
+    },
+    InspectCheckpoint {
+        #[arg(long)]
+        checkpoint: PathBuf,
+    },
+    Plan {
+        #[arg(long)]
+        checkpoint: PathBuf,
+        #[arg(long, value_enum)]
+        model: ModelChoice,
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum BackendChoice {
+    Cpu,
+    Rocm,
+    All,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ModelChoice {
+    Synthetic,
+    Deepseek,
+}
+
+pub fn parse_and_run() -> Result<(), CliError> {
+    let cli = match Cli::try_parse() {
+        Ok(value) => value,
+        Err(source)
+            if matches!(
+                source.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) =>
+        {
+            return match source.print() {
+                Ok(()) => Ok(()),
+                Err(output) => Err(CliError::Output(output)),
+            };
+        }
+        Err(source) => return Err(CliError::Arguments(source)),
+    };
+    match cli.command {
+        Command::Devices { backend, select } => run_devices(backend, select),
+        Command::InspectCheckpoint { checkpoint } => run_inspect_checkpoint(&checkpoint),
+        Command::Plan {
+            checkpoint,
+            model,
+            config,
+        } => run_plan(&checkpoint, model, config.as_deref()),
+    }
+}
+
+fn run_devices(choice: Option<BackendChoice>, selection: Option<String>) -> Result<(), CliError> {
+    let chosen = match choice {
+        Some(value) => value,
+        None => {
+            #[cfg(feature = "rocm")]
+            {
+                BackendChoice::Rocm
+            }
+            #[cfg(not(feature = "rocm"))]
+            {
+                BackendChoice::Cpu
+            }
+        }
+    };
+    let policy = match selection {
+        Some(raw) => match parse_selection(&raw, chosen) {
+            Ok(value) => Some(value),
+            Err(error) => return Err(error),
+        },
+        None => None,
+    };
+    let mut devices = Vec::new();
+    if matches!(chosen, BackendChoice::Cpu | BackendChoice::All) {
+        let discovered = match CpuBackend::new().enumerate_devices() {
+            Ok(value) => value,
+            Err(source) => return Err(CliError::Backend(source)),
+        };
+        devices.extend(discovered);
+    }
+    if matches!(chosen, BackendChoice::Rocm | BackendChoice::All) {
+        #[cfg(feature = "rocm")]
+        {
+            let discovered = match RocmBackend::new().enumerate_devices() {
+                Ok(value) => value,
+                Err(source) => return Err(CliError::Backend(source)),
+            };
+            devices.extend(discovered);
+        }
+        #[cfg(not(feature = "rocm"))]
+        {
+            return Err(CliError::RocmFeatureDisabled);
+        }
+    }
+    for device in &devices {
+        if let Err(error) = emit_device(device) {
+            return Err(error);
+        }
+    }
+    if let Some(policy) = policy {
+        let selected = match atlas_backends::select_device(&devices, policy) {
+            Ok(value) => value,
+            Err(source) => return Err(CliError::Backend(source)),
+        };
+        if let Err(error) = emit_line(&format!(
+            "selected backend={} ordinal={} name={}",
+            backend_name(selected.backend()),
+            selected.ordinal(),
+            selected.name()
+        )) {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+fn emit_device(device: &DeviceInfo) -> Result<(), CliError> {
+    let architecture = device.architecture().unwrap_or("-");
+    let kind = match device.kind() {
+        DeviceKind::Cpu => "cpu",
+        DeviceKind::Integrated => "integrated",
+        DeviceKind::Discrete => "discrete",
+    };
+    emit_line(&format!(
+        "device backend={} ordinal={} name={} architecture={} memory={} kind={kind}",
+        backend_name(device.backend()),
+        device.ordinal(),
+        device.name(),
+        architecture,
+        device.total_memory()
+    ))
+}
+
+fn backend_name(kind: atlas_backends::BackendKind) -> &'static str {
+    match kind {
+        atlas_backends::BackendKind::Cpu => "cpu",
+        atlas_backends::BackendKind::Rocm => "rocm",
+    }
+}
+
+fn parse_selection(value: &str, choice: BackendChoice) -> Result<DeviceSelection, CliError> {
+    if value == "automatic" {
+        return Ok(DeviceSelection::Automatic);
+    }
+    if let Some((backend, ordinal)) = value.split_once(':') {
+        let backend = match backend {
+            "cpu" => BackendKind::Cpu,
+            "rocm" => BackendKind::Rocm,
+            _ => {
+                return Err(CliError::InvalidDeviceBackend {
+                    value: backend.to_owned(),
+                });
+            }
+        };
+        return match ordinal.parse::<u32>() {
+            Ok(value) => Ok(DeviceSelection::Exact(DeviceId::new(backend, value))),
+            Err(source) => Err(CliError::InvalidSelection {
+                value: value.to_owned(),
+                source,
+            }),
+        };
+    }
+    match value.parse::<u32>() {
+        Ok(_) if matches!(choice, BackendChoice::All) => Err(CliError::AmbiguousOrdinalSelection),
+        Ok(ordinal) => {
+            let backend = match choice {
+                BackendChoice::Cpu => BackendKind::Cpu,
+                BackendChoice::Rocm => BackendKind::Rocm,
+                BackendChoice::All => return Err(CliError::AmbiguousOrdinalSelection),
+            };
+            Ok(DeviceSelection::Exact(DeviceId::new(backend, ordinal)))
+        }
+        Err(source) => Err(CliError::InvalidSelection {
+            value: value.to_owned(),
+            source,
+        }),
+    }
+}
+
+fn open_checkpoint(path: &Path) -> Result<CheckpointIndex, CliError> {
+    let source = if path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".index.json"))
+    {
+        CheckpointSource::Manifest(path.to_path_buf())
+    } else {
+        CheckpointSource::SingleFile(path.to_path_buf())
+    };
+    match CheckpointIndex::open(source) {
+        Ok(value) => Ok(value),
+        Err(source) => Err(CliError::Checkpoint(source)),
+    }
+}
+
+fn run_inspect_checkpoint(path: &Path) -> Result<(), CliError> {
+    let index = match open_checkpoint(path) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    if let Err(error) = emit_line(&format!(
+        "root={} shards={} tensors={}",
+        index.root().display(),
+        index.shards().len(),
+        index.tensors().count()
+    )) {
+        return Err(error);
+    }
+    for tensor in index.tensors() {
+        let range = tensor.location().absolute_range();
+        if let Err(error) = emit_line(&format!(
+            "{} shard={} range={}..{} dtype={:?} shape={:?}",
+            tensor.name(),
+            tensor.location().shard().value(),
+            range.start,
+            range.end,
+            tensor.dtype(),
+            tensor.shape()
+        )) {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+fn run_plan(path: &Path, model: ModelChoice, config_path: Option<&Path>) -> Result<(), CliError> {
+    match model {
+        ModelChoice::Synthetic => {
+            let index = match open_checkpoint(path) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
+            let config = match config_path {
+                Some(path) => match read_config::<SyntheticMoeConfig>(path) {
+                    Ok(value) => value,
+                    Err(error) => return Err(error),
+                },
+                None => SyntheticMoeConfig::tiny(),
+            };
+            let plan = match SyntheticMoeAdapter.build_plan(&config, &index) {
+                Ok(value) => value,
+                Err(source) => return Err(CliError::Model(source)),
+            };
+            emit_runtime(Runtime::new(plan, index))
+        }
+        ModelChoice::Deepseek => {
+            let config = match config_path {
+                Some(path) => match read_config::<DeepSeekV4FlashConfig>(path) {
+                    Ok(value) => value,
+                    Err(error) => return Err(error),
+                },
+                None => return Err(CliError::MissingDeepSeekConfig),
+            };
+            let index = match open_checkpoint(path) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
+            let plan = match DeepSeekV4FlashAdapter.build_plan(&config, &index) {
+                Ok(value) => value,
+                Err(source) => return Err(CliError::Model(source)),
+            };
+            emit_runtime(Runtime::new(plan, index))
+        }
+    }
+}
+
+fn emit_runtime(result: Result<Runtime, atlas_runtime::RuntimeError>) -> Result<(), CliError> {
+    let runtime = match result {
+        Ok(value) => value,
+        Err(source) => return Err(CliError::Runtime(source)),
+    };
+    let mut routed_operations = 0_usize;
+    let mut routed_candidates = 0_usize;
+    let mut max_active_total = 0_usize;
+    let mut uniform_top_k = None;
+    let mut top_k_varies = false;
+    for operation in runtime.plan().operations() {
+        if let Some(routed) = operation.routed_weight_groups() {
+            routed_operations += 1;
+            routed_candidates += routed.candidates().len();
+            max_active_total += routed.max_active();
+            match uniform_top_k {
+                None => uniform_top_k = Some(routed.max_active()),
+                Some(value) if value != routed.max_active() => top_k_varies = true,
+                Some(_) => {}
+            }
+        }
+    }
+    let top_k_diagnostic = if top_k_varies {
+        "varied".to_owned()
+    } else {
+        match uniform_top_k {
+            Some(value) => value.to_string(),
+            None => "none".to_owned(),
+        }
+    };
+    let excluded_tensors: usize = runtime
+        .plan()
+        .exclusions()
+        .iter()
+        .map(atlas_core_exclusion_count)
+        .sum();
+    let exclusions = if runtime.plan().exclusions().is_empty() {
+        "none".to_owned()
+    } else {
+        runtime
+            .plan()
+            .exclusions()
+            .iter()
+            .map(|exclusion| {
+                format!(
+                    "{}:{}:{}",
+                    exclusion.namespace_prefix(),
+                    exclusion.tensor_count(),
+                    exclusion_reason_name(exclusion.reason())
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    emit_line(&format!(
+        "plan={} tensors={} groups={} operations={} routed_operations={} routed_candidates={} routed_top_k={} max_active_total={} excluded_tensors={} exclusions={}",
+        runtime.plan().name(),
+        runtime.plan().tensors().count(),
+        runtime.plan().weight_groups().count(),
+        runtime.plan().operations().len(),
+        routed_operations,
+        routed_candidates,
+        top_k_diagnostic,
+        max_active_total,
+        excluded_tensors,
+        exclusions,
+    ))
+}
+
+const fn atlas_core_exclusion_count(exclusion: &atlas_core::PlanExclusion) -> usize {
+    exclusion.tensor_count()
+}
+
+const fn exclusion_reason_name(reason: atlas_core::PlanExclusionReason) -> &'static str {
+    match reason {
+        atlas_core::PlanExclusionReason::UnsupportedExecutionScope => "unsupported-execution-scope",
+    }
+}
+
+fn read_config<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, CliError> {
+    let bytes = match fs::read(path) {
+        Ok(value) => value,
+        Err(source) => {
+            return Err(CliError::ConfigIo {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => Ok(value),
+        Err(source) => Err(CliError::ConfigJson {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+fn emit_line(line: &str) -> Result<(), CliError> {
+    let stdout = std::io::stdout();
+    let mut output = stdout.lock();
+    if let Err(source) = output.write_all(line.as_bytes()) {
+        return Err(CliError::Output(source));
+    }
+    match output.write_all(b"\n") {
+        Ok(()) => Ok(()),
+        Err(source) => Err(CliError::Output(source)),
+    }
+}

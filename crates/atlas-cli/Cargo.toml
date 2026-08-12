@@ -1,0 +1,24 @@
+[package]
+name = "atlas-cli"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[features]
+default = ["rocm"]
+rocm = ["atlas-backends/rocm"]
+
+[dependencies]
+atlas-backends = { path = "../atlas-backends", default-features = false }
+atlas-checkpoint = { path = "../atlas-checkpoint" }
+atlas-core = { path = "../atlas-core" }
+atlas-models = { path = "../atlas-models" }
+atlas-runtime = { path = "../atlas-runtime" }
+atlas-utils = { path = "../atlas-utils" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

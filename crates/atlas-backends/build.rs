@@ -1,0 +1,56 @@
+use std::io::Write;
+
+fn main() {
+    if std::env::var_os("CARGO_FEATURE_ROCM").is_none() {
+        return;
+    }
+    let rocm_path = match std::env::var_os("ROCM_PATH") {
+        Some(value) => std::path::PathBuf::from(value),
+        None => std::path::PathBuf::from("/opt/rocm"),
+    };
+    for directive in [
+        "cargo:rerun-if-changed=native/atlas_hip_bridge.h".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_hip_bridge.cpp".to_owned(),
+        format!(
+            "cargo:rustc-link-search=native={}",
+            rocm_path.join("lib").display()
+        ),
+        "cargo:rustc-link-lib=dylib=amdhip64".to_owned(),
+    ] {
+        match emit_directive(&directive) {
+            Ok(()) => {}
+            Err(source) => report_failure_and_exit("failed to emit Cargo build directive", &source),
+        }
+    }
+    let compile_result = cc::Build::new()
+        .cpp(true)
+        .std("c++17")
+        .define("__HIP_PLATFORM_AMD__", None)
+        .include(rocm_path.join("include"))
+        .file("native/atlas_hip_bridge.cpp")
+        .try_compile("atlas_hip_bridge");
+    match compile_result {
+        Ok(()) => {}
+        Err(source) => report_failure_and_exit("failed to compile Atlas HIP bridge", &source),
+    }
+}
+
+fn emit_directive(directive: &str) -> Result<(), std::io::Error> {
+    let stdout = std::io::stdout();
+    let mut output = stdout.lock();
+    match output.write_all(directive.as_bytes()) {
+        Ok(()) => match output.write_all(b"\n") {
+            Ok(()) => Ok(()),
+            Err(source) => Err(source),
+        },
+        Err(source) => Err(source),
+    }
+}
+
+fn report_failure_and_exit(context: &str, error: &dyn std::fmt::Display) -> ! {
+    let stderr = std::io::stderr();
+    let mut output = stderr.lock();
+    match writeln!(output, "atlas-backends build error: {context}: {error}") {
+        Ok(()) | Err(_) => std::process::exit(1),
+    }
+}

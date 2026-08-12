@@ -1,0 +1,15 @@
+[package]
+name = "atlas-models"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+atlas-checkpoint = { path = "../atlas-checkpoint" }
+atlas-core = { path = "../atlas-core" }
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

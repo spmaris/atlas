@@ -1,0 +1,567 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{
+    LogicalElementKind, PlanError, StoredDType, TensorId, TensorRole, TensorSpec, WeightGroup,
+    WeightGroupId, WeightGroupKind,
+};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OperationKind {
+    Embedding,
+    Attention { layer: u32 },
+    Routing { layer: u32 },
+    SparseExperts { layer: u32 },
+    Residual { layer: u32 },
+    FinalNormalization,
+    LanguageModelHead,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Operation {
+    kind: OperationKind,
+    required_weight_groups: Vec<WeightGroupId>,
+    routed_weight_groups: Option<RoutedWeightGroups>,
+}
+
+impl Operation {
+    #[must_use]
+    pub const fn new(kind: OperationKind, required_weight_groups: Vec<WeightGroupId>) -> Self {
+        Self {
+            kind,
+            required_weight_groups,
+            routed_weight_groups: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_routed_weights(
+        kind: OperationKind,
+        required_weight_groups: Vec<WeightGroupId>,
+        candidates: Vec<WeightGroupId>,
+        max_active: usize,
+    ) -> Self {
+        Self {
+            kind,
+            required_weight_groups,
+            routed_weight_groups: Some(RoutedWeightGroups {
+                candidates,
+                max_active,
+            }),
+        }
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> &OperationKind {
+        &self.kind
+    }
+    #[must_use]
+    pub fn required_weight_groups(&self) -> impl ExactSizeIterator<Item = WeightGroupId> + '_ {
+        self.required_weight_groups.iter().copied()
+    }
+    #[must_use]
+    pub const fn routed_weight_groups(&self) -> Option<&RoutedWeightGroups> {
+        self.routed_weight_groups.as_ref()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoutedWeightGroups {
+    candidates: Vec<WeightGroupId>,
+    max_active: usize,
+}
+
+impl RoutedWeightGroups {
+    #[must_use]
+    pub fn candidates(&self) -> impl ExactSizeIterator<Item = WeightGroupId> + '_ {
+        self.candidates.iter().copied()
+    }
+
+    #[must_use]
+    pub const fn max_active(&self) -> usize {
+        self.max_active
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlanExclusionReason {
+    UnsupportedExecutionScope,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct PlanExclusion {
+    namespace_prefix: String,
+    tensor_count: usize,
+    reason: PlanExclusionReason,
+}
+
+impl PlanExclusion {
+    #[must_use]
+    pub fn new(
+        namespace_prefix: impl Into<String>,
+        tensor_count: usize,
+        reason: PlanExclusionReason,
+    ) -> Self {
+        Self {
+            namespace_prefix: namespace_prefix.into(),
+            tensor_count,
+            reason,
+        }
+    }
+
+    #[must_use]
+    pub fn namespace_prefix(&self) -> &str {
+        &self.namespace_prefix
+    }
+
+    #[must_use]
+    pub const fn tensor_count(&self) -> usize {
+        self.tensor_count
+    }
+
+    #[must_use]
+    pub const fn reason(&self) -> PlanExclusionReason {
+        self.reason
+    }
+}
+
+#[derive(Debug)]
+pub struct ModelPlan {
+    name: String,
+    tensors: BTreeMap<TensorId, TensorSpec>,
+    weight_groups: BTreeMap<WeightGroupId, WeightGroup>,
+    operations: Vec<Operation>,
+    exclusions: Vec<PlanExclusion>,
+}
+
+impl ModelPlan {
+    pub fn new(
+        name: impl Into<String>,
+        tensors: Vec<TensorSpec>,
+        weight_groups: Vec<WeightGroup>,
+        operations: Vec<Operation>,
+    ) -> Result<Self, PlanError> {
+        Self::new_with_exclusions(name, tensors, weight_groups, operations, Vec::new())
+    }
+
+    pub fn new_with_exclusions(
+        name: impl Into<String>,
+        tensors: Vec<TensorSpec>,
+        weight_groups: Vec<WeightGroup>,
+        operations: Vec<Operation>,
+        exclusions: Vec<PlanExclusion>,
+    ) -> Result<Self, PlanError> {
+        let mut indexed_tensors: BTreeMap<TensorId, TensorSpec> = BTreeMap::new();
+        let mut tensor_names = BTreeSet::new();
+        for tensor in tensors {
+            let id = tensor.id();
+            if !tensor_names.insert(tensor.name().to_owned()) {
+                return Err(PlanError::DuplicateTensorName {
+                    name: tensor.name().to_owned(),
+                });
+            }
+            if let Some(first) = indexed_tensors.get(&id) {
+                if first.name() == tensor.name() {
+                    return Err(PlanError::DuplicateTensor { id });
+                }
+                return Err(PlanError::TensorIdCollision {
+                    id,
+                    first_name: first.name().to_owned(),
+                    second_name: tensor.name().to_owned(),
+                });
+            }
+            indexed_tensors.insert(id, tensor);
+        }
+        for tensor in indexed_tensors.values() {
+            match validate_packed_layout(tensor) {
+                Ok(()) => {}
+                Err(error) => return Err(error),
+            }
+            match validate_quantization(tensor, &indexed_tensors) {
+                Ok(()) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let mut indexed_groups = BTreeMap::new();
+        for group in weight_groups {
+            let group_id = group.id();
+            for tensor in group.tensors() {
+                if !indexed_tensors.contains_key(&tensor) {
+                    return Err(PlanError::UnknownTensor {
+                        group: group_id,
+                        tensor,
+                    });
+                }
+            }
+            match group.kind() {
+                WeightGroupKind::Expert { .. } => {
+                    match validate_expert_roles(&group, &indexed_tensors) {
+                        Ok(()) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                WeightGroupKind::Embedding
+                | WeightGroupKind::Attention { .. }
+                | WeightGroupKind::Router { .. }
+                | WeightGroupKind::SharedExpert { .. }
+                | WeightGroupKind::FeedForwardAuxiliary { .. }
+                | WeightGroupKind::Normalization
+                | WeightGroupKind::LanguageModelHead => {}
+            }
+            if indexed_groups.insert(group_id, group).is_some() {
+                return Err(PlanError::DuplicateWeightGroup { id: group_id });
+            }
+        }
+        for (operation_index, operation) in operations.iter().enumerate() {
+            let mut referenced = BTreeSet::new();
+            for group in operation.required_weight_groups() {
+                let weight_group = match indexed_groups.get(&group) {
+                    Some(value) => value,
+                    None => {
+                        return Err(PlanError::UnknownWeightGroup {
+                            operation: operation_index,
+                            group,
+                        });
+                    }
+                };
+                if matches!(weight_group.kind(), WeightGroupKind::Expert { .. }) {
+                    return Err(PlanError::ExpertGroupRequiredUnconditionally {
+                        operation: operation_index,
+                        group,
+                    });
+                }
+                if !referenced.insert(group) {
+                    return Err(PlanError::DuplicateOperationWeightGroup {
+                        operation: operation_index,
+                        group,
+                    });
+                }
+            }
+            let routed = operation.routed_weight_groups();
+            match (operation.kind(), routed) {
+                (OperationKind::SparseExperts { .. }, None) => {
+                    return Err(PlanError::MissingRoutedWeightGroups {
+                        operation: operation_index,
+                    });
+                }
+                (OperationKind::SparseExperts { .. }, Some(_)) => {}
+                (
+                    OperationKind::Embedding
+                    | OperationKind::Attention { .. }
+                    | OperationKind::Routing { .. }
+                    | OperationKind::Residual { .. }
+                    | OperationKind::FinalNormalization
+                    | OperationKind::LanguageModelHead,
+                    Some(_),
+                ) => {
+                    return Err(PlanError::UnexpectedRoutedWeightGroups {
+                        operation: operation_index,
+                    });
+                }
+                (
+                    OperationKind::Embedding
+                    | OperationKind::Attention { .. }
+                    | OperationKind::Routing { .. }
+                    | OperationKind::Residual { .. }
+                    | OperationKind::FinalNormalization
+                    | OperationKind::LanguageModelHead,
+                    None,
+                ) => {}
+            }
+            if let Some(routed) = routed {
+                let candidate_count = routed.candidates().len();
+                if candidate_count == 0 {
+                    return Err(PlanError::EmptyRoutedCandidates {
+                        operation: operation_index,
+                    });
+                }
+                if routed.max_active() == 0 || routed.max_active() > candidate_count {
+                    return Err(PlanError::InvalidRoutedLimit {
+                        operation: operation_index,
+                        max_active: routed.max_active(),
+                        candidates: candidate_count,
+                    });
+                }
+                for group in routed.candidates() {
+                    let weight_group = match indexed_groups.get(&group) {
+                        Some(value) => value,
+                        None => {
+                            return Err(PlanError::UnknownWeightGroup {
+                                operation: operation_index,
+                                group,
+                            });
+                        }
+                    };
+                    if !matches!(weight_group.kind(), WeightGroupKind::Expert { .. }) {
+                        return Err(PlanError::NonExpertRoutedCandidate {
+                            operation: operation_index,
+                            group,
+                        });
+                    }
+                    if !referenced.insert(group) {
+                        return Err(PlanError::DuplicateOperationWeightGroup {
+                            operation: operation_index,
+                            group,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            name: name.into(),
+            tensors: indexed_tensors,
+            weight_groups: indexed_groups,
+            operations,
+            exclusions,
+        })
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    #[must_use]
+    pub fn tensors(&self) -> impl ExactSizeIterator<Item = &TensorSpec> {
+        self.tensors.values()
+    }
+    #[must_use]
+    pub fn weight_groups(&self) -> impl ExactSizeIterator<Item = &WeightGroup> {
+        self.weight_groups.values()
+    }
+    #[must_use]
+    pub fn operations(&self) -> &[Operation] {
+        &self.operations
+    }
+    #[must_use]
+    pub fn exclusions(&self) -> &[PlanExclusion] {
+        &self.exclusions
+    }
+}
+
+fn validate_packed_layout(tensor: &TensorSpec) -> Result<(), PlanError> {
+    let layout = match tensor.packed_layout() {
+        Some(value) => value,
+        None => return Ok(()),
+    };
+    if layout.logical_element_kind() != LogicalElementKind::Float4E2M1 {
+        return Err(PlanError::InvalidPackedLogicalElementKind {
+            tensor: tensor.id(),
+            logical_element_kind: layout.logical_element_kind(),
+        });
+    }
+    if tensor.stored_dtype() != StoredDType::I8 {
+        return Err(PlanError::InvalidPackedStorageDType {
+            tensor: tensor.id(),
+            stored_dtype: tensor.stored_dtype(),
+        });
+    }
+    if tensor.shape().len() != layout.logical_shape().len() {
+        return Err(PlanError::PackedRankMismatch {
+            tensor: tensor.id(),
+            stored_rank: tensor.shape().len(),
+            logical_rank: layout.logical_shape().len(),
+        });
+    }
+    if layout.packed_axis() >= tensor.shape().len() {
+        return Err(PlanError::PackedAxisOutOfBounds {
+            tensor: tensor.id(),
+            axis: layout.packed_axis(),
+            rank: tensor.shape().len(),
+        });
+    }
+    if layout.elements_per_storage_element() != 2 {
+        return Err(PlanError::InvalidPackedElementCount {
+            tensor: tensor.id(),
+            expected: 2,
+            actual: layout.elements_per_storage_element(),
+        });
+    }
+    for (axis, (stored_dimension, logical_dimension)) in tensor
+        .shape()
+        .iter()
+        .copied()
+        .zip(layout.logical_shape().iter().copied())
+        .enumerate()
+    {
+        let expected_logical_dimension = if axis == layout.packed_axis() {
+            match stored_dimension.checked_mul(u64::from(layout.elements_per_storage_element())) {
+                Some(value) => value,
+                None => {
+                    return Err(PlanError::PackedShapeOverflow {
+                        tensor: tensor.id(),
+                        axis,
+                    });
+                }
+            }
+        } else {
+            stored_dimension
+        };
+        if logical_dimension != expected_logical_dimension {
+            return Err(PlanError::PackedShapeMismatch {
+                tensor: tensor.id(),
+                axis,
+                stored_dimension,
+                logical_dimension,
+                expected_logical_dimension,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_quantization(
+    tensor: &TensorSpec,
+    tensors: &BTreeMap<TensorId, TensorSpec>,
+) -> Result<(), PlanError> {
+    let quantization = match tensor.quantization() {
+        Some(value) => value,
+        None => return Ok(()),
+    };
+    let scale_id = match quantization.scale() {
+        Some(value) => value,
+        None => return Ok(()),
+    };
+    let scale = match tensors.get(&scale_id) {
+        Some(value) => value,
+        None => {
+            return Err(PlanError::UnknownQuantizationScale {
+                tensor: tensor.id(),
+                scale: scale_id,
+            });
+        }
+    };
+    let block_size = quantization.block_size();
+    if tensor.logical_shape().len() != block_size.len() {
+        return Err(PlanError::QuantizationRankMismatch {
+            tensor: tensor.id(),
+            logical_rank: tensor.logical_shape().len(),
+            block_rank: block_size.len(),
+        });
+    }
+    if scale.shape().len() != tensor.logical_shape().len() {
+        return Err(PlanError::QuantizationScaleRankMismatch {
+            tensor: tensor.id(),
+            scale: scale_id,
+            expected: tensor.logical_shape().len(),
+            actual: scale.shape().len(),
+        });
+    }
+    let mut expected = Vec::with_capacity(tensor.logical_shape().len());
+    for (axis, (dimension, block)) in tensor
+        .logical_shape()
+        .iter()
+        .copied()
+        .zip(block_size)
+        .enumerate()
+    {
+        if block == 0 {
+            return Err(PlanError::InvalidQuantizationBlockDimension {
+                tensor: tensor.id(),
+                axis,
+            });
+        }
+        let block = u64::from(block);
+        let quotient = dimension / block;
+        let remainder = dimension % block;
+        let blocks = if remainder == 0 {
+            quotient
+        } else {
+            match quotient.checked_add(1) {
+                Some(value) => value,
+                None => {
+                    return Err(PlanError::QuantizationShapeOverflow {
+                        tensor: tensor.id(),
+                        axis,
+                    });
+                }
+            }
+        };
+        expected.push(blocks);
+    }
+    if scale.shape() != expected {
+        return Err(PlanError::QuantizationScaleShapeMismatch {
+            tensor: tensor.id(),
+            scale: scale_id,
+            expected,
+            actual: scale.shape().to_vec(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_expert_roles(
+    group: &WeightGroup,
+    tensors: &BTreeMap<TensorId, TensorSpec>,
+) -> Result<(), PlanError> {
+    let mut roles = BTreeSet::new();
+    for member in group.members() {
+        if !roles.insert(member.role()) {
+            return Err(PlanError::DuplicateTensorRole {
+                group: group.id(),
+                role: member.role(),
+            });
+        }
+    }
+    for role in [
+        TensorRole::ExpertGateWeight,
+        TensorRole::ExpertUpWeight,
+        TensorRole::ExpertDownWeight,
+    ] {
+        if !roles.contains(&role) {
+            return Err(PlanError::MissingExpertTensorRole {
+                group: group.id(),
+                role,
+            });
+        }
+    }
+    for (weight_role, scale_role) in [
+        (TensorRole::ExpertGateWeight, TensorRole::ExpertGateScale),
+        (TensorRole::ExpertUpWeight, TensorRole::ExpertUpScale),
+        (TensorRole::ExpertDownWeight, TensorRole::ExpertDownScale),
+    ] {
+        let weight_id = match group.members().find_map(|member| {
+            if member.role() == weight_role {
+                Some(member.tensor())
+            } else {
+                None
+            }
+        }) {
+            Some(value) => value,
+            None => {
+                return Err(PlanError::MissingExpertTensorRole {
+                    group: group.id(),
+                    role: weight_role,
+                });
+            }
+        };
+        let scale_id = match tensors.get(&weight_id).and_then(TensorSpec::quantization) {
+            Some(quantization) => quantization.scale(),
+            None => None,
+        };
+        if let Some(expected) = scale_id {
+            let actual = match group.members().find_map(|member| {
+                if member.role() == scale_role {
+                    Some(member.tensor())
+                } else {
+                    None
+                }
+            }) {
+                Some(value) => value,
+                None => {
+                    return Err(PlanError::MissingExpertTensorRole {
+                        group: group.id(),
+                        role: scale_role,
+                    });
+                }
+            };
+            if actual != expected {
+                return Err(PlanError::ExpertScaleRoleMismatch {
+                    group: group.id(),
+                    role: scale_role,
+                    expected,
+                    actual,
+                });
+            }
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,45 @@
+use std::os::raw::c_char;
+
+pub(crate) const ABI_VERSION: u32 = 1;
+pub(crate) const TEXT_CAPACITY: usize = 256;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct RawRocmDeviceV1 {
+    pub(crate) abi_version: u32,
+    pub(crate) struct_size: u32,
+    pub(crate) ordinal: u32,
+    pub(crate) integrated: u8,
+    pub(crate) reserved: [u8; 3],
+    pub(crate) total_memory: u64,
+    pub(crate) name: [c_char; TEXT_CAPACITY],
+    pub(crate) architecture: [c_char; TEXT_CAPACITY],
+}
+
+impl RawRocmDeviceV1 {
+    pub(crate) fn empty() -> Self {
+        let size = std::mem::size_of::<Self>() as u32;
+        Self {
+            abi_version: ABI_VERSION,
+            struct_size: size,
+            ordinal: 0,
+            integrated: 0,
+            reserved: [0; 3],
+            total_memory: 0,
+            name: [0; TEXT_CAPACITY],
+            architecture: [0; TEXT_CAPACITY],
+        }
+    }
+}
+
+unsafe extern "C" {
+    pub(crate) fn atlas_hip_device_count_v1(count: *mut u32) -> i32;
+    pub(crate) fn atlas_hip_device_info_v1(ordinal: u32, output: *mut RawRocmDeviceV1) -> i32;
+    pub(crate) fn atlas_hip_error_details_v1(
+        status: i32,
+        name: *mut c_char,
+        name_capacity: u32,
+        message: *mut c_char,
+        message_capacity: u32,
+    ) -> i32;
+}

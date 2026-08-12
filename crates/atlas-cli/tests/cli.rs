@@ -1,0 +1,170 @@
+use std::{fs, process::Command};
+
+fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("unexpected error: {error:?}"),
+    }
+}
+
+fn checkpoint(names: &[String]) -> (tempfile::TempDir, std::path::PathBuf) {
+    let directory = require_ok(tempfile::tempdir());
+    let mut header = serde_json::Map::new();
+    let mut payload = Vec::new();
+    let mut offset = 0_u64;
+    for name in names {
+        let shape = synthetic_fixture_shape(name);
+        let byte_len = shape.iter().product::<u64>() * 4;
+        header.insert(
+            name.clone(),
+            serde_json::json!({"dtype":"F32","shape":shape,"data_offsets":[offset,offset+byte_len]}),
+        );
+        offset += byte_len;
+        payload.extend(std::iter::repeat_n(0_u8, byte_len as usize));
+    }
+    let header = require_ok(serde_json::to_vec(&header));
+    let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+    bytes.extend_from_slice(&header);
+    bytes.extend_from_slice(&payload);
+    let path = directory.path().join("model.safetensors");
+    require_ok(fs::write(&path, bytes));
+    (directory, path)
+}
+
+fn synthetic_fixture_shape(name: &str) -> Vec<u64> {
+    if name == "token_embedding.weight" || name == "lm_head.weight" {
+        vec![16, 8]
+    } else if name.ends_with("router.weight") {
+        vec![2, 8]
+    } else if name.ends_with("attention.weight") || name.contains(".experts.") {
+        vec![8, 8]
+    } else if name == "final_norm.weight" {
+        vec![8]
+    } else {
+        vec![1]
+    }
+}
+
+fn synthetic_names() -> Vec<String> {
+    let mut names = vec!["token_embedding.weight".to_owned()];
+    for layer in 0..2 {
+        names.push(format!("layers.{layer}.attention.weight"));
+        names.push(format!("layers.{layer}.router.weight"));
+        for expert in 0..2 {
+            for projection in ["gate", "up", "down"] {
+                names.push(format!(
+                    "layers.{layer}.experts.{expert}.{projection}.weight"
+                ));
+            }
+        }
+    }
+    names.push("final_norm.weight".to_owned());
+    names.push("lm_head.weight".to_owned());
+    names
+}
+
+fn binary() -> &'static str {
+    env!("CARGO_BIN_EXE_atlas-cli")
+}
+
+#[test]
+fn inspect_checkpoint_reports_shards_and_tensor_locations() {
+    let (_directory, path) = checkpoint(&["weight".to_owned()]);
+    let output = require_ok(
+        Command::new(binary())
+            .args(["inspect-checkpoint", "--checkpoint"])
+            .arg(path)
+            .output(),
+    );
+    let stdout = require_ok(String::from_utf8(output.stdout));
+    assert!(output.status.success());
+    assert!(stdout.contains("shards=1 tensors=1"));
+    assert!(stdout.contains("weight shard=0 range="));
+}
+
+#[test]
+fn plan_builds_synthetic_model_through_runtime() {
+    let (_directory, path) = checkpoint(&synthetic_names());
+    let output = require_ok(
+        Command::new(binary())
+            .args(["plan", "--checkpoint"])
+            .arg(path)
+            .args(["--model", "synthetic"])
+            .output(),
+    );
+    let stdout = require_ok(String::from_utf8(output.stdout));
+    assert!(output.status.success());
+    assert!(stdout.contains("plan=synthetic-sparse-moe"));
+    assert!(stdout.contains("routed_operations=2"));
+    assert!(stdout.contains("routed_candidates=4"));
+    assert!(stdout.contains("max_active_total=4"));
+    assert!(stdout.contains("routed_top_k=2"));
+    assert!(stdout.contains("exclusions=none"));
+}
+
+#[test]
+fn malformed_checkpoint_exits_non_zero() {
+    let directory = require_ok(tempfile::tempdir());
+    let path = directory.path().join("bad.safetensors");
+    require_ok(fs::write(&path, b"bad"));
+    let output = require_ok(
+        Command::new(binary())
+            .args(["inspect-checkpoint", "--checkpoint"])
+            .arg(path)
+            .output(),
+    );
+    assert!(!output.status.success());
+}
+
+#[test]
+fn devices_reports_the_cpu_reference_when_requested() {
+    let output = require_ok(
+        Command::new(binary())
+            .args(["devices", "--backend", "cpu", "--select", "cpu:0"])
+            .output(),
+    );
+    let stdout = require_ok(String::from_utf8(output.stdout));
+    assert!(output.status.success());
+    assert!(stdout.contains("Atlas CPU reference"));
+    assert!(stdout.contains("selected backend=cpu ordinal=0"));
+}
+
+#[test]
+fn help_and_version_are_successful_control_flow() {
+    for argument in ["--help", "--version"] {
+        let output = require_ok(Command::new(binary()).arg(argument).output());
+        assert!(output.status.success(), "{argument} exited unsuccessfully");
+    }
+    let version_output = require_ok(Command::new(binary()).arg("--version").output());
+    let stdout = require_ok(String::from_utf8(version_output.stdout));
+    assert!(stdout.contains(env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn deepseek_plan_requires_an_explicit_config_path() {
+    let (_directory, path) = checkpoint(&["embed.weight".to_owned()]);
+    let output = require_ok(
+        Command::new(binary())
+            .args(["plan", "--checkpoint"])
+            .arg(path)
+            .args(["--model", "deepseek"])
+            .output(),
+    );
+    let stderr = require_ok(String::from_utf8(output.stderr));
+
+    assert!(!output.status.success());
+    assert!(stderr.contains("DeepSeek planning requires --config"));
+}
+
+#[test]
+fn mixed_backend_raw_ordinal_is_rejected_before_device_discovery() {
+    let output = require_ok(
+        Command::new(binary())
+            .args(["devices", "--backend", "all", "--select", "0"])
+            .output(),
+    );
+    let stderr = require_ok(String::from_utf8(output.stderr));
+
+    assert!(!output.status.success());
+    assert!(stderr.contains("backend-qualified device identity"));
+}
