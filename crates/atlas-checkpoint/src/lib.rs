@@ -11,5 +11,6 @@ mod unique_map;
 
 pub use error::CheckpointError;
 pub use index::{
-    CheckpointIndex, CheckpointSource, IndexedTensor, ShardId, ShardInfo, TensorLocation,
+    CheckpointIndex, CheckpointSource, IndexedTensor, OwnedTensorPayload, ShardId, ShardInfo,
+    TensorLocation,
 };

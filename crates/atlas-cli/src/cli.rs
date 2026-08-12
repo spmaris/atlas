@@ -15,7 +15,7 @@ use atlas_models::{
     deepseek_v4::{DeepSeekV4FlashAdapter, DeepSeekV4FlashConfig},
     synthetic::{SyntheticMoeAdapter, SyntheticMoeConfig},
 };
-use atlas_runtime::Runtime;
+use atlas_runtime::{HostStoreCapacity, Runtime};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::error::CliError;
@@ -281,7 +281,7 @@ fn run_plan(path: &Path, model: ModelChoice, config_path: Option<&Path>) -> Resu
                 Ok(value) => value,
                 Err(source) => return Err(CliError::Model(source)),
             };
-            emit_runtime(Runtime::new(plan, index))
+            emit_runtime(Runtime::new(plan, index, HostStoreCapacity::new(0)))
         }
         ModelChoice::Deepseek => {
             let config = match config_path {
@@ -299,7 +299,7 @@ fn run_plan(path: &Path, model: ModelChoice, config_path: Option<&Path>) -> Resu
                 Ok(value) => value,
                 Err(source) => return Err(CliError::Model(source)),
             };
-            emit_runtime(Runtime::new(plan, index))
+            emit_runtime(Runtime::new(plan, index, HostStoreCapacity::new(0)))
         }
     }
 }

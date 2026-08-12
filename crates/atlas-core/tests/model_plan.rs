@@ -29,6 +29,33 @@ fn tensor_ids_are_stable_functions_of_logical_names() {
 }
 
 #[test]
+fn model_plan_resolves_tensor_and_weight_group_by_stable_identity() {
+    let tensor_id = TensorId::new(77);
+    let group_id = WeightGroupId::new(91);
+    let tensor = TensorSpec::new(tensor_id, "lookup.weight", vec![3], StoredDType::U8, None);
+    let group = WeightGroup::new(
+        group_id,
+        WeightGroupKind::Embedding,
+        vec![WeightGroupMember::new(tensor_id, TensorRole::Weight)],
+    );
+    let plan = match ModelPlan::new("lookup", vec![tensor], vec![group], Vec::new()) {
+        Ok(value) => value,
+        Err(error) => panic!("unexpected plan error: {error:?}"),
+    };
+
+    assert_eq!(
+        plan.tensor(tensor_id).map(TensorSpec::name),
+        Some("lookup.weight")
+    );
+    assert_eq!(
+        plan.weight_group(group_id).map(WeightGroup::id),
+        Some(group_id)
+    );
+    assert!(plan.tensor(TensorId::new(78)).is_none());
+    assert!(plan.weight_group(WeightGroupId::new(92)).is_none());
+}
+
+#[test]
 fn model_plan_reports_a_tensor_id_collision_between_different_names() {
     let id = TensorId::new(17);
     let first = TensorSpec::new(id, "first.weight", vec![1], StoredDType::F32, None);

@@ -324,8 +324,16 @@ impl ModelPlan {
         self.tensors.values()
     }
     #[must_use]
+    pub fn tensor(&self, id: TensorId) -> Option<&TensorSpec> {
+        self.tensors.get(&id)
+    }
+    #[must_use]
     pub fn weight_groups(&self) -> impl ExactSizeIterator<Item = &WeightGroup> {
         self.weight_groups.values()
+    }
+    #[must_use]
+    pub fn weight_group(&self, id: WeightGroupId) -> Option<&WeightGroup> {
+        self.weight_groups.get(&id)
     }
     #[must_use]
     pub fn operations(&self) -> &[Operation] {

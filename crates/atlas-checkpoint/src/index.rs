@@ -1,6 +1,8 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs::File,
     ops::Range,
+    os::unix::fs::FileExt,
     path::{Component, Path, PathBuf},
 };
 
@@ -70,6 +72,52 @@ pub struct IndexedTensor {
     dtype: StoredDType,
     shape: Vec<u64>,
     location: TensorLocation,
+}
+
+pub struct OwnedTensorPayload {
+    logical_name: String,
+    shard_id: ShardId,
+    absolute_range: Range<u64>,
+    stored_dtype: StoredDType,
+    shape: Vec<u64>,
+    bytes: Box<[u8]>,
+}
+
+impl OwnedTensorPayload {
+    #[must_use]
+    pub fn logical_name(&self) -> &str {
+        &self.logical_name
+    }
+
+    #[must_use]
+    pub const fn shard_id(&self) -> ShardId {
+        self.shard_id
+    }
+
+    #[must_use]
+    pub const fn absolute_range(&self) -> &Range<u64> {
+        &self.absolute_range
+    }
+
+    #[must_use]
+    pub const fn stored_dtype(&self) -> StoredDType {
+        self.stored_dtype
+    }
+
+    #[must_use]
+    pub fn shape(&self) -> &[u64] {
+        &self.shape
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    #[must_use]
+    pub fn byte_len(&self) -> u64 {
+        self.absolute_range.end - self.absolute_range.start
+    }
 }
 impl IndexedTensor {
     #[must_use]
@@ -212,6 +260,189 @@ impl CheckpointIndex {
     #[must_use]
     pub fn tensor_by_name(&self, name: &str) -> Option<&IndexedTensor> {
         self.tensors_by_name.get(name)
+    }
+
+    pub fn read_tensor_payload_exact(
+        &self,
+        logical_name: &str,
+        expected_byte_len: u64,
+    ) -> Result<OwnedTensorPayload, CheckpointError> {
+        let indexed = match self.tensors_by_name.get(logical_name) {
+            Some(value) => value,
+            None => {
+                return Err(CheckpointError::UnknownTensor {
+                    tensor: logical_name.to_owned(),
+                });
+            }
+        };
+        let absolute_range = indexed.location.absolute_range.clone();
+        let indexed_byte_len = match payload_range_length(logical_name, &absolute_range) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        if expected_byte_len != indexed_byte_len {
+            return Err(CheckpointError::PayloadLengthMismatch {
+                tensor: logical_name.to_owned(),
+                requested: expected_byte_len,
+                indexed: indexed_byte_len,
+            });
+        }
+        let shard = match self
+            .shards
+            .iter()
+            .find(|shard| shard.id == indexed.location.shard)
+        {
+            Some(value) => value,
+            None => {
+                return Err(CheckpointError::UnknownPayloadShard {
+                    tensor: logical_name.to_owned(),
+                    shard: indexed.location.shard,
+                });
+            }
+        };
+        let mut bytes = match allocate_payload_bytes(logical_name, indexed_byte_len) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let length = bytes.len();
+        atlas_utils::trace!(
+            tensor = logical_name,
+            shard_id = shard.id.value(),
+            offset = absolute_range.start,
+            requested_bytes = indexed_byte_len,
+            "starting exact checkpoint tensor payload read"
+        );
+        let file = match File::open(&shard.path) {
+            Ok(value) => value,
+            Err(source) => {
+                return Err(CheckpointError::PayloadOpen {
+                    path: shard.path.clone(),
+                    tensor: logical_name.to_owned(),
+                    shard: shard.id,
+                    source,
+                });
+            }
+        };
+        let mut bytes_read = 0_usize;
+        while bytes_read < length {
+            let offset = match next_payload_offset(logical_name, absolute_range.start, bytes_read) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
+            match file.read_at(&mut bytes[bytes_read..], offset) {
+                Ok(0) => {
+                    return Err(CheckpointError::PayloadShortRead {
+                        path: shard.path.clone(),
+                        tensor: logical_name.to_owned(),
+                        shard: shard.id,
+                        requested: indexed_byte_len,
+                        read: bytes_read as u64,
+                    });
+                }
+                Ok(read) => {
+                    bytes_read = match bytes_read.checked_add(read) {
+                        Some(value) => value,
+                        None => {
+                            return Err(CheckpointError::PayloadOffsetOverflow {
+                                tensor: logical_name.to_owned(),
+                                offset,
+                                read: read as u64,
+                            });
+                        }
+                    };
+                }
+                Err(source) if source.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(source) => {
+                    return Err(CheckpointError::PayloadRead {
+                        path: shard.path.clone(),
+                        tensor: logical_name.to_owned(),
+                        shard: shard.id,
+                        offset,
+                        requested: indexed_byte_len,
+                        read: bytes_read as u64,
+                        source,
+                    });
+                }
+            }
+        }
+        atlas_utils::trace!(
+            tensor = logical_name,
+            shard_id = shard.id.value(),
+            requested_bytes = indexed_byte_len,
+            read_bytes = bytes_read,
+            "completed exact checkpoint tensor payload read"
+        );
+        Ok(OwnedTensorPayload {
+            logical_name: logical_name.to_owned(),
+            shard_id: shard.id,
+            absolute_range,
+            stored_dtype: indexed.dtype,
+            shape: indexed.shape.clone(),
+            bytes: bytes.into_boxed_slice(),
+        })
+    }
+}
+
+fn payload_range_length(logical_name: &str, range: &Range<u64>) -> Result<u64, CheckpointError> {
+    match range.end.checked_sub(range.start) {
+        Some(value) => Ok(value),
+        None => Err(CheckpointError::InvalidPayloadRange {
+            tensor: logical_name.to_owned(),
+            start: range.start,
+            end: range.end,
+        }),
+    }
+}
+
+fn payload_length_to_usize(logical_name: &str, length: u64) -> Result<usize, CheckpointError> {
+    match length.try_into() {
+        Ok(value) => Ok(value),
+        Err(_) => Err(CheckpointError::PayloadLengthConversion {
+            tensor: logical_name.to_owned(),
+            length,
+        }),
+    }
+}
+
+fn allocate_payload_bytes(logical_name: &str, length: u64) -> Result<Vec<u8>, CheckpointError> {
+    let length_usize = match payload_length_to_usize(logical_name, length) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    if let Err(source) = bytes.try_reserve_exact(length_usize) {
+        return Err(CheckpointError::PayloadAllocation {
+            tensor: logical_name.to_owned(),
+            length,
+            source,
+        });
+    }
+    bytes.resize(length_usize, 0);
+    Ok(bytes)
+}
+
+fn next_payload_offset(
+    logical_name: &str,
+    start: u64,
+    bytes_read: usize,
+) -> Result<u64, CheckpointError> {
+    let read: u64 = match bytes_read.try_into() {
+        Ok(value) => value,
+        Err(_) => {
+            return Err(CheckpointError::PayloadOffsetOverflow {
+                tensor: logical_name.to_owned(),
+                offset: start,
+                read: u64::MAX,
+            });
+        }
+    };
+    match start.checked_add(read) {
+        Some(value) => Ok(value),
+        None => Err(CheckpointError::PayloadOffsetOverflow {
+            tensor: logical_name.to_owned(),
+            offset: start,
+            read,
+        }),
     }
 }
 
@@ -356,7 +587,12 @@ fn escapes_root(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_tensor_count, shard_id_from_index};
+    use std::ops::Range;
+
+    use super::{
+        allocate_payload_bytes, next_payload_offset, next_tensor_count, payload_length_to_usize,
+        payload_range_length, shard_id_from_index,
+    };
     use crate::CheckpointError;
 
     #[test]
@@ -369,6 +605,57 @@ mod tests {
         assert!(matches!(
             next_tensor_count(u64::MAX),
             Err(CheckpointError::TooManyTensors { count: u64::MAX })
+        ));
+    }
+
+    #[test]
+    fn payload_range_and_offset_arithmetic_is_checked() {
+        let invalid_range = Range { start: 9, end: 4 };
+        assert!(matches!(
+            payload_range_length("weight", &invalid_range),
+            Err(CheckpointError::InvalidPayloadRange {
+                start: 9,
+                end: 4,
+                ..
+            })
+        ));
+        assert!(matches!(
+            next_payload_offset("weight", u64::MAX, 1),
+            Err(CheckpointError::PayloadOffsetOverflow {
+                offset: u64::MAX,
+                read: 1,
+                ..
+            })
+        ));
+    }
+
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn payload_length_conversion_rejects_unrepresentable_u64() {
+        assert!(matches!(
+            payload_length_to_usize("weight", u64::MAX),
+            Err(CheckpointError::PayloadLengthConversion {
+                length: u64::MAX,
+                ..
+            })
+        ));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn payload_length_conversion_accepts_u64_on_the_supported_platform() {
+        assert!(matches!(payload_length_to_usize("weight", 7), Ok(7)));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn payload_allocation_failure_is_typed() {
+        assert!(matches!(
+            allocate_payload_bytes("weight", u64::MAX),
+            Err(CheckpointError::PayloadAllocation {
+                length: u64::MAX,
+                ..
+            })
         ));
     }
 }

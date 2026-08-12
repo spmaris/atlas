@@ -1,15 +1,18 @@
 use std::fs;
 
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
-use atlas_core::{ModelPlan, StoredDType, TensorId, TensorSpec, WeightGroupId};
+use atlas_core::{
+    ModelPlan, StoredDType, TensorId, TensorRole, TensorSpec, WeightGroup, WeightGroupId,
+    WeightGroupKind, WeightGroupMember,
+};
 use atlas_models::{
     ModelAdapter,
     synthetic::{SyntheticMoeAdapter, SyntheticMoeConfig},
 };
 use atlas_runtime::{
-    BackingState, FailureKind, ResidencyManager, ResidencyState, ResidencyTier,
+    BackingState, FailureKind, HostStoreCapacity, ResidencyManager, ResidencyState, ResidencyTier,
     ResidencyTransition, RoutingDecision, Runtime, RuntimeError, Scheduler, SchedulerAction,
-    SchedulerError, TierFailure, TierState,
+    SchedulerActionOutcome, SchedulerError, TierFailure, TierState,
 };
 
 fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
@@ -75,6 +78,57 @@ fn synthetic_names(config: &SyntheticMoeConfig) -> Vec<String> {
     names.push("final_norm.weight".to_owned());
     names.push("lm_head.weight".to_owned());
     names
+}
+
+fn write_checkpoint(
+    tensors: &[(&str, &str, &[u64], &[u8])],
+) -> (tempfile::TempDir, std::path::PathBuf, CheckpointIndex) {
+    let directory = require_ok(tempfile::tempdir());
+    let mut header = serde_json::Map::new();
+    let mut payload = Vec::new();
+    let mut offset = 0_u64;
+    for (name, dtype, shape, bytes) in tensors {
+        let end = offset + bytes.len() as u64;
+        header.insert(
+            (*name).to_owned(),
+            serde_json::json!({"dtype":dtype,"shape":shape,"data_offsets":[offset,end]}),
+        );
+        offset = end;
+        payload.extend_from_slice(bytes);
+    }
+    let header = require_ok(serde_json::to_vec(&header));
+    let mut file = (header.len() as u64).to_le_bytes().to_vec();
+    file.extend_from_slice(&header);
+    file.extend_from_slice(&payload);
+    let path = directory.path().join("model.safetensors");
+    require_ok(fs::write(&path, file));
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(
+        path.clone(),
+    )));
+    (directory, path, index)
+}
+
+fn two_tensor_group_plan() -> (ModelPlan, WeightGroupId, TensorId, TensorId) {
+    let first = TensorId::from_name("first");
+    let second = TensorId::from_name("second");
+    let group = WeightGroupId::new(41);
+    let plan = require_ok(ModelPlan::new(
+        "two-tensor-group",
+        vec![
+            TensorSpec::new(first, "first", vec![2], StoredDType::U8, None),
+            TensorSpec::new(second, "second", vec![3], StoredDType::U8, None),
+        ],
+        vec![WeightGroup::new(
+            group,
+            WeightGroupKind::Embedding,
+            vec![
+                WeightGroupMember::new(first, TensorRole::Weight),
+                WeightGroupMember::new(second, TensorRole::Auxiliary),
+            ],
+        )],
+        Vec::new(),
+    ));
+    (plan, group, first, second)
 }
 
 #[test]
@@ -306,7 +360,7 @@ fn synthetic_model_uses_adapter_plan_and_generic_runtime_driver() {
     let config = SyntheticMoeConfig::tiny();
     let (_directory, index) = checkpoint(&synthetic_names(&config));
     let plan = require_ok(SyntheticMoeAdapter.build_plan(&config, &index));
-    let runtime = require_ok(Runtime::new(plan, index));
+    let runtime = require_ok(Runtime::new(plan, index, HostStoreCapacity::new(0)));
     assert!(!require_ok(runtime.next_actions(0, None)).is_empty());
 }
 
@@ -321,7 +375,7 @@ fn runtime_binds_checkpoint_metadata_by_logical_name_not_numeric_id() {
         Vec::new(),
     ));
 
-    let runtime = require_ok(Runtime::new(plan, index));
+    let runtime = require_ok(Runtime::new(plan, index, HostStoreCapacity::new(0)));
     assert_eq!(runtime.plan().tensors().count(), 1);
 }
 
@@ -342,7 +396,7 @@ fn runtime_rejects_checkpoint_dtype_and_shape_mismatches() {
         Vec::new(),
     ));
     assert!(matches!(
-        Runtime::new(dtype_plan, dtype_index),
+        Runtime::new(dtype_plan, dtype_index, HostStoreCapacity::new(0)),
         Err(RuntimeError::TensorDTypeMismatch { tensor, .. })
             if tensor == TensorId::from_name("weight")
     ));
@@ -362,8 +416,373 @@ fn runtime_rejects_checkpoint_dtype_and_shape_mismatches() {
         Vec::new(),
     ));
     assert!(matches!(
-        Runtime::new(shape_plan, shape_index),
+        Runtime::new(shape_plan, shape_index, HostStoreCapacity::new(0)),
         Err(RuntimeError::TensorShapeMismatch { tensor, .. })
             if tensor == TensorId::from_name("weight")
     ));
+}
+
+#[test]
+fn capacity_rejection_precedes_checkpoint_io_and_releases_pending_bytes() {
+    let (plan, group, _, _) = two_tensor_group_plan();
+    let (_directory, path, index) = write_checkpoint(&[
+        ("first", "U8", &[2_u64], &[1, 2]),
+        ("second", "U8", &[3_u64], &[3, 4, 5]),
+    ]);
+    let mut runtime = require_ok(Runtime::new(plan, index, HostStoreCapacity::new(4)));
+    require_ok(fs::remove_file(path));
+
+    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group });
+
+    assert!(matches!(
+        result,
+        Err(RuntimeError::InsufficientHostCapacity {
+            group: failed_group,
+            required: 5,
+            available: 4,
+        }) if failed_group == group
+    ));
+    assert_eq!(runtime.host_store().resident_bytes(), 0);
+    assert_eq!(runtime.host_store().reserved_bytes(), 0);
+    assert!(runtime.host_store().group(group).is_none());
+    assert!(matches!(
+        runtime.residency_state(group).map(ResidencyState::host),
+        Some(TierState::Absent)
+    ));
+}
+
+#[test]
+fn capacity_backpressure_can_be_retried_after_explicit_eviction() {
+    let first_tensor = TensorId::from_name("first");
+    let second_tensor = TensorId::from_name("second");
+    let first_group = WeightGroupId::new(51);
+    let second_group = WeightGroupId::new(52);
+    let plan = require_ok(ModelPlan::new(
+        "capacity-retry",
+        vec![
+            TensorSpec::new(first_tensor, "first", vec![3], StoredDType::U8, None),
+            TensorSpec::new(second_tensor, "second", vec![3], StoredDType::U8, None),
+        ],
+        vec![
+            WeightGroup::new(
+                first_group,
+                WeightGroupKind::Embedding,
+                vec![WeightGroupMember::new(first_tensor, TensorRole::Weight)],
+            ),
+            WeightGroup::new(
+                second_group,
+                WeightGroupKind::LanguageModelHead,
+                vec![WeightGroupMember::new(second_tensor, TensorRole::Weight)],
+            ),
+        ],
+        Vec::new(),
+    ));
+    let (_directory, _path, index) = write_checkpoint(&[
+        ("first", "U8", &[3_u64], &[1, 2, 3]),
+        ("second", "U8", &[3_u64], &[4, 5, 6]),
+    ]);
+    let mut runtime = require_ok(Runtime::new(plan, index, HostStoreCapacity::new(3)));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group: first_group }),
+    );
+
+    let refused = runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+        group: second_group,
+    });
+
+    assert!(matches!(
+        refused,
+        Err(RuntimeError::InsufficientHostCapacity {
+            group,
+            required: 3,
+            available: 0,
+        }) if group == second_group
+    ));
+    assert_eq!(
+        runtime
+            .residency_state(second_group)
+            .map(ResidencyState::host),
+        Some(TierState::Absent)
+    );
+    assert_eq!(runtime.host_store().reserved_bytes(), 0);
+    require_ok(runtime.evict_host_group(first_group));
+
+    assert_eq!(
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+                group: second_group,
+            })
+        ),
+        SchedulerActionOutcome::HostLoaded {
+            group: second_group,
+            bytes: 3,
+        }
+    );
+    assert_eq!(
+        runtime
+            .host_store()
+            .tensor(second_group, second_tensor)
+            .map(|tensor| tensor.bytes()),
+        Some(&[4, 5, 6][..])
+    );
+}
+
+#[test]
+fn ensure_host_commits_a_complete_group_before_marking_it_resident() {
+    let (plan, group, first, second) = two_tensor_group_plan();
+    let (_directory, _path, index) = write_checkpoint(&[
+        ("first", "U8", &[2_u64], &[1, 2]),
+        ("second", "U8", &[3_u64], &[3, 4, 5]),
+    ]);
+    let mut runtime = require_ok(Runtime::new(plan, index, HostStoreCapacity::new(5)));
+
+    let outcome =
+        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+
+    assert_eq!(
+        outcome,
+        SchedulerActionOutcome::HostLoaded { group, bytes: 5 }
+    );
+    let stored = match runtime.host_store().group(group) {
+        Some(value) => value,
+        None => panic!("complete group was not committed"),
+    };
+    assert_eq!(stored.tensors().count(), 2);
+    assert_eq!(
+        stored.tensor(first).map(|tensor| tensor.bytes()),
+        Some(&[1, 2][..])
+    );
+    assert_eq!(
+        stored.tensor(second).map(|tensor| tensor.bytes()),
+        Some(&[3, 4, 5][..])
+    );
+    assert_eq!(runtime.host_store().resident_bytes(), 5);
+    assert_eq!(runtime.host_store().reserved_bytes(), 0);
+    assert_eq!(runtime.host_store().capacity().bytes(), 5);
+    assert_eq!(
+        runtime
+            .host_store()
+            .tensor(group, first)
+            .map(|tensor| tensor.bytes()),
+        Some(&[1, 2][..])
+    );
+    assert_eq!(
+        runtime.residency_state(group).map(ResidencyState::host),
+        Some(TierState::Resident)
+    );
+}
+
+#[test]
+fn later_tensor_failure_keeps_no_partial_group_and_marks_load_failed() {
+    let directory = require_ok(tempfile::tempdir());
+    let first_path = directory.path().join("first.safetensors");
+    let second_path = directory.path().join("second.safetensors");
+    let (_first_directory, _, first_index) =
+        write_checkpoint(&[("first", "U8", &[2_u64], &[1, 2])]);
+    let first_source = first_index.shards()[0].path();
+    require_ok(fs::copy(first_source, &first_path));
+    let (_second_directory, _, second_index) =
+        write_checkpoint(&[("second", "U8", &[3_u64], &[3, 4, 5])]);
+    let second_source = second_index.shards()[0].path();
+    require_ok(fs::copy(second_source, &second_path));
+    let manifest = directory.path().join("model.safetensors.index.json");
+    require_ok(fs::write(
+        &manifest,
+        r#"{"weight_map":{"first":"first.safetensors","second":"second.safetensors"}}"#,
+    ));
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::Manifest(manifest)));
+    let (plan, group, _, _) = two_tensor_group_plan();
+    let mut runtime = require_ok(Runtime::new(plan, index, HostStoreCapacity::new(5)));
+    require_ok(fs::remove_file(second_path));
+
+    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group });
+
+    assert!(matches!(result, Err(RuntimeError::Checkpoint { .. })));
+    assert!(runtime.host_store().group(group).is_none());
+    assert_eq!(runtime.host_store().resident_bytes(), 0);
+    assert_eq!(runtime.host_store().reserved_bytes(), 0);
+    assert!(matches!(
+        runtime.residency_state(group).map(ResidencyState::host),
+        Some(TierState::Failed(failure))
+            if failure == TierFailure::new(ResidencyTier::Host, FailureKind::Load)
+    ));
+}
+
+#[test]
+fn checkpoint_failure_requires_explicit_recovery_before_retry() {
+    let (plan, group, _, _) = two_tensor_group_plan();
+    let (_directory, path, index) = write_checkpoint(&[
+        ("first", "U8", &[2_u64], &[1, 2]),
+        ("second", "U8", &[3_u64], &[3, 4, 5]),
+    ]);
+    let original = require_ok(fs::read(&path));
+    let mut runtime = require_ok(Runtime::new(plan, index, HostStoreCapacity::new(5)));
+    require_ok(fs::remove_file(&path));
+
+    assert!(matches!(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }),
+        Err(RuntimeError::Checkpoint { .. })
+    ));
+    assert!(matches!(
+        runtime.residency_state(group).map(ResidencyState::host),
+        Some(TierState::Failed(failure))
+            if failure == TierFailure::new(ResidencyTier::Host, FailureKind::Load)
+    ));
+    assert!(runtime.host_store().group(group).is_none());
+    assert_eq!(runtime.host_store().reserved_bytes(), 0);
+    require_ok(fs::write(&path, original));
+
+    require_ok(runtime.recover_host_group(group));
+
+    assert_eq!(
+        runtime.residency_state(group).map(ResidencyState::host),
+        Some(TierState::Absent)
+    );
+    assert!(matches!(
+        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group })),
+        SchedulerActionOutcome::HostLoaded { group: loaded, bytes: 5 } if loaded == group
+    ));
+}
+
+#[test]
+fn complete_resident_group_is_a_cache_hit_without_checkpoint_io() {
+    let (plan, group, _, _) = two_tensor_group_plan();
+    let (_directory, path, index) = write_checkpoint(&[
+        ("first", "U8", &[2_u64], &[1, 2]),
+        ("second", "U8", &[3_u64], &[3, 4, 5]),
+    ]);
+    let mut runtime = require_ok(Runtime::new(plan, index, HostStoreCapacity::new(5)));
+    assert!(matches!(
+        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group })),
+        SchedulerActionOutcome::HostLoaded { .. }
+    ));
+    require_ok(fs::remove_file(path));
+
+    assert_eq!(
+        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group })),
+        SchedulerActionOutcome::HostCacheHit { group, bytes: 5 }
+    );
+}
+
+#[test]
+fn host_eviction_removes_owned_buffers_and_accounting() {
+    let (plan, group, _, _) = two_tensor_group_plan();
+    let (_directory, _path, index) = write_checkpoint(&[
+        ("first", "U8", &[2_u64], &[1, 2]),
+        ("second", "U8", &[3_u64], &[3, 4, 5]),
+    ]);
+    let mut runtime = require_ok(Runtime::new(plan, index, HostStoreCapacity::new(5)));
+    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+
+    let evicted = require_ok(runtime.evict_host_group(group));
+
+    assert_eq!(evicted.bytes(), 5);
+    assert!(runtime.host_store().group(group).is_none());
+    assert_eq!(runtime.host_store().resident_bytes(), 0);
+    assert_eq!(runtime.host_store().reserved_bytes(), 0);
+    assert_eq!(
+        runtime.residency_state(group).map(ResidencyState::host),
+        Some(TierState::Absent)
+    );
+}
+
+#[test]
+fn synthetic_adapter_to_scheduler_action_stages_nonzero_embedding_bytes() {
+    let config = SyntheticMoeConfig::tiny();
+    let names = synthetic_names(&config);
+    let directory = require_ok(tempfile::tempdir());
+    let mut header = serde_json::Map::new();
+    let mut payload = Vec::new();
+    let mut offset = 0_u64;
+    let mut embedding_bytes = Vec::new();
+    for name in &names {
+        let shape = synthetic_fixture_shape(name);
+        let byte_len = shape.iter().product::<u64>() * 4;
+        let bytes: Vec<u8> = if name == "token_embedding.weight" {
+            (0..byte_len).map(|index| (index % 251 + 1) as u8).collect()
+        } else {
+            vec![0_u8; byte_len as usize]
+        };
+        let end = offset + byte_len;
+        header.insert(
+            name.clone(),
+            serde_json::json!({"dtype":"F32","shape":shape,"data_offsets":[offset,end]}),
+        );
+        if name == "token_embedding.weight" {
+            embedding_bytes.clone_from(&bytes);
+        }
+        payload.extend_from_slice(&bytes);
+        offset = end;
+    }
+    let header = require_ok(serde_json::to_vec(&header));
+    let mut file = (header.len() as u64).to_le_bytes().to_vec();
+    file.extend_from_slice(&header);
+    file.extend_from_slice(&payload);
+    let path = directory.path().join("synthetic.safetensors");
+    require_ok(fs::write(&path, file));
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(path)));
+    let plan = require_ok(SyntheticMoeAdapter.build_plan(&config, &index));
+    let mut runtime = require_ok(Runtime::new(plan, index, HostStoreCapacity::new(512)));
+    let action = match require_ok(runtime.next_actions(0, None)).into_iter().next() {
+        Some(value @ SchedulerAction::EnsureHost { .. }) => value,
+        Some(value) => panic!("unexpected first action: {value:?}"),
+        None => panic!("scheduler produced no actions"),
+    };
+    let group = match action {
+        SchedulerAction::EnsureHost { group } => group,
+        _ => unreachable!(),
+    };
+
+    require_ok(runtime.execute_scheduler_action(action));
+
+    let tensor_id = TensorId::from_name("token_embedding.weight");
+    let tensor = match runtime
+        .host_store()
+        .group(group)
+        .and_then(|stored| stored.tensor(tensor_id))
+    {
+        Some(value) => value,
+        None => panic!("embedding tensor was not staged"),
+    };
+    assert_eq!(tensor.tensor_id(), tensor_id);
+    assert_eq!(tensor.logical_name(), "token_embedding.weight");
+    assert_eq!(tensor.stored_dtype(), StoredDType::F32);
+    assert_eq!(tensor.shape(), &[16, 8]);
+    assert_eq!(tensor.shard_id().value(), 0);
+    assert_eq!(tensor.bytes(), embedding_bytes);
+    assert_eq!(
+        tensor.absolute_range().end - tensor.absolute_range().start,
+        512
+    );
+}
+
+#[test]
+fn device_and_execute_actions_are_explicitly_unsupported() {
+    let (plan, group, _, _) = two_tensor_group_plan();
+    let (_directory, _path, index) = write_checkpoint(&[
+        ("first", "U8", &[2_u64], &[1, 2]),
+        ("second", "U8", &[3_u64], &[3, 4, 5]),
+    ]);
+    let mut runtime = require_ok(Runtime::new(plan, index, HostStoreCapacity::new(5)));
+
+    assert!(matches!(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }),
+        Err(RuntimeError::UnsupportedAction {
+            action: SchedulerAction::EnsureDevice { group: failed_group }
+        }) if failed_group == group
+    ));
+    assert!(matches!(
+        runtime.execute_scheduler_action(SchedulerAction::Execute { operation_index: 0 }),
+        Err(RuntimeError::UnsupportedAction {
+            action: SchedulerAction::Execute { operation_index: 0 }
+        })
+    ));
+    assert_eq!(
+        runtime.residency_state(group),
+        Some(ResidencyState::new(
+            BackingState::Present,
+            TierState::Absent,
+            TierState::Absent,
+        ))
+    );
 }

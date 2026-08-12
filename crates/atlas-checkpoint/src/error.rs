@@ -1,4 +1,6 @@
-use std::{io, path::PathBuf};
+use std::{collections::TryReserveError, io, path::PathBuf};
+
+use crate::ShardId;
 
 use thiserror::Error;
 
@@ -63,4 +65,68 @@ pub enum CheckpointError {
     TooManyShards { count: usize },
     #[error("checkpoint has too many tensors to index: more than {count}")]
     TooManyTensors { count: u64 },
+    #[error("checkpoint tensor {tensor} is unknown")]
+    UnknownTensor { tensor: String },
+    #[error("checkpoint tensor {tensor} references unknown shard {shard:?}")]
+    UnknownPayloadShard { tensor: String, shard: ShardId },
+    #[error("checkpoint tensor {tensor} has an invalid indexed range {start}..{end}")]
+    InvalidPayloadRange {
+        tensor: String,
+        start: u64,
+        end: u64,
+    },
+    #[error(
+        "checkpoint tensor {tensor} requested payload length {requested} does not match indexed length {indexed}"
+    )]
+    PayloadLengthMismatch {
+        tensor: String,
+        requested: u64,
+        indexed: u64,
+    },
+    #[error("checkpoint tensor {tensor} payload length {length} cannot be represented in memory")]
+    PayloadLengthConversion { tensor: String, length: u64 },
+    #[error("checkpoint tensor {tensor} payload read offset overflowed from {offset} by {read}")]
+    PayloadOffsetOverflow {
+        tensor: String,
+        offset: u64,
+        read: u64,
+    },
+    #[error("failed to allocate {length} payload bytes for checkpoint tensor {tensor}")]
+    PayloadAllocation {
+        tensor: String,
+        length: u64,
+        #[source]
+        source: TryReserveError,
+    },
+    #[error("failed to open payload shard {path} for checkpoint tensor {tensor}")]
+    PayloadOpen {
+        path: PathBuf,
+        tensor: String,
+        shard: ShardId,
+        #[source]
+        source: io::Error,
+    },
+    #[error(
+        "positioned payload read failed for checkpoint tensor {tensor} in {path} at offset {offset}"
+    )]
+    PayloadRead {
+        path: PathBuf,
+        tensor: String,
+        shard: ShardId,
+        offset: u64,
+        requested: u64,
+        read: u64,
+        #[source]
+        source: io::Error,
+    },
+    #[error(
+        "checkpoint tensor {tensor} payload was truncated in {path}: requested {requested} bytes, read {read}"
+    )]
+    PayloadShortRead {
+        path: PathBuf,
+        tensor: String,
+        shard: ShardId,
+        requested: u64,
+        read: u64,
+    },
 }

@@ -74,6 +74,7 @@ name = "atlas-checkpoint"
 version = "0.1.0"
 dependencies = [
  "atlas-core",
+ "atlas-utils",
  "serde",
  "serde_json",
  "tempfile",
@@ -123,6 +124,7 @@ dependencies = [
  "atlas-checkpoint",
  "atlas-core",
  "atlas-models",
+ "atlas-utils",
  "serde_json",
  "tempfile",
  "thiserror",

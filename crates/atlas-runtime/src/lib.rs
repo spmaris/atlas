@@ -4,14 +4,16 @@
 )]
 
 mod error;
+mod host_store;
 mod residency;
 mod runtime;
 mod scheduler;
 
-pub use error::{ResidencyError, RuntimeError, SchedulerError};
+pub use error::{HostStoreError, ResidencyError, RuntimeError, SchedulerError};
+pub use host_store::{HostStore, HostStoreCapacity, HostTensorBuffer, HostWeightGroup};
 pub use residency::{
     BackingState, FailureKind, ResidencyManager, ResidencyState, ResidencyTier,
     ResidencyTransition, TierFailure, TierState,
 };
-pub use runtime::Runtime;
+pub use runtime::{HostEvictionOutcome, Runtime, SchedulerActionOutcome};
 pub use scheduler::{RoutingDecision, Scheduler, SchedulerAction};

@@ -7,6 +7,7 @@ version.workspace = true
 [dependencies]
 atlas-checkpoint = { path = "../atlas-checkpoint" }
 atlas-core = { path = "../atlas-core" }
+atlas-utils = { path = "../atlas-utils" }
 thiserror.workspace = true
 
 [dev-dependencies]

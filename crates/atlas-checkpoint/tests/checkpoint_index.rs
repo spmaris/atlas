@@ -1,6 +1,6 @@
 mod support;
 
-use std::fs;
+use std::{fs, fs::OpenOptions};
 
 use atlas_checkpoint::{CheckpointError, CheckpointIndex, CheckpointSource};
 use atlas_core::StoredDType;
@@ -213,5 +213,167 @@ fn manifest_rejects_duplicate_tensor_keys_in_weight_map_json() {
     assert!(matches!(
         result,
         Err(CheckpointError::DuplicateTensor { tensor }) if tensor == "weight"
+    ));
+}
+
+#[test]
+fn exact_payload_read_returns_owned_bytes_and_indexed_facts() {
+    let directory = require_ok(tempfile::tempdir());
+    let path = directory.path().join("facts.safetensors");
+    write_safetensors(&path, &[("weight", "F16", &[2_u64], &[1, 2, 3, 4])]);
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(path)));
+    let indexed = match index.tensor_by_name("weight") {
+        Some(value) => value,
+        None => panic!("indexed tensor missing"),
+    };
+    let expected_range = indexed.location().absolute_range().clone();
+    let expected_shard = indexed.location().shard();
+
+    let payload = require_ok(index.read_tensor_payload_exact("weight", 4));
+
+    assert_eq!(payload.logical_name(), "weight");
+    assert_eq!(payload.shard_id(), expected_shard);
+    assert_eq!(payload.absolute_range(), &expected_range);
+    assert_eq!(payload.stored_dtype(), StoredDType::F16);
+    assert_eq!(payload.shape(), &[2]);
+    assert_eq!(payload.bytes(), &[1, 2, 3, 4]);
+}
+
+#[test]
+fn manifest_payload_read_opens_only_the_declared_shard() {
+    let directory = require_ok(tempfile::tempdir());
+    let first = directory.path().join("first.safetensors");
+    let second = directory.path().join("second.safetensors");
+    write_safetensors(&first, &[("first", "U8", &[3_u64], &[1, 2, 3])]);
+    write_safetensors(&second, &[("second", "U8", &[3_u64], &[7, 8, 9])]);
+    let manifest = directory.path().join("model.safetensors.index.json");
+    require_ok(fs::write(
+        &manifest,
+        r#"{"weight_map":{"first":"first.safetensors","second":"second.safetensors"}}"#,
+    ));
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::Manifest(manifest)));
+    require_ok(fs::remove_file(first));
+
+    let payload = require_ok(index.read_tensor_payload_exact("second", 3));
+
+    assert_eq!(payload.bytes(), &[7, 8, 9]);
+    assert_eq!(payload.shard_id(), index.shards()[1].id());
+}
+
+#[test]
+fn exact_payload_read_does_not_include_an_adjacent_tensor() {
+    let directory = require_ok(tempfile::tempdir());
+    let path = directory.path().join("adjacent.safetensors");
+    write_safetensors(
+        &path,
+        &[
+            ("first", "U8", &[3_u64], &[1, 2, 3]),
+            ("second", "U8", &[3_u64], &[4, 5, 6]),
+        ],
+    );
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(path)));
+
+    let first = require_ok(index.read_tensor_payload_exact("first", 3));
+
+    assert_eq!(first.bytes(), &[1, 2, 3]);
+}
+
+#[test]
+fn truncation_after_indexing_is_a_typed_short_read() {
+    let directory = require_ok(tempfile::tempdir());
+    let path = directory.path().join("truncated-after-index.safetensors");
+    write_safetensors(&path, &[("weight", "U8", &[4_u64], &[1, 2, 3, 4])]);
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(
+        path.clone(),
+    )));
+    let range = match index.tensor_by_name("weight") {
+        Some(tensor) => tensor.location().absolute_range().clone(),
+        None => panic!("indexed tensor missing"),
+    };
+    let file = require_ok(OpenOptions::new().write(true).open(path));
+    require_ok(file.set_len(range.start + 2));
+
+    let result = index.read_tensor_payload_exact("weight", 4);
+
+    assert!(matches!(
+        result,
+        Err(CheckpointError::PayloadShortRead {
+            tensor,
+            requested: 4,
+            read: 2,
+            ..
+        }) if tensor == "weight"
+    ));
+}
+
+#[test]
+fn unknown_payload_tensor_is_a_typed_error() {
+    let directory = require_ok(tempfile::tempdir());
+    let path = directory.path().join("known.safetensors");
+    write_safetensors(&path, &[("known", "U8", &[1_u64], &[1])]);
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(path)));
+
+    assert!(matches!(
+        index.read_tensor_payload_exact("missing", 1),
+        Err(CheckpointError::UnknownTensor { tensor }) if tensor == "missing"
+    ));
+}
+
+#[test]
+fn deleting_shard_after_indexing_is_a_typed_payload_open_failure() {
+    let directory = require_ok(tempfile::tempdir());
+    let path = directory.path().join("deleted.safetensors");
+    write_safetensors(&path, &[("weight", "U8", &[1_u64], &[1])]);
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(
+        path.clone(),
+    )));
+    require_ok(fs::remove_file(path));
+
+    assert!(matches!(
+        index.read_tensor_payload_exact("weight", 1),
+        Err(CheckpointError::PayloadOpen { tensor, .. }) if tensor == "weight"
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn positioned_read_failure_preserves_offset_and_source() {
+    let directory = require_ok(tempfile::tempdir());
+    let path = directory.path().join("directory-replacement.safetensors");
+    write_safetensors(&path, &[("weight", "U8", &[1_u64], &[1])]);
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(
+        path.clone(),
+    )));
+    let offset = match index.tensor_by_name("weight") {
+        Some(tensor) => tensor.location().absolute_range().start,
+        None => panic!("indexed tensor missing"),
+    };
+    require_ok(fs::remove_file(&path));
+    require_ok(fs::create_dir(&path));
+
+    assert!(matches!(
+        index.read_tensor_payload_exact("weight", 1),
+        Err(CheckpointError::PayloadRead {
+            tensor,
+            offset: error_offset,
+            ..
+        }) if tensor == "weight" && error_offset == offset
+    ));
+}
+
+#[test]
+fn requested_and_indexed_payload_lengths_must_match() {
+    let directory = require_ok(tempfile::tempdir());
+    let path = directory.path().join("length.safetensors");
+    write_safetensors(&path, &[("weight", "U8", &[3_u64], &[1, 2, 3])]);
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(path)));
+
+    assert!(matches!(
+        index.read_tensor_payload_exact("weight", 2),
+        Err(CheckpointError::PayloadLengthMismatch {
+            tensor,
+            requested: 2,
+            indexed: 3,
+        }) if tensor == "weight"
     ));
 }
