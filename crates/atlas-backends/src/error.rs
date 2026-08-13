@@ -1,8 +1,72 @@
-use crate::DeviceId;
+use std::collections::TryReserveError;
+
+use crate::{BackendKind, DeviceId, DeviceMemoryOperation, EmbeddingExecutionOperation};
+use atlas_core::{StoredDType, TokenId};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum BackendError {
+    #[error("backend {backend:?} does not provide device memory")]
+    UnsupportedMemoryBackend { backend: BackendKind },
+    #[error("a device allocation of zero bytes is not meaningful")]
+    ZeroByteDeviceAllocation,
+    #[error("the device reported success but returned no allocation for {byte_len} bytes")]
+    NullDeviceAllocation { byte_len: u64 },
+    #[error("HIP device-memory operation {operation:?} failed with {name} ({status}): {message}")]
+    HipMemoryStatus {
+        operation: DeviceMemoryOperation,
+        status: i32,
+        name: String,
+        message: String,
+    },
+    #[error("HIP embedding operation {operation:?} failed with {name} ({status}): {message}")]
+    HipEmbeddingStatus {
+        operation: EmbeddingExecutionOperation,
+        status: i32,
+        name: String,
+        message: String,
+    },
+    #[error("device span {offset}..+{length} overflowed the address space")]
+    DeviceSpanOverflow { offset: u64, length: u64 },
+    #[error("device span {offset}..+{length} does not fit an allocation of {byte_len} bytes")]
+    DeviceSpanOutOfBounds {
+        offset: u64,
+        length: u64,
+        byte_len: u64,
+    },
+    #[error("device byte length {byte_len} cannot be represented on this host")]
+    DeviceLengthConversion { byte_len: u64 },
+    #[error("device allocation on {device:?} has already been released")]
+    AllocationAlreadyReleased { device: DeviceId },
+    #[error("device allocation belongs to {actual:?}, not the bound device {expected:?}")]
+    AllocationDeviceMismatch {
+        expected: DeviceId,
+        actual: DeviceId,
+    },
+    #[error("reference device memory failed {operation:?} on call {call} by configuration")]
+    ReferenceMemoryFault {
+        operation: DeviceMemoryOperation,
+        call: u64,
+    },
+    #[error("reference embedding execution failed {operation:?} on call {call} by configuration")]
+    ReferenceEmbeddingFault {
+        operation: EmbeddingExecutionOperation,
+        call: u64,
+    },
+    #[error("failed to allocate a {byte_len} byte host buffer")]
+    HostBufferAllocationFailed {
+        byte_len: u64,
+        #[source]
+        source: TryReserveError,
+    },
+    #[error("the reference device-memory journal is already borrowed")]
+    ReferenceJournalUnavailable,
+    #[error("reference device-memory call counter for {operation:?} overflowed")]
+    ReferenceCallCounterOverflow { operation: DeviceMemoryOperation },
+    #[error("reference embedding call counter for {operation:?} overflowed")]
+    ReferenceEmbeddingCallCounterOverflow {
+        operation: EmbeddingExecutionOperation,
+    },
     #[error("no devices were discovered")]
     NoDevices,
     #[error("device {id:?} was not found")]
@@ -20,4 +84,24 @@ pub enum BackendError {
     AbiMismatch { expected: u32, actual: u32 },
     #[error("ROCm device count does not fit in host memory")]
     DeviceCountOverflow,
+    #[error("embedding weights must have rank 2, received rank {actual}")]
+    EmbeddingRankMismatch { actual: usize },
+    #[error("embedding lookup does not support stored dtype {stored_dtype:?}")]
+    UnsupportedEmbeddingDType { stored_dtype: StoredDType },
+    #[error("embedding {dimension} dimension must be nonzero")]
+    EmbeddingZeroDimension { dimension: &'static str },
+    #[error("embedding {span} span offset {offset} is not aligned to {alignment} bytes")]
+    EmbeddingSpanMisaligned {
+        span: &'static str,
+        offset: u64,
+        alignment: u64,
+    },
+    #[error("embedding geometry arithmetic overflowed")]
+    EmbeddingGeometryOverflow,
+    #[error("embedding token {token:?} is outside vocabulary size {vocabulary}")]
+    EmbeddingTokenOutOfBounds { token: TokenId, vocabulary: u64 },
+    #[error("embedding input span has {actual} bytes instead of exactly {expected}")]
+    EmbeddingInputByteLengthMismatch { expected: u64, actual: u64 },
+    #[error("embedding output span has {actual} bytes instead of exactly {expected}")]
+    EmbeddingOutputByteLengthMismatch { expected: u64, actual: u64 },
 }

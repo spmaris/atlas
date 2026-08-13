@@ -1,4 +1,4 @@
-use std::os::raw::c_char;
+use std::os::raw::{c_char, c_void};
 
 pub(crate) const ABI_VERSION: u32 = 1;
 pub(crate) const TEXT_CAPACITY: usize = 256;
@@ -42,4 +42,31 @@ unsafe extern "C" {
         message: *mut c_char,
         message_capacity: u32,
     ) -> i32;
+    pub(crate) fn atlas_hip_set_device_v1(ordinal: u32) -> i32;
+    pub(crate) fn atlas_hip_allocate_v1(byte_len: u64, out_pointer: *mut *mut c_void) -> i32;
+    pub(crate) fn atlas_hip_copy_h2d_v1(
+        destination: *mut c_void,
+        destination_offset: u64,
+        source: *const u8,
+        byte_len: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_synchronize_v1() -> i32;
+    pub(crate) fn atlas_hip_release_v1(pointer: *mut c_void) -> i32;
+    pub(crate) fn atlas_hip_copy_d2h_v1(
+        destination: *mut u8,
+        source: *const c_void,
+        source_offset: u64,
+        byte_len: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_embedding_to_f32_v1(
+        weights: *const c_void,
+        weights_offset: u64,
+        vocabulary: u64,
+        hidden_size: u64,
+        dtype: u32,
+        token: u64,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_synchronize_embedding_v1() -> i32;
 }

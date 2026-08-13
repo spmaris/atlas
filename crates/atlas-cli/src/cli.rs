@@ -7,7 +7,8 @@ use std::{
 #[cfg(feature = "rocm")]
 use atlas_backends::RocmBackend;
 use atlas_backends::{
-    BackendKind, CpuBackend, DeviceDiscovery, DeviceId, DeviceInfo, DeviceKind, DeviceSelection,
+    BackendKind, CpuBackend, DeviceDiscovery, DeviceId, DeviceInfo, DeviceKind,
+    DeviceMemoryBackend, DeviceSelection, ReferenceDeviceMemory,
 };
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_models::{
@@ -15,7 +16,7 @@ use atlas_models::{
     deepseek_v4::{DeepSeekV4FlashAdapter, DeepSeekV4FlashConfig},
     synthetic::{SyntheticMoeAdapter, SyntheticMoeConfig},
 };
-use atlas_runtime::{HostStoreCapacity, Runtime};
+use atlas_runtime::{HostStoreCapacity, Runtime, RuntimeDeviceCapacity};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::error::CliError;
@@ -144,7 +145,7 @@ fn run_devices(choice: Option<BackendChoice>, selection: Option<String>) -> Resu
         };
         if let Err(error) = emit_line(&format!(
             "selected backend={} ordinal={} name={}",
-            backend_name(selected.backend()),
+            selected.backend().name(),
             selected.ordinal(),
             selected.name()
         )) {
@@ -163,19 +164,12 @@ fn emit_device(device: &DeviceInfo) -> Result<(), CliError> {
     };
     emit_line(&format!(
         "device backend={} ordinal={} name={} architecture={} memory={} kind={kind}",
-        backend_name(device.backend()),
+        device.backend().name(),
         device.ordinal(),
         device.name(),
         architecture,
         device.total_memory()
     ))
-}
-
-fn backend_name(kind: atlas_backends::BackendKind) -> &'static str {
-    match kind {
-        atlas_backends::BackendKind::Cpu => "cpu",
-        atlas_backends::BackendKind::Rocm => "rocm",
-    }
 }
 
 fn parse_selection(value: &str, choice: BackendChoice) -> Result<DeviceSelection, CliError> {
@@ -281,7 +275,7 @@ fn run_plan(path: &Path, model: ModelChoice, config_path: Option<&Path>) -> Resu
                 Ok(value) => value,
                 Err(source) => return Err(CliError::Model(source)),
             };
-            emit_runtime(Runtime::new(plan, index, HostStoreCapacity::new(0)))
+            emit_runtime(inspection_runtime(plan, index))
         }
         ModelChoice::Deepseek => {
             let config = match config_path {
@@ -299,12 +293,31 @@ fn run_plan(path: &Path, model: ModelChoice, config_path: Option<&Path>) -> Resu
                 Ok(value) => value,
                 Err(source) => return Err(CliError::Model(source)),
             };
-            emit_runtime(Runtime::new(plan, index, HostStoreCapacity::new(0)))
+            emit_runtime(inspection_runtime(plan, index))
         }
     }
 }
 
-fn emit_runtime(result: Result<Runtime, atlas_runtime::RuntimeError>) -> Result<(), CliError> {
+/// Both tiers are given zero capacity and memory is the explicitly
+/// non-physical reference backend, so inspecting a plan can never allocate
+/// device memory or read a payload.
+fn inspection_runtime(
+    plan: atlas_core::ModelPlan,
+    index: CheckpointIndex,
+) -> Result<Runtime<ReferenceDeviceMemory>, atlas_runtime::RuntimeError> {
+    let device_capacity = RuntimeDeviceCapacity::zero();
+    Runtime::new(
+        plan,
+        index,
+        HostStoreCapacity::new(0),
+        device_capacity,
+        ReferenceDeviceMemory::new(),
+    )
+}
+
+fn emit_runtime<B: DeviceMemoryBackend>(
+    result: Result<Runtime<B>, atlas_runtime::RuntimeError>,
+) -> Result<(), CliError> {
     let runtime = match result {
         Ok(value) => value,
         Err(source) => return Err(CliError::Runtime(source)),

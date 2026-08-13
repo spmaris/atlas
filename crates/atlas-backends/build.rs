@@ -11,6 +11,7 @@ fn main() {
     for directive in [
         "cargo:rerun-if-changed=native/atlas_hip_bridge.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_hip_bridge.cpp".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_embedding.hip".to_owned(),
         format!(
             "cargo:rustc-link-search=native={}",
             rocm_path.join("lib").display()
@@ -22,12 +23,15 @@ fn main() {
             Err(source) => report_failure_and_exit("failed to emit Cargo build directive", &source),
         }
     }
+    let hipcc = rocm_path.join("bin/hipcc");
     let compile_result = cc::Build::new()
+        .compiler(hipcc)
         .cpp(true)
         .std("c++17")
         .define("__HIP_PLATFORM_AMD__", None)
         .include(rocm_path.join("include"))
         .file("native/atlas_hip_bridge.cpp")
+        .file("native/atlas_embedding.hip")
         .try_compile("atlas_hip_bridge");
     match compile_result {
         Ok(()) => {}

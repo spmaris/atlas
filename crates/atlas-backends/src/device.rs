@@ -4,6 +4,16 @@ pub enum BackendKind {
     Rocm,
 }
 
+impl BackendKind {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Rocm => "rocm",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct DeviceId {
     backend: BackendKind,

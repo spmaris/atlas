@@ -4,13 +4,20 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
+[features]
+default = []
+rocm = ["atlas-backends/rocm"]
+
 [dependencies]
 atlas-checkpoint = { path = "../atlas-checkpoint" }
+atlas-backends = { path = "../atlas-backends", default-features = false }
 atlas-core = { path = "../atlas-core" }
 atlas-utils = { path = "../atlas-utils" }
 thiserror.workspace = true
 
 [dev-dependencies]
+tracing.workspace = true
+tracing-subscriber.workspace = true
 atlas-models = { path = "../atlas-models" }
 serde_json.workspace = true
 tempfile.workspace = true

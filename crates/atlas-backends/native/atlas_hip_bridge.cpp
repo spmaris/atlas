@@ -13,6 +13,14 @@ void copy_text(char* destination, uint32_t capacity, const char* source) {
     std::strncpy(destination, source, capacity - 1);
     destination[capacity - 1] = '\0';
 }
+
+bool fits_size_t(uint64_t value) {
+    return value <= static_cast<uint64_t>(std::numeric_limits<size_t>::max());
+}
+
+bool fits_device_ordinal(uint32_t ordinal) {
+    return ordinal <= static_cast<uint32_t>(std::numeric_limits<int>::max());
+}
 }
 
 extern "C" int32_t atlas_hip_device_count_v1(uint32_t* count) {
@@ -48,6 +56,67 @@ extern "C" int32_t atlas_hip_device_info_v1(uint32_t ordinal, AtlasHipDeviceInfo
     copy_text(output->name, ATLAS_HIP_TEXT_CAPACITY, properties.name);
     copy_text(output->architecture, ATLAS_HIP_TEXT_CAPACITY, properties.gcnArchName);
     return static_cast<int32_t>(hipSuccess);
+}
+
+extern "C" int32_t atlas_hip_set_device_v1(uint32_t ordinal) {
+    if (!fits_device_ordinal(ordinal)) {
+        return static_cast<int32_t>(hipErrorInvalidValue);
+    }
+    return static_cast<int32_t>(hipSetDevice(static_cast<int>(ordinal)));
+}
+
+extern "C" int32_t atlas_hip_allocate_v1(uint64_t byte_len, void** out_pointer) {
+    if (out_pointer == nullptr || byte_len == 0 || !fits_size_t(byte_len)) {
+        return static_cast<int32_t>(hipErrorInvalidValue);
+    }
+    *out_pointer = nullptr;
+    void* pointer = nullptr;
+    const hipError_t status = hipMalloc(&pointer, static_cast<size_t>(byte_len));
+    if (status != hipSuccess) {
+        return static_cast<int32_t>(status);
+    }
+    if (pointer == nullptr) {
+        return static_cast<int32_t>(hipErrorOutOfMemory);
+    }
+    *out_pointer = pointer;
+    return static_cast<int32_t>(hipSuccess);
+}
+
+extern "C" int32_t atlas_hip_copy_h2d_v1(void* destination, uint64_t destination_offset,
+                                         const void* source, uint64_t byte_len) {
+    if (destination == nullptr || source == nullptr || byte_len == 0) {
+        return static_cast<int32_t>(hipErrorInvalidValue);
+    }
+    if (!fits_size_t(byte_len) || !fits_size_t(destination_offset)) {
+        return static_cast<int32_t>(hipErrorInvalidValue);
+    }
+    unsigned char* target = static_cast<unsigned char*>(destination) + destination_offset;
+    return static_cast<int32_t>(
+        hipMemcpy(target, source, static_cast<size_t>(byte_len), hipMemcpyHostToDevice));
+}
+
+extern "C" int32_t atlas_hip_synchronize_v1(void) {
+    return static_cast<int32_t>(hipDeviceSynchronize());
+}
+
+extern "C" int32_t atlas_hip_release_v1(void* pointer) {
+    if (pointer == nullptr) {
+        return static_cast<int32_t>(hipErrorInvalidValue);
+    }
+    return static_cast<int32_t>(hipFree(pointer));
+}
+
+extern "C" int32_t atlas_hip_copy_d2h_v1(void* destination, const void* source,
+                                         uint64_t source_offset, uint64_t byte_len) {
+    if (destination == nullptr || source == nullptr || byte_len == 0) {
+        return static_cast<int32_t>(hipErrorInvalidValue);
+    }
+    if (!fits_size_t(byte_len) || !fits_size_t(source_offset)) {
+        return static_cast<int32_t>(hipErrorInvalidValue);
+    }
+    const unsigned char* origin = static_cast<const unsigned char*>(source) + source_offset;
+    return static_cast<int32_t>(
+        hipMemcpy(destination, origin, static_cast<size_t>(byte_len), hipMemcpyDeviceToHost));
 }
 
 extern "C" int32_t atlas_hip_error_details_v1(int32_t status, char* name,

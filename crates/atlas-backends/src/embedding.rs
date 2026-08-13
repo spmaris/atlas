@@ -1,0 +1,208 @@
+use atlas_core::{StoredDType, TokenId};
+
+use crate::{BackendError, DeviceAllocation, DeviceMemoryBackend, device_memory::checked_span_end};
+
+pub struct DeviceAllocationView<'a, A: DeviceAllocation> {
+    allocation: &'a A,
+    offset: u64,
+    length: u64,
+}
+
+impl<'a, A: DeviceAllocation> DeviceAllocationView<'a, A> {
+    pub fn new(allocation: &'a A, offset: u64, length: u64) -> Result<Self, BackendError> {
+        if allocation.is_released() {
+            return Err(BackendError::AllocationAlreadyReleased {
+                device: allocation.device_id(),
+            });
+        }
+        match checked_span_end(offset, length, allocation.byte_len()) {
+            Ok(_) => Ok(Self {
+                allocation,
+                offset,
+                length,
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    #[must_use]
+    pub fn device_id(&self) -> crate::DeviceId {
+        self.allocation.device_id()
+    }
+
+    #[must_use]
+    pub const fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    #[must_use]
+    pub const fn length(&self) -> u64 {
+        self.length
+    }
+
+    pub(crate) const fn allocation(&self) -> &A {
+        self.allocation
+    }
+}
+
+pub struct DeviceAllocationViewMut<'a, A: DeviceAllocation> {
+    allocation: &'a mut A,
+    offset: u64,
+    length: u64,
+}
+
+impl<'a, A: DeviceAllocation> DeviceAllocationViewMut<'a, A> {
+    pub fn new(allocation: &'a mut A, offset: u64, length: u64) -> Result<Self, BackendError> {
+        if allocation.is_released() {
+            return Err(BackendError::AllocationAlreadyReleased {
+                device: allocation.device_id(),
+            });
+        }
+        match checked_span_end(offset, length, allocation.byte_len()) {
+            Ok(_) => Ok(Self {
+                allocation,
+                offset,
+                length,
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    #[must_use]
+    pub fn device_id(&self) -> crate::DeviceId {
+        self.allocation.device_id()
+    }
+
+    #[must_use]
+    pub const fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    #[must_use]
+    pub const fn length(&self) -> u64 {
+        self.length
+    }
+
+    pub(crate) const fn allocation_mut(&mut self) -> &mut A {
+        self.allocation
+    }
+}
+
+pub trait EmbeddingExecutionBackend: DeviceMemoryBackend {
+    fn execute_embedding_to_f32(
+        &mut self,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        shape: &[u64],
+        stored_dtype: StoredDType,
+        token: TokenId,
+        output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError>;
+
+    fn synchronize_embedding_execution(&mut self) -> Result<(), BackendError>;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EmbeddingExecutionOperation {
+    Execute,
+    Synchronize,
+}
+
+pub(crate) struct EmbeddingGeometry {
+    pub(crate) row_offset: u64,
+    pub(crate) row_bytes: u64,
+    pub(crate) output_bytes: u64,
+}
+
+pub(crate) fn validate_embedding_geometry<A: DeviceAllocation>(
+    device: crate::DeviceId,
+    weights: &DeviceAllocationView<'_, A>,
+    shape: &[u64],
+    stored_dtype: StoredDType,
+    token: TokenId,
+    output: &DeviceAllocationViewMut<'_, A>,
+) -> Result<EmbeddingGeometry, BackendError> {
+    if weights.device_id() != device {
+        return Err(BackendError::AllocationDeviceMismatch {
+            expected: device,
+            actual: weights.device_id(),
+        });
+    }
+    if output.device_id() != device {
+        return Err(BackendError::AllocationDeviceMismatch {
+            expected: device,
+            actual: output.device_id(),
+        });
+    }
+    if shape.len() != 2 {
+        return Err(BackendError::EmbeddingRankMismatch {
+            actual: shape.len(),
+        });
+    }
+    let element_bytes = match stored_dtype {
+        StoredDType::F32 => 4_u64,
+        StoredDType::Bf16 => 2_u64,
+        _ => return Err(BackendError::UnsupportedEmbeddingDType { stored_dtype }),
+    };
+    let vocabulary = shape[0];
+    let hidden_size = shape[1];
+    if vocabulary == 0 {
+        return Err(BackendError::EmbeddingZeroDimension {
+            dimension: "vocabulary",
+        });
+    }
+    if hidden_size == 0 {
+        return Err(BackendError::EmbeddingZeroDimension {
+            dimension: "hidden_size",
+        });
+    }
+    if !weights.offset().is_multiple_of(element_bytes) {
+        return Err(BackendError::EmbeddingSpanMisaligned {
+            span: "weights",
+            offset: weights.offset(),
+            alignment: element_bytes,
+        });
+    }
+    if !output.offset().is_multiple_of(4) {
+        return Err(BackendError::EmbeddingSpanMisaligned {
+            span: "output",
+            offset: output.offset(),
+            alignment: 4,
+        });
+    }
+    if token.value() >= vocabulary {
+        return Err(BackendError::EmbeddingTokenOutOfBounds { token, vocabulary });
+    }
+    let row_bytes = match hidden_size.checked_mul(element_bytes) {
+        Some(value) => value,
+        None => return Err(BackendError::EmbeddingGeometryOverflow),
+    };
+    let required_input = match vocabulary.checked_mul(row_bytes) {
+        Some(value) => value,
+        None => return Err(BackendError::EmbeddingGeometryOverflow),
+    };
+    if weights.length() != required_input {
+        return Err(BackendError::EmbeddingInputByteLengthMismatch {
+            expected: required_input,
+            actual: weights.length(),
+        });
+    }
+    let row_offset = match token.value().checked_mul(row_bytes) {
+        Some(value) => value,
+        None => return Err(BackendError::EmbeddingGeometryOverflow),
+    };
+    let output_bytes = match hidden_size.checked_mul(4) {
+        Some(value) => value,
+        None => return Err(BackendError::EmbeddingGeometryOverflow),
+    };
+    if output.length() != output_bytes {
+        return Err(BackendError::EmbeddingOutputByteLengthMismatch {
+            expected: output_bytes,
+            actual: output.length(),
+        });
+    }
+    Ok(EmbeddingGeometry {
+        row_offset,
+        row_bytes,
+        output_bytes,
+    })
+}
