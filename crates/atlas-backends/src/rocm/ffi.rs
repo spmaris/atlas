@@ -58,4 +58,15 @@ unsafe extern "C" {
         source_offset: u64,
         byte_len: u64,
     ) -> i32;
+    pub(crate) fn atlas_hip_embedding_to_f32_v1(
+        weights: *const c_void,
+        weights_offset: u64,
+        vocabulary: u64,
+        hidden_size: u64,
+        dtype: u32,
+        token: u64,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_synchronize_embedding_v1() -> i32;
 }

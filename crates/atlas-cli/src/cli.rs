@@ -16,7 +16,7 @@ use atlas_models::{
     deepseek_v4::{DeepSeekV4FlashAdapter, DeepSeekV4FlashConfig},
     synthetic::{SyntheticMoeAdapter, SyntheticMoeConfig},
 };
-use atlas_runtime::{DeviceStoreCapacity, HostStoreCapacity, Runtime};
+use atlas_runtime::{HostStoreCapacity, Runtime, RuntimeDeviceCapacity};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::error::CliError;
@@ -305,11 +305,12 @@ fn inspection_runtime(
     plan: atlas_core::ModelPlan,
     index: CheckpointIndex,
 ) -> Result<Runtime<ReferenceDeviceMemory>, atlas_runtime::RuntimeError> {
+    let device_capacity = RuntimeDeviceCapacity::zero();
     Runtime::new(
         plan,
         index,
         HostStoreCapacity::new(0),
-        DeviceStoreCapacity::new(0),
+        device_capacity,
         ReferenceDeviceMemory::new(),
     )
 }

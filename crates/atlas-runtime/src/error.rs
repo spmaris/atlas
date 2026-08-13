@@ -1,8 +1,8 @@
 use atlas_backends::{BackendError, DeviceId};
-use atlas_core::{StoredDType, TensorId, WeightGroupId};
+use atlas_core::{ActivationId, OperationKind, StoredDType, TensorId, WeightGroupId};
 use thiserror::Error;
 
-use crate::{ResidencyState, ResidencyTier, ResidencyTransition, SchedulerAction, TierState};
+use crate::{OperationInput, ResidencyState, ResidencyTier, ResidencyTransition, TierState};
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum ResidencyError {
@@ -20,6 +20,14 @@ pub enum ResidencyError {
 pub enum SchedulerError {
     #[error("operation index {operation_index} does not exist")]
     UnknownOperation { operation_index: usize },
+    #[error("operation {operation} requires explicit execution input")]
+    MissingOperationInput { operation: usize },
+    #[error("operation {operation} of kind {kind:?} does not accept input {input:?}")]
+    InappropriateOperationInput {
+        operation: usize,
+        kind: OperationKind,
+        input: OperationInput,
+    },
     #[error("operation {operation} references unknown residency group {group:?}")]
     UnknownWeightGroup {
         operation: usize,
@@ -294,8 +302,103 @@ pub enum DeviceStoreError {
     },
 }
 
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+pub enum ActivationStoreError {
+    #[error("a zero-byte activation cannot be reserved")]
+    ZeroByteActivation,
+    #[error(
+        "activation capacity {capacity} cannot reserve {requested} bytes with {resident} resident, {reserved} reserved and {quarantined} quarantined"
+    )]
+    CapacityExceeded {
+        requested: u64,
+        resident: u64,
+        reserved: u64,
+        quarantined: u64,
+        capacity: u64,
+    },
+    #[error("activation byte accounting overflowed")]
+    AccountingOverflow,
+    #[error("activation identity allocation overflowed")]
+    IdentityOverflow,
+    #[error("activation reservation {active:?} is already active")]
+    ReservationInProgress { active: ActivationId },
+    #[error("activation {id:?} has no active reservation")]
+    MissingReservation { id: ActivationId },
+    #[error("activation reservation belongs to {active:?}, not {requested:?}")]
+    ReservationMismatch {
+        requested: ActivationId,
+        active: ActivationId,
+    },
+    #[error("staged activation {staged:?} does not match requested {requested:?}")]
+    StagedIdentityMismatch {
+        requested: ActivationId,
+        staged: ActivationId,
+    },
+    #[error("activation logical dtype must be F32, received {actual:?}")]
+    LogicalDTypeMismatch { actual: StoredDType },
+    #[error("activation logical shape must be [1, hidden], received {actual:?}")]
+    ShapeMismatch { actual: Vec<u64> },
+    #[error("activation logical shape byte arithmetic overflowed")]
+    ShapeByteOverflow,
+    #[error("activation owns {actual} logical bytes instead of {expected}")]
+    LogicalByteMismatch { expected: u64, actual: u64 },
+    #[error("activation belongs to {actual:?}, not store device {expected:?}")]
+    DeviceMismatch {
+        expected: DeviceId,
+        actual: DeviceId,
+    },
+    #[error("activation allocation {index} was released")]
+    AllocationReleased { index: usize },
+    #[error("activation allocation {index} belongs to {actual:?}, not {expected:?}")]
+    AllocationDeviceMismatch {
+        index: usize,
+        expected: DeviceId,
+        actual: DeviceId,
+    },
+    #[error("activation allocation {index} owns {actual} bytes instead of {expected}")]
+    AllocationByteMismatch {
+        index: usize,
+        expected: u64,
+        actual: u64,
+    },
+    #[error("activation reservation holds {reserved} bytes but staging owns {staged}")]
+    ReservationByteMismatch { reserved: u64, staged: u64 },
+    #[error("activation span names missing allocation {index}")]
+    MissingAllocation { index: usize },
+    #[error("activation span has {actual} bytes instead of {expected}")]
+    SpanLengthMismatch { expected: u64, actual: u64 },
+    #[error("activation span arithmetic overflowed")]
+    SpanOverflow,
+    #[error("activation span {offset}..+{length} exceeds allocation of {allocation_bytes} bytes")]
+    SpanOutOfBounds {
+        offset: u64,
+        length: u64,
+        allocation_bytes: u64,
+    },
+    #[error("activation {id:?} is not resident")]
+    UnknownActivation { id: ActivationId },
+    #[error("removing activation {id:?} underflowed resident accounting")]
+    ResidentAccountingUnderflow { id: ActivationId },
+    #[error("activation quarantine accounting overflowed")]
+    QuarantineOverflow,
+}
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+pub enum RuntimeDeviceCapacityError {
+    #[error(
+        "runtime device partitions overflow: {weights} weight bytes + {activations} activation bytes"
+    )]
+    PartitionSumOverflow { weights: u64, activations: u64 },
+}
+
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("runtime requested {requested} device bytes but {device:?} reports {reported}")]
+    DeviceCapacityExceedsReported {
+        requested: u64,
+        reported: u64,
+        device: DeviceId,
+    },
     #[error("plan tensor {tensor:?} named {name} does not resolve in checkpoint index")]
     UnresolvedTensor { tensor: TensorId, name: String },
     #[error(
@@ -381,8 +484,108 @@ pub enum RuntimeError {
         store_present: bool,
         reservation_group: Option<WeightGroupId>,
     },
-    #[error("scheduler action {action:?} is unsupported in the device-staging milestone")]
-    UnsupportedAction { action: SchedulerAction },
+    #[error("operation {operation} of kind {kind:?} is unsupported by the focused execution path")]
+    UnsupportedOperation {
+        operation: usize,
+        kind: OperationKind,
+    },
+    #[error(
+        "numerical Execute for operation {operation} requires execute_embedding_scheduler_action and an EmbeddingExecutionBackend"
+    )]
+    EmbeddingExecutionBackendRequired { operation: usize },
+    #[error("embedding operation {operation} requires exactly one weight group, found {actual}")]
+    EmbeddingGroupCount { operation: usize, actual: usize },
+    #[error("embedding operation {operation} must not carry routed weight groups")]
+    EmbeddingRoutedGroups { operation: usize },
+    #[error("embedding operation {operation} group {group:?} has kind {actual:?}")]
+    EmbeddingGroupKind {
+        operation: usize,
+        group: WeightGroupId,
+        actual: atlas_core::WeightGroupKind,
+    },
+    #[error("embedding group {group:?} requires exactly one tensor, found {actual}")]
+    EmbeddingTensorCount { group: WeightGroupId, actual: usize },
+    #[error("embedding tensor {tensor:?} has role {actual:?}, expected Weight")]
+    EmbeddingTensorRole {
+        tensor: TensorId,
+        actual: atlas_core::TensorRole,
+    },
+    #[error("embedding tensor {tensor:?} has rank {actual}, expected 2")]
+    EmbeddingTensorRank { tensor: TensorId, actual: usize },
+    #[error("embedding tensor {tensor:?} has unsupported dtype {actual:?}")]
+    EmbeddingTensorDType {
+        tensor: TensorId,
+        actual: StoredDType,
+    },
+    #[error("embedding tensor {tensor:?} byte geometry overflowed")]
+    EmbeddingByteOverflow { tensor: TensorId },
+    #[error("embedding tensor {tensor:?} owns {actual} bytes instead of {expected}")]
+    EmbeddingByteMismatch {
+        tensor: TensorId,
+        expected: u64,
+        actual: u64,
+    },
+    #[error("embedding token {token:?} is outside vocabulary {vocabulary}")]
+    EmbeddingTokenOutOfBounds {
+        token: atlas_core::TokenId,
+        vocabulary: u64,
+    },
+    #[error("activation output byte geometry overflowed for tensor {tensor:?}")]
+    ActivationByteOverflow { tensor: TensorId },
+    #[error("activation needs {required} bytes but only {available} are available")]
+    InsufficientActivationCapacity { required: u64, available: u64 },
+    #[error("activation store operation failed for {activation:?}")]
+    ActivationStore {
+        activation: ActivationId,
+        #[source]
+        source: ActivationStoreError,
+    },
+    #[error("device allocation failed for activation {activation:?}")]
+    ActivationAllocation {
+        activation: ActivationId,
+        #[source]
+        source: BackendError,
+    },
+    #[error(
+        "embedding execution failed for operation {operation}, token {token:?}, activation {activation:?}"
+    )]
+    EmbeddingExecution {
+        operation: usize,
+        token: atlas_core::TokenId,
+        activation: ActivationId,
+        #[source]
+        source: BackendError,
+    },
+    #[error(
+        "embedding synchronization failed for operation {operation}, activation {activation:?}"
+    )]
+    EmbeddingSynchronize {
+        operation: usize,
+        activation: ActivationId,
+        #[source]
+        source: BackendError,
+    },
+    #[error(
+        "activation release failed for {activation:?} with {additional_failures} further failures"
+    )]
+    ActivationRelease {
+        activation: ActivationId,
+        additional_failures: usize,
+        #[source]
+        source: BackendError,
+    },
+    #[error(
+        "activation cleanup for {activation:?} failed after {primary}; release={release:?}, additional_release_failures={additional_release_failures}, store={store:?}, additional_store_failures={additional_store_failures}"
+    )]
+    ActivationCleanup {
+        activation: ActivationId,
+        #[source]
+        primary: Box<RuntimeError>,
+        release: Option<Box<BackendError>>,
+        additional_release_failures: usize,
+        store: Option<Box<ActivationStoreError>>,
+        additional_store_failures: usize,
+    },
     #[error("device store operation failed for weight group {group:?}")]
     DeviceStore {
         group: WeightGroupId,
@@ -549,5 +752,62 @@ impl DeviceCleanupFailure {
     #[must_use]
     pub const fn residency(&self) -> Option<&ResidencyError> {
         self.residency.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use atlas_backends::BackendError;
+    use atlas_core::ActivationId;
+
+    use super::{ActivationStoreError, RuntimeError, SchedulerError};
+
+    #[test]
+    fn activation_cleanup_exposes_primary_source_chain_and_cleanup_summary() {
+        let activation = ActivationId::new(9);
+        let error = RuntimeError::ActivationCleanup {
+            activation,
+            primary: Box::new(RuntimeError::Scheduler(SchedulerError::UnknownOperation {
+                operation_index: 17,
+            })),
+            release: Some(Box::new(BackendError::ZeroByteDeviceAllocation)),
+            additional_release_failures: 2,
+            store: Some(Box::new(ActivationStoreError::MissingReservation {
+                id: activation,
+            })),
+            additional_store_failures: 3,
+        };
+
+        let primary = match error.source() {
+            Some(value) => value,
+            None => panic!("activation cleanup did not expose its primary error"),
+        };
+        let primary_runtime = match primary.downcast_ref::<Box<RuntimeError>>() {
+            Some(value) => value.as_ref(),
+            None => panic!("cleanup source is not RuntimeError: {primary:?}"),
+        };
+        assert!(matches!(
+            primary_runtime,
+            RuntimeError::Scheduler(SchedulerError::UnknownOperation {
+                operation_index: 17,
+            })
+        ));
+        assert!(matches!(
+            primary
+                .source()
+                .and_then(|value| value.downcast_ref::<SchedulerError>()),
+            Some(SchedulerError::UnknownOperation {
+                operation_index: 17,
+            })
+        ));
+
+        let display = error.to_string();
+        assert!(display.contains("schedule action construction failed"));
+        assert!(display.contains("release=Some"));
+        assert!(display.contains("additional_release_failures=2"));
+        assert!(display.contains("store=Some"));
+        assert!(display.contains("additional_store_failures=3"));
     }
 }

@@ -65,6 +65,7 @@ dependencies = [
 name = "atlas-backends"
 version = "0.1.0"
 dependencies = [
+ "atlas-core",
  "atlas-utils",
  "cc",
  "thiserror",

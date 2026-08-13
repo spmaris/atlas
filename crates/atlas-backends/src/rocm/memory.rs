@@ -1,21 +1,35 @@
 use std::os::raw::c_void;
 
 use crate::{
-    BackendError, BackendKind, DeviceAllocation, DeviceId, DeviceInfo, DeviceMemoryBackend,
-    DeviceMemoryOperation,
+    BackendError, BackendKind, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut,
+    DeviceId, DeviceInfo, DeviceMemoryBackend, DeviceMemoryOperation, EmbeddingExecutionBackend,
+    EmbeddingExecutionOperation,
     device_memory::{checked_span_end, device_length_to_usize},
+    embedding::validate_embedding_geometry,
     rocm::{
         ffi::{
             atlas_hip_allocate_v1, atlas_hip_copy_d2h_v1, atlas_hip_copy_h2d_v1,
-            atlas_hip_release_v1, atlas_hip_set_device_v1, atlas_hip_synchronize_v1,
+            atlas_hip_embedding_to_f32_v1, atlas_hip_release_v1, atlas_hip_set_device_v1,
+            atlas_hip_synchronize_embedding_v1, atlas_hip_synchronize_v1,
         },
         hip_error_text,
     },
 };
+use atlas_core::{StoredDType, TokenId};
 
 fn hip_memory_status(operation: DeviceMemoryOperation, status: i32) -> BackendError {
     let (name, message) = hip_error_text(status);
     BackendError::HipMemoryStatus {
+        operation,
+        status,
+        name,
+        message,
+    }
+}
+
+fn hip_embedding_status(operation: EmbeddingExecutionOperation, status: i32) -> BackendError {
+    let (name, message) = hip_error_text(status);
+    BackendError::HipEmbeddingStatus {
         operation,
         status,
         name,
@@ -123,7 +137,7 @@ impl RocmDeviceMemory {
     /// is intentionally not part of the [`DeviceMemoryBackend`] contract and
     /// must not become a runtime data path.
     pub fn read_allocation_bytes(
-        &mut self,
+        &self,
         allocation: &RocmAllocation,
         offset: u64,
         length: u64,
@@ -320,5 +334,136 @@ impl DeviceMemoryBackend for RocmDeviceMemory {
         }
         allocation.resource = None;
         Ok(())
+    }
+}
+
+impl EmbeddingExecutionBackend for RocmDeviceMemory {
+    fn execute_embedding_to_f32(
+        &mut self,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        shape: &[u64],
+        stored_dtype: StoredDType,
+        token: TokenId,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        let geometry = match validate_embedding_geometry(
+            self.device.id(),
+            &weights,
+            shape,
+            stored_dtype,
+            token,
+            &output,
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let input_resource = match weights.allocation().resource.as_ref() {
+            Some(value) => value,
+            None => {
+                return Err(BackendError::AllocationAlreadyReleased {
+                    device: weights.device_id(),
+                });
+            }
+        };
+        let output_offset = output.offset();
+        let output_device = output.device_id();
+        let output_resource = match output.allocation_mut().resource.as_ref() {
+            Some(value) => value,
+            None => {
+                return Err(BackendError::AllocationAlreadyReleased {
+                    device: output_device,
+                });
+            }
+        };
+        let row_offset = match weights.offset().checked_add(geometry.row_offset) {
+            Some(value) => value,
+            None => return Err(BackendError::EmbeddingGeometryOverflow),
+        };
+        let dtype = match stored_dtype {
+            StoredDType::F32 => 1_u32,
+            StoredDType::Bf16 => 2_u32,
+            _ => return Err(BackendError::UnsupportedEmbeddingDType { stored_dtype }),
+        };
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        // SAFETY: both pointers remain owned and live for the call; safe views
+        // proved device identity and all input/output spans. Shape, token,
+        // dtype, and offset arithmetic were checked before crossing the ABI.
+        let status = unsafe {
+            atlas_hip_embedding_to_f32_v1(
+                input_resource.pointer,
+                row_offset,
+                shape[0],
+                shape[1],
+                dtype,
+                token.value(),
+                output_resource.pointer,
+                output_offset,
+            )
+        };
+        if status != 0 {
+            return Err(hip_embedding_status(
+                EmbeddingExecutionOperation::Execute,
+                status,
+            ));
+        }
+        Ok(())
+    }
+
+    fn synchronize_embedding_execution(&mut self) -> Result<(), BackendError> {
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        // SAFETY: the ABI takes no pointers and only synchronizes previously
+        // submitted embedding work on the explicitly bound device.
+        let status = unsafe { atlas_hip_synchronize_embedding_v1() };
+        if status != 0 {
+            return Err(hip_embedding_status(
+                EmbeddingExecutionOperation::Synchronize,
+                status,
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hip_embedding_status, hip_memory_status};
+    use crate::{BackendError, DeviceMemoryOperation, EmbeddingExecutionOperation};
+
+    #[test]
+    fn hip_embedding_status_translation_preserves_status_and_execution_boundary() {
+        let execute = hip_embedding_status(EmbeddingExecutionOperation::Execute, 1);
+        let synchronize = hip_embedding_status(EmbeddingExecutionOperation::Synchronize, 2);
+        let memory = hip_memory_status(DeviceMemoryOperation::Synchronize, 3);
+
+        assert!(matches!(
+            execute,
+            BackendError::HipEmbeddingStatus {
+                operation: EmbeddingExecutionOperation::Execute,
+                status: 1,
+                ..
+            }
+        ));
+        assert!(matches!(
+            synchronize,
+            BackendError::HipEmbeddingStatus {
+                operation: EmbeddingExecutionOperation::Synchronize,
+                status: 2,
+                ..
+            }
+        ));
+        assert!(matches!(
+            memory,
+            BackendError::HipMemoryStatus {
+                operation: DeviceMemoryOperation::Synchronize,
+                status: 3,
+                ..
+            }
+        ));
     }
 }

@@ -1,14 +1,26 @@
 use std::collections::BTreeSet;
 
-use atlas_core::{ModelPlan, WeightGroupId};
+use atlas_core::{ModelPlan, OperationKind, TokenId, WeightGroupId};
 
 use crate::{ResidencyManager, ResidencyTier, SchedulerError, TierState};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SchedulerAction {
-    EnsureHost { group: WeightGroupId },
-    EnsureDevice { group: WeightGroupId },
-    Execute { operation_index: usize },
+    EnsureHost {
+        group: WeightGroupId,
+    },
+    EnsureDevice {
+        group: WeightGroupId,
+    },
+    Execute {
+        operation_index: usize,
+        input: OperationInput,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OperationInput {
+    Token { token: TokenId },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -35,6 +47,7 @@ impl Scheduler {
         plan: &ModelPlan,
         operation_index: usize,
         residency: &ResidencyManager,
+        input: Option<OperationInput>,
         routing: Option<&RoutingDecision>,
     ) -> Result<Vec<SchedulerAction>, SchedulerError> {
         let operation = match plan.operations().get(operation_index) {
@@ -87,6 +100,25 @@ impl Scheduler {
             (None, None) => {}
         }
 
+        let input = match input {
+            Some(value) => value,
+            None => {
+                return Err(SchedulerError::MissingOperationInput {
+                    operation: operation_index,
+                });
+            }
+        };
+        match (operation.kind(), input) {
+            (OperationKind::Embedding, OperationInput::Token { .. }) => {}
+            (kind, provided) => {
+                return Err(SchedulerError::InappropriateOperationInput {
+                    operation: operation_index,
+                    kind: kind.clone(),
+                    input: provided,
+                });
+            }
+        }
+
         let mut actions = Vec::new();
         for group in groups {
             let state = match residency.state(group) {
@@ -109,7 +141,10 @@ impl Scheduler {
                 Err(error) => return Err(error),
             }
         }
-        actions.push(SchedulerAction::Execute { operation_index });
+        actions.push(SchedulerAction::Execute {
+            operation_index,
+            input,
+        });
         Ok(actions)
     }
 }

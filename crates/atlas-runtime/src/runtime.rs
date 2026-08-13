@@ -3,23 +3,118 @@ use std::{
     time::Instant,
 };
 
-use atlas_backends::{BackendError, DeviceAllocation, DeviceMemoryBackend};
+use atlas_backends::{
+    BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut,
+    DeviceMemoryBackend, EmbeddingExecutionBackend,
+};
 use atlas_checkpoint::{CheckpointIndex, IndexedTensor};
-use atlas_core::{ModelPlan, StoredDType, TensorId, TensorRole, WeightGroupId};
+use atlas_core::{
+    ActivationId, ModelPlan, OperationKind, StoredDType, TensorId, TensorRole, WeightGroupId,
+    WeightGroupKind,
+};
 
 use crate::{
+    ActivationStoreCapacity, ActivationStoreError, DeviceActivationSpan, DeviceActivationStore,
     DeviceAllocationSpan, DeviceCleanupFailure, DeviceStore, DeviceStoreCapacity, DeviceStoreError,
     DeviceTensorBuffer, FailureKind, HostStore, HostStoreCapacity, HostTensorBuffer,
-    OwnedDeviceAllocation, ResidencyManager, ResidencyState, ResidencyTransition, RoutingDecision,
-    RuntimeError, Scheduler, SchedulerAction, StagedDeviceWeightGroup, TierState,
+    OperationInput, OwnedActivationAllocation, OwnedDeviceAllocation, ResidencyManager,
+    ResidencyState, ResidencyTransition, RoutingDecision, RuntimeError, Scheduler, SchedulerAction,
+    StagedDeviceActivation, StagedDeviceWeightGroup, TierState,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RuntimeDeviceCapacity {
+    weights: DeviceStoreCapacity,
+    activations: ActivationStoreCapacity,
+    total_bytes: u64,
+}
+
+impl RuntimeDeviceCapacity {
+    #[must_use]
+    pub const fn zero() -> Self {
+        Self {
+            weights: DeviceStoreCapacity::new(0),
+            activations: ActivationStoreCapacity::new(0),
+            total_bytes: 0,
+        }
+    }
+
+    pub fn new(
+        weights: DeviceStoreCapacity,
+        activations: ActivationStoreCapacity,
+    ) -> Result<Self, crate::RuntimeDeviceCapacityError> {
+        match weights.bytes().checked_add(activations.bytes()) {
+            Some(total_bytes) => Ok(Self {
+                weights,
+                activations,
+                total_bytes,
+            }),
+            None => Err(crate::RuntimeDeviceCapacityError::PartitionSumOverflow {
+                weights: weights.bytes(),
+                activations: activations.bytes(),
+            }),
+        }
+    }
+
+    #[must_use]
+    pub const fn weights(self) -> DeviceStoreCapacity {
+        self.weights
+    }
+
+    #[must_use]
+    pub const fn activations(self) -> ActivationStoreCapacity {
+        self.activations
+    }
+
+    #[must_use]
+    pub const fn total_bytes(self) -> u64 {
+        self.total_bytes
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SchedulerActionOutcome {
-    HostLoaded { group: WeightGroupId, bytes: u64 },
-    HostCacheHit { group: WeightGroupId, bytes: u64 },
-    DeviceLoaded { group: WeightGroupId, bytes: u64 },
-    DeviceCacheHit { group: WeightGroupId, bytes: u64 },
+    HostLoaded {
+        group: WeightGroupId,
+        bytes: u64,
+    },
+    HostCacheHit {
+        group: WeightGroupId,
+        bytes: u64,
+    },
+    DeviceLoaded {
+        group: WeightGroupId,
+        bytes: u64,
+    },
+    DeviceCacheHit {
+        group: WeightGroupId,
+        bytes: u64,
+    },
+    Executed {
+        operation_index: usize,
+        activation: ActivationId,
+        logical_dtype: StoredDType,
+        shape: [u64; 2],
+        byte_len: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ActivationEvictionOutcome {
+    activation: ActivationId,
+    bytes: u64,
+}
+
+impl ActivationEvictionOutcome {
+    #[must_use]
+    pub const fn activation(self) -> ActivationId {
+        self.activation
+    }
+
+    #[must_use]
+    pub const fn bytes(self) -> u64 {
+        self.bytes
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,6 +163,7 @@ struct ExpectedWeightTensor {
 }
 
 struct ExpectedWeightGroup {
+    kind: WeightGroupKind,
     tensors: Vec<ExpectedWeightTensor>,
     tensor_ids: BTreeSet<TensorId>,
     byte_len: u64,
@@ -79,6 +175,7 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     residency: ResidencyManager,
     host_store: HostStore,
     device_store: DeviceStore<B::Allocation>,
+    activation_store: DeviceActivationStore<B::Allocation>,
     device_memory: B,
     expected_groups: BTreeMap<WeightGroupId, ExpectedWeightGroup>,
 }
@@ -88,7 +185,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         plan: ModelPlan,
         checkpoint: CheckpointIndex,
         host_store_capacity: HostStoreCapacity,
-        device_store_capacity: DeviceStoreCapacity,
+        device_capacity: RuntimeDeviceCapacity,
         device_memory: B,
     ) -> Result<Self, RuntimeError> {
         for tensor in plan.tensors() {
@@ -120,6 +217,13 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
+        if device_capacity.total_bytes() > device_memory.device().total_memory() {
+            return Err(RuntimeError::DeviceCapacityExceedsReported {
+                requested: device_capacity.total_bytes(),
+                reported: device_memory.device().total_memory(),
+                device: device_memory.device().id(),
+            });
+        }
         let residency = ResidencyManager::new(plan.weight_groups().map(|group| group.id()));
         let device_id = device_memory.device().id();
         Ok(Self {
@@ -127,7 +231,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             checkpoint,
             residency,
             host_store: HostStore::new(host_store_capacity),
-            device_store: DeviceStore::new(device_store_capacity, device_id),
+            device_store: DeviceStore::new(device_capacity.weights(), device_id),
+            activation_store: DeviceActivationStore::new(device_capacity.activations(), device_id),
             device_memory,
             expected_groups,
         })
@@ -153,12 +258,19 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         &self.device_memory
     }
 
+    #[must_use]
+    pub const fn activation_store(&self) -> &DeviceActivationStore<B::Allocation> {
+        &self.activation_store
+    }
+
     pub fn next_actions(
         &self,
         operation_index: usize,
+        input: Option<OperationInput>,
         routing: Option<&RoutingDecision>,
     ) -> Result<Vec<SchedulerAction>, RuntimeError> {
-        match Scheduler::next_actions(&self.plan, operation_index, &self.residency, routing) {
+        match Scheduler::next_actions(&self.plan, operation_index, &self.residency, input, routing)
+        {
             Ok(value) => Ok(value),
             Err(source) => Err(RuntimeError::Scheduler(source)),
         }
@@ -171,8 +283,538 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         match action {
             SchedulerAction::EnsureHost { group } => self.ensure_host_group(group),
             SchedulerAction::EnsureDevice { group } => self.ensure_device_group(group),
-            SchedulerAction::Execute { .. } => Err(RuntimeError::UnsupportedAction { action }),
+            SchedulerAction::Execute {
+                operation_index, ..
+            } => Err(RuntimeError::EmbeddingExecutionBackendRequired {
+                operation: operation_index,
+            }),
         }
+    }
+
+    pub fn evict_activation(
+        &mut self,
+        activation: ActivationId,
+    ) -> Result<ActivationEvictionOutcome, RuntimeError> {
+        let removed = match self.activation_store.remove(activation) {
+            Ok(value) => value,
+            Err(source) => return Err(RuntimeError::ActivationStore { activation, source }),
+        };
+        let bytes = removed
+            .allocations()
+            .iter()
+            .fold(0_u64, |total, allocation| {
+                total.saturating_add(allocation.byte_len())
+            });
+        let mut allocations = removed.into_allocations();
+        let mut failures = ReleaseFailures::none();
+        release_activation_allocations(&mut self.device_memory, &mut allocations, &mut failures);
+        let uncertain_bytes = failures.uncertain_bytes();
+        drop(allocations);
+        let store_failure = if uncertain_bytes != 0 {
+            match self.activation_store.quarantine_bytes(uncertain_bytes) {
+                Ok(()) => {
+                    atlas_utils::warn!(
+                        activation_id = activation.value(),
+                        quarantined_bytes = uncertain_bytes,
+                        total_quarantined_bytes = self.activation_store.quarantined_bytes(),
+                        backend_kind = self.device_memory.device().backend().name(),
+                        device_ordinal = self.device_memory.device().ordinal(),
+                        release = "uncertain",
+                        phase = "eviction",
+                        result = "failed",
+                        "withheld activation capacity after eviction release failure"
+                    );
+                    None
+                }
+                Err(source) => Some(source),
+            }
+        } else {
+            None
+        };
+        match (failures.into_primary(), store_failure) {
+            (Some((source, additional_failures)), Some(store)) => {
+                Err(RuntimeError::ActivationCleanup {
+                    activation,
+                    primary: Box::new(RuntimeError::ActivationRelease {
+                        activation,
+                        additional_failures,
+                        source,
+                    }),
+                    release: None,
+                    additional_release_failures: 0,
+                    store: Some(Box::new(store)),
+                    additional_store_failures: 0,
+                })
+            }
+            (Some((source, additional_failures)), None) => Err(RuntimeError::ActivationRelease {
+                activation,
+                additional_failures,
+                source,
+            }),
+            (None, Some(source)) => Err(RuntimeError::ActivationStore { activation, source }),
+            (None, None) => Ok(ActivationEvictionOutcome { activation, bytes }),
+        }
+    }
+
+    fn execute_operation(
+        &mut self,
+        operation_index: usize,
+        input: OperationInput,
+    ) -> Result<SchedulerActionOutcome, RuntimeError>
+    where
+        B: EmbeddingExecutionBackend,
+    {
+        let started = Instant::now();
+        let token = match input {
+            OperationInput::Token { token } => token,
+        };
+        let operation = match self.plan.operations().get(operation_index) {
+            Some(value) => value,
+            None => {
+                return Err(RuntimeError::Scheduler(
+                    crate::SchedulerError::UnknownOperation { operation_index },
+                ));
+            }
+        };
+        if operation.kind() != &OperationKind::Embedding {
+            return Err(RuntimeError::UnsupportedOperation {
+                operation: operation_index,
+                kind: operation.kind().clone(),
+            });
+        }
+        if operation.routed_weight_groups().is_some() {
+            return Err(RuntimeError::EmbeddingRoutedGroups {
+                operation: operation_index,
+            });
+        }
+        let groups: Vec<WeightGroupId> = operation.required_weight_groups().collect();
+        if groups.len() != 1 {
+            return Err(RuntimeError::EmbeddingGroupCount {
+                operation: operation_index,
+                actual: groups.len(),
+            });
+        }
+        let group = groups[0];
+        let expected = match self.expected_groups.get(&group) {
+            Some(value) => value,
+            None => return Err(RuntimeError::UnknownWeightGroup { group }),
+        };
+        if expected.kind != WeightGroupKind::Embedding {
+            return Err(RuntimeError::EmbeddingGroupKind {
+                operation: operation_index,
+                group,
+                actual: expected.kind.clone(),
+            });
+        }
+        if expected.tensors.len() != 1 {
+            return Err(RuntimeError::EmbeddingTensorCount {
+                group,
+                actual: expected.tensors.len(),
+            });
+        }
+        let tensor = &expected.tensors[0];
+        if tensor.role != TensorRole::Weight {
+            return Err(RuntimeError::EmbeddingTensorRole {
+                tensor: tensor.id,
+                actual: tensor.role,
+            });
+        }
+        if tensor.shape.len() != 2 {
+            return Err(RuntimeError::EmbeddingTensorRank {
+                tensor: tensor.id,
+                actual: tensor.shape.len(),
+            });
+        }
+        let stored_element_bytes = match tensor.stored_dtype {
+            StoredDType::F32 => 4_u64,
+            StoredDType::Bf16 => 2_u64,
+            actual => {
+                return Err(RuntimeError::EmbeddingTensorDType {
+                    tensor: tensor.id,
+                    actual,
+                });
+            }
+        };
+        let expected_weight_bytes = match tensor.shape[0]
+            .checked_mul(tensor.shape[1])
+            .and_then(|elements| elements.checked_mul(stored_element_bytes))
+        {
+            Some(value) => value,
+            None => return Err(RuntimeError::EmbeddingByteOverflow { tensor: tensor.id }),
+        };
+        if expected_weight_bytes != tensor.byte_len {
+            return Err(RuntimeError::EmbeddingByteMismatch {
+                tensor: tensor.id,
+                expected: expected_weight_bytes,
+                actual: tensor.byte_len,
+            });
+        }
+        if token.value() >= tensor.shape[0] {
+            return Err(RuntimeError::EmbeddingTokenOutOfBounds {
+                token,
+                vocabulary: tensor.shape[0],
+            });
+        }
+        let state = match self.residency.state(group) {
+            Some(value) => value,
+            None => return Err(RuntimeError::UnknownWeightGroup { group }),
+        };
+        let stored_group = match (state.device(), self.device_store.group(group)) {
+            (TierState::Resident, Some(value)) => value,
+            (TierState::Resident, None) | (TierState::Absent, Some(_)) => {
+                return Err(RuntimeError::DeviceStoreResidencyMismatch {
+                    group,
+                    device: state.device(),
+                    store_present: self.device_store.group(group).is_some(),
+                });
+            }
+            (device, _) => return Err(RuntimeError::DeviceStateNotReady { group, device }),
+        };
+        match self.device_store.validate_complete_group(
+            group,
+            &expected.tensor_ids,
+            expected.byte_len,
+        ) {
+            Ok(()) => {}
+            Err(source) => {
+                return Err(RuntimeError::DeviceStoreContentsMismatch {
+                    group,
+                    device: TierState::Resident,
+                    source,
+                });
+            }
+        }
+        let stored_tensor = match stored_group.tensor(tensor.id) {
+            Some(value) => value,
+            None => {
+                return Err(RuntimeError::DeviceStoreContentsMismatch {
+                    group,
+                    device: TierState::Resident,
+                    source: DeviceStoreError::MembershipMismatch {
+                        group,
+                        expected: 1,
+                        actual: 0,
+                    },
+                });
+            }
+        };
+        if stored_tensor.role() != TensorRole::Weight {
+            return Err(RuntimeError::EmbeddingTensorRole {
+                tensor: tensor.id,
+                actual: stored_tensor.role(),
+            });
+        }
+        if stored_tensor.stored_dtype() != tensor.stored_dtype
+            || stored_tensor.shape() != tensor.shape
+            || stored_tensor.byte_len() != tensor.byte_len
+            || stored_tensor.device_id() != self.device_memory.device().id()
+        {
+            return Err(RuntimeError::DeviceStoreContentsMismatch {
+                group,
+                device: TierState::Resident,
+                source: DeviceStoreError::TensorByteMismatch {
+                    group,
+                    expected: tensor.byte_len,
+                    actual: stored_tensor.byte_len(),
+                },
+            });
+        }
+        let hidden_size = tensor.shape[1];
+        let output_bytes = match hidden_size.checked_mul(4) {
+            Some(value) => value,
+            None => return Err(RuntimeError::ActivationByteOverflow { tensor: tensor.id }),
+        };
+        let activation = match self.activation_store.reserve(output_bytes) {
+            Ok(value) => value,
+            Err(ActivationStoreError::CapacityExceeded { .. }) => {
+                atlas_utils::warn!(
+                    operation_index,
+                    token_id = token.value(),
+                    group_id = group.value(),
+                    tensor_id = tensor.id.value(),
+                    backend_kind = self.device_memory.device().backend().name(),
+                    device_ordinal = self.device_memory.device().ordinal(),
+                    requested_bytes = output_bytes,
+                    available_bytes = self.activation_store.available_bytes(),
+                    phase = "reserve",
+                    result = "refused",
+                    "embedding activation capacity refused"
+                );
+                return Err(RuntimeError::InsufficientActivationCapacity {
+                    required: output_bytes,
+                    available: self.activation_store.available_bytes(),
+                });
+            }
+            Err(source) => {
+                return Err(RuntimeError::ActivationStore {
+                    activation: ActivationId::new(0),
+                    source,
+                });
+            }
+        };
+        let output = match self.device_memory.allocate_device_bytes(output_bytes) {
+            Ok(value) => value,
+            Err(source) => {
+                atlas_utils::error!(
+                    operation_index,
+                    token_id = token.value(),
+                    activation_id = activation.value(),
+                    group_id = group.value(),
+                    tensor_id = tensor.id.value(),
+                    backend_kind = self.device_memory.device().backend().name(),
+                    device_ordinal = self.device_memory.device().ordinal(),
+                    output_bytes,
+                    phase = "allocate",
+                    result = "failed",
+                    error = %source,
+                    "embedding activation allocation failed"
+                );
+                let primary = RuntimeError::ActivationAllocation { activation, source };
+                return Err(cancel_activation_reservation(
+                    &mut self.activation_store,
+                    activation,
+                    primary,
+                ));
+            }
+        };
+        let device_id = self.device_memory.device().id();
+        let mut staged = StagedDeviceActivation::new(
+            activation,
+            StoredDType::F32,
+            vec![1, hidden_size],
+            output_bytes,
+            device_id,
+            DeviceActivationSpan::new(0, 0, output_bytes),
+        );
+        let output_index = staged.push_allocation(output, output_bytes);
+        let weight_span = *stored_tensor.span();
+        let weight_allocation = match stored_group
+            .allocations()
+            .get(weight_span.allocation_index())
+        {
+            Some(value) => value.allocation(),
+            None => {
+                let primary = RuntimeError::DeviceStoreContentsMismatch {
+                    group,
+                    device: TierState::Resident,
+                    source: DeviceStoreError::MissingAllocation {
+                        group,
+                        tensor: tensor.id,
+                        allocation_index: weight_span.allocation_index(),
+                    },
+                };
+                return Err(cleanup_staged_activation(
+                    &mut self.activation_store,
+                    &mut self.device_memory,
+                    activation,
+                    staged,
+                    primary,
+                ));
+            }
+        };
+        let weight_view = match DeviceAllocationView::new(
+            weight_allocation,
+            weight_span.offset(),
+            weight_span.length(),
+        ) {
+            Ok(value) => value,
+            Err(source) => {
+                let primary = RuntimeError::EmbeddingExecution {
+                    operation: operation_index,
+                    token,
+                    activation,
+                    source,
+                };
+                return Err(cleanup_staged_activation(
+                    &mut self.activation_store,
+                    &mut self.device_memory,
+                    activation,
+                    staged,
+                    primary,
+                ));
+            }
+        };
+        let output_allocation = match staged.allocation_mut(output_index) {
+            Some(value) => value,
+            None => {
+                let primary = RuntimeError::ActivationStore {
+                    activation,
+                    source: ActivationStoreError::MissingAllocation {
+                        index: output_index,
+                    },
+                };
+                return Err(cleanup_staged_activation(
+                    &mut self.activation_store,
+                    &mut self.device_memory,
+                    activation,
+                    staged,
+                    primary,
+                ));
+            }
+        };
+        let output_view = match DeviceAllocationViewMut::new(output_allocation, 0, output_bytes) {
+            Ok(value) => value,
+            Err(source) => {
+                let primary = RuntimeError::EmbeddingExecution {
+                    operation: operation_index,
+                    token,
+                    activation,
+                    source,
+                };
+                return Err(cleanup_staged_activation(
+                    &mut self.activation_store,
+                    &mut self.device_memory,
+                    activation,
+                    staged,
+                    primary,
+                ));
+            }
+        };
+        atlas_utils::info!(
+            operation_index,
+            token_id = token.value(),
+            group_id = group.value(),
+            tensor_id = tensor.id.value(),
+            backend_kind = self.device_memory.device().backend().name(),
+            device_ordinal = self.device_memory.device().ordinal(),
+            weight_dtype = ?tensor.stored_dtype,
+            output_dtype = ?StoredDType::F32,
+            vocabulary = tensor.shape[0],
+            hidden_size,
+            output_bytes,
+            phase = "execute",
+            "executing embedding lookup"
+        );
+        match self.device_memory.execute_embedding_to_f32(
+            weight_view,
+            &tensor.shape,
+            tensor.stored_dtype,
+            token,
+            output_view,
+        ) {
+            Ok(()) => {}
+            Err(source) => {
+                atlas_utils::error!(
+                    operation_index,
+                    token_id = token.value(),
+                    activation_id = activation.value(),
+                    group_id = group.value(),
+                    tensor_id = tensor.id.value(),
+                    backend_kind = self.device_memory.device().backend().name(),
+                    device_ordinal = self.device_memory.device().ordinal(),
+                    weight_dtype = ?tensor.stored_dtype,
+                    output_dtype = ?StoredDType::F32,
+                    vocabulary = tensor.shape[0],
+                    hidden_size,
+                    output_bytes,
+                    phase = "execute",
+                    result = "failed",
+                    error = %source,
+                    "embedding execution failed"
+                );
+                let primary = RuntimeError::EmbeddingExecution {
+                    operation: operation_index,
+                    token,
+                    activation,
+                    source,
+                };
+                return Err(cleanup_staged_activation(
+                    &mut self.activation_store,
+                    &mut self.device_memory,
+                    activation,
+                    staged,
+                    primary,
+                ));
+            }
+        }
+        match self.device_memory.synchronize_embedding_execution() {
+            Ok(()) => {}
+            Err(source) => {
+                atlas_utils::error!(
+                    operation_index,
+                    token_id = token.value(),
+                    activation_id = activation.value(),
+                    group_id = group.value(),
+                    tensor_id = tensor.id.value(),
+                    backend_kind = self.device_memory.device().backend().name(),
+                    device_ordinal = self.device_memory.device().ordinal(),
+                    weight_dtype = ?tensor.stored_dtype,
+                    output_dtype = ?StoredDType::F32,
+                    vocabulary = tensor.shape[0],
+                    hidden_size,
+                    output_bytes,
+                    phase = "synchronize",
+                    result = "failed",
+                    error = %source,
+                    "embedding execution synchronization failed"
+                );
+                let primary = RuntimeError::EmbeddingSynchronize {
+                    operation: operation_index,
+                    activation,
+                    source,
+                };
+                return Err(cleanup_staged_activation(
+                    &mut self.activation_store,
+                    &mut self.device_memory,
+                    activation,
+                    staged,
+                    primary,
+                ));
+            }
+        }
+        match self.activation_store.commit(activation, staged) {
+            Ok(()) => {}
+            Err(failure) => {
+                let (source, recovered) = failure.into_parts();
+                atlas_utils::error!(
+                    operation_index,
+                    token_id = token.value(),
+                    activation_id = activation.value(),
+                    group_id = group.value(),
+                    tensor_id = tensor.id.value(),
+                    backend_kind = self.device_memory.device().backend().name(),
+                    device_ordinal = self.device_memory.device().ordinal(),
+                    output_dtype = ?StoredDType::F32,
+                    hidden_size,
+                    output_bytes,
+                    phase = "commit",
+                    result = "failed",
+                    error = %source,
+                    "embedding activation publication failed"
+                );
+                let primary = RuntimeError::ActivationStore { activation, source };
+                return Err(cleanup_staged_activation(
+                    &mut self.activation_store,
+                    &mut self.device_memory,
+                    activation,
+                    recovered,
+                    primary,
+                ));
+            }
+        }
+        atlas_utils::info!(
+            operation_index,
+            token_id = token.value(),
+            activation_id = activation.value(),
+            group_id = group.value(),
+            tensor_id = tensor.id.value(),
+            backend_kind = self.device_memory.device().backend().name(),
+            device_ordinal = self.device_memory.device().ordinal(),
+            output_dtype = ?StoredDType::F32,
+            hidden_size,
+            output_bytes,
+            phase = "commit",
+            result = "completed",
+            elapsed_microseconds = elapsed_microseconds(started),
+            "published embedding activation"
+        );
+        Ok(SchedulerActionOutcome::Executed {
+            operation_index,
+            activation,
+            logical_dtype: StoredDType::F32,
+            shape: [1, hidden_size],
+            byte_len: output_bytes,
+        })
     }
 
     pub fn evict_host_group(
@@ -932,12 +1574,62 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     }
 }
 
+impl<B: EmbeddingExecutionBackend> Runtime<B> {
+    pub fn execute_embedding_scheduler_action(
+        &mut self,
+        action: SchedulerAction,
+    ) -> Result<SchedulerActionOutcome, RuntimeError> {
+        match action {
+            action
+            @ (SchedulerAction::EnsureHost { .. } | SchedulerAction::EnsureDevice { .. }) => {
+                self.execute_scheduler_action(action)
+            }
+            SchedulerAction::Execute {
+                operation_index,
+                input,
+            } => self.execute_operation(operation_index, input),
+        }
+    }
+}
+
 impl<B: DeviceMemoryBackend> Drop for Runtime<B> {
+    /// Drains activations before weight groups while the backend remains alive.
+    ///
     /// Explicit release is attempted for each allocation; a failed release
     /// leaves that allocation live so its own `Drop` fallback runs exactly
     /// once. Nothing here can be propagated, so only genuinely unrecoverable
     /// shutdown cleanup is reported.
     fn drop(&mut self) {
+        for activation in self.activation_store.resident_ids() {
+            match self.activation_store.remove(activation) {
+                Ok(stored) => {
+                    let mut allocations = stored.into_allocations();
+                    let mut failures = ReleaseFailures::none();
+                    release_activation_allocations(
+                        &mut self.device_memory,
+                        &mut allocations,
+                        &mut failures,
+                    );
+                    let uncertain_bytes = failures.uncertain_bytes();
+                    if let Some((error, additional)) = failures.into_primary() {
+                        atlas_utils::error!(
+                            activation_id = activation.value(),
+                            additional_failures = additional,
+                            unconfirmed_bytes = uncertain_bytes,
+                            release = "uncertain",
+                            phase = "shutdown",
+                            error = %error,
+                            "runtime shutdown could not confirm activation release"
+                        );
+                    }
+                }
+                Err(error) => atlas_utils::error!(
+                    activation_id = activation.value(),
+                    error = %error,
+                    "runtime shutdown could not drain a device activation"
+                ),
+            }
+        }
         for group in self.device_store.resident_groups() {
             match self.device_store.remove_group_unchecked(group) {
                 Ok(stored) => {
@@ -971,7 +1663,11 @@ impl<B: DeviceMemoryBackend> Drop for Runtime<B> {
 /// Saturating rather than failing: a diagnostic must never become a new error
 /// path.
 fn elapsed_microseconds(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX)
+    let converted = u64::try_from(started.elapsed().as_micros());
+    if let Ok(value) = converted {
+        return value;
+    }
+    u64::MAX
 }
 
 /// Accumulates release failures without abandoning the remaining allocations.
@@ -1014,6 +1710,36 @@ impl ReleaseFailures {
     }
 }
 
+/// Accumulates activation-store cleanup failures without replacing an earlier
+/// cleanup error with a later reservation-cancellation error.
+struct ActivationStoreFailures {
+    first: Option<ActivationStoreError>,
+    additional: usize,
+}
+
+impl ActivationStoreFailures {
+    const fn none() -> Self {
+        Self {
+            first: None,
+            additional: 0,
+        }
+    }
+
+    fn record(&mut self, error: ActivationStoreError) {
+        match self.first {
+            None => self.first = Some(error),
+            Some(_) => self.additional = self.additional.saturating_add(1),
+        }
+    }
+
+    fn into_primary(self) -> Option<(ActivationStoreError, usize)> {
+        match self.first {
+            Some(error) => Some((error, self.additional)),
+            None => None,
+        }
+    }
+}
+
 fn release_all<B: DeviceMemoryBackend>(
     device_memory: &mut B,
     allocations: &mut [OwnedDeviceAllocation<B::Allocation>],
@@ -1024,6 +1750,98 @@ fn release_all<B: DeviceMemoryBackend>(
         match device_memory.release_device_allocation(owned.allocation_mut()) {
             Ok(()) => {}
             Err(error) => failures.record(error, byte_len),
+        }
+    }
+}
+
+fn release_activation_allocations<B: DeviceMemoryBackend>(
+    device_memory: &mut B,
+    allocations: &mut [OwnedActivationAllocation<B::Allocation>],
+    failures: &mut ReleaseFailures,
+) {
+    for owned in allocations.iter_mut() {
+        let byte_len = owned.byte_len();
+        match device_memory.release_device_allocation(owned.allocation_mut()) {
+            Ok(()) => {}
+            Err(error) => failures.record(error, byte_len),
+        }
+    }
+}
+
+fn cancel_activation_reservation<A: DeviceAllocation>(
+    store: &mut DeviceActivationStore<A>,
+    activation: ActivationId,
+    primary: RuntimeError,
+) -> RuntimeError {
+    match store.cancel_reservation(activation) {
+        Ok(()) => primary,
+        Err(cleanup) => RuntimeError::ActivationCleanup {
+            activation,
+            primary: Box::new(primary),
+            release: None,
+            additional_release_failures: 0,
+            store: Some(Box::new(cleanup)),
+            additional_store_failures: 0,
+        },
+    }
+}
+
+fn cleanup_staged_activation<B: DeviceMemoryBackend>(
+    store: &mut DeviceActivationStore<B::Allocation>,
+    device_memory: &mut B,
+    activation: ActivationId,
+    staged: StagedDeviceActivation<B::Allocation>,
+    primary: RuntimeError,
+) -> RuntimeError {
+    let mut allocations = staged.into_allocations();
+    let mut failures = ReleaseFailures::none();
+    release_activation_allocations(device_memory, &mut allocations, &mut failures);
+    let uncertain = failures.uncertain_bytes();
+    let release = failures.into_primary();
+    drop(allocations);
+    let mut store_failures = ActivationStoreFailures::none();
+    if uncertain != 0 {
+        match store.quarantine_bytes(uncertain) {
+            Ok(()) => {
+                atlas_utils::warn!(
+                    activation_id = activation.value(),
+                    quarantined_bytes = uncertain,
+                    total_quarantined_bytes = store.quarantined_bytes(),
+                    backend_kind = device_memory.device().backend().name(),
+                    device_ordinal = device_memory.device().ordinal(),
+                    release = "uncertain",
+                    phase = "cleanup",
+                    result = "quarantined",
+                    "withheld activation capacity after release failure"
+                );
+            }
+            Err(error) => store_failures.record(error),
+        }
+    }
+    match store.cancel_reservation(activation) {
+        Ok(()) => {}
+        Err(error) => store_failures.record(error),
+    }
+    let store_failure = store_failures.into_primary();
+    match (release, store_failure) {
+        (None, None) => primary,
+        (release, store) => {
+            let (release, additional_release_failures) = match release {
+                Some((error, additional)) => (Some(Box::new(error)), additional),
+                None => (None, 0),
+            };
+            let (store, additional_store_failures) = match store {
+                Some((error, additional)) => (Some(Box::new(error)), additional),
+                None => (None, 0),
+            };
+            RuntimeError::ActivationCleanup {
+                activation,
+                primary: Box::new(primary),
+                release,
+                additional_release_failures,
+                store,
+                additional_store_failures,
+            }
         }
     }
 }
@@ -1270,6 +2088,7 @@ fn build_expected_groups(
         let previous = expected_groups.insert(
             group_id,
             ExpectedWeightGroup {
+                kind: plan_group.kind().clone(),
                 tensors,
                 tensor_ids,
                 byte_len,
@@ -1388,7 +2207,10 @@ fn stored_byte_len(
 mod tests {
     use std::fs;
 
-    use atlas_backends::ReferenceDeviceMemory;
+    use atlas_backends::{
+        DeviceMemoryOperation, ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation,
+        ReleaseKind,
+    };
     use atlas_checkpoint::CheckpointSource;
     use atlas_core::{TensorSpec, WeightGroup, WeightGroupKind, WeightGroupMember};
 
@@ -1400,6 +2222,356 @@ mod tests {
             Ok(value) => value,
             Err(error) => panic!("unexpected error: {error:?}"),
         }
+    }
+
+    fn runtime_device_capacity(weights: u64) -> RuntimeDeviceCapacity {
+        require_ok(RuntimeDeviceCapacity::new(
+            DeviceStoreCapacity::new(weights),
+            ActivationStoreCapacity::new(0),
+        ))
+    }
+
+    fn embedding_runtime_fixture(
+        faults: ReferenceFaultPlan,
+    ) -> (
+        tempfile::TempDir,
+        Runtime<ReferenceDeviceMemory>,
+        WeightGroupId,
+    ) {
+        let directory = require_ok(tempfile::tempdir());
+        let path = directory.path().join("embedding.safetensors");
+        let header = br#"{"embedding.weight":{"dtype":"F32","shape":[2,2],"data_offsets":[0,16]}}"#;
+        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(header);
+        for value in [1.0_f32, 2.0, 3.0, 4.0] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        require_ok(fs::write(&path, bytes));
+        let checkpoint = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(path)));
+        let tensor = TensorId::from_name("embedding.weight");
+        let group = WeightGroupId::new(80);
+        let plan = require_ok(ModelPlan::new(
+            "commit-failure",
+            vec![TensorSpec::new(
+                tensor,
+                "embedding.weight",
+                vec![2, 2],
+                StoredDType::F32,
+                None,
+            )],
+            vec![WeightGroup::new(
+                group,
+                WeightGroupKind::Embedding,
+                vec![WeightGroupMember::new(tensor, TensorRole::Weight)],
+            )],
+            vec![atlas_core::Operation::new(
+                OperationKind::Embedding,
+                vec![group],
+            )],
+        ));
+        let capacity = require_ok(RuntimeDeviceCapacity::new(
+            DeviceStoreCapacity::new(16),
+            ActivationStoreCapacity::new(8),
+        ));
+        let runtime = require_ok(Runtime::new(
+            plan,
+            checkpoint,
+            HostStoreCapacity::new(16),
+            capacity,
+            ReferenceDeviceMemory::with_reported_capacity_and_fault_plan(24, faults),
+        ));
+        (directory, runtime, group)
+    }
+
+    fn stage_embedding_fixture(runtime: &mut Runtime<ReferenceDeviceMemory>, group: WeightGroupId) {
+        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+    }
+
+    #[test]
+    fn embedding_cleanup_forced_commit_failure_recovers_and_releases_staged_output() {
+        for (faults, quarantined) in [
+            (ReferenceFaultPlan::new(), 0),
+            (ReferenceFaultPlan::new().fail_release_on_call(1), 8),
+        ] {
+            let (_directory, mut runtime, group) = embedding_runtime_fixture(faults);
+            stage_embedding_fixture(&mut runtime, group);
+            runtime.activation_store.fail_next_commit_for_test();
+            let probe = runtime.device_memory.probe();
+
+            let result = runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
+                operation_index: 0,
+                input: OperationInput::Token {
+                    token: atlas_core::TokenId::new(1),
+                },
+            });
+
+            match result {
+                Err(RuntimeError::ActivationStore {
+                    source: ActivationStoreError::AccountingOverflow,
+                    ..
+                }) if quarantined == 0 => {}
+                Err(RuntimeError::ActivationCleanup {
+                    primary,
+                    release: Some(_),
+                    ..
+                }) if quarantined != 0
+                    && matches!(
+                        *primary,
+                        RuntimeError::ActivationStore {
+                            source: ActivationStoreError::AccountingOverflow,
+                            ..
+                        }
+                    ) => {}
+                other => panic!("unexpected forced commit result: {other:?}"),
+            }
+            assert!(
+                runtime
+                    .activation_store
+                    .activation(ActivationId::new(1))
+                    .is_none()
+            );
+            assert_eq!(runtime.activation_store.resident_bytes(), 0);
+            assert_eq!(runtime.activation_store.reserved_bytes(), 0);
+            assert_eq!(runtime.activation_store.quarantined_bytes(), quarantined);
+            assert_eq!(runtime.activation_store.available_bytes(), 8 - quarantined);
+            assert!(runtime.host_store.group(group).is_some());
+            assert!(runtime.device_store.group(group).is_some());
+            let timeline = require_ok(probe.timeline());
+            let operations: Vec<ReferenceOperation> = timeline
+                .iter()
+                .map(atlas_backends::ReferenceEvent::operation)
+                .collect();
+            assert!(operations.windows(3).any(|window| {
+                window
+                    == [
+                        ReferenceOperation::ExecuteEmbedding,
+                        ReferenceOperation::SynchronizeEmbedding,
+                        ReferenceOperation::Memory(DeviceMemoryOperation::Release),
+                    ]
+            }));
+            assert_eq!(
+                timeline
+                    .iter()
+                    .filter(|event| event.release_kind() == Some(ReleaseKind::DropFallback))
+                    .count(),
+                usize::from(quarantined != 0)
+            );
+        }
+    }
+
+    #[test]
+    fn activation_quarantine_eviction_composite_preserves_release_and_accounting_errors() {
+        let faults = ReferenceFaultPlan::new().fail_release_on_call(1);
+        let (_directory, mut runtime, group) = embedding_runtime_fixture(faults);
+        stage_embedding_fixture(&mut runtime, group);
+        let activation = match require_ok(runtime.execute_embedding_scheduler_action(
+            SchedulerAction::Execute {
+                operation_index: 0,
+                input: OperationInput::Token {
+                    token: atlas_core::TokenId::new(0),
+                },
+            },
+        )) {
+            SchedulerActionOutcome::Executed { activation, .. } => activation,
+            other => panic!("unexpected outcome: {other:?}"),
+        };
+        runtime
+            .activation_store
+            .force_quarantined_bytes_for_test(u64::MAX);
+
+        let result = runtime.evict_activation(activation);
+
+        assert!(matches!(
+            result,
+            Err(RuntimeError::ActivationCleanup {
+                primary,
+                release: None,
+                store: Some(store),
+                additional_store_failures: 0,
+                ..
+            }) if matches!(*primary, RuntimeError::ActivationRelease { .. })
+                && matches!(*store, ActivationStoreError::QuarantineOverflow)
+        ));
+        assert!(runtime.activation_store.activation(activation).is_none());
+        assert!(runtime.device_store.group(group).is_some());
+    }
+
+    #[test]
+    fn embedding_cleanup_multiple_allocations_continues_and_preserves_store_failures() {
+        let device = atlas_backends::DeviceId::new(atlas_backends::BackendKind::Cpu, 0);
+        let mut store = DeviceActivationStore::new(ActivationStoreCapacity::new(8), device);
+        let activation = require_ok(store.reserve(8));
+        let mut backend = ReferenceDeviceMemory::with_reported_capacity_and_fault_plan(
+            8,
+            ReferenceFaultPlan::new().fail_release_on_call(1),
+        );
+        let probe = backend.probe();
+        let first = require_ok(backend.allocate_device_bytes(4));
+        let second = require_ok(backend.allocate_device_bytes(4));
+        let mut staged = StagedDeviceActivation::new(
+            activation,
+            StoredDType::F32,
+            vec![1, 2],
+            8,
+            device,
+            DeviceActivationSpan::new(0, 0, 4),
+        );
+        staged.push_allocation(first, 4);
+        staged.push_allocation(second, 4);
+        let primary = RuntimeError::ActivationStore {
+            activation,
+            source: ActivationStoreError::SpanLengthMismatch {
+                expected: 8,
+                actual: 4,
+            },
+        };
+
+        let result =
+            cleanup_staged_activation(&mut store, &mut backend, activation, staged, primary);
+
+        assert!(matches!(
+            result,
+            RuntimeError::ActivationCleanup {
+                release: Some(_),
+                additional_release_failures: 0,
+                store: None,
+                additional_store_failures: 0,
+                ..
+            }
+        ));
+        assert_eq!(store.reserved_bytes(), 0);
+        assert_eq!(store.quarantined_bytes(), 4);
+        assert_eq!(store.available_bytes(), 4);
+        let timeline = require_ok(probe.timeline());
+        let releases: Vec<(u64, ReleaseKind)> = timeline
+            .iter()
+            .filter_map(|event| {
+                let kind = event.release_kind()?;
+                let serial = event.allocation()?;
+                Some((serial.value(), kind))
+            })
+            .collect();
+        assert_eq!(
+            releases,
+            vec![(2, ReleaseKind::Explicit), (1, ReleaseKind::DropFallback)]
+        );
+        assert_eq!(
+            timeline
+                .iter()
+                .filter(|event| {
+                    event.operation() == ReferenceOperation::Memory(DeviceMemoryOperation::Release)
+                        && event.allocation().map(|serial| serial.value()) == Some(1)
+                })
+                .count(),
+            2
+        );
+
+        let activation = require_ok(store.reserve(4));
+        let mut second_backend = ReferenceDeviceMemory::with_reported_capacity_and_fault_plan(
+            4,
+            ReferenceFaultPlan::new().fail_release_on_call(1),
+        );
+        let allocation = require_ok(second_backend.allocate_device_bytes(4));
+        let mut staged = StagedDeviceActivation::new(
+            activation,
+            StoredDType::F32,
+            vec![1, 1],
+            4,
+            device,
+            DeviceActivationSpan::new(0, 0, 4),
+        );
+        staged.push_allocation(allocation, 4);
+        store.force_quarantined_bytes_for_test(u64::MAX);
+        store.force_reservation_id_for_test(ActivationId::new(999));
+        let result = cleanup_staged_activation(
+            &mut store,
+            &mut second_backend,
+            activation,
+            staged,
+            RuntimeError::ActivationByteOverflow {
+                tensor: TensorId::new(999),
+            },
+        );
+        assert!(matches!(
+            result,
+            RuntimeError::ActivationCleanup {
+                store: Some(store),
+                additional_store_failures: 1,
+                ..
+            } if matches!(*store, ActivationStoreError::QuarantineOverflow)
+        ));
+    }
+
+    #[test]
+    fn embedding_execution_detects_residency_store_disagreement_both_directions() {
+        let (_directory, mut runtime, group) = embedding_runtime_fixture(ReferenceFaultPlan::new());
+        stage_embedding_fixture(&mut runtime, group);
+        require_ok(
+            runtime
+                .residency
+                .apply(group, ResidencyTransition::BeginDeviceEviction),
+        );
+        require_ok(
+            runtime
+                .residency
+                .apply(group, ResidencyTransition::CompleteDeviceEviction),
+        );
+        assert!(matches!(
+            runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
+                operation_index: 0,
+                input: OperationInput::Token {
+                    token: atlas_core::TokenId::new(0),
+                },
+            }),
+            Err(RuntimeError::DeviceStoreResidencyMismatch {
+                device: TierState::Absent,
+                store_present: true,
+                ..
+            })
+        ));
+
+        let (_directory, mut runtime, group) = embedding_runtime_fixture(ReferenceFaultPlan::new());
+        stage_embedding_fixture(&mut runtime, group);
+        let removed = require_ok(runtime.device_store.remove_group_unchecked(group));
+        assert!(matches!(
+            runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
+                operation_index: 0,
+                input: OperationInput::Token {
+                    token: atlas_core::TokenId::new(0),
+                },
+            }),
+            Err(RuntimeError::DeviceStoreResidencyMismatch {
+                device: TierState::Resident,
+                store_present: false,
+                ..
+            })
+        ));
+        drop(removed);
+    }
+
+    #[test]
+    fn embedding_execution_detects_complete_store_metadata_disagreement() {
+        let (_directory, mut runtime, group) = embedding_runtime_fixture(ReferenceFaultPlan::new());
+        stage_embedding_fixture(&mut runtime, group);
+        let expected = match runtime.expected_groups.get_mut(&group) {
+            Some(value) => value,
+            None => panic!("embedding expected group is absent"),
+        };
+        expected.tensors[0].shape = vec![4, 1];
+        expected.tensors[0].byte_len = 16;
+
+        assert!(matches!(
+            runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
+                operation_index: 0,
+                input: OperationInput::Token {
+                    token: atlas_core::TokenId::new(0),
+                },
+            }),
+            Err(RuntimeError::DeviceStoreContentsMismatch { .. })
+        ));
+        assert!(runtime.host_store.group(group).is_some());
+        assert!(runtime.device_store.group(group).is_some());
     }
 
     #[test]
@@ -1447,7 +2619,7 @@ mod tests {
             plan,
             checkpoint,
             HostStoreCapacity::new(1),
-            DeviceStoreCapacity::new(0),
+            runtime_device_capacity(0),
             ReferenceDeviceMemory::new(),
         ));
         require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
@@ -1511,7 +2683,7 @@ mod tests {
             plan,
             checkpoint,
             HostStoreCapacity::new(1),
-            DeviceStoreCapacity::new(0),
+            runtime_device_capacity(0),
             ReferenceDeviceMemory::new(),
         ));
         require_ok(
@@ -1567,7 +2739,7 @@ mod tests {
             plan,
             checkpoint,
             HostStoreCapacity::new(1),
-            DeviceStoreCapacity::new(0),
+            runtime_device_capacity(0),
             ReferenceDeviceMemory::new(),
         ));
         require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
@@ -1624,7 +2796,7 @@ mod tests {
             plan,
             checkpoint,
             HostStoreCapacity::new(1),
-            DeviceStoreCapacity::new(0),
+            runtime_device_capacity(0),
             ReferenceDeviceMemory::new(),
         ));
         require_ok(
@@ -1675,6 +2847,13 @@ mod device_invariant_tests {
             Ok(value) => value,
             Err(error) => panic!("unexpected error: {error:?}"),
         }
+    }
+
+    fn runtime_device_capacity(weights: u64) -> RuntimeDeviceCapacity {
+        require_ok(RuntimeDeviceCapacity::new(
+            DeviceStoreCapacity::new(weights),
+            ActivationStoreCapacity::new(0),
+        ))
     }
 
     /// Every completed release, in order, with how it was performed.
@@ -1733,8 +2912,8 @@ mod device_invariant_tests {
             plan,
             checkpoint,
             HostStoreCapacity::new(1),
-            DeviceStoreCapacity::new(1),
-            ReferenceDeviceMemory::with_fault_plan(faults),
+            runtime_device_capacity(1),
+            ReferenceDeviceMemory::with_reported_capacity_and_fault_plan(1, faults),
         ));
         (directory, runtime)
     }

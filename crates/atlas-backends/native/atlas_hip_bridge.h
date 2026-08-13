@@ -40,6 +40,15 @@ int32_t atlas_hip_release_v1(void* pointer);
 int32_t atlas_hip_copy_d2h_v1(void* destination, const void* source, uint64_t source_offset,
                               uint64_t byte_len);
 
+/* Focused embedding execution. All spans and device identity are validated by
+ * the safe Rust caller before this narrow ABI is entered. dtype is 1 for F32
+ * and 2 for BF16. */
+int32_t atlas_hip_embedding_to_f32_v1(const void* weights, uint64_t weights_offset,
+                                      uint64_t vocabulary, uint64_t hidden_size,
+                                      uint32_t dtype, uint64_t token, void* output,
+                                      uint64_t output_offset);
+int32_t atlas_hip_synchronize_embedding_v1(void);
+
 #ifdef __cplusplus
 }
 #endif

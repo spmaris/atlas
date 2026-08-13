@@ -6,7 +6,7 @@ use atlas_backends::{
 };
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{
-    ModelPlan, StoredDType, TensorId, TensorRole, TensorSpec, WeightGroup, WeightGroupId,
+    ModelPlan, StoredDType, TensorId, TensorRole, TensorSpec, TokenId, WeightGroup, WeightGroupId,
     WeightGroupKind, WeightGroupMember,
 };
 use atlas_models::{
@@ -14,10 +14,24 @@ use atlas_models::{
     synthetic::{SyntheticMoeAdapter, SyntheticMoeConfig},
 };
 use atlas_runtime::{
-    BackingState, DeviceStoreCapacity, FailureKind, HostStoreCapacity, ResidencyManager,
-    ResidencyState, ResidencyTier, ResidencyTransition, RoutingDecision, Runtime, RuntimeError,
-    Scheduler, SchedulerAction, SchedulerActionOutcome, SchedulerError, TierFailure, TierState,
+    ActivationStoreCapacity, BackingState, DeviceStoreCapacity, FailureKind, HostStoreCapacity,
+    OperationInput, ResidencyManager, ResidencyState, ResidencyTier, ResidencyTransition,
+    RoutingDecision, Runtime, RuntimeDeviceCapacity, RuntimeError, Scheduler, SchedulerAction,
+    SchedulerActionOutcome, SchedulerError, TierFailure, TierState,
 };
+
+fn runtime_device_capacity(weights: u64, activations: u64) -> RuntimeDeviceCapacity {
+    require_ok(RuntimeDeviceCapacity::new(
+        DeviceStoreCapacity::new(weights),
+        ActivationStoreCapacity::new(activations),
+    ))
+}
+
+fn token_input() -> OperationInput {
+    OperationInput::Token {
+        token: TokenId::new(0),
+    }
+}
 
 fn host_runtime(
     plan: ModelPlan,
@@ -28,7 +42,7 @@ fn host_runtime(
         plan,
         index,
         HostStoreCapacity::new(host_bytes),
-        DeviceStoreCapacity::new(0),
+        runtime_device_capacity(0, 0),
         ReferenceDeviceMemory::new(),
     )
 }
@@ -59,8 +73,8 @@ fn faulted_runtime(
         plan,
         index,
         HostStoreCapacity::new(host_bytes),
-        DeviceStoreCapacity::new(device_bytes),
-        ReferenceDeviceMemory::with_fault_plan(faults),
+        runtime_device_capacity(device_bytes, 32),
+        ReferenceDeviceMemory::with_reported_capacity_and_fault_plan(device_bytes + 32, faults),
     )
 }
 
@@ -373,7 +387,13 @@ fn scheduler_refuses_routed_candidates_without_a_routing_decision() {
         .unwrap_or(usize::MAX);
     let residency = ResidencyManager::new(plan.weight_groups().map(|group| group.id()));
 
-    let result = Scheduler::next_actions(&plan, operation_index, &residency, None);
+    let result = Scheduler::next_actions(
+        &plan,
+        operation_index,
+        &residency,
+        Some(token_input()),
+        None,
+    );
 
     assert!(matches!(
         result,
@@ -405,19 +425,37 @@ fn scheduler_validates_routing_membership_uniqueness_and_limit() {
     too_many_groups.push(first);
     let too_many = RoutingDecision::new(too_many_groups);
     assert!(matches!(
-        Scheduler::next_actions(&plan, operation_index, &residency, Some(&too_many)),
+        Scheduler::next_actions(
+            &plan,
+            operation_index,
+            &residency,
+            Some(token_input()),
+            Some(&too_many),
+        ),
         Err(SchedulerError::TooManyRoutedGroups { operation, .. })
             if operation == operation_index
     ));
     let duplicate = RoutingDecision::new(vec![first, first]);
     assert!(matches!(
-        Scheduler::next_actions(&plan, operation_index, &residency, Some(&duplicate)),
+        Scheduler::next_actions(
+            &plan,
+            operation_index,
+            &residency,
+            Some(token_input()),
+            Some(&duplicate),
+        ),
         Err(SchedulerError::DuplicateRoutedGroup { group, .. }) if group == first
     ));
     let unknown = WeightGroupId::new(u64::MAX);
     let invalid = RoutingDecision::new(vec![unknown]);
     assert!(matches!(
-        Scheduler::next_actions(&plan, operation_index, &residency, Some(&invalid)),
+        Scheduler::next_actions(
+            &plan,
+            operation_index,
+            &residency,
+            Some(token_input()),
+            Some(&invalid),
+        ),
         Err(SchedulerError::GroupNotRoutedCandidate { group, .. }) if group == unknown
     ));
 }
@@ -434,11 +472,20 @@ fn scheduler_only_prepares_missing_residency_then_executes() {
         .unwrap_or(WeightGroupId::new(u64::MAX));
 
     assert_eq!(
-        require_ok(Scheduler::next_actions(&plan, 0, &residency, None)),
+        require_ok(Scheduler::next_actions(
+            &plan,
+            0,
+            &residency,
+            Some(token_input()),
+            None,
+        )),
         vec![
             SchedulerAction::EnsureHost { group },
             SchedulerAction::EnsureDevice { group },
-            SchedulerAction::Execute { operation_index: 0 },
+            SchedulerAction::Execute {
+                operation_index: 0,
+                input: token_input(),
+            },
         ]
     );
     for transition in [
@@ -450,8 +497,17 @@ fn scheduler_only_prepares_missing_residency_then_executes() {
         require_ok(residency.apply(group, transition));
     }
     assert_eq!(
-        require_ok(Scheduler::next_actions(&plan, 0, &residency, None)),
-        vec![SchedulerAction::Execute { operation_index: 0 }]
+        require_ok(Scheduler::next_actions(
+            &plan,
+            0,
+            &residency,
+            Some(token_input()),
+            None,
+        )),
+        vec![SchedulerAction::Execute {
+            operation_index: 0,
+            input: token_input(),
+        }]
     );
 }
 
@@ -467,7 +523,7 @@ fn scheduler_does_not_reissue_preparation_while_a_tier_transition_is_in_progress
         .unwrap_or(WeightGroupId::new(u64::MAX));
     require_ok(residency.apply(group, ResidencyTransition::BeginHostLoad));
 
-    let result = Scheduler::next_actions(&plan, 0, &residency, None);
+    let result = Scheduler::next_actions(&plan, 0, &residency, Some(token_input()), None);
 
     assert!(matches!(
         result,
@@ -486,7 +542,7 @@ fn synthetic_model_uses_adapter_plan_and_generic_runtime_driver() {
     let (_directory, index) = checkpoint(&synthetic_names(&config));
     let plan = require_ok(SyntheticMoeAdapter.build_plan(&config, &index));
     let runtime = require_ok(host_runtime(plan, index, 0));
-    assert!(!require_ok(runtime.next_actions(0, None)).is_empty());
+    assert!(!require_ok(runtime.next_actions(0, Some(token_input()), None)).is_empty());
 }
 
 #[test]
@@ -850,7 +906,10 @@ fn synthetic_adapter_to_scheduler_action_stages_nonzero_embedding_bytes() {
     let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(path)));
     let plan = require_ok(SyntheticMoeAdapter.build_plan(&config, &index));
     let mut runtime = require_ok(host_runtime(plan, index, 512));
-    let action = match require_ok(runtime.next_actions(0, None)).into_iter().next() {
+    let action = match require_ok(runtime.next_actions(0, Some(token_input()), None))
+        .into_iter()
+        .next()
+    {
         Some(value @ SchedulerAction::EnsureHost { .. }) => value,
         Some(value) => panic!("unexpected first action: {value:?}"),
         None => panic!("scheduler produced no actions"),
@@ -884,7 +943,7 @@ fn synthetic_adapter_to_scheduler_action_stages_nonzero_embedding_bytes() {
 }
 
 #[test]
-fn execute_actions_are_explicitly_unsupported() {
+fn execute_rejects_an_unknown_operation_without_changing_residency() {
     let (plan, group, _, _) = two_tensor_group_plan();
     let (_directory, _path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -893,10 +952,13 @@ fn execute_actions_are_explicitly_unsupported() {
     let mut runtime = require_ok(host_runtime(plan, index, 5));
 
     assert!(matches!(
-        runtime.execute_scheduler_action(SchedulerAction::Execute { operation_index: 0 }),
-        Err(RuntimeError::UnsupportedAction {
-            action: SchedulerAction::Execute { operation_index: 0 }
-        })
+        runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
+            operation_index: 0,
+            input: token_input(),
+        }),
+        Err(RuntimeError::Scheduler(SchedulerError::UnknownOperation {
+            operation_index: 0
+        }))
     ));
     assert_eq!(
         runtime.residency_state(group),
@@ -1316,7 +1378,7 @@ fn synthetic_adapter_to_scheduler_actions_stages_embedding_on_reference_device()
     let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(path)));
     let plan = require_ok(SyntheticMoeAdapter.build_plan(&config, &index));
     let mut runtime = require_ok(reference_runtime(plan, index, 512, 512));
-    let actions = require_ok(runtime.next_actions(0, None));
+    let actions = require_ok(runtime.next_actions(0, Some(token_input()), None));
     let group = match actions.first() {
         Some(SchedulerAction::EnsureHost { group }) => *group,
         Some(value) => panic!("unexpected first action: {value:?}"),
@@ -1366,12 +1428,42 @@ fn synthetic_adapter_to_scheduler_actions_stages_embedding_on_reference_device()
         embedding_bytes
     );
 
-    assert!(matches!(
-        runtime.execute_scheduler_action(SchedulerAction::Execute { operation_index: 0 }),
-        Err(RuntimeError::UnsupportedAction {
-            action: SchedulerAction::Execute { operation_index: 0 }
-        })
+    let execution = require_ok(runtime.execute_embedding_scheduler_action(
+        SchedulerAction::Execute {
+            operation_index: 0,
+            input: token_input(),
+        },
     ));
+    let activation = match execution {
+        SchedulerActionOutcome::Executed {
+            operation_index: 0,
+            activation,
+            logical_dtype: StoredDType::F32,
+            shape: [1, 8],
+            byte_len: 32,
+        } => activation,
+        other => panic!("unexpected execution outcome: {other:?}"),
+    };
+    let activation = match runtime.activation_store().activation(activation) {
+        Some(value) => value,
+        None => panic!("synthetic activation was not published"),
+    };
+    let activation_span = activation.span();
+    let activation_allocation = match activation
+        .allocations()
+        .get(activation_span.allocation_index())
+    {
+        Some(value) => value.allocation(),
+        None => panic!("synthetic activation allocation is missing"),
+    };
+    assert_eq!(
+        require_ok(runtime.device_memory().read_allocation_bytes(
+            activation_allocation,
+            activation_span.offset(),
+            activation_span.length(),
+        )),
+        embedding_bytes[..32]
+    );
 }
 
 fn assert_device_transfer_failed_cleanly(

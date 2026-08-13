@@ -1,10 +1,13 @@
 use std::{cell::RefCell, rc::Rc};
 
 use crate::{
-    BackendError, BackendKind, DeviceAllocation, DeviceId, DeviceInfo, DeviceKind,
-    DeviceMemoryBackend, DeviceMemoryOperation,
+    BackendError, BackendKind, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut,
+    DeviceId, DeviceInfo, DeviceKind, DeviceMemoryBackend, DeviceMemoryOperation,
+    EmbeddingExecutionBackend, EmbeddingExecutionOperation,
     device_memory::{checked_span_end, device_length_to_usize},
+    embedding::validate_embedding_geometry,
 };
+use atlas_core::{StoredDType, TokenId};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct AllocationSerial(u64);
@@ -20,6 +23,55 @@ impl AllocationSerial {
 pub enum DeviceMemoryOutcome {
     Completed,
     Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReferenceOperation {
+    Memory(DeviceMemoryOperation),
+    ExecuteEmbedding,
+    SynchronizeEmbedding,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReferenceEvent {
+    operation: ReferenceOperation,
+    allocation: Option<AllocationSerial>,
+    offset: u64,
+    byte_len: u64,
+    outcome: DeviceMemoryOutcome,
+    release_kind: Option<ReleaseKind>,
+}
+
+impl ReferenceEvent {
+    #[must_use]
+    pub const fn operation(&self) -> ReferenceOperation {
+        self.operation
+    }
+
+    #[must_use]
+    pub const fn allocation(&self) -> Option<AllocationSerial> {
+        self.allocation
+    }
+
+    #[must_use]
+    pub const fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    #[must_use]
+    pub const fn byte_len(&self) -> u64 {
+        self.byte_len
+    }
+
+    #[must_use]
+    pub const fn outcome(&self) -> DeviceMemoryOutcome {
+        self.outcome
+    }
+
+    #[must_use]
+    pub const fn release_kind(&self) -> Option<ReleaseKind> {
+        self.release_kind
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,6 +123,8 @@ pub struct ReferenceFaultPlan {
     populate: Option<u64>,
     synchronize: Option<u64>,
     release: Option<u64>,
+    execute_embedding: Option<u64>,
+    synchronize_embedding: Option<u64>,
 }
 
 impl ReferenceFaultPlan {
@@ -81,6 +135,8 @@ impl ReferenceFaultPlan {
             populate: None,
             synchronize: None,
             release: None,
+            execute_embedding: None,
+            synchronize_embedding: None,
         }
     }
 
@@ -107,10 +163,23 @@ impl ReferenceFaultPlan {
         self.release = Some(call);
         self
     }
+
+    #[must_use]
+    pub const fn fail_execute_embedding_on_call(mut self, call: u64) -> Self {
+        self.execute_embedding = Some(call);
+        self
+    }
+
+    #[must_use]
+    pub const fn fail_synchronize_embedding_on_call(mut self, call: u64) -> Self {
+        self.synchronize_embedding = Some(call);
+        self
+    }
 }
 
 struct ReferenceJournal {
-    events: Vec<DeviceMemoryEvent>,
+    memory_events: Vec<DeviceMemoryEvent>,
+    timeline: Vec<ReferenceEvent>,
 }
 
 #[derive(Clone)]
@@ -121,7 +190,7 @@ pub struct ReferenceMemoryProbe {
 impl ReferenceMemoryProbe {
     pub fn events(&self) -> Result<Vec<DeviceMemoryEvent>, BackendError> {
         match self.journal.try_borrow() {
-            Ok(journal) => Ok(journal.events.clone()),
+            Ok(journal) => Ok(journal.memory_events.clone()),
             Err(_) => Err(BackendError::ReferenceJournalUnavailable),
         }
     }
@@ -129,22 +198,50 @@ impl ReferenceMemoryProbe {
     pub fn operations(&self) -> Result<Vec<DeviceMemoryOperation>, BackendError> {
         match self.journal.try_borrow() {
             Ok(journal) => Ok(journal
-                .events
+                .memory_events
                 .iter()
                 .map(DeviceMemoryEvent::operation)
                 .collect()),
             Err(_) => Err(BackendError::ReferenceJournalUnavailable),
         }
     }
+
+    pub fn timeline(&self) -> Result<Vec<ReferenceEvent>, BackendError> {
+        match self.journal.try_borrow() {
+            Ok(journal) => Ok(journal.timeline.clone()),
+            Err(_) => Err(BackendError::ReferenceJournalUnavailable),
+        }
+    }
 }
 
-fn record(
+fn record_memory(
     journal: &Rc<RefCell<ReferenceJournal>>,
     event: DeviceMemoryEvent,
 ) -> Result<(), BackendError> {
     match journal.try_borrow_mut() {
         Ok(mut value) => {
-            value.events.push(event);
+            value.memory_events.push(event);
+            value.timeline.push(ReferenceEvent {
+                operation: ReferenceOperation::Memory(event.operation),
+                allocation: event.allocation,
+                offset: event.offset,
+                byte_len: event.byte_len,
+                outcome: event.outcome,
+                release_kind: event.release_kind,
+            });
+            Ok(())
+        }
+        Err(_) => Err(BackendError::ReferenceJournalUnavailable),
+    }
+}
+
+fn record_execution(
+    journal: &Rc<RefCell<ReferenceJournal>>,
+    event: ReferenceEvent,
+) -> Result<(), BackendError> {
+    match journal.try_borrow_mut() {
+        Ok(mut value) => {
+            value.timeline.push(event);
             Ok(())
         }
         Err(_) => Err(BackendError::ReferenceJournalUnavailable),
@@ -197,7 +294,7 @@ impl Drop for ReferenceAllocation {
                     outcome: DeviceMemoryOutcome::Completed,
                     release_kind: Some(ReleaseKind::DropFallback),
                 };
-                match record(&self.journal, event) {
+                match record_memory(&self.journal, event) {
                     Ok(()) => {}
                     Err(error) => atlas_utils::error!(
                         allocation_serial = self.serial.value(),
@@ -220,6 +317,8 @@ pub struct ReferenceDeviceMemory {
     populate_calls: u64,
     synchronize_calls: u64,
     release_calls: u64,
+    execute_embedding_calls: u64,
+    synchronize_embedding_calls: u64,
 }
 
 impl ReferenceDeviceMemory {
@@ -230,16 +329,42 @@ impl ReferenceDeviceMemory {
 
     #[must_use]
     pub fn with_fault_plan(faults: ReferenceFaultPlan) -> Self {
+        Self::with_reported_capacity_and_fault_plan(0, faults)
+    }
+
+    #[must_use]
+    pub fn with_reported_capacity(total_memory: u64) -> Self {
+        Self::with_reported_capacity_and_fault_plan(total_memory, ReferenceFaultPlan::new())
+    }
+
+    #[must_use]
+    pub fn with_reported_capacity_and_fault_plan(
+        total_memory: u64,
+        faults: ReferenceFaultPlan,
+    ) -> Self {
         Self {
-            device: reference_device(),
+            device: reference_device(0, total_memory),
             faults,
-            journal: Rc::new(RefCell::new(ReferenceJournal { events: Vec::new() })),
+            journal: Rc::new(RefCell::new(ReferenceJournal {
+                memory_events: Vec::new(),
+                timeline: Vec::new(),
+            })),
             next_serial: 0,
             allocate_calls: 0,
             populate_calls: 0,
             synchronize_calls: 0,
             release_calls: 0,
+            execute_embedding_calls: 0,
+            synchronize_embedding_calls: 0,
         }
+    }
+
+    #[must_use]
+    pub fn with_reported_capacity_on_ordinal(ordinal: u32, total_memory: u64) -> Self {
+        let mut memory =
+            Self::with_reported_capacity_and_fault_plan(total_memory, ReferenceFaultPlan::new());
+        memory.device = reference_device(ordinal, total_memory);
+        memory
     }
 
     #[must_use]
@@ -280,7 +405,7 @@ impl ReferenceDeviceMemory {
             Err(error) => return Err(error),
         };
         let bytes = resource[start_index..end_index].to_vec();
-        match record(
+        match record_memory(
             &self.journal,
             DeviceMemoryEvent {
                 operation: DeviceMemoryOperation::VerificationReadback,
@@ -330,7 +455,7 @@ impl ReferenceDeviceMemory {
         if configured != Some(call) {
             return None;
         }
-        match record(
+        match record_memory(
             &self.journal,
             DeviceMemoryEvent {
                 operation,
@@ -344,6 +469,188 @@ impl ReferenceDeviceMemory {
             Ok(()) => Some(BackendError::ReferenceMemoryFault { operation, call }),
             Err(error) => Some(error),
         }
+    }
+
+    fn next_embedding_call(
+        counter: &mut u64,
+        operation: EmbeddingExecutionOperation,
+    ) -> Result<u64, BackendError> {
+        match counter.checked_add(1) {
+            Some(value) => {
+                *counter = value;
+                Ok(value)
+            }
+            None => Err(BackendError::ReferenceEmbeddingCallCounterOverflow { operation }),
+        }
+    }
+
+    fn fire_embedding_fault(
+        &self,
+        configured: Option<u64>,
+        call: u64,
+        operation: EmbeddingExecutionOperation,
+        event_operation: ReferenceOperation,
+        allocation: Option<AllocationSerial>,
+        byte_len: u64,
+    ) -> Option<BackendError> {
+        if configured != Some(call) {
+            return None;
+        }
+        match record_execution(
+            &self.journal,
+            ReferenceEvent {
+                operation: event_operation,
+                allocation,
+                offset: 0,
+                byte_len,
+                outcome: DeviceMemoryOutcome::Failed,
+                release_kind: None,
+            },
+        ) {
+            Ok(()) => Some(BackendError::ReferenceEmbeddingFault { operation, call }),
+            Err(error) => Some(error),
+        }
+    }
+}
+
+impl EmbeddingExecutionBackend for ReferenceDeviceMemory {
+    fn execute_embedding_to_f32(
+        &mut self,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        shape: &[u64],
+        stored_dtype: StoredDType,
+        token: TokenId,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        let geometry = match validate_embedding_geometry(
+            self.device.id(),
+            &weights,
+            shape,
+            stored_dtype,
+            token,
+            &output,
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let call = match Self::next_embedding_call(
+            &mut self.execute_embedding_calls,
+            EmbeddingExecutionOperation::Execute,
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        if let Some(error) = self.fire_embedding_fault(
+            self.faults.execute_embedding,
+            call,
+            EmbeddingExecutionOperation::Execute,
+            ReferenceOperation::ExecuteEmbedding,
+            Some(output.allocation_mut().serial),
+            geometry.output_bytes,
+        ) {
+            return Err(error);
+        }
+        let input_start = match weights.offset().checked_add(geometry.row_offset) {
+            Some(value) => value,
+            None => return Err(BackendError::EmbeddingGeometryOverflow),
+        };
+        let input_end = match input_start.checked_add(geometry.row_bytes) {
+            Some(value) => value,
+            None => return Err(BackendError::EmbeddingGeometryOverflow),
+        };
+        let input_start = match device_length_to_usize(input_start) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let input_end = match device_length_to_usize(input_end) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let input_resource = match weights.allocation().resource.as_ref() {
+            Some(value) => value,
+            None => {
+                return Err(BackendError::AllocationAlreadyReleased {
+                    device: weights.device_id(),
+                });
+            }
+        };
+        let row = &input_resource[input_start..input_end];
+        let output_start = match device_length_to_usize(output.offset()) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let output_end_u64 = match output.offset().checked_add(geometry.output_bytes) {
+            Some(value) => value,
+            None => return Err(BackendError::EmbeddingGeometryOverflow),
+        };
+        let output_end = match device_length_to_usize(output_end_u64) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let output_offset = output.offset();
+        let output_allocation = output.allocation_mut();
+        let output_serial = output_allocation.serial;
+        let output_resource = match output_allocation.resource.as_mut() {
+            Some(value) => value,
+            None => {
+                return Err(BackendError::AllocationAlreadyReleased {
+                    device: output_allocation.device,
+                });
+            }
+        };
+        let destination = &mut output_resource[output_start..output_end];
+        match stored_dtype {
+            StoredDType::F32 => destination.copy_from_slice(row),
+            StoredDType::Bf16 => {
+                for (source, target) in row.chunks_exact(2).zip(destination.chunks_exact_mut(4)) {
+                    let bits = u16::from_le_bytes([source[0], source[1]]);
+                    target.copy_from_slice(&f32::from_bits(u32::from(bits) << 16).to_le_bytes());
+                }
+            }
+            _ => return Err(BackendError::UnsupportedEmbeddingDType { stored_dtype }),
+        }
+        record_execution(
+            &self.journal,
+            ReferenceEvent {
+                operation: ReferenceOperation::ExecuteEmbedding,
+                allocation: Some(output_serial),
+                offset: output_offset,
+                byte_len: geometry.output_bytes,
+                outcome: DeviceMemoryOutcome::Completed,
+                release_kind: None,
+            },
+        )
+    }
+
+    fn synchronize_embedding_execution(&mut self) -> Result<(), BackendError> {
+        let call = match Self::next_embedding_call(
+            &mut self.synchronize_embedding_calls,
+            EmbeddingExecutionOperation::Synchronize,
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        if let Some(error) = self.fire_embedding_fault(
+            self.faults.synchronize_embedding,
+            call,
+            EmbeddingExecutionOperation::Synchronize,
+            ReferenceOperation::SynchronizeEmbedding,
+            None,
+            0,
+        ) {
+            return Err(error);
+        }
+        record_execution(
+            &self.journal,
+            ReferenceEvent {
+                operation: ReferenceOperation::SynchronizeEmbedding,
+                allocation: None,
+                offset: 0,
+                byte_len: 0,
+                outcome: DeviceMemoryOutcome::Completed,
+                release_kind: None,
+            },
+        )
     }
 }
 
@@ -394,7 +701,7 @@ impl DeviceMemoryBackend for ReferenceDeviceMemory {
         };
         self.next_serial = serial;
         let serial = AllocationSerial(serial);
-        match record(
+        match record_memory(
             &self.journal,
             DeviceMemoryEvent {
                 operation: DeviceMemoryOperation::Allocate,
@@ -472,7 +779,7 @@ impl DeviceMemoryBackend for ReferenceDeviceMemory {
             Err(error) => return Err(error),
         };
         resource[start_index..end_index].copy_from_slice(source);
-        record(
+        record_memory(
             &self.journal,
             DeviceMemoryEvent {
                 operation: DeviceMemoryOperation::PopulateFromHost,
@@ -502,7 +809,7 @@ impl DeviceMemoryBackend for ReferenceDeviceMemory {
         ) {
             return Err(error);
         }
-        record(
+        record_memory(
             &self.journal,
             DeviceMemoryEvent {
                 operation: DeviceMemoryOperation::Synchronize,
@@ -551,7 +858,7 @@ impl DeviceMemoryBackend for ReferenceDeviceMemory {
                 });
             }
         }
-        record(
+        record_memory(
             &self.journal,
             DeviceMemoryEvent {
                 operation: DeviceMemoryOperation::Release,
@@ -565,12 +872,12 @@ impl DeviceMemoryBackend for ReferenceDeviceMemory {
     }
 }
 
-fn reference_device() -> DeviceInfo {
+fn reference_device(ordinal: u32, total_memory: u64) -> DeviceInfo {
     DeviceInfo::new(
-        DeviceId::new(BackendKind::Cpu, 0),
+        DeviceId::new(BackendKind::Cpu, ordinal),
         "Atlas reference host-backed device memory".to_owned(),
         None,
-        0,
+        total_memory,
         DeviceKind::Cpu,
     )
 }
