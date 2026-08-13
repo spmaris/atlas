@@ -2,9 +2,86 @@ mod support;
 
 use std::{fs, fs::OpenOptions};
 
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::MetadataExt;
+
 use atlas_checkpoint::{CheckpointError, CheckpointIndex, CheckpointSource};
 use atlas_core::StoredDType;
 use support::{require_ok, two_shard_checkpoint, write_safetensors};
+
+/// `/proc/self/fd/N` resolves through the descriptor rather than through a
+/// pathname, so a renamed shard is still counted and an unlinked shard is not
+/// misattributed to a replacement file.
+#[cfg(target_os = "linux")]
+fn open_descriptor_count_for_inode(inode: u64) -> usize {
+    let entries = match fs::read_dir("/proc/self/fd") {
+        Ok(value) => value,
+        Err(error) => panic!("cannot enumerate /proc/self/fd: {error:?}"),
+    };
+    let mut count = 0_usize;
+    for entry in entries {
+        let entry = match entry {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        match fs::metadata(entry.path()) {
+            Ok(metadata) if metadata.ino() == inode => count += 1,
+            Ok(_) | Err(_) => {}
+        }
+    }
+    count
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn retained_shard_descriptor_survives_rename_and_unlink() {
+    let directory = require_ok(tempfile::tempdir());
+    let path = directory.path().join("retained.safetensors");
+    write_safetensors(&path, &[("weight", "U8", &[4_u64], &[9, 8, 7, 6])]);
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(
+        path.clone(),
+    )));
+    let renamed = directory.path().join("renamed.safetensors");
+    require_ok(fs::rename(&path, &renamed));
+
+    let after_rename = require_ok(index.read_tensor_payload_exact("weight", 4));
+    assert_eq!(after_rename.bytes(), &[9, 8, 7, 6]);
+
+    require_ok(fs::remove_file(&renamed));
+
+    let after_unlink = require_ok(index.read_tensor_payload_exact("weight", 4));
+    assert_eq!(after_unlink.bytes(), &[9, 8, 7, 6]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn index_retains_exactly_one_descriptor_per_shard_until_drop() {
+    let fixture = two_shard_checkpoint();
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::Manifest(
+        fixture.manifest.clone(),
+    )));
+    let mut shard_inodes = Vec::new();
+    for shard in index.shards() {
+        let metadata = require_ok(fs::metadata(shard.path()));
+        shard_inodes.push(metadata.ino());
+    }
+    assert_eq!(shard_inodes.len(), 2);
+
+    for _ in 0..3 {
+        require_ok(index.read_tensor_payload_exact("model.embed_tokens.weight", 4));
+        require_ok(index.read_tensor_payload_exact("model.layers.0.experts.0.down.weight", 4));
+    }
+
+    for inode in &shard_inodes {
+        assert_eq!(open_descriptor_count_for_inode(*inode), 1);
+    }
+
+    drop(index);
+
+    for inode in &shard_inodes {
+        assert_eq!(open_descriptor_count_for_inode(*inode), 0);
+    }
+}
 
 #[test]
 fn manifest_resolves_tensors_across_two_shards() {
@@ -319,46 +396,21 @@ fn unknown_payload_tensor_is_a_typed_error() {
     ));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
-fn deleting_shard_after_indexing_is_a_typed_payload_open_failure() {
+fn replacing_the_shard_pathname_does_not_redirect_a_retained_read() {
     let directory = require_ok(tempfile::tempdir());
-    let path = directory.path().join("deleted.safetensors");
-    write_safetensors(&path, &[("weight", "U8", &[1_u64], &[1])]);
+    let path = directory.path().join("replaced.safetensors");
+    write_safetensors(&path, &[("weight", "U8", &[3_u64], &[1, 2, 3])]);
     let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(
         path.clone(),
     )));
-    require_ok(fs::remove_file(path));
-
-    assert!(matches!(
-        index.read_tensor_payload_exact("weight", 1),
-        Err(CheckpointError::PayloadOpen { tensor, .. }) if tensor == "weight"
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn positioned_read_failure_preserves_offset_and_source() {
-    let directory = require_ok(tempfile::tempdir());
-    let path = directory.path().join("directory-replacement.safetensors");
-    write_safetensors(&path, &[("weight", "U8", &[1_u64], &[1])]);
-    let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(
-        path.clone(),
-    )));
-    let offset = match index.tensor_by_name("weight") {
-        Some(tensor) => tensor.location().absolute_range().start,
-        None => panic!("indexed tensor missing"),
-    };
     require_ok(fs::remove_file(&path));
-    require_ok(fs::create_dir(&path));
+    write_safetensors(&path, &[("weight", "U8", &[3_u64], &[9, 9, 9])]);
 
-    assert!(matches!(
-        index.read_tensor_payload_exact("weight", 1),
-        Err(CheckpointError::PayloadRead {
-            tensor,
-            offset: error_offset,
-            ..
-        }) if tensor == "weight" && error_offset == offset
-    ));
+    let payload = require_ok(index.read_tensor_payload_exact("weight", 3));
+
+    assert_eq!(payload.bytes(), &[1, 2, 3]);
 }
 
 #[test]
@@ -376,4 +428,26 @@ fn requested_and_indexed_payload_lengths_must_match() {
             indexed: 3,
         }) if tensor == "weight"
     ));
+}
+
+#[test]
+fn checkpoint_read_observation_identifies_retained_shard_and_bytes() {
+    let directory = require_ok(tempfile::tempdir());
+    let path = directory.path().join("observed.safetensors");
+    write_safetensors(&path, &[("weight", "U8", &[4_u64], &[4, 3, 2, 1])]);
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(path)));
+    let expected_shard = index.shards()[0].id().value();
+
+    let (payload, events) =
+        support::capture_diagnostics(|| index.read_tensor_payload_exact("weight", 4));
+
+    assert_eq!(require_ok(payload).bytes(), &[4, 3, 2, 1]);
+    let completed = support::find_event(&events, "completed exact checkpoint tensor payload read");
+    assert_eq!(support::field(completed, "tensor"), "weight");
+    assert_eq!(
+        support::field(completed, "retained_shard_id"),
+        expected_shard.to_string()
+    );
+    assert_eq!(support::field(completed, "payload_read_bytes"), "4");
+    assert_eq!(support::field(completed, "requested_bytes"), "4");
 }

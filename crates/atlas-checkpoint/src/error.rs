@@ -98,14 +98,10 @@ pub enum CheckpointError {
         #[source]
         source: TryReserveError,
     },
-    #[error("failed to open payload shard {path} for checkpoint tensor {tensor}")]
-    PayloadOpen {
-        path: PathBuf,
-        tensor: String,
-        shard: ShardId,
-        #[source]
-        source: io::Error,
-    },
+    #[error("checkpoint index retained more than one descriptor for shard {shard:?}")]
+    DuplicateShardDescriptor { shard: ShardId },
+    #[error("checkpoint tensor {tensor} has no retained descriptor for shard {shard:?}")]
+    MissingRetainedShard { tensor: String, shard: ShardId },
     #[error(
         "positioned payload read failed for checkpoint tensor {tensor} in {path} at offset {offset}"
     )]

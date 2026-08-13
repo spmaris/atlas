@@ -10,6 +10,7 @@ default = ["rocm"]
 rocm = []
 
 [dependencies]
+atlas-utils = { path = "../atlas-utils" }
 thiserror.workspace = true
 
 [build-dependencies]

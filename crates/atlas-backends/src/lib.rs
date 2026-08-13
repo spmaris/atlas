@@ -6,7 +6,9 @@
 mod backend;
 mod cpu;
 mod device;
+mod device_memory;
 mod error;
+mod reference_memory;
 mod selection;
 
 #[cfg(feature = "rocm")]
@@ -15,8 +17,13 @@ mod rocm;
 pub use backend::DeviceDiscovery;
 pub use cpu::CpuBackend;
 pub use device::{BackendKind, DeviceId, DeviceInfo, DeviceKind, DeviceSelection};
+pub use device_memory::{DeviceAllocation, DeviceMemoryBackend, DeviceMemoryOperation};
 pub use error::BackendError;
+pub use reference_memory::{
+    AllocationSerial, DeviceMemoryEvent, DeviceMemoryOutcome, ReferenceAllocation,
+    ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceMemoryProbe, ReleaseKind,
+};
 pub use selection::select_device;
 
 #[cfg(feature = "rocm")]
-pub use rocm::RocmBackend;
+pub use rocm::{RocmAllocation, RocmBackend, RocmDeviceMemory};

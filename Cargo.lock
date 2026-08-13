@@ -65,6 +65,7 @@ dependencies = [
 name = "atlas-backends"
 version = "0.1.0"
 dependencies = [
+ "atlas-utils",
  "cc",
  "thiserror",
 ]
@@ -79,6 +80,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -121,6 +124,7 @@ dependencies = [
 name = "atlas-runtime"
 version = "0.1.0"
 dependencies = [
+ "atlas-backends",
  "atlas-checkpoint",
  "atlas-core",
  "atlas-models",
@@ -128,6 +132,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

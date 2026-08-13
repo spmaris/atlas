@@ -1,4 +1,7 @@
 mod ffi;
+mod memory;
+
+pub use memory::{RocmAllocation, RocmDeviceMemory};
 
 use std::os::raw::c_char;
 
@@ -55,17 +58,25 @@ impl DeviceDiscovery for RocmBackend {
 }
 
 fn hip_status(operation: &'static str, status: i32) -> BackendError {
+    let (name, message) = hip_error_text(status);
+    BackendError::HipStatus {
+        operation,
+        status,
+        name,
+        message,
+    }
+}
+
+pub(crate) fn hip_error_text(status: i32) -> (String, String) {
     let mut name = [0 as c_char; TEXT_CAPACITY];
     let mut message = [0 as c_char; TEXT_CAPACITY];
     let capacity: u32 = match TEXT_CAPACITY.try_into() {
         Ok(value) => value,
         Err(_) => {
-            return BackendError::HipStatus {
-                operation,
-                status,
-                name: format!("HIP status {status}"),
-                message: "error detail buffer capacity overflowed".to_owned(),
-            };
+            return (
+                format!("HIP status {status}"),
+                "error detail buffer capacity overflowed".to_owned(),
+            );
         }
     };
     // SAFETY: both output arrays are uniquely borrowed, writable for `capacity` bytes, and the
@@ -80,12 +91,10 @@ fn hip_status(operation: &'static str, status: i32) -> BackendError {
         )
     };
     if lookup != 0 {
-        return BackendError::HipStatus {
-            operation,
-            status,
-            name: format!("HIP status {status}"),
-            message: format!("HIP error detail lookup failed with status {lookup}"),
-        };
+        return (
+            format!("HIP status {status}"),
+            format!("HIP error detail lookup failed with status {lookup}"),
+        );
     }
     let name = match decode_text(&name, "error name") {
         Ok(value) => value,
@@ -95,12 +104,7 @@ fn hip_status(operation: &'static str, status: i32) -> BackendError {
         Ok(value) => value,
         Err(_) => "HIP returned invalid error text".to_owned(),
     };
-    BackendError::HipStatus {
-        operation,
-        status,
-        name,
-        message,
-    }
+    (name, message)
 }
 
 pub(crate) fn convert_raw_rocm_device(raw: RawRocmDeviceV1) -> Result<DeviceInfo, BackendError> {

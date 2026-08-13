@@ -138,9 +138,18 @@ impl IndexedTensor {
     }
 }
 
+/// Ownership lives here rather than in the public [`ShardInfo`] so that shard
+/// metadata stays copyable, descriptor-free, and safe to expose, while every
+/// payload read goes through the descriptor opened at index time.
+struct RetainedShard {
+    id: ShardId,
+    file: File,
+}
+
 pub struct CheckpointIndex {
     root: PathBuf,
     shards: Vec<ShardInfo>,
+    retained_shards: BTreeMap<ShardId, RetainedShard>,
     tensors_by_name: BTreeMap<String, IndexedTensor>,
 }
 
@@ -172,7 +181,7 @@ impl CheckpointIndex {
         };
         assemble(
             root,
-            vec![(shard, parsed.payload_start, parsed.tensors)],
+            vec![(shard, parsed.file, parsed.payload_start, parsed.tensors)],
             None,
         )
     }
@@ -232,7 +241,7 @@ impl CheckpointIndex {
                 path: canonical,
                 file_length: parsed.file_length,
             };
-            parsed_shards.push((shard, parsed.payload_start, parsed.tensors));
+            parsed_shards.push((shard, parsed.file, parsed.payload_start, parsed.tensors));
         }
         let mut declared_tensors = BTreeMap::new();
         for (tensor, shard_name) in weight_map {
@@ -300,76 +309,43 @@ impl CheckpointIndex {
                 });
             }
         };
+        let retained = match self.retained_shards.get(&indexed.location.shard) {
+            Some(value) => value,
+            None => {
+                return Err(CheckpointError::MissingRetainedShard {
+                    tensor: logical_name.to_owned(),
+                    shard: indexed.location.shard,
+                });
+            }
+        };
         let mut bytes = match allocate_payload_bytes(logical_name, indexed_byte_len) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        let length = bytes.len();
         atlas_utils::trace!(
             tensor = logical_name,
-            shard_id = shard.id.value(),
+            retained_shard_id = retained.id.value(),
             offset = absolute_range.start,
             requested_bytes = indexed_byte_len,
             "starting exact checkpoint tensor payload read"
         );
-        let file = match File::open(&shard.path) {
-            Ok(value) => value,
-            Err(source) => {
-                return Err(CheckpointError::PayloadOpen {
-                    path: shard.path.clone(),
-                    tensor: logical_name.to_owned(),
-                    shard: shard.id,
-                    source,
-                });
-            }
-        };
-        let mut bytes_read = 0_usize;
-        while bytes_read < length {
-            let offset = match next_payload_offset(logical_name, absolute_range.start, bytes_read) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            match file.read_at(&mut bytes[bytes_read..], offset) {
-                Ok(0) => {
-                    return Err(CheckpointError::PayloadShortRead {
-                        path: shard.path.clone(),
-                        tensor: logical_name.to_owned(),
-                        shard: shard.id,
-                        requested: indexed_byte_len,
-                        read: bytes_read as u64,
-                    });
-                }
-                Ok(read) => {
-                    bytes_read = match bytes_read.checked_add(read) {
-                        Some(value) => value,
-                        None => {
-                            return Err(CheckpointError::PayloadOffsetOverflow {
-                                tensor: logical_name.to_owned(),
-                                offset,
-                                read: read as u64,
-                            });
-                        }
-                    };
-                }
-                Err(source) if source.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(source) => {
-                    return Err(CheckpointError::PayloadRead {
-                        path: shard.path.clone(),
-                        tensor: logical_name.to_owned(),
-                        shard: shard.id,
-                        offset,
-                        requested: indexed_byte_len,
-                        read: bytes_read as u64,
-                        source,
-                    });
-                }
-            }
+        match read_payload_exact_at(
+            &retained.file,
+            &shard.path,
+            logical_name,
+            retained.id,
+            absolute_range.start,
+            indexed_byte_len,
+            &mut bytes,
+        ) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
         }
         atlas_utils::trace!(
             tensor = logical_name,
-            shard_id = shard.id.value(),
+            retained_shard_id = retained.id.value(),
             requested_bytes = indexed_byte_len,
-            read_bytes = bytes_read,
+            payload_read_bytes = bytes.len(),
             "completed exact checkpoint tensor payload read"
         );
         Ok(OwnedTensorPayload {
@@ -381,6 +357,61 @@ impl CheckpointIndex {
             bytes: bytes.into_boxed_slice(),
         })
     }
+}
+
+fn read_payload_exact_at(
+    file: &File,
+    path: &Path,
+    logical_name: &str,
+    shard: ShardId,
+    start: u64,
+    requested: u64,
+    bytes: &mut [u8],
+) -> Result<(), CheckpointError> {
+    let length = bytes.len();
+    let mut bytes_read = 0_usize;
+    while bytes_read < length {
+        let offset = match next_payload_offset(logical_name, start, bytes_read) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        match file.read_at(&mut bytes[bytes_read..], offset) {
+            Ok(0) => {
+                return Err(CheckpointError::PayloadShortRead {
+                    path: path.to_path_buf(),
+                    tensor: logical_name.to_owned(),
+                    shard,
+                    requested,
+                    read: bytes_read as u64,
+                });
+            }
+            Ok(read) => {
+                bytes_read = match bytes_read.checked_add(read) {
+                    Some(value) => value,
+                    None => {
+                        return Err(CheckpointError::PayloadOffsetOverflow {
+                            tensor: logical_name.to_owned(),
+                            offset,
+                            read: read as u64,
+                        });
+                    }
+                };
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(source) => {
+                return Err(CheckpointError::PayloadRead {
+                    path: path.to_path_buf(),
+                    tensor: logical_name.to_owned(),
+                    shard,
+                    offset,
+                    requested,
+                    read: bytes_read as u64,
+                    source,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn payload_range_length(logical_name: &str, range: &Range<u64>) -> Result<u64, CheckpointError> {
@@ -448,12 +479,12 @@ fn next_payload_offset(
 
 fn assemble(
     root: PathBuf,
-    parsed_shards: Vec<(ShardInfo, u64, BTreeMap<String, HeaderTensor>)>,
+    parsed_shards: Vec<(ShardInfo, File, u64, BTreeMap<String, HeaderTensor>)>,
     manifest: Option<BTreeMap<String, PathBuf>>,
 ) -> Result<CheckpointIndex, CheckpointError> {
     let mut selected = BTreeMap::<String, (ShardId, u64, HeaderTensor)>::new();
     let mut seen_tensor_names = BTreeSet::new();
-    for (shard, payload_start, tensors) in &parsed_shards {
+    for (shard, _, payload_start, tensors) in &parsed_shards {
         for (name, tensor) in tensors {
             if !seen_tensor_names.insert(name.clone()) {
                 return Err(CheckpointError::DuplicateTensor {
@@ -524,13 +555,22 @@ fn assemble(
         };
         tensors_by_name.insert(name, indexed);
     }
-    let shards = parsed_shards
-        .into_iter()
-        .map(|(shard, _, _)| shard)
-        .collect();
+    let mut shards = Vec::with_capacity(parsed_shards.len());
+    let mut retained_shards = BTreeMap::new();
+    for (shard, file, _, _) in parsed_shards {
+        let id = shard.id;
+        if retained_shards
+            .insert(id, RetainedShard { id, file })
+            .is_some()
+        {
+            return Err(CheckpointError::DuplicateShardDescriptor { shard: id });
+        }
+        shards.push(shard);
+    }
     Ok(CheckpointIndex {
         root,
         shards,
+        retained_shards,
         tensors_by_name,
     })
 }
@@ -590,10 +630,87 @@ mod tests {
     use std::ops::Range;
 
     use super::{
-        allocate_payload_bytes, next_payload_offset, next_tensor_count, payload_length_to_usize,
-        payload_range_length, shard_id_from_index,
+        ShardId, allocate_payload_bytes, next_payload_offset, next_tensor_count,
+        payload_length_to_usize, payload_range_length, read_payload_exact_at, shard_id_from_index,
     };
     use crate::CheckpointError;
+
+    /// Linux permits opening a directory read-only but rejects `read_at` on it,
+    /// which yields a genuine positioned-read failure without any descriptor
+    /// manipulation or unsafe code.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn positioned_read_failure_preserves_io_source() {
+        let directory = match tempfile::tempdir() {
+            Ok(value) => value,
+            Err(error) => panic!("cannot create temporary directory: {error:?}"),
+        };
+        let file = match std::fs::File::open(directory.path()) {
+            Ok(value) => value,
+            Err(error) => panic!("cannot open directory descriptor: {error:?}"),
+        };
+        let mut bytes = [0_u8; 4];
+
+        let result = read_payload_exact_at(
+            &file,
+            directory.path(),
+            "weight",
+            ShardId(3),
+            17,
+            4,
+            &mut bytes,
+        );
+
+        match result {
+            Ok(()) => panic!("directory read unexpectedly succeeded"),
+            Err(CheckpointError::PayloadRead {
+                tensor,
+                shard,
+                offset,
+                requested,
+                read,
+                source,
+                ..
+            }) => {
+                assert_eq!(tensor, "weight");
+                assert_eq!(shard, ShardId(3));
+                assert_eq!(offset, 17);
+                assert_eq!(requested, 4);
+                assert_eq!(read, 0);
+                assert!(source.raw_os_error().is_some());
+            }
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+
+    #[test]
+    fn positioned_read_reports_a_truncated_payload_as_a_short_read() {
+        let directory = match tempfile::tempdir() {
+            Ok(value) => value,
+            Err(error) => panic!("cannot create temporary directory: {error:?}"),
+        };
+        let path = directory.path().join("short.bin");
+        match std::fs::write(&path, [1_u8, 2, 3]) {
+            Ok(()) => {}
+            Err(error) => panic!("cannot write fixture: {error:?}"),
+        }
+        let file = match std::fs::File::open(&path) {
+            Ok(value) => value,
+            Err(error) => panic!("cannot open fixture: {error:?}"),
+        };
+        let mut bytes = [0_u8; 5];
+
+        let result = read_payload_exact_at(&file, &path, "weight", ShardId(0), 0, 5, &mut bytes);
+
+        assert!(matches!(
+            result,
+            Err(CheckpointError::PayloadShortRead {
+                requested: 5,
+                read: 3,
+                ..
+            })
+        ));
+    }
 
     #[test]
     fn cardinality_overflow_uses_specific_checkpoint_errors() {
