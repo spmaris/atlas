@@ -407,6 +407,23 @@ pub enum RuntimeDeviceCapacityError {
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("operation {operation} requires the focused attention execution boundaries")]
+    AttentionExecutionBackendRequired { operation: usize },
+    #[error("attention operation {operation} has invalid or unsupported execution metadata")]
+    AttentionContract { operation: usize },
+    #[error("attention operation {operation} failed during {phase:?}")]
+    AttentionBackend {
+        operation: usize,
+        phase: atlas_backends::NumericalExecutionOperation,
+        #[source]
+        source: BackendError,
+    },
+    #[error("attention cleanup failed after the primary failure")]
+    AttentionCleanup {
+        #[source]
+        primary: Box<RuntimeError>,
+        secondary: Box<RuntimeError>,
+    },
     #[error(
         "numerical Execute for operation {operation} requires execute_linear_scheduler_action and a LinearExecutionBackend"
     )]

@@ -2,6 +2,10 @@ use crate::{TensorId, WeightGroupId};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum TensorRole {
+    AttentionQueryWeight,
+    AttentionKeyWeight,
+    AttentionValueWeight,
+    AttentionOutputWeight,
     Weight,
     QuantizationScale,
     ExpertGateWeight,

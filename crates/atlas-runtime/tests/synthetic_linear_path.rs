@@ -21,10 +21,26 @@ fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
 
 #[test]
 fn synthetic_adapter_embedding_and_head_produce_literal_logits() {
+    exercise_adapter(false);
+}
+#[test]
+fn synthetic_adapter_executes_embedding_attention_prefix_then_isolated_head() {
+    exercise_adapter(true);
+}
+fn exercise_adapter(include_attention: bool) {
     let config = SyntheticMoeConfig::tiny();
     let mut tensors = vec![("token_embedding.weight".to_owned(), vec![16_u64, 8])];
     for layer in 0..2 {
-        tensors.push((format!("layers.{layer}.attention.weight"), vec![8, 8]));
+        for projection in ["norm", "query", "key", "value", "output"] {
+            tensors.push((
+                format!("layers.{layer}.attention.{projection}.weight"),
+                if projection == "norm" {
+                    vec![8]
+                } else {
+                    vec![8, 8]
+                },
+            ));
+        }
         tensors.push((format!("layers.{layer}.router.weight"), vec![2, 8]));
         for expert in 0..2 {
             for projection in ["gate", "up", "down"] {
@@ -74,12 +90,12 @@ fn synthetic_adapter_embedding_and_head_produce_literal_logits() {
     let mut runtime = ok(Runtime::new(
         plan,
         checkpoint,
-        HostStoreCapacity::new(1024),
+        HostStoreCapacity::new(4096),
         ok(RuntimeDeviceCapacity::new(
-            DeviceStoreCapacity::new(1024),
-            ActivationStoreCapacity::new(96),
+            DeviceStoreCapacity::new(4096),
+            ActivationStoreCapacity::new(160),
         )),
-        ReferenceDeviceMemory::with_reported_capacity(1120),
+        ReferenceDeviceMemory::with_reported_capacity(4256),
     ));
     let execution = ExecutionContext::new(
         ExecutionTraceId::new(903),
@@ -97,6 +113,26 @@ fn synthetic_adapter_embedding_and_head_produce_literal_logits() {
     let input = match input {
         Some(v) => v,
         None => panic!("embedding"),
+    };
+    let input = if include_attention {
+        let mut prefix = None;
+        for action in ok(runtime.next_actions(
+            1,
+            Some(OperationInput::Activation {
+                execution,
+                activation: input,
+            }),
+            None,
+        )) {
+            if let SchedulerActionOutcome::Executed { activation, .. } =
+                ok(runtime.execute_attention_scheduler_action(action))
+            {
+                prefix = Some(activation);
+            }
+        }
+        prefix.expect("attention prefix")
+    } else {
+        input
     };
     let mut output = None;
     for action in ok(runtime.next_actions(

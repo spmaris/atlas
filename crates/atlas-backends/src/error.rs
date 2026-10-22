@@ -6,6 +6,41 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum BackendError {
+    #[error("HIP {primitive:?} failed during {operation:?}: {name} ({status}): {message}")]
+    HipNumericalStatus {
+        primitive: crate::NumericalPrimitive,
+        operation: crate::NumericalExecutionOperation,
+        status: i32,
+        name: String,
+        message: String,
+    },
+    #[error("{primitive:?} has invalid geometry: {reason:?}")]
+    NumericalGeometry {
+        primitive: crate::NumericalPrimitive,
+        reason: crate::NumericalGeometryFailure,
+    },
+    #[error("{operand:?} span has {actual} bytes; expected {expected}")]
+    NumericalSpan {
+        operand: crate::NumericalOperand,
+        expected: u64,
+        actual: u64,
+    },
+    #[error("{operand:?} offset {offset} must align to {alignment}")]
+    NumericalAlignment {
+        operand: crate::NumericalOperand,
+        offset: u64,
+        alignment: u64,
+    },
+    #[error("unsupported normalization stored dtype {dtype:?}")]
+    NormalizationDType { dtype: StoredDType },
+    #[error("reference {primitive:?} {operation:?} failed on call {call}")]
+    ReferenceNumericalFault {
+        primitive: crate::NumericalPrimitive,
+        operation: crate::NumericalExecutionOperation,
+        call: u64,
+    },
+    #[error("reference numerical call counter overflowed")]
+    NumericalCallCounterOverflow,
     #[error("HIP linear operation {operation:?} failed with {name} ({status}): {message}")]
     HipLinearStatus {
         operation: crate::LinearExecutionOperation,

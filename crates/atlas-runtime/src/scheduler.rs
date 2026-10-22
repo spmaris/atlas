@@ -130,6 +130,7 @@ impl Scheduler {
         match (operation.kind(), input) {
             (OperationKind::Embedding, OperationInput::Token { .. }) => {}
             (OperationKind::LanguageModelHead, OperationInput::Activation { .. }) => {}
+            (OperationKind::Attention { .. }, OperationInput::Activation { .. }) => {}
             (kind, provided) => {
                 return Err(SchedulerError::InappropriateOperationInput {
                     operation: operation_index,

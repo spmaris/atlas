@@ -9,6 +9,9 @@ use crate::{
 };
 use atlas_core::{StoredDType, TokenId};
 
+#[path = "reference_numerical.rs"]
+mod numerical_execution;
+
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct AllocationSerial(u64);
 
@@ -27,6 +30,10 @@ pub enum DeviceMemoryOutcome {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReferenceOperation {
+    Numerical {
+        primitive: crate::NumericalPrimitive,
+        operation: crate::NumericalExecutionOperation,
+    },
     Memory(DeviceMemoryOperation),
     ExecuteEmbedding,
     SynchronizeEmbedding,
@@ -121,6 +128,7 @@ impl DeviceMemoryEvent {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ReferenceFaultPlan {
+    numerical: [[Option<u64>; 2]; 4],
     allocate: Option<u64>,
     populate: Option<u64>,
     synchronize: Option<u64>,
@@ -132,6 +140,16 @@ pub struct ReferenceFaultPlan {
 }
 
 impl ReferenceFaultPlan {
+    #[must_use]
+    pub const fn fail_numerical_on_call(
+        mut self,
+        primitive: crate::NumericalPrimitive,
+        operation: crate::NumericalExecutionOperation,
+        call: u64,
+    ) -> Self {
+        self.numerical[primitive.index()][operation.index()] = Some(call);
+        self
+    }
     #[must_use]
     pub const fn fail_execute_linear_on_call(mut self, call: u64) -> Self {
         self.execute_linear = Some(call);
@@ -145,6 +163,7 @@ impl ReferenceFaultPlan {
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            numerical: [[None; 2]; 4],
             allocate: None,
             populate: None,
             synchronize: None,
@@ -325,6 +344,7 @@ impl Drop for ReferenceAllocation {
 }
 
 pub struct ReferenceDeviceMemory {
+    numerical_calls: [[u64; 2]; 4],
     device: DeviceInfo,
     faults: ReferenceFaultPlan,
     journal: Rc<RefCell<ReferenceJournal>>,
@@ -362,6 +382,7 @@ impl ReferenceDeviceMemory {
     ) -> Self {
         Self {
             device: reference_device(0, total_memory),
+            numerical_calls: [[0; 2]; 4],
             faults,
             journal: Rc::new(RefCell::new(ReferenceJournal {
                 memory_events: Vec::new(),

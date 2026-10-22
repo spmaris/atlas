@@ -3,6 +3,12 @@ use thiserror::Error;
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum PlanError {
+    #[error("attention operation {operation} is invalid")]
+    Attention {
+        operation: usize,
+        #[source]
+        source: crate::AttentionPlanError,
+    },
     #[error("duplicate tensor identifier {id:?}")]
     DuplicateTensor { id: TensorId },
     #[error("tensor identifier {id:?} collides between {first_name} and {second_name}")]

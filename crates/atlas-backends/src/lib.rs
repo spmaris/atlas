@@ -3,7 +3,19 @@
     reason = "Atlas requires explicit match-based Result propagation at subsystem boundaries"
 )]
 
+mod attention;
 mod backend;
+mod elementwise;
+mod normalization;
+mod numerical;
+mod rotary;
+pub use attention::SingleTokenAttentionExecutionBackend;
+pub use elementwise::ResidualExecutionBackend;
+pub use normalization::RmsNormalizationExecutionBackend;
+pub use numerical::{
+    NumericalExecutionOperation, NumericalGeometryFailure, NumericalOperand, NumericalPrimitive,
+};
+pub use rotary::{RotaryExecutionBackend, RotaryParameters};
 mod cpu;
 mod device;
 mod device_memory;

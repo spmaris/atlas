@@ -1,4 +1,6 @@
+mod attention;
 mod dtype;
+pub use attention::{AttentionPlan, AttentionPlanError, DENSE_ATTENTION_ROLES, DenseAttentionPlan};
 mod error;
 mod id;
 mod plan;

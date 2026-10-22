@@ -105,9 +105,11 @@ fn synthetic_fixture_shape(name: &str) -> Vec<u64> {
         vec![16, 8]
     } else if name.ends_with("router.weight") {
         vec![2, 8]
-    } else if name.ends_with("attention.weight") || name.contains(".experts.") {
+    } else if (name.contains(".attention.") && !name.ends_with("norm.weight"))
+        || name.contains(".experts.")
+    {
         vec![8, 8]
-    } else if name == "final_norm.weight" {
+    } else if name == "final_norm.weight" || name.ends_with(".attention.norm.weight") {
         vec![8]
     } else {
         vec![1]
@@ -117,7 +119,9 @@ fn synthetic_fixture_shape(name: &str) -> Vec<u64> {
 fn synthetic_names(config: &SyntheticMoeConfig) -> Vec<String> {
     let mut names = vec!["token_embedding.weight".to_owned()];
     for layer in 0..config.layers() {
-        names.push(format!("layers.{layer}.attention.weight"));
+        for projection in ["norm", "query", "key", "value", "output"] {
+            names.push(format!("layers.{layer}.attention.{projection}.weight"));
+        }
         names.push(format!("layers.{layer}.router.weight"));
         for expert in 0..config.experts() {
             for projection in ["gate", "up", "down"] {
@@ -317,6 +321,10 @@ fn synthetic_adapter_builds_expert_groups_through_the_public_trait() {
     let (_directory, checkpoint) = checkpoint(&synthetic_names(&config));
     let adapter: &dyn ModelAdapter<SyntheticMoeConfig> = &SyntheticMoeAdapter;
     let plan = require_ok(adapter.build_plan(&config, &checkpoint));
+    assert!(matches!(
+        plan.operations()[1].attention(),
+        Some(atlas_core::AttentionPlan::DensePrefix(_))
+    ));
 
     assert!(
         plan.weight_groups()
@@ -339,6 +347,10 @@ fn deepseek_adapter_keeps_model_specific_names_at_the_adapter_boundary() {
     let plan = require_ok(DeepSeekV4FlashAdapter.build_plan(&config, &checkpoint));
 
     assert_eq!(plan.name(), "deepseek-v4-flash");
+    assert_eq!(
+        plan.operations()[1].attention(),
+        Some(atlas_core::AttentionPlan::Unsupported)
+    );
     assert_eq!(plan.tensors().count(), 41);
     assert!(plan.tensors().any(|tensor| tensor.name() == "norm.weight"));
     assert!(

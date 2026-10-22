@@ -227,7 +227,7 @@ pub struct DeviceActivationStore<A> {
     next_id: u64,
     activations: BTreeMap<ActivationId, DeviceActivation<A>>,
     #[cfg(test)]
-    fail_next_commit: bool,
+    fail_next_commit: Option<u64>,
 }
 
 impl<A: DeviceAllocation> DeviceActivationStore<A> {
@@ -242,7 +242,7 @@ impl<A: DeviceAllocation> DeviceActivationStore<A> {
             next_id: 0,
             activations: BTreeMap::new(),
             #[cfg(test)]
-            fail_next_commit: false,
+            fail_next_commit: None,
         }
     }
 
@@ -346,12 +346,16 @@ impl<A: DeviceAllocation> DeviceActivationStore<A> {
             Err(error) => return Err(Box::new(ActivationStoreCommitFailure { error, staged })),
         };
         #[cfg(test)]
-        if self.fail_next_commit {
-            self.fail_next_commit = false;
+        if self.fail_next_commit == Some(0) {
+            self.fail_next_commit = None;
             return Err(Box::new(ActivationStoreCommitFailure {
                 error: ActivationStoreError::AccountingOverflow,
                 staged,
             }));
+        }
+        #[cfg(test)]
+        if let Some(remaining) = self.fail_next_commit.as_mut() {
+            *remaining -= 1;
         }
         let next_resident = match self.resident_bytes.checked_add(allocation_bytes) {
             Some(value) => value,
@@ -391,7 +395,11 @@ impl<A: DeviceAllocation> DeviceActivationStore<A> {
 
     #[cfg(test)]
     pub(crate) fn fail_next_commit_for_test(&mut self) {
-        self.fail_next_commit = true;
+        self.fail_next_commit = Some(0);
+    }
+    #[cfg(test)]
+    pub(crate) fn fail_commit_after_for_test(&mut self, successful_commits: u64) {
+        self.fail_next_commit = Some(successful_commits);
     }
 
     fn validate_staged(

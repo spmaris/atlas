@@ -33,6 +33,50 @@ impl RawRocmDeviceV1 {
 }
 
 unsafe extern "C" {
+    pub(crate) fn atlas_hip_rms_v1(
+        input: *const c_void,
+        input_offset: u64,
+        weights: *const c_void,
+        weight_offset: u64,
+        features: u64,
+        dtype: u32,
+        epsilon: f32,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_rotary_v1(
+        input: *const c_void,
+        input_offset: u64,
+        heads: u64,
+        width: u64,
+        rotary: u64,
+        base: f32,
+        position: u64,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_attention_prefix_v1(
+        query: *const c_void,
+        query_offset: u64,
+        key: *const c_void,
+        key_offset: u64,
+        value: *const c_void,
+        value_offset: u64,
+        heads: u64,
+        width: u64,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_residual_v1(
+        left: *const c_void,
+        left_offset: u64,
+        right: *const c_void,
+        right_offset: u64,
+        features: u64,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_synchronize_numerical_v1() -> i32;
     pub(crate) fn atlas_hip_linear_to_f32_v1(
         input: *const c_void,
         input_offset: u64,

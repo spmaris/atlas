@@ -56,6 +56,22 @@ int32_t atlas_hip_linear_to_f32_v1(const void* input, uint64_t input_offset,
     uint32_t dtype, void* output, uint64_t output_offset);
 int32_t atlas_hip_synchronize_linear_v1(void);
 
+/* Numerical spans, alignment, dtype and device are checked by safe Rust.
+ * No ownership transfers across these entry points. */
+int32_t atlas_hip_rms_v1(const void* input, uint64_t input_offset, const void* weights,
+    uint64_t weight_offset, uint64_t features, uint32_t dtype, float epsilon,
+    void* output, uint64_t output_offset);
+int32_t atlas_hip_rotary_v1(const void* input, uint64_t input_offset, uint64_t heads,
+    uint64_t width, uint64_t rotary, float base, uint64_t position,
+    void* output, uint64_t output_offset);
+int32_t atlas_hip_attention_prefix_v1(const void* query, uint64_t query_offset,
+    const void* key, uint64_t key_offset, const void* value, uint64_t value_offset,
+    uint64_t heads, uint64_t width, void* output, uint64_t output_offset);
+int32_t atlas_hip_residual_v1(const void* left, uint64_t left_offset,
+    const void* right, uint64_t right_offset, uint64_t features,
+    void* output, uint64_t output_offset);
+int32_t atlas_hip_synchronize_numerical_v1(void);
+
 #ifdef __cplusplus
 }
 #endif

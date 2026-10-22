@@ -36,9 +36,11 @@ fn synthetic_fixture_shape(name: &str) -> Vec<u64> {
         vec![16, 8]
     } else if name.ends_with("router.weight") {
         vec![2, 8]
-    } else if name.ends_with("attention.weight") || name.contains(".experts.") {
+    } else if (name.contains(".attention.") && !name.ends_with("norm.weight"))
+        || name.contains(".experts.")
+    {
         vec![8, 8]
-    } else if name == "final_norm.weight" {
+    } else if name == "final_norm.weight" || name.ends_with(".attention.norm.weight") {
         vec![8]
     } else {
         vec![1]
@@ -48,7 +50,9 @@ fn synthetic_fixture_shape(name: &str) -> Vec<u64> {
 fn synthetic_names() -> Vec<String> {
     let mut names = vec!["token_embedding.weight".to_owned()];
     for layer in 0..2 {
-        names.push(format!("layers.{layer}.attention.weight"));
+        for projection in ["norm", "query", "key", "value", "output"] {
+            names.push(format!("layers.{layer}.attention.{projection}.weight"));
+        }
         names.push(format!("layers.{layer}.router.weight"));
         for expert in 0..2 {
             for projection in ["gate", "up", "down"] {

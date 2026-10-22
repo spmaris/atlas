@@ -21,6 +21,7 @@ pub struct Operation {
     kind: OperationKind,
     required_weight_groups: Vec<WeightGroupId>,
     routed_weight_groups: Option<RoutedWeightGroups>,
+    attention: Option<crate::AttentionPlan>,
 }
 
 impl Operation {
@@ -30,6 +31,7 @@ impl Operation {
             kind,
             required_weight_groups,
             routed_weight_groups: None,
+            attention: None,
         }
     }
 
@@ -47,12 +49,31 @@ impl Operation {
                 candidates,
                 max_active,
             }),
+            attention: None,
         }
     }
 
     #[must_use]
     pub const fn kind(&self) -> &OperationKind {
         &self.kind
+    }
+
+    #[must_use]
+    pub fn with_attention(
+        layer: u32,
+        group: WeightGroupId,
+        attention: crate::AttentionPlan,
+    ) -> Self {
+        Self {
+            kind: OperationKind::Attention { layer },
+            required_weight_groups: vec![group],
+            routed_weight_groups: None,
+            attention: Some(attention),
+        }
+    }
+    #[must_use]
+    pub const fn attention(&self) -> Option<crate::AttentionPlan> {
+        self.attention
     }
     #[must_use]
     pub fn required_weight_groups(&self) -> impl ExactSizeIterator<Item = WeightGroupId> + '_ {
@@ -212,6 +233,22 @@ impl ModelPlan {
             }
         }
         for (operation_index, operation) in operations.iter().enumerate() {
+            if let Some(crate::AttentionPlan::DensePrefix(metadata)) = operation.attention() {
+                match validate_dense_attention(
+                    operation,
+                    metadata,
+                    &indexed_groups,
+                    &indexed_tensors,
+                ) {
+                    Ok(()) => {}
+                    Err(source) => {
+                        return Err(PlanError::Attention {
+                            operation: operation_index,
+                            source,
+                        });
+                    }
+                }
+            }
             let mut referenced = BTreeSet::new();
             for group in operation.required_weight_groups() {
                 let weight_group = match indexed_groups.get(&group) {
@@ -343,6 +380,63 @@ impl ModelPlan {
     pub fn exclusions(&self) -> &[PlanExclusion] {
         &self.exclusions
     }
+}
+
+fn validate_dense_attention(
+    operation: &Operation,
+    metadata: crate::DenseAttentionPlan,
+    groups: &BTreeMap<WeightGroupId, WeightGroup>,
+    tensors: &BTreeMap<TensorId, TensorSpec>,
+) -> Result<(), crate::AttentionPlanError> {
+    use crate::AttentionPlanError;
+    let layer = match operation.kind() {
+        OperationKind::Attention { layer } => *layer,
+        _ => return Err(AttentionPlanError::WeightGroup),
+    };
+    let group = match operation
+        .required_weight_groups()
+        .next()
+        .and_then(|id| groups.get(&id))
+    {
+        Some(g) if g.kind() == &WeightGroupKind::Attention { layer } => g,
+        _ => return Err(AttentionPlanError::WeightGroup),
+    };
+    if group.members().len() != 5 {
+        return Err(AttentionPlanError::RoleCount);
+    }
+    let mut identities = BTreeSet::new();
+    for role in crate::DENSE_ATTENTION_ROLES {
+        let mut members = group.members().filter(|m| m.role() == role);
+        let member = match members.next() {
+            Some(m) if members.next().is_none() => m,
+            _ => return Err(AttentionPlanError::TensorRole { role }),
+        };
+        if !identities.insert(member.tensor()) {
+            return Err(AttentionPlanError::TensorRole { role });
+        }
+        let tensor = match tensors.get(&member.tensor()) {
+            Some(t) => t,
+            None => return Err(AttentionPlanError::TensorShape { role }),
+        };
+        let shape = if role == TensorRole::Normalization {
+            vec![metadata.hidden_size()]
+        } else {
+            vec![metadata.hidden_size(), metadata.hidden_size()]
+        };
+        if tensor.shape() != shape
+            || tensor.quantization().is_some()
+            || tensor.packed_layout().is_some()
+        {
+            return Err(AttentionPlanError::TensorShape { role });
+        }
+        if !matches!(tensor.stored_dtype(), StoredDType::F32 | StoredDType::Bf16) {
+            return Err(AttentionPlanError::TensorDType {
+                role,
+                dtype: tensor.stored_dtype(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn validate_packed_layout(tensor: &TensorSpec) -> Result<(), PlanError> {

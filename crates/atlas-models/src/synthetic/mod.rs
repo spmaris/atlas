@@ -51,25 +51,58 @@ impl ModelAdapter<SyntheticMoeConfig> for SyntheticMoeAdapter {
         ));
 
         for layer in 0..config.layers() {
-            let attention_group = match append_single(
-                checkpoint,
-                &format!("layers.{layer}.attention.weight"),
-                vec![
-                    u64::from(config.hidden_size()),
-                    u64::from(config.hidden_size()),
-                ],
-                TensorRole::Weight,
-                WeightGroupKind::Attention { layer },
-                &mut next_group,
-                &mut tensors,
-                &mut groups,
-            ) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
+            let hidden = u64::from(config.hidden_size());
+            let metadata =
+                match atlas_core::DenseAttentionPlan::new(hidden, 1, hidden, 2, 1e-5, 10000.) {
+                    Ok(value) => value,
+                    Err(source) => {
+                        return Err(ModelError::Plan(atlas_core::PlanError::Attention {
+                            operation: operations.len(),
+                            source,
+                        }));
+                    }
+                };
+            let attention_group = WeightGroupId::new(next_group);
+            next_group = match next_group.checked_add(1) {
+                Some(value) => value,
+                None => return Err(ModelError::WeightGroupIdOverflow),
             };
-            operations.push(Operation::new(
-                OperationKind::Attention { layer },
-                vec![attention_group],
+            let mut members = Vec::with_capacity(5);
+            for (name, role) in [
+                ("norm", TensorRole::Normalization),
+                ("query", TensorRole::AttentionQueryWeight),
+                ("key", TensorRole::AttentionKeyWeight),
+                ("value", TensorRole::AttentionValueWeight),
+                ("output", TensorRole::AttentionOutputWeight),
+            ] {
+                let tensor = match resolve_tensor_spec(
+                    checkpoint,
+                    ModelTensorDeclaration::new(
+                        format!("layers.{layer}.attention.{name}.weight"),
+                        if role == TensorRole::Normalization {
+                            vec![hidden]
+                        } else {
+                            vec![hidden, hidden]
+                        },
+                        StoredDType::F32,
+                        None,
+                    ),
+                ) {
+                    Ok(value) => value,
+                    Err(error) => return Err(error),
+                };
+                members.push(WeightGroupMember::new(tensor.id(), role));
+                tensors.push(tensor);
+            }
+            groups.push(WeightGroup::new(
+                attention_group,
+                WeightGroupKind::Attention { layer },
+                members,
+            ));
+            operations.push(Operation::with_attention(
+                layer,
+                attention_group,
+                atlas_core::AttentionPlan::DensePrefix(metadata),
             ));
 
             let router_group = match append_single(

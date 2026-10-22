@@ -22,6 +22,8 @@ use crate::{
     StagedDeviceActivation, StagedDeviceWeightGroup, TierState,
 };
 
+#[path = "attention_execution.rs"]
+mod attention_execution;
 #[path = "linear_execution.rs"]
 mod linear_execution;
 
@@ -304,6 +306,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             {
                 Some(OperationKind::LanguageModelHead) => {
                     Err(RuntimeError::LinearExecutionBackendRequired {
+                        operation: operation_index,
+                    })
+                }
+                Some(OperationKind::Attention { .. }) => {
+                    Err(RuntimeError::AttentionExecutionBackendRequired {
                         operation: operation_index,
                     })
                 }

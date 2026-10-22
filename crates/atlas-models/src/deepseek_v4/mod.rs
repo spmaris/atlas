@@ -87,9 +87,10 @@ impl ModelAdapter<DeepSeekV4FlashConfig> for DeepSeekV4FlashAdapter {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
-            operations.push(Operation::new(
-                OperationKind::Attention { layer },
-                vec![attention_group],
+            operations.push(Operation::with_attention(
+                layer,
+                attention_group,
+                atlas_core::AttentionPlan::Unsupported,
             ));
 
             let router = match router_bindings(config, checkpoint, layer) {
