@@ -3,6 +3,12 @@ use thiserror::Error;
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum PlanError {
+    #[error("normalization operation {operation} has invalid metadata")]
+    Normalization {
+        operation: usize,
+        #[source]
+        source: crate::NormalizationPlanError,
+    },
     #[error("expert operation {operation} has invalid metadata")]
     Expert {
         operation: usize,

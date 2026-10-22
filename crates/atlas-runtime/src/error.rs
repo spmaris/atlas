@@ -413,6 +413,55 @@ pub enum RuntimeDeviceCapacityError {
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("residual operation {operation} requires the explicit residual execution boundary")]
+    ResidualExecutionBackendRequired { operation: usize },
+    #[error("residual operation {operation} violates its numerical or input contract")]
+    ResidualContract { operation: usize },
+    #[error("residual operation {operation} backend failed during {phase:?}")]
+    ResidualBackend {
+        operation: usize,
+        phase: atlas_backends::NumericalExecutionOperation,
+        #[source]
+        source: BackendError,
+    },
+    #[error(
+        "final normalization operation {operation} requires the explicit normalization execution boundary"
+    )]
+    NormalizationExecutionBackendRequired { operation: usize },
+    #[error("final normalization operation {operation} violates its numerical or weight contract")]
+    NormalizationContract { operation: usize },
+    #[error("final normalization operation {operation} backend failed during {phase:?}")]
+    NormalizationBackend {
+        operation: usize,
+        phase: atlas_backends::NumericalExecutionOperation,
+        #[source]
+        source: BackendError,
+    },
+    #[error("single-token forward pass has an invalid operation or topology contract")]
+    ForwardContract,
+    #[error("cannot reserve bounded host logits buffer")]
+    LogitsHostAllocation {
+        #[source]
+        source: std::collections::TryReserveError,
+    },
+    #[error("operation {operation} failed bounded logits readback")]
+    LogitsReadback {
+        operation: usize,
+        #[source]
+        source: BackendError,
+    },
+    #[error("next-token selection requires at least one vocabulary logit")]
+    EmptyLogitsSelection,
+    #[error(
+        "next-token selection encountered non-finite logit (bits={bits:#010x}) at vocabulary index {vocabulary_index}"
+    )]
+    NonFiniteLogit { vocabulary_index: usize, bits: u32 },
+    #[error("forward cleanup failed after an earlier error")]
+    ForwardCleanup {
+        #[source]
+        primary: Box<RuntimeError>,
+        secondary: Box<RuntimeError>,
+    },
     #[error("expert operation {operation} violates its numerical contract")]
     ExpertContract { operation: usize },
     #[error("expert operation {operation} backend failed during {phase:?}")]

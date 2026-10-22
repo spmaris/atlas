@@ -26,6 +26,8 @@ use crate::{
 mod attention_execution;
 #[path = "expert_execution.rs"]
 mod expert_execution;
+#[path = "forward.rs"]
+pub(crate) mod forward;
 #[path = "routing_execution.rs"]
 mod routing_execution;
 pub use routing_execution::RouterActionOutcome;
@@ -331,6 +333,16 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 }
                 Some(OperationKind::Attention { .. }) => {
                     Err(RuntimeError::AttentionExecutionBackendRequired {
+                        operation: operation_index,
+                    })
+                }
+                Some(OperationKind::Residual { .. }) => {
+                    Err(RuntimeError::ResidualExecutionBackendRequired {
+                        operation: operation_index,
+                    })
+                }
+                Some(OperationKind::FinalNormalization) => {
+                    Err(RuntimeError::NormalizationExecutionBackendRequired {
                         operation: operation_index,
                     })
                 }
@@ -1973,7 +1985,7 @@ fn release_activation_allocations<B: DeviceMemoryBackend>(
     }
 }
 
-fn cancel_activation_reservation<A: DeviceAllocation>(
+pub(crate) fn cancel_activation_reservation<A: DeviceAllocation>(
     store: &mut DeviceActivationStore<A>,
     activation: ActivationId,
     primary: RuntimeError,
@@ -1991,7 +2003,7 @@ fn cancel_activation_reservation<A: DeviceAllocation>(
     }
 }
 
-fn cleanup_staged_activation<B: DeviceMemoryBackend>(
+pub(crate) fn cleanup_staged_activation<B: DeviceMemoryBackend>(
     store: &mut DeviceActivationStore<B::Allocation>,
     device_memory: &mut B,
     activation: ActivationId,

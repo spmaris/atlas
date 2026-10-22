@@ -1,29 +1,31 @@
 mod attention;
-mod expert;
-pub use expert::{ExpertPlan, ExpertPlanError, RoutingWeightPlacement, RoutingWeightSource};
 mod dtype;
-pub use attention::{AttentionPlan, AttentionPlanError, DENSE_ATTENTION_ROLES, DenseAttentionPlan};
 mod error;
+mod expert;
 mod id;
+mod normalization;
 mod plan;
+mod routing;
 mod tensor;
 mod weight_group;
 
+pub use attention::{AttentionPlan, AttentionPlanError, DENSE_ATTENTION_ROLES, DenseAttentionPlan};
 pub use dtype::StoredDType;
 pub use error::PlanError;
+pub use expert::{ExpertPlan, ExpertPlanError, RoutingWeightPlacement, RoutingWeightSource};
 pub use id::{
     ActivationId, ExecutionContext, ExecutionTraceId, TensorId, TokenId, TokenPosition,
     WeightGroupId,
 };
+pub use normalization::{NormalizationPlan, NormalizationPlanError, RmsNormalizationPlan};
 pub use plan::{
     ModelPlan, Operation, OperationKind, PlanExclusion, PlanExclusionReason, RoutedWeightGroups,
+};
+pub use routing::{
+    DenseRoutingPlan, ExpertSelection, RoutingDecision, RoutingError, RoutingNormalization,
+    RoutingPlan,
 };
 pub use tensor::{
     LogicalElementKind, PackedElementOrder, PackedTensorLayout, QuantizationMetadata, TensorSpec,
 };
 pub use weight_group::{TensorRole, WeightGroup, WeightGroupKind, WeightGroupMember};
-mod routing;
-pub use routing::{
-    DenseRoutingPlan, ExpertSelection, RoutingDecision, RoutingError, RoutingNormalization,
-    RoutingPlan,
-};

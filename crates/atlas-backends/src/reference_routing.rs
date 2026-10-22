@@ -108,3 +108,62 @@ impl crate::RouterScoreReadbackBackend for ReferenceDeviceMemory {
         )
     }
 }
+
+impl crate::BoundedF32ReadbackBackend for ReferenceDeviceMemory {
+    fn read_f32_slice(
+        &mut self,
+        source: DeviceAllocationView<'_, Self::Allocation>,
+        output: &mut [f32],
+    ) -> Result<(), BackendError> {
+        let bytes = match crate::readback::validate(self.device.id(), &source, output.len()) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let data = match source.allocation().resource.as_ref() {
+            Some(v) => v,
+            None => {
+                return Err(BackendError::AllocationAlreadyReleased {
+                    device: source.device_id(),
+                });
+            }
+        };
+        let start = match device_length_to_usize(source.offset()) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let serial = source.allocation().serial;
+        match self.begin_router_readback(
+            RouterReadbackOperation::Copy,
+            Some(serial),
+            source.offset(),
+            bytes,
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        for (i, value) in output.iter_mut().enumerate() {
+            let index = start + i * 4;
+            *value = f32::from_le_bytes([
+                data[index],
+                data[index + 1],
+                data[index + 2],
+                data[index + 3],
+            ]);
+        }
+        record_execution(
+            &self.journal,
+            ReferenceEvent {
+                operation: ReferenceOperation::RouterReadback(RouterReadbackOperation::Copy),
+                allocation: Some(serial),
+                offset: source.offset(),
+                byte_len: bytes,
+                outcome: DeviceMemoryOutcome::Completed,
+                release_kind: None,
+            },
+        )
+    }
+
+    fn synchronize_f32_readback(&mut self) -> Result<(), BackendError> {
+        <Self as crate::RouterScoreReadbackBackend>::synchronize_router_score_readback(self)
+    }
+}

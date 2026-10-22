@@ -103,9 +103,8 @@ fn sharded_checkpoint(
 fn synthetic_fixture_shape(name: &str) -> Vec<u64> {
     if name == "token_embedding.weight" || name == "lm_head.weight" {
         vec![16, 8]
-    } else if name.ends_with("router.weight") {
-        vec![2, 8]
-    } else if (name.contains(".attention.") && !name.ends_with("norm.weight"))
+    } else if name.ends_with("router.weight")
+        || (name.contains(".attention.") && !name.ends_with("norm.weight"))
         || name.contains(".experts.")
     {
         vec![8, 8]

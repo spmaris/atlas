@@ -61,13 +61,20 @@ pub enum OperationInput {
         execution: ExecutionContext,
         activation: ActivationId,
     },
+    Residual {
+        execution: ExecutionContext,
+        left: ActivationId,
+        right: ActivationId,
+    },
 }
 
 impl OperationInput {
     #[must_use]
     pub const fn execution(self) -> ExecutionContext {
         match self {
-            Self::Token { execution } | Self::Activation { execution, .. } => execution,
+            Self::Token { execution }
+            | Self::Activation { execution, .. }
+            | Self::Residual { execution, .. } => execution,
         }
     }
 }
@@ -172,6 +179,8 @@ impl Scheduler {
                 OperationKind::Routing { .. } | OperationKind::SparseExperts { .. },
                 OperationInput::Activation { .. },
             ) => {}
+            (OperationKind::Residual { .. }, OperationInput::Residual { .. }) => {}
+            (OperationKind::FinalNormalization, OperationInput::Activation { .. }) => {}
             (kind, provided) => {
                 return Err(SchedulerError::InappropriateOperationInput {
                     operation: operation_index,

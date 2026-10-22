@@ -16,7 +16,7 @@ impl SyntheticMoeConfig {
     pub const fn tiny() -> Self {
         Self {
             layers: 2,
-            experts: 2,
+            experts: 8,
             top_k: 2,
             hidden_size: 8,
             vocabulary_size: 16,

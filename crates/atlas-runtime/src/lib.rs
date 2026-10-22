@@ -38,6 +38,7 @@ pub use residency::{
     ResidencyTransition, TierFailure, TierState,
 };
 pub use runtime::RouterActionOutcome;
+pub use runtime::forward::{ForwardOutcome, select_next_token};
 pub use runtime::{
     ActivationEvictionOutcome, DeviceEvictionOutcome, HostEvictionOutcome, Runtime,
     RuntimeDeviceCapacity, SchedulerActionOutcome,

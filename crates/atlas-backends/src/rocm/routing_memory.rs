@@ -58,3 +58,45 @@ impl RouterScoreReadbackBackend for RocmDeviceMemory {
         status(RouterReadbackOperation::Synchronize, value)
     }
 }
+
+impl crate::BoundedF32ReadbackBackend for RocmDeviceMemory {
+    fn read_f32_slice(
+        &mut self,
+        source: DeviceAllocationView<'_, Self::Allocation>,
+        output: &mut [f32],
+    ) -> Result<(), BackendError> {
+        let bytes = match crate::readback::validate(self.device.id(), &source, output.len()) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let resource = match source.allocation().resource.as_ref() {
+            Some(v) => v,
+            None => {
+                return Err(BackendError::AllocationAlreadyReleased {
+                    device: source.device_id(),
+                });
+            }
+        };
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        // SAFETY: checked live, aligned F32 view on the bound device has exactly
+        // output.len()*4 bytes. The unique host slice is writable for that count;
+        // HIP's blocking D2H call retains neither pointer after return. The caller
+        // additionally synchronizes before publishing any token selection.
+        let value = unsafe {
+            super::super::ffi::atlas_hip_copy_d2h_v1(
+                output.as_mut_ptr().cast(),
+                resource.pointer,
+                source.offset(),
+                bytes,
+            )
+        };
+        status(RouterReadbackOperation::Copy, value)
+    }
+
+    fn synchronize_f32_readback(&mut self) -> Result<(), BackendError> {
+        <Self as RouterScoreReadbackBackend>::synchronize_router_score_readback(self)
+    }
+}

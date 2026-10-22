@@ -24,6 +24,7 @@ pub struct Operation {
     attention: Option<crate::AttentionPlan>,
     routing: Option<crate::RoutingPlan>,
     expert: Option<crate::ExpertPlan>,
+    normalization: Option<crate::NormalizationPlan>,
 }
 
 impl Operation {
@@ -36,6 +37,7 @@ impl Operation {
             attention: None,
             routing: None,
             expert: None,
+            normalization: None,
         }
     }
 
@@ -56,6 +58,7 @@ impl Operation {
             attention: None,
             routing: None,
             expert: None,
+            normalization: None,
         }
     }
 
@@ -77,6 +80,7 @@ impl Operation {
             attention: Some(attention),
             routing: None,
             expert: None,
+            normalization: None,
         }
     }
     #[must_use]
@@ -92,6 +96,7 @@ impl Operation {
             attention: None,
             routing: Some(routing),
             expert: None,
+            normalization: None,
         }
     }
     #[must_use]
@@ -106,6 +111,25 @@ impl Operation {
     #[must_use]
     pub const fn expert_execution(&self) -> Option<crate::ExpertPlan> {
         self.expert
+    }
+    #[must_use]
+    pub fn with_normalization(
+        group: WeightGroupId,
+        normalization: crate::NormalizationPlan,
+    ) -> Self {
+        Self {
+            kind: OperationKind::FinalNormalization,
+            required_weight_groups: vec![group],
+            routed_weight_groups: None,
+            attention: None,
+            routing: None,
+            expert: None,
+            normalization: Some(normalization),
+        }
+    }
+    #[must_use]
+    pub const fn normalization(&self) -> Option<crate::NormalizationPlan> {
+        self.normalization
     }
     #[must_use]
     pub fn required_weight_groups(&self) -> impl ExactSizeIterator<Item = WeightGroupId> + '_ {
@@ -308,6 +332,22 @@ impl ModelPlan {
                     Ok(()) => {}
                     Err(source) => {
                         return Err(PlanError::Expert {
+                            operation: operation_index,
+                            source,
+                        });
+                    }
+                }
+            }
+            if let Some(crate::NormalizationPlan::Rms(metadata)) = operation.normalization() {
+                match validate_rms_normalization(
+                    operation,
+                    metadata,
+                    &indexed_groups,
+                    &indexed_tensors,
+                ) {
+                    Ok(()) => {}
+                    Err(source) => {
+                        return Err(PlanError::Normalization {
                             operation: operation_index,
                             source,
                         });
@@ -721,6 +761,36 @@ fn validate_quantization(
         });
     }
     Ok(())
+}
+
+fn validate_rms_normalization(
+    operation: &Operation,
+    metadata: crate::RmsNormalizationPlan,
+    groups: &BTreeMap<WeightGroupId, WeightGroup>,
+    tensors: &BTreeMap<TensorId, TensorSpec>,
+) -> Result<(), crate::NormalizationPlanError> {
+    if operation.kind() != &OperationKind::FinalNormalization {
+        return Err(crate::NormalizationPlanError::Contract);
+    }
+    let mut required = operation.required_weight_groups();
+    let group = match required.next().and_then(|id| groups.get(&id)) {
+        Some(group)
+            if required.next().is_none() && group.kind() == &WeightGroupKind::Normalization =>
+        {
+            group
+        }
+        _ => return Err(crate::NormalizationPlanError::Contract),
+    };
+    let mut members = group.members();
+    let member = match members.next() {
+        Some(member) if members.next().is_none() => member,
+        _ => return Err(crate::NormalizationPlanError::Contract),
+    };
+    let tensor = match tensors.get(&member.tensor()) {
+        Some(tensor) => tensor,
+        None => return Err(crate::NormalizationPlanError::Contract),
+    };
+    metadata.validate_weight(member.role(), tensor)
 }
 
 fn validate_expert_operation(

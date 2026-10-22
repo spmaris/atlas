@@ -220,9 +220,19 @@ impl ModelAdapter<SyntheticMoeConfig> for SyntheticMoeAdapter {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        operations.push(Operation::new(
-            OperationKind::FinalNormalization,
-            vec![norm_group],
+        let norm_plan =
+            match atlas_core::RmsNormalizationPlan::new(u64::from(config.hidden_size()), 1e-5) {
+                Ok(value) => value,
+                Err(source) => {
+                    return Err(ModelError::Plan(atlas_core::PlanError::Normalization {
+                        operation: operations.len(),
+                        source,
+                    }));
+                }
+            };
+        operations.push(Operation::with_normalization(
+            norm_group,
+            atlas_core::NormalizationPlan::Rms(norm_plan),
         ));
         let head_group = match append_single(
             checkpoint,

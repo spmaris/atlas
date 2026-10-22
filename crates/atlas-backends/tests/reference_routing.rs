@@ -60,3 +60,22 @@ fn invalid_score_readback_and_injected_failures_never_publish_scores() {
         }
     }
 }
+
+#[test]
+fn bounded_f32_readback_validates_geometry_and_copies_logits() {
+    let mut b = ReferenceDeviceMemory::new();
+    let y = allocation(&mut b, &bytes(&[-0.5, 4.25, 1.0, 4.25]));
+    let mut out = [0.0_f32; 4];
+    ok(b.read_f32_slice(ok(DeviceAllocationView::new(&y, 0, 16)), &mut out));
+    ok(b.synchronize_f32_readback());
+    assert_eq!(out, [-0.5, 4.25, 1.0, 4.25]);
+
+    assert!(
+        b.read_f32_slice(ok(DeviceAllocationView::new(&y, 0, 16)), &mut [])
+            .is_err()
+    );
+    assert!(
+        b.read_f32_slice(ok(DeviceAllocationView::new(&y, 0, 12)), &mut out)
+            .is_err()
+    );
+}

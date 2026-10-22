@@ -211,9 +211,9 @@ impl ModelAdapter<DeepSeekV4FlashConfig> for DeepSeekV4FlashAdapter {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        operations.push(Operation::new(
-            OperationKind::FinalNormalization,
-            vec![norm_group],
+        operations.push(Operation::with_normalization(
+            norm_group,
+            atlas_core::NormalizationPlan::Unsupported,
         ));
 
         let head = match head_bindings(config, checkpoint) {

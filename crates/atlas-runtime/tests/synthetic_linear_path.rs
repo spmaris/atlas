@@ -118,8 +118,8 @@ fn exercise_adapter_mode(include_attention: bool, include_routing: bool, include
                 },
             ));
         }
-        tensors.push((format!("layers.{layer}.router.weight"), vec![2, 8]));
-        for expert in 0..2 {
+        tensors.push((format!("layers.{layer}.router.weight"), vec![8, 8]));
+        for expert in 0..8 {
             for projection in ["gate", "up", "down"] {
                 tensors.push((
                     format!("layers.{layer}.experts.{expert}.{projection}.weight"),
@@ -253,7 +253,7 @@ fn exercise_adapter_mode(include_attention: bool, include_routing: bool, include
                 summary.checkpoint_bytes,
                 summary.h2d_bytes
             ),
-            (2, 2, 1600, 1600)
+            (2, 2, 1792, 1792)
         );
         if include_experts {
             let first = decision.selected_groups().next().expect("selected");

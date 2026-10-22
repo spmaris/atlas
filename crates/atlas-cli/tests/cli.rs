@@ -34,9 +34,8 @@ fn checkpoint(names: &[String]) -> (tempfile::TempDir, std::path::PathBuf) {
 fn synthetic_fixture_shape(name: &str) -> Vec<u64> {
     if name == "token_embedding.weight" || name == "lm_head.weight" {
         vec![16, 8]
-    } else if name.ends_with("router.weight") {
-        vec![2, 8]
-    } else if (name.contains(".attention.") && !name.ends_with("norm.weight"))
+    } else if name.ends_with("router.weight")
+        || (name.contains(".attention.") && !name.ends_with("norm.weight"))
         || name.contains(".experts.")
     {
         vec![8, 8]
@@ -54,7 +53,7 @@ fn synthetic_names() -> Vec<String> {
             names.push(format!("layers.{layer}.attention.{projection}.weight"));
         }
         names.push(format!("layers.{layer}.router.weight"));
-        for expert in 0..2 {
+        for expert in 0..8 {
             for projection in ["gate", "up", "down"] {
                 names.push(format!(
                     "layers.{layer}.experts.{expert}.{projection}.weight"
@@ -100,7 +99,7 @@ fn plan_builds_synthetic_model_through_runtime() {
     assert!(output.status.success());
     assert!(stdout.contains("plan=synthetic-sparse-moe"));
     assert!(stdout.contains("routed_operations=2"));
-    assert!(stdout.contains("routed_candidates=4"));
+    assert!(stdout.contains("routed_candidates=16"));
     assert!(stdout.contains("max_active_total=4"));
     assert!(stdout.contains("routed_top_k=2"));
     assert!(stdout.contains("exclusions=none"));
