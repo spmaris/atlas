@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "forward_corrections_tests.rs"]
+mod corrections_tests;
+
 use std::time::Instant;
 
 use atlas_backends::{
@@ -832,7 +836,7 @@ where
         let mut token = TokenExecution::new(execution);
         let before_activation_quarantine = self.activation_store.quarantined_bytes();
         let before_weight_quarantine = self.device_store.quarantined_bytes();
-        let mut slots = [None; 2];
+        let mut slots = [None; 3];
         let result = self.run_forward_plan(execution, &mut token, &mut slots);
         match result {
             Ok((logits, selected_token)) => {
@@ -871,7 +875,7 @@ where
 
     fn drain_forward_slots(
         &mut self,
-        slots: &mut [Option<ActivationId>; 2],
+        slots: &mut [Option<ActivationId>; 3],
         mut primary: Option<RuntimeError>,
         token: &mut TokenExecution,
     ) -> Option<RuntimeError> {
@@ -897,7 +901,7 @@ where
 
     fn retire_forward_slot(
         &mut self,
-        slots: &mut [Option<ActivationId>; 2],
+        slots: &mut [Option<ActivationId>; 3],
         index: usize,
         token: &mut TokenExecution,
     ) -> Result<(), RuntimeError> {
@@ -981,7 +985,7 @@ where
         &mut self,
         execution: ExecutionContext,
         token: &mut TokenExecution,
-        slots: &mut [Option<ActivationId>; 2],
+        slots: &mut [Option<ActivationId>; 3],
     ) -> Result<(ActivationId, TokenId), RuntimeError> {
         let operation_count = self.plan.operations().len();
         if operation_count == 0 {
@@ -1017,13 +1021,13 @@ where
                                 }
                             }
                             SchedulerAction::Execute { .. } => {
-                                let started = Instant::now();
-                                let res = self.execute_embedding_scheduler_action(action);
-                                crate::observability::add_time(
-                                    &mut token.summary.execution_nanoseconds,
-                                    started.elapsed().as_nanos(),
-                                    &mut token.summary.measurement_saturated,
+                                let mut measurements =
+                                    crate::observability::ExecutionMeasurements::default();
+                                let res = self.execute_embedding_scheduler_action_measured(
+                                    action,
+                                    &mut measurements,
                                 );
+                                token.record_execution(measurements);
                                 match res {
                                     Ok(SchedulerActionOutcome::Executed { activation, .. }) => {
                                         output = Some(activation);
@@ -1068,13 +1072,13 @@ where
                                 }
                             }
                             SchedulerAction::Execute { .. } => {
-                                let started = Instant::now();
-                                let res = self.execute_attention_scheduler_action(action);
-                                crate::observability::add_time(
-                                    &mut token.summary.execution_nanoseconds,
-                                    started.elapsed().as_nanos(),
-                                    &mut token.summary.measurement_saturated,
+                                let mut measurements =
+                                    crate::observability::ExecutionMeasurements::default();
+                                let res = self.execute_attention_scheduler_action_measured(
+                                    action,
+                                    &mut measurements,
                                 );
+                                token.record_execution(measurements);
                                 match res {
                                     Ok(SchedulerActionOutcome::Executed { activation, .. }) => {
                                         output = Some(activation);
@@ -1175,21 +1179,14 @@ where
                         Some(value) => value,
                         None => return Err(RuntimeError::ForwardContract),
                     };
+                    slots[2] = Some(residual_activation);
                     for slot_index in [1, 0] {
                         match self.retire_forward_slot(slots, slot_index, token) {
-                            Ok(()) => {
-                                if slot_index == 1 {
-                                    slots[1] = Some(residual_activation);
-                                }
-                            }
-                            Err(secondary) => {
-                                let mut temp = [Some(residual_activation), None];
-                                let _ = self.drain_forward_slots(&mut temp, None, token);
-                                return Err(secondary);
-                            }
+                            Ok(()) => {}
+                            Err(error) => return Err(error),
                         }
                     }
-                    slots[0] = slots[1].take();
+                    slots[0] = slots[2].take();
                     index += 1;
                 }
                 OperationKind::FinalNormalization => {
@@ -1283,13 +1280,13 @@ where
                                 }
                             }
                             SchedulerAction::Execute { .. } => {
-                                let started = Instant::now();
-                                let res = self.execute_linear_scheduler_action(action);
-                                crate::observability::add_time(
-                                    &mut token.summary.execution_nanoseconds,
-                                    started.elapsed().as_nanos(),
-                                    &mut token.summary.measurement_saturated,
+                                let mut measurements =
+                                    crate::observability::ExecutionMeasurements::default();
+                                let res = self.execute_linear_scheduler_action_measured(
+                                    action,
+                                    &mut measurements,
                                 );
+                                token.record_execution(measurements);
                                 match res {
                                     Ok(SchedulerActionOutcome::Executed {
                                         activation,
@@ -1351,7 +1348,7 @@ where
         }
         host_logits.resize(count, 0.0_f32);
         let device = self.device_memory.device().id();
-        let (view, _, _) = match activation_view_1d(
+        let (view, _, bytes) = match activation_view_1d(
             &self.activation_store,
             logits_id,
             Some(vocabulary),
@@ -1362,10 +1359,15 @@ where
             Ok(value) => value,
             Err(error) => return Err(error),
         };
+        crate::observability::add(
+            &mut token.summary.logits_readback_bytes_attempted,
+            bytes,
+            &mut token.summary.measurement_saturated,
+        );
         let started = Instant::now();
         let copy = self.device_memory.read_f32_slice(view, &mut host_logits);
         crate::observability::add_time(
-            &mut token.summary.execution_nanoseconds,
+            &mut token.summary.logits_readback_nanoseconds,
             started.elapsed().as_nanos(),
             &mut token.summary.measurement_saturated,
         );
@@ -1381,8 +1383,19 @@ where
             &mut token.summary.measurement_saturated,
         );
         match sync {
-            Ok(()) => {}
-            Err(source) => return Err(RuntimeError::LogitsReadback { operation, source }),
+            Ok(()) => crate::observability::add(
+                &mut token.summary.logits_readback_bytes,
+                bytes,
+                &mut token.summary.measurement_saturated,
+            ),
+            Err(source) => {
+                crate::observability::add(
+                    &mut token.summary.logits_readback_bytes_uncertain,
+                    bytes,
+                    &mut token.summary.measurement_saturated,
+                );
+                return Err(RuntimeError::LogitsReadback { operation, source });
+            }
         }
         select_next_token(&host_logits)
     }

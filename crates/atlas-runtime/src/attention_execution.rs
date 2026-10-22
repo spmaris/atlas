@@ -48,6 +48,7 @@ mod tests {
             Work::Normalize(input),
             &mut slots,
             0,
+            &mut crate::observability::ExecutionMeasurements::default(),
         ));
         assert_eq!(read(&r, norm), bytes(&[1., 2., 3., 4.]));
         let q = ok(r.attention_intermediate(
@@ -57,6 +58,7 @@ mod tests {
             Work::Project(norm, 1),
             &mut slots,
             1,
+            &mut crate::observability::ExecutionMeasurements::default(),
         ));
         let k = ok(r.attention_intermediate(
             1,
@@ -65,6 +67,7 @@ mod tests {
             Work::Project(norm, 2),
             &mut slots,
             2,
+            &mut crate::observability::ExecutionMeasurements::default(),
         ));
         let v = ok(r.attention_intermediate(
             1,
@@ -73,16 +76,31 @@ mod tests {
             Work::Project(norm, 3),
             &mut slots,
             3,
+            &mut crate::observability::ExecutionMeasurements::default(),
         ));
         assert_eq!(read(&r, q), bytes(&[1., 2., 3., 4.]));
         assert_eq!(read(&r, k), bytes(&[1., 2., 3., 4.]));
         assert_eq!(read(&r, v), bytes(&[2., 4., 6., 8.]));
         ok(r.retire_attention(&mut slots, 0));
-        let rq =
-            ok(r.attention_intermediate(1, execution, &checked, Work::Rotate(q), &mut slots, 4));
+        let rq = ok(r.attention_intermediate(
+            1,
+            execution,
+            &checked,
+            Work::Rotate(q),
+            &mut slots,
+            4,
+            &mut crate::observability::ExecutionMeasurements::default(),
+        ));
         ok(r.retire_attention(&mut slots, 1));
-        let rk =
-            ok(r.attention_intermediate(1, execution, &checked, Work::Rotate(k), &mut slots, 5));
+        let rk = ok(r.attention_intermediate(
+            1,
+            execution,
+            &checked,
+            Work::Rotate(k),
+            &mut slots,
+            5,
+            &mut crate::observability::ExecutionMeasurements::default(),
+        ));
         ok(r.retire_attention(&mut slots, 2));
         for id in [rq, rk] {
             for (actual, expected) in read(&r, id)
@@ -99,6 +117,7 @@ mod tests {
             Work::Attend(rq, rk, v),
             &mut slots,
             6,
+            &mut crate::observability::ExecutionMeasurements::default(),
         ));
         assert_eq!(read(&r, context), bytes(&[2., 4., 6., 8.]));
         for i in [3, 4, 5] {
@@ -111,11 +130,17 @@ mod tests {
             Work::Project(context, 4),
             &mut slots,
             7,
+            &mut crate::observability::ExecutionMeasurements::default(),
         ));
         assert_eq!(read(&r, projection), bytes(&[2., 4., 6., 8.]));
         ok(r.retire_attention(&mut slots, 6));
-        let pending =
-            ok(r.stage_attention(1, execution, &checked, Work::Residual(input, projection)));
+        let pending = ok(r.stage_attention(
+            1,
+            execution,
+            &checked,
+            Work::Residual(input, projection),
+            &mut crate::observability::ExecutionMeasurements::default(),
+        ));
         assert!(r.drain_attention(&mut slots, None).is_none());
         let output = ok(r.publish_attention(1, execution, pending));
         assert_eq!(read(&r, output), bytes(&[3., 5., 7., 9.]));
@@ -425,6 +450,17 @@ where
         &mut self,
         action: SchedulerAction,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
+        self.execute_attention_scheduler_action_measured(
+            action,
+            &mut crate::observability::ExecutionMeasurements::default(),
+        )
+    }
+
+    pub(super) fn execute_attention_scheduler_action_measured(
+        &mut self,
+        action: SchedulerAction,
+        measurements: &mut crate::observability::ExecutionMeasurements,
+    ) -> Result<SchedulerActionOutcome, RuntimeError> {
         match action {
             action @ (SchedulerAction::EnsureHost { .. }
             | SchedulerAction::EnsureDevice { .. }
@@ -436,7 +472,7 @@ where
             } => {
                 let execution = input.execution();
                 let started = Instant::now();
-                let result = self.execute_attention_prefix(operation_index, input);
+                let result = self.execute_attention_prefix(operation_index, input, measurements);
                 let result_name = if result.is_ok() {
                     "completed"
                 } else {
@@ -472,6 +508,7 @@ where
         &mut self,
         operation: usize,
         input: OperationInput,
+        measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
         let checked = match self.validate_attention(operation, input) {
             Ok(v) => v,
@@ -479,7 +516,8 @@ where
         };
         let mut slots = [None; 8];
         let execution = input.execution();
-        let result = self.build_attention_prefix(operation, execution, &checked, &mut slots);
+        let result =
+            self.build_attention_prefix(operation, execution, &checked, &mut slots, measurements);
         let pending = match result {
             Ok(v) => v,
             Err(primary) => {
@@ -513,6 +551,7 @@ where
         execution: ExecutionContext,
         c: &CheckedAttention,
         slots: &mut [Option<ActivationId>; 8],
+        measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<Pending<B::Allocation>, RuntimeError> {
         // Slots are fixed and populated immediately after each atomic publication.
         // The original input never enters this ownership set.
@@ -523,6 +562,7 @@ where
             Work::Normalize(c.input),
             slots,
             0,
+            measurements,
         ) {
             Ok(v) => v,
             Err(e) => return Err(e),
@@ -534,6 +574,7 @@ where
             Work::Project(norm, 1),
             slots,
             1,
+            measurements,
         ) {
             Ok(v) => v,
             Err(e) => return Err(e),
@@ -545,6 +586,7 @@ where
             Work::Project(norm, 2),
             slots,
             2,
+            measurements,
         ) {
             Ok(v) => v,
             Err(e) => return Err(e),
@@ -556,6 +598,7 @@ where
             Work::Project(norm, 3),
             slots,
             3,
+            measurements,
         ) {
             Ok(v) => v,
             Err(e) => return Err(e),
@@ -564,20 +607,34 @@ where
             Ok(()) => {}
             Err(e) => return Err(e),
         }
-        let rq =
-            match self.attention_intermediate(operation, execution, c, Work::Rotate(q), slots, 4) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
+        let rq = match self.attention_intermediate(
+            operation,
+            execution,
+            c,
+            Work::Rotate(q),
+            slots,
+            4,
+            measurements,
+        ) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
         match self.retire_attention(slots, 1) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
-        let rk =
-            match self.attention_intermediate(operation, execution, c, Work::Rotate(k), slots, 5) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
+        let rk = match self.attention_intermediate(
+            operation,
+            execution,
+            c,
+            Work::Rotate(k),
+            slots,
+            5,
+            measurements,
+        ) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
         match self.retire_attention(slots, 2) {
             Ok(()) => {}
             Err(e) => return Err(e),
@@ -589,6 +646,7 @@ where
             Work::Attend(rq, rk, v),
             slots,
             6,
+            measurements,
         ) {
             Ok(v) => v,
             Err(e) => return Err(e),
@@ -606,6 +664,7 @@ where
             Work::Project(context, 4),
             slots,
             7,
+            measurements,
         ) {
             Ok(v) => v,
             Err(e) => return Err(e),
@@ -614,7 +673,13 @@ where
             Ok(()) => {}
             Err(e) => return Err(e),
         }
-        self.stage_attention(operation, execution, c, Work::Residual(c.input, projection))
+        self.stage_attention(
+            operation,
+            execution,
+            c,
+            Work::Residual(c.input, projection),
+            measurements,
+        )
     }
     fn retire_attention(
         &mut self,
@@ -629,6 +694,10 @@ where
             None => Ok(()),
         }
     }
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Explicit bounded output ownership and caller-owned numerical measurements are separate contracts"
+    )]
     fn attention_intermediate(
         &mut self,
         operation: usize,
@@ -637,8 +706,9 @@ where
         work: Work,
         slots: &mut [Option<ActivationId>; 8],
         index: usize,
+        measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<ActivationId, RuntimeError> {
-        let pending = match self.stage_attention(operation, execution, c, work) {
+        let pending = match self.stage_attention(operation, execution, c, work, measurements) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
@@ -695,6 +765,7 @@ where
         execution: ExecutionContext,
         c: &CheckedAttention,
         work: Work,
+        measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<Pending<B::Allocation>, RuntimeError> {
         let bytes = c.plan.hidden_size() * 4;
         let id = match self.activation_store.reserve(bytes) {
@@ -734,7 +805,7 @@ where
             DeviceActivationSpan::new(0, 0, bytes),
         );
         staged.push_allocation(allocation, bytes);
-        match self.execute_attention_work(operation, c, work, &mut staged) {
+        match self.execute_attention_work(operation, c, work, &mut staged, measurements) {
             Ok(()) => Ok(Pending { id, staged }),
             Err(primary) => {
                 Err(self.discard_attention(operation, execution, Pending { id, staged }, primary))
@@ -747,6 +818,7 @@ where
         c: &CheckedAttention,
         work: Work,
         staged: &mut StagedDeviceActivation<B::Allocation>,
+        measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<(), RuntimeError> {
         let device = self.device_memory.device().id();
         let width = c.plan.hidden_size();
@@ -761,7 +833,7 @@ where
             Ok(v) => v,
             Err(e) => return Err(backend(operation, NumericalExecutionOperation::Execute, e)),
         };
-        let result = match work {
+        let (execution_started, result) = match work {
             Work::Normalize(id) => {
                 let x = match view(id) {
                     Ok(v) => v,
@@ -771,13 +843,17 @@ where
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                self.device_memory.execute_rms_normalization(
-                    x,
-                    w,
-                    width,
-                    c.weights[0].1,
-                    c.plan.epsilon(),
-                    output,
+                let started = Instant::now();
+                (
+                    started,
+                    self.device_memory.execute_rms_normalization(
+                        x,
+                        w,
+                        width,
+                        c.weights[0].1,
+                        c.plan.epsilon(),
+                        output,
+                    ),
                 )
             }
             Work::Project(id, index) => {
@@ -789,13 +865,17 @@ where
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                self.device_memory.execute_linear_to_f32(
-                    x,
-                    w,
-                    width,
-                    width,
-                    c.weights[index].1,
-                    output,
+                let started = Instant::now();
+                (
+                    started,
+                    self.device_memory.execute_linear_to_f32(
+                        x,
+                        w,
+                        width,
+                        width,
+                        c.weights[index].1,
+                        output,
+                    ),
                 )
             }
             Work::Rotate(id) => {
@@ -803,7 +883,11 @@ where
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                self.device_memory.execute_rotary(x, c.rotary, output)
+                let started = Instant::now();
+                (
+                    started,
+                    self.device_memory.execute_rotary(x, c.rotary, output),
+                )
             }
             Work::Attend(q, k, v) => {
                 let q = match view(q) {
@@ -818,13 +902,17 @@ where
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                self.device_memory.execute_single_token_attention(
-                    q,
-                    k,
-                    v,
-                    c.plan.heads(),
-                    c.plan.head_dimension(),
-                    output,
+                let started = Instant::now();
+                (
+                    started,
+                    self.device_memory.execute_single_token_attention(
+                        q,
+                        k,
+                        v,
+                        c.plan.heads(),
+                        c.plan.head_dimension(),
+                        output,
+                    ),
                 )
             }
             Work::Residual(l, r) => {
@@ -836,13 +924,23 @@ where
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                self.device_memory.execute_residual_add(l, r, width, output)
+                let started = Instant::now();
+                (
+                    started,
+                    self.device_memory.execute_residual_add(l, r, width, output),
+                )
             }
         };
+        crate::observability::add_time(
+            &mut measurements.execution_nanoseconds,
+            execution_started.elapsed().as_nanos(),
+            &mut measurements.measurement_saturated,
+        );
         match result {
             Ok(()) => {}
             Err(e) => return Err(backend(operation, NumericalExecutionOperation::Execute, e)),
         }
+        let synchronization_started = Instant::now();
         let sync = match work {
             Work::Normalize(_) => self.device_memory.synchronize_rms_normalization(),
             Work::Project(..) => self.device_memory.synchronize_linear_execution(),
@@ -850,6 +948,11 @@ where
             Work::Attend(..) => self.device_memory.synchronize_attention(),
             Work::Residual(..) => self.device_memory.synchronize_residual(),
         };
+        crate::observability::add_time(
+            &mut measurements.synchronization_nanoseconds,
+            synchronization_started.elapsed().as_nanos(),
+            &mut measurements.measurement_saturated,
+        );
         match sync {
             Ok(()) => Ok(()),
             Err(e) => Err(backend(

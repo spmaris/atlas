@@ -34,6 +34,24 @@ pub struct PreparationMeasurements {
     pub synchronization_nanoseconds: u128,
     pub preparation_nanoseconds: u128,
 }
+#[derive(Debug, Default)]
+pub(crate) struct ExecutionMeasurements {
+    pub execution_nanoseconds: u128,
+    pub synchronization_nanoseconds: u128,
+    pub measurement_saturated: bool,
+}
+impl ExecutionMeasurements {
+    pub(crate) fn accumulate(
+        &self,
+        execution: &mut u128,
+        synchronization: &mut u128,
+        saturated: &mut bool,
+    ) {
+        *saturated |= self.measurement_saturated;
+        add_time(execution, self.execution_nanoseconds, saturated);
+        add_time(synchronization, self.synchronization_nanoseconds, saturated);
+    }
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResolutionResult {
     Ready,
@@ -113,6 +131,11 @@ pub struct TokenSummary {
     pub score_readback_bytes: u64,
     pub score_readback_bytes_attempted: u64,
     pub score_readback_nanoseconds: u128,
+    pub logits_readback_bytes_attempted: u64,
+    /// Bytes confirmed only after logits readback synchronization succeeds.
+    pub logits_readback_bytes: u64,
+    pub logits_readback_bytes_uncertain: u64,
+    pub logits_readback_nanoseconds: u128,
     pub quarantined_bytes: u64,
     pub cleanup: CleanupStatus,
     pub failed: bool,
@@ -144,6 +167,10 @@ impl TokenExecution {
                 score_readback_bytes: 0,
                 score_readback_bytes_attempted: 0,
                 score_readback_nanoseconds: 0,
+                logits_readback_bytes_attempted: 0,
+                logits_readback_bytes: 0,
+                logits_readback_bytes_uncertain: 0,
+                logits_readback_nanoseconds: 0,
                 quarantined_bytes: 0,
                 cleanup: CleanupStatus::NotNeeded,
                 failed: false,
@@ -154,7 +181,7 @@ impl TokenExecution {
     #[must_use]
     pub fn finish(self) -> TokenSummary {
         let s = self.summary;
-        atlas_utils::info!(execution_trace_id=s.execution.execution_trace_id().value(),token_id=s.execution.token_id().value(),token_position=s.execution.token_position().value(),selected_expert_count=s.selected_expert_count,vram_hit_count=s.vram_hits,ram_hit_count=s.ram_hits,storage_hit_count=s.storage_hits,checkpoint_bytes=s.checkpoint_bytes,checkpoint_bytes_attempted=s.checkpoint_bytes_attempted,h2d_bytes=s.h2d_bytes,h2d_bytes_attempted=s.h2d_bytes_attempted,h2d_bytes_uncertain=s.h2d_bytes_uncertain,preparation_nanoseconds=s.preparation_nanoseconds,execution_nanoseconds=s.execution_nanoseconds,synchronization_nanoseconds=s.synchronization_nanoseconds,score_readback_bytes=s.score_readback_bytes,score_readback_bytes_attempted=s.score_readback_bytes_attempted,score_readback_nanoseconds=s.score_readback_nanoseconds,quarantined_bytes=s.quarantined_bytes,cleanup=?s.cleanup,failed=s.failed,measurement_saturated=s.measurement_saturated,executed_expert_count=s.executed_expert_count,expert_execution_attempted=s.expert_execution_attempted,scope=if s.expert_execution_attempted{"routing_and_selected_experts"}else{"routing_and_preparation"},expert_execution=s.executed_expert_count>0,"token routing summary");
+        atlas_utils::info!(execution_trace_id=s.execution.execution_trace_id().value(),token_id=s.execution.token_id().value(),token_position=s.execution.token_position().value(),selected_expert_count=s.selected_expert_count,vram_hit_count=s.vram_hits,ram_hit_count=s.ram_hits,storage_hit_count=s.storage_hits,checkpoint_bytes=s.checkpoint_bytes,checkpoint_bytes_attempted=s.checkpoint_bytes_attempted,h2d_bytes=s.h2d_bytes,h2d_bytes_attempted=s.h2d_bytes_attempted,h2d_bytes_uncertain=s.h2d_bytes_uncertain,preparation_nanoseconds=s.preparation_nanoseconds,execution_nanoseconds=s.execution_nanoseconds,synchronization_nanoseconds=s.synchronization_nanoseconds,score_readback_bytes=s.score_readback_bytes,score_readback_bytes_attempted=s.score_readback_bytes_attempted,score_readback_nanoseconds=s.score_readback_nanoseconds,logits_readback_bytes_attempted=s.logits_readback_bytes_attempted,logits_readback_bytes=s.logits_readback_bytes,logits_readback_bytes_uncertain=s.logits_readback_bytes_uncertain,logits_readback_nanoseconds=s.logits_readback_nanoseconds,quarantined_bytes=s.quarantined_bytes,cleanup=?s.cleanup,failed=s.failed,measurement_saturated=s.measurement_saturated,executed_expert_count=s.executed_expert_count,expert_execution_attempted=s.expert_execution_attempted,scope=if s.expert_execution_attempted{"routing_and_selected_experts"}else{"routing_and_preparation"},expert_execution=s.executed_expert_count>0,"token routing summary");
         s
     }
     pub(crate) fn record_preparation(&mut self, m: PreparationMeasurements) {
@@ -190,6 +217,13 @@ impl TokenExecution {
             &mut s.synchronization_nanoseconds,
             m.synchronization_nanoseconds,
             &mut s.measurement_saturated,
+        );
+    }
+    pub(crate) fn record_execution(&mut self, m: ExecutionMeasurements) {
+        m.accumulate(
+            &mut self.summary.execution_nanoseconds,
+            &mut self.summary.synchronization_nanoseconds,
+            &mut self.summary.measurement_saturated,
         );
     }
     pub(crate) fn record_router(&mut self, m: RoutingMeasurements) {

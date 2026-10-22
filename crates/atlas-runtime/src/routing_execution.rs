@@ -163,7 +163,14 @@ impl<B: LinearExecutionBackend + RouterScoreReadbackBackend> Runtime<B> {
             DeviceActivationSpan::new(0, 0, checked.output_bytes),
         );
         staged.push_allocation(allocation, checked.output_bytes);
-        match self.execute_staged_linear(operation, &checked, &mut staged, measurements) {
+        let mut numerical = crate::observability::ExecutionMeasurements::default();
+        let result = self.execute_staged_linear(operation, &checked, &mut staged, &mut numerical);
+        numerical.accumulate(
+            &mut measurements.execution_nanoseconds,
+            &mut measurements.synchronization_nanoseconds,
+            &mut measurements.measurement_saturated,
+        );
+        match result {
             Ok(()) => {}
             Err(primary) => {
                 measurements.score_cleanup_attempted = true;

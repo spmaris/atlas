@@ -4,18 +4,26 @@ use std::fs;
 use std::time::Instant;
 
 use atlas_backends::{
-    BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, ReferenceDeviceMemory, RocmBackend,
-    RocmDeviceMemory, select_device,
+    BackendKind, DeviceDiscovery, DeviceId, DeviceMemoryBackend, DeviceSelection,
+    EmbeddingExecutionBackend, LinearExecutionBackend, MultiplyExecutionBackend,
+    PackedF4ExecutionBackend, ReferenceDeviceMemory, ResidualExecutionBackend,
+    RmsNormalizationExecutionBackend, RocmBackend, RocmDeviceMemory, RotaryExecutionBackend,
+    RouterScoreReadbackBackend, ScaleExecutionBackend, SiluExecutionBackend,
+    SingleTokenAttentionExecutionBackend, select_device,
 };
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
-use atlas_core::{ActivationId, ExecutionContext, ExecutionTraceId, TokenId, TokenPosition};
+use atlas_core::{
+    ActivationId, ExecutionContext, ExecutionTraceId, OperationKind, RoutingDecision, TokenId,
+    TokenPosition,
+};
 use atlas_models::{
     ModelAdapter,
     synthetic::{SyntheticMoeAdapter, SyntheticMoeConfig},
 };
 use atlas_runtime::{
-    ActivationStoreCapacity, CleanupStatus, DeviceStoreCapacity, HostStoreCapacity, Runtime,
-    RuntimeDeviceCapacity, TierState,
+    ActivationStoreCapacity, CleanupStatus, DeviceStoreCapacity, HostStoreCapacity, OperationInput,
+    Runtime, RuntimeDeviceCapacity, SchedulerActionOutcome, TierState, TokenExecution,
+    select_next_token,
 };
 
 fn ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
@@ -25,185 +33,11 @@ fn ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
     }
 }
 
-fn synthetic_tensor_values(name: &str, shape: &[u64]) -> Vec<f32> {
-    let count = shape.iter().product::<u64>() as usize;
-    let mut values = Vec::with_capacity(count);
-    if name == "token_embedding.weight" {
-        for index in 0..count {
-            let token = (index / 8) as f32;
-            let dim = (index % 8) as f32;
-            values.push((token + 1.0) * 0.125 + (dim - 3.5) * 0.25);
-        }
-    } else if name.ends_with(".attention.norm.weight") {
-        for index in 0..count {
-            let layer = if name.starts_with("layers.0.") {
-                0.0_f32
-            } else {
-                1.0_f32
-            };
-            values.push(1.0 + 0.05 * (index as f32 + layer));
-        }
-    } else if name.contains(".attention.") {
-        let proj_bias = if name.contains(".query.") {
-            0.1_f32
-        } else if name.contains(".key.") {
-            -0.05_f32
-        } else if name.contains(".value.") {
-            0.15_f32
-        } else {
-            0.2_f32
-        };
-        let layer_scale = if name.starts_with("layers.0.") {
-            1.0_f32
-        } else {
-            0.75_f32
-        };
-        for index in 0..count {
-            let row = index / 8;
-            let col = index % 8;
-            let diag = if row == col { 0.5_f32 } else { 0.0_f32 };
-            let off = (((row * 3 + col * 5) % 7) as f32 - 3.0) * 0.02;
-            values.push(layer_scale * (diag + off + proj_bias * 0.05));
-        }
-    } else if name == "layers.0.router.weight" {
-        for expert in 0..8 {
-            let boost = match expert {
-                5 => 3.0_f32,
-                2 => 2.0_f32,
-                7 => 0.5_f32,
-                _ => -0.25_f32 * (expert as f32 + 1.0),
-            };
-            for col in 0..8 {
-                values.push(if col == 0 {
-                    boost
-                } else {
-                    0.01 * (col as f32) * (expert as f32 + 1.0)
-                });
-            }
-        }
-    } else if name == "layers.1.router.weight" {
-        for expert in 0..8 {
-            let boost = match expert {
-                6 => 3.5_f32,
-                1 => 1.75_f32,
-                4 => 0.25_f32,
-                _ => -0.3_f32 * (expert as f32 + 1.0),
-            };
-            for col in 0..8 {
-                values.push(if col == 1 {
-                    boost
-                } else {
-                    0.015 * (col as f32) * (expert as f32 + 1.0)
-                });
-            }
-        }
-    } else if name.contains(".experts.") {
-        let layer = if name.starts_with("layers.0.") {
-            0_usize
-        } else {
-            1_usize
-        };
-        let expert = name
-            .split(".experts.")
-            .nth(1)
-            .and_then(|rest| rest.split('.').next())
-            .and_then(|digits| digits.parse::<usize>().ok())
-            .unwrap_or(0);
-        let proj = if name.ends_with(".gate.weight") {
-            1.0_f32
-        } else if name.ends_with(".up.weight") {
-            1.25_f32
-        } else {
-            0.8_f32
-        };
-        for index in 0..count {
-            let row = index / 8;
-            let col = index % 8;
-            let diag = if row == col {
-                0.2_f32 * proj * (1.0 + 0.1 * expert as f32 + 0.05 * layer as f32)
-            } else {
-                0.01_f32 * (((row + col + expert + layer) % 5) as f32 - 2.0)
-            };
-            values.push(diag);
-        }
-    } else if name == "final_norm.weight" {
-        for index in 0..count {
-            values.push(1.0 + 0.1 * (index as f32));
-        }
-    } else if name == "lm_head.weight" {
-        for vocab in 0..16 {
-            for col in 0..8 {
-                let scale = if vocab == 11 {
-                    2.5_f32
-                } else {
-                    ((vocab as f32) - 8.0) * 0.15
-                };
-                values.push(scale * (1.0 + 0.05 * col as f32));
-            }
-        }
-    } else {
-        values.resize(count, 0.0);
-    }
-    values
+mod fixtures {
+    include!("support/forward_fixture.rs");
 }
-
-fn synthetic_tensor_declarations(config: &SyntheticMoeConfig) -> Vec<(String, Vec<u64>)> {
-    let h = u64::from(config.hidden_size());
-    let v = u64::from(config.vocabulary_size());
-    let e = u64::from(config.experts());
-    let mut specs = vec![("token_embedding.weight".to_owned(), vec![v, h])];
-    for layer in 0..config.layers() {
-        specs.push((format!("layers.{layer}.attention.norm.weight"), vec![h]));
-        for proj in ["query", "key", "value", "output"] {
-            specs.push((
-                format!("layers.{layer}.attention.{proj}.weight"),
-                vec![h, h],
-            ));
-        }
-        specs.push((format!("layers.{layer}.router.weight"), vec![e, h]));
-        for expert in 0..config.experts() {
-            for proj in ["gate", "up", "down"] {
-                specs.push((
-                    format!("layers.{layer}.experts.{expert}.{proj}.weight"),
-                    vec![h, h],
-                ));
-            }
-        }
-    }
-    specs.push(("final_norm.weight".to_owned(), vec![h]));
-    specs.push(("lm_head.weight".to_owned(), vec![v, h]));
-    specs
-}
-
-fn build_synthetic_checkpoint(config: &SyntheticMoeConfig) -> (tempfile::TempDir, CheckpointIndex) {
-    let dir = ok(tempfile::tempdir());
-    let mut header = serde_json::Map::new();
-    let mut payload = Vec::new();
-    for (name, shape) in synthetic_tensor_declarations(config) {
-        let values = synthetic_tensor_values(&name, &shape);
-        let start = payload.len();
-        for &value in &values {
-            payload.extend_from_slice(&value.to_le_bytes());
-        }
-        let end = payload.len();
-        header.insert(
-            name,
-            serde_json::json!({
-                "dtype": "F32",
-                "shape": shape,
-                "data_offsets": [start, end]
-            }),
-        );
-    }
-    let header_bytes = ok(serde_json::to_vec(&header));
-    let mut file_bytes = (header_bytes.len() as u64).to_le_bytes().to_vec();
-    file_bytes.extend_from_slice(&header_bytes);
-    file_bytes.extend_from_slice(&payload);
-    let path = dir.path().join("model.safetensors");
-    ok(fs::write(&path, file_bytes));
-    let index = ok(CheckpointIndex::open(CheckpointSource::SingleFile(path)));
-    (dir, index)
-}
+use fixtures::*;
+include!("support/forward_oracle.rs");
 
 fn read_logits_cpu(runtime: &Runtime<ReferenceDeviceMemory>, id: ActivationId) -> Vec<f32> {
     let activation = runtime
@@ -239,6 +73,125 @@ fn read_logits_rocm(runtime: &Runtime<RocmDeviceMemory>, id: ActivationId) -> Ve
         .collect()
 }
 
+fn assert_close(stage: &str, actual: &[f32], expected: &[f32]) {
+    assert_eq!(actual.len(), expected.len(), "{stage} length");
+    for (index, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
+        assert!(
+            actual.is_finite()
+                && expected.is_finite()
+                && (actual - expected).abs() <= 1e-5 * (1.0 + expected.abs()),
+            "{stage}[{index}]: {actual} vs {expected}"
+        );
+    }
+}
+
+struct StepTrace {
+    outputs: Vec<(OperationKind, Vec<f32>)>,
+    routing: Vec<RoutingDecision>,
+}
+
+fn probe_stages<B>(
+    runtime: &mut Runtime<B>,
+    execution: ExecutionContext,
+    read: impl Fn(&Runtime<B>, ActivationId) -> Vec<f32>,
+) -> StepTrace
+where
+    B: DeviceMemoryBackend
+        + EmbeddingExecutionBackend
+        + LinearExecutionBackend
+        + RmsNormalizationExecutionBackend
+        + RotaryExecutionBackend
+        + SingleTokenAttentionExecutionBackend
+        + ResidualExecutionBackend
+        + RouterScoreReadbackBackend
+        + SiluExecutionBackend
+        + MultiplyExecutionBackend
+        + ScaleExecutionBackend
+        + PackedF4ExecutionBackend,
+{
+    let mut trace = StepTrace {
+        outputs: Vec::with_capacity(9),
+        routing: Vec::with_capacity(2),
+    };
+    let mut token = TokenExecution::new(execution);
+    let mut current = None;
+    let mut expert = None;
+    for operation in 0..runtime.plan().operations().len() {
+        let kind = runtime.plan().operations()[operation].kind().clone();
+        if matches!(kind, OperationKind::SparseExperts { .. }) {
+            continue;
+        }
+        let input = match kind {
+            OperationKind::Embedding => OperationInput::Token { execution },
+            OperationKind::Residual { .. } => OperationInput::Residual {
+                execution,
+                left: current.expect("attention input"),
+                right: expert.expect("expert input"),
+            },
+            _ => OperationInput::Activation {
+                execution,
+                activation: current.expect("previous output"),
+            },
+        };
+        if let OperationKind::Routing { layer } = kind {
+            let (decision, outcome) = ok(token.route_and_execute(
+                runtime,
+                operation,
+                operation + 1,
+                current.expect("router input"),
+            ));
+            let activation = match outcome {
+                SchedulerActionOutcome::Executed { activation, .. } => activation,
+                other => panic!("expected expert output: {other:?}"),
+            };
+            trace.routing.push(decision);
+            trace.outputs.push((
+                OperationKind::SparseExperts { layer },
+                read(runtime, activation),
+            ));
+            expert = Some(activation);
+            continue;
+        }
+        let mut output = None;
+        for action in ok(runtime.next_actions(operation, Some(input), None)) {
+            let outcome = match kind {
+                OperationKind::Embedding => runtime.execute_embedding_scheduler_action(action),
+                OperationKind::Attention { .. } => {
+                    runtime.execute_attention_scheduler_action(action)
+                }
+                OperationKind::Residual { .. } => runtime.execute_residual_scheduler_action(action),
+                OperationKind::FinalNormalization => {
+                    runtime.execute_final_normalization_scheduler_action(action)
+                }
+                OperationKind::LanguageModelHead => runtime.execute_linear_scheduler_action(action),
+                _ => panic!("unexpected operation"),
+            };
+            if let SchedulerActionOutcome::Executed { activation, .. } = ok(outcome) {
+                output = Some(activation);
+            }
+        }
+        let output = output.expect("atomic publication");
+        assert!(trace.outputs.len() < 9);
+        trace.outputs.push((kind.clone(), read(runtime, output)));
+        if let Some(old) = current.take() {
+            ok(runtime.evict_activation(old));
+        }
+        if matches!(kind, OperationKind::Residual { .. }) {
+            ok(runtime.evict_activation(expert.take().expect("expert output")));
+        }
+        current = Some(output);
+    }
+    ok(runtime.evict_activation(current.expect("logits")));
+    let summary = token.finish();
+    assert!(!summary.failed);
+    assert_eq!(trace.outputs.len(), 9);
+    assert_eq!(trace.routing.len(), 2);
+    assert_eq!(runtime.activation_store().resident_bytes(), 0);
+    assert_eq!(runtime.activation_store().reserved_bytes(), 0);
+    assert_eq!(runtime.activation_store().quarantined_bytes(), 0);
+    trace
+}
+
 #[test]
 #[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
 fn rocm_synthetic_forward_pass_matches_cpu_reference() {
@@ -264,7 +217,8 @@ fn rocm_synthetic_forward_pass_matches_cpu_reference() {
         TokenPosition::new(4),
     );
 
-    let (_cpu_dir, cpu_checkpoint) = build_synthetic_checkpoint(&config);
+    let (_cpu_dir, cpu_checkpoint, weights) = build_synthetic_checkpoint(&config);
+    let oracle = run_independent_cpu_oracle(&weights, 3, 4);
     let cpu_plan = ok(SyntheticMoeAdapter.build_plan(&config, &cpu_checkpoint));
     let mut cpu_runtime = ok(Runtime::new(
         cpu_plan,
@@ -278,8 +232,10 @@ fn rocm_synthetic_forward_pass_matches_cpu_reference() {
     ));
     let cpu_outcome = ok(cpu_runtime.execute_single_token_forward(execution));
     let cpu_logits = read_logits_cpu(&cpu_runtime, cpu_outcome.logits());
+    assert_close("independent CPU logits", &cpu_logits, &oracle.logits);
+    assert_eq!(cpu_outcome.selected_token(), oracle.selected_token);
 
-    let (_gpu_dir, gpu_checkpoint) = build_synthetic_checkpoint(&config);
+    let (_gpu_dir, gpu_checkpoint, _) = build_synthetic_checkpoint(&config);
     let gpu_plan = ok(SyntheticMoeAdapter.build_plan(&config, &gpu_checkpoint));
     let rocm_memory = ok(RocmDeviceMemory::open(device));
     let mut gpu_runtime = ok(Runtime::new(
@@ -333,6 +289,9 @@ fn rocm_synthetic_forward_pass_matches_cpu_reference() {
     assert_eq!(summary.checkpoint_bytes, 6752);
     assert_eq!(summary.h2d_bytes, 6752);
     assert_eq!(summary.score_readback_bytes, 64);
+    assert_eq!(summary.logits_readback_bytes_attempted, 64);
+    assert_eq!(summary.logits_readback_bytes, 64);
+    assert_eq!(summary.logits_readback_bytes_uncertain, 0);
     assert_eq!(summary.quarantined_bytes, 0);
     assert_eq!(summary.cleanup, CleanupStatus::Released);
     assert!(!summary.failed);
@@ -352,11 +311,103 @@ fn rocm_synthetic_forward_pass_matches_cpu_reference() {
     );
 
     println!(
-        "rocm_synthetic_forward selected_token={} checkpoint_bytes={} h2d_bytes={} score_readback_bytes={} logits_readback_bytes=64 bytes_processed={} elapsed_us={elapsed_us}",
+        "rocm_synthetic_forward selected_token={} checkpoint_bytes={} h2d_bytes={} score_readback_bytes={} logits_readback_bytes={} bytes_processed={} elapsed_us={elapsed_us}",
         gpu_outcome.selected_token().value(),
         summary.checkpoint_bytes,
         summary.h2d_bytes,
         summary.score_readback_bytes,
-        summary.checkpoint_bytes + summary.h2d_bytes + summary.score_readback_bytes + 64
+        summary.logits_readback_bytes,
+        summary.checkpoint_bytes
+            + summary.h2d_bytes
+            + summary.score_readback_bytes
+            + summary.logits_readback_bytes
+    );
+
+    // Keep the cold coordinator measurement above separate from these explicit
+    // diagnostic D2H reads, which are not token-latency benchmark work.
+    ok(cpu_runtime.evict_activation(cpu_outcome.logits()));
+    ok(gpu_runtime.evict_activation(gpu_outcome.logits()));
+    let cpu_trace = probe_stages(&mut cpu_runtime, execution, read_logits_cpu);
+    let probe_started = Instant::now();
+    let gpu_trace = probe_stages(&mut gpu_runtime, execution, read_logits_rocm);
+    let probe_elapsed_us = probe_started.elapsed().as_micros();
+    let expected_stages = [
+        (OperationKind::Embedding, &oracle.embedding),
+        (
+            OperationKind::Attention { layer: 0 },
+            &oracle.layer_attention[0],
+        ),
+        (
+            OperationKind::SparseExperts { layer: 0 },
+            &oracle.layer_expert_out[0],
+        ),
+        (
+            OperationKind::Residual { layer: 0 },
+            &oracle.layer_residual[0],
+        ),
+        (
+            OperationKind::Attention { layer: 1 },
+            &oracle.layer_attention[1],
+        ),
+        (
+            OperationKind::SparseExperts { layer: 1 },
+            &oracle.layer_expert_out[1],
+        ),
+        (
+            OperationKind::Residual { layer: 1 },
+            &oracle.layer_residual[1],
+        ),
+        (OperationKind::FinalNormalization, &oracle.final_norm),
+        (OperationKind::LanguageModelHead, &oracle.logits),
+    ];
+    for (((cpu_kind, cpu_values), (gpu_kind, gpu_values)), (expected_kind, expected)) in cpu_trace
+        .outputs
+        .iter()
+        .zip(&gpu_trace.outputs)
+        .zip(expected_stages)
+    {
+        assert_eq!(cpu_kind, &expected_kind);
+        assert_eq!(gpu_kind, &expected_kind);
+        let stage = format!("{expected_kind:?}");
+        assert_close(&stage, cpu_values, expected);
+        assert_close(&stage, gpu_values, cpu_values);
+        assert_close(&stage, gpu_values, expected);
+    }
+    for layer in 0..2 {
+        let candidates: Vec<_> = cpu_runtime.plan().operations()[3 + layer * 4]
+            .routed_weight_groups()
+            .expect("expert candidates")
+            .candidates()
+            .collect();
+        let cpu_selections: Vec<_> = cpu_trace.routing[layer].selections().collect();
+        let gpu_selections: Vec<_> = gpu_trace.routing[layer].selections().collect();
+        assert_eq!(cpu_selections.len(), 2);
+        assert_eq!(gpu_selections.len(), 2);
+        for (rank, ((cpu, gpu), &(expert_index, raw, weight))) in cpu_selections
+            .iter()
+            .zip(&gpu_selections)
+            .zip(&oracle.layer_selected_experts[layer])
+            .enumerate()
+        {
+            assert_eq!(cpu.group(), candidates[expert_index]);
+            assert_eq!(gpu.group(), cpu.group());
+            assert_eq!(cpu.rank(), rank);
+            assert_eq!(gpu.rank(), rank);
+            assert_close("router raw CPU/oracle", &[cpu.raw_score()], &[raw]);
+            assert_close("router raw GPU/CPU", &[gpu.raw_score()], &[cpu.raw_score()]);
+            assert_close(
+                "router weight CPU/oracle",
+                &[cpu.normalized_weight().expect("selected softmax")],
+                &[weight],
+            );
+            assert_close(
+                "router weight GPU/CPU",
+                &[gpu.normalized_weight().expect("selected softmax")],
+                &[cpu.normalized_weight().expect("selected softmax")],
+            );
+        }
+    }
+    println!(
+        "rocm_forward_probes compared_stages=9 routing_decisions=2 selected_experts=4 stage_snapshot_bytes=320 score_readback_bytes=64 bytes_processed=384 elapsed_us={probe_elapsed_us} (warm diagnostic GPU run, separate from cold coordinator measurement and CPU snapshots)"
     );
 }

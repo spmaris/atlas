@@ -239,6 +239,17 @@ impl<B: LinearExecutionBackend> Runtime<B> {
         &mut self,
         action: SchedulerAction,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
+        self.execute_linear_scheduler_action_measured(
+            action,
+            &mut crate::observability::ExecutionMeasurements::default(),
+        )
+    }
+
+    pub(super) fn execute_linear_scheduler_action_measured(
+        &mut self,
+        action: SchedulerAction,
+        measurements: &mut crate::observability::ExecutionMeasurements,
+    ) -> Result<SchedulerActionOutcome, RuntimeError> {
         match action {
             action @ (SchedulerAction::EnsureHost { .. }
             | SchedulerAction::EnsureDevice { .. }
@@ -261,7 +272,8 @@ impl<B: LinearExecutionBackend> Runtime<B> {
                 }
                 let execution = input.execution();
                 let started = Instant::now();
-                let result = self.execute_linear_operation(operation_index, input, started);
+                let result =
+                    self.execute_linear_operation(operation_index, input, started, measurements);
                 match result {
                     Ok(outcome) => Ok(outcome),
                     Err(error) => {
@@ -278,6 +290,7 @@ impl<B: LinearExecutionBackend> Runtime<B> {
         operation_index: usize,
         input: OperationInput,
         started: Instant,
+        measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
         let checked = match self.validate_linear(operation_index, input) {
             Ok(value) => value,
@@ -322,12 +335,8 @@ impl<B: LinearExecutionBackend> Runtime<B> {
         staged.push_allocation(allocation, checked.output_bytes);
         // Stores remain borrowed throughout backend execution and synchronization.
         // The only mutable activation is the unpublished staged output.
-        let execution_result = self.execute_staged_linear(
-            operation_index,
-            &checked,
-            &mut staged,
-            &mut crate::RoutingMeasurements::default(),
-        );
+        let execution_result =
+            self.execute_staged_linear(operation_index, &checked, &mut staged, measurements);
         match execution_result {
             Ok(()) => {}
             Err(primary) => {
@@ -382,7 +391,7 @@ impl<B: LinearExecutionBackend> Runtime<B> {
         operation: usize,
         checked: &CheckedLinear,
         staged: &mut StagedDeviceActivation<B::Allocation>,
-        measurements: &mut crate::RoutingMeasurements,
+        measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<(), RuntimeError> {
         let invalid = |contract| RuntimeError::LinearContract {
             operation,

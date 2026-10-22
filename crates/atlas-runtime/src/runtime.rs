@@ -422,6 +422,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         &mut self,
         operation_index: usize,
         input: OperationInput,
+        measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<SchedulerActionOutcome, RuntimeError>
     where
         B: EmbeddingExecutionBackend,
@@ -769,13 +770,20 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             phase = "execute",
             "executing embedding lookup"
         );
-        match self.device_memory.execute_embedding_to_f32(
+        let execution_started = Instant::now();
+        let result = self.device_memory.execute_embedding_to_f32(
             weight_view,
             &tensor.shape,
             tensor.stored_dtype,
             token,
             output_view,
-        ) {
+        );
+        crate::observability::add_time(
+            &mut measurements.execution_nanoseconds,
+            execution_started.elapsed().as_nanos(),
+            &mut measurements.measurement_saturated,
+        );
+        match result {
             Ok(()) => {}
             Err(source) => {
                 atlas_utils::error!(
@@ -815,7 +823,14 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 ));
             }
         }
-        match self.device_memory.synchronize_embedding_execution() {
+        let synchronization_started = Instant::now();
+        let result = self.device_memory.synchronize_embedding_execution();
+        crate::observability::add_time(
+            &mut measurements.synchronization_nanoseconds,
+            synchronization_started.elapsed().as_nanos(),
+            &mut measurements.measurement_saturated,
+        );
+        match result {
             Ok(()) => {}
             Err(source) => {
                 atlas_utils::error!(
@@ -1796,6 +1811,17 @@ impl<B: EmbeddingExecutionBackend> Runtime<B> {
         &mut self,
         action: SchedulerAction,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
+        self.execute_embedding_scheduler_action_measured(
+            action,
+            &mut crate::observability::ExecutionMeasurements::default(),
+        )
+    }
+
+    pub(super) fn execute_embedding_scheduler_action_measured(
+        &mut self,
+        action: SchedulerAction,
+        measurements: &mut crate::observability::ExecutionMeasurements,
+    ) -> Result<SchedulerActionOutcome, RuntimeError> {
         match action {
             action @ (SchedulerAction::EnsureHost { .. }
             | SchedulerAction::EnsureDevice { .. }
@@ -1804,7 +1830,7 @@ impl<B: EmbeddingExecutionBackend> Runtime<B> {
             SchedulerAction::Execute {
                 operation_index,
                 input,
-            } => self.execute_operation(operation_index, input),
+            } => self.execute_operation(operation_index, input, measurements),
         }
     }
 }

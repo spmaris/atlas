@@ -30,348 +30,11 @@ fn ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
         Err(error) => panic!("unexpected error: {error:?}"),
     }
 }
-
-fn synthetic_tensor_values(name: &str, shape: &[u64]) -> Vec<f32> {
-    let count = shape.iter().product::<u64>() as usize;
-    let mut values = Vec::with_capacity(count);
-    if name == "token_embedding.weight" {
-        for index in 0..count {
-            let token = (index / 8) as f32;
-            let dim = (index % 8) as f32;
-            values.push((token + 1.0) * 0.125 + (dim - 3.5) * 0.25);
-        }
-    } else if name.ends_with(".attention.norm.weight") {
-        for index in 0..count {
-            let layer = if name.starts_with("layers.0.") {
-                0.0_f32
-            } else {
-                1.0_f32
-            };
-            values.push(1.0 + 0.05 * (index as f32 + layer));
-        }
-    } else if name.contains(".attention.") {
-        let proj_bias = if name.contains(".query.") {
-            0.1_f32
-        } else if name.contains(".key.") {
-            -0.05_f32
-        } else if name.contains(".value.") {
-            0.15_f32
-        } else {
-            0.2_f32
-        };
-        let layer_scale = if name.starts_with("layers.0.") {
-            1.0_f32
-        } else {
-            0.75_f32
-        };
-        for index in 0..count {
-            let row = index / 8;
-            let col = index % 8;
-            let diag = if row == col { 0.5_f32 } else { 0.0_f32 };
-            let off = (((row * 3 + col * 5) % 7) as f32 - 3.0) * 0.02;
-            values.push(layer_scale * (diag + off + proj_bias * 0.05));
-        }
-    } else if name == "layers.0.router.weight" {
-        // Make experts 5 and 2 clearly win on layer 0 for token 3 at position 4.
-        for expert in 0..8 {
-            let boost = match expert {
-                5 => 3.0_f32,
-                2 => 2.0_f32,
-                7 => 0.5_f32,
-                _ => -0.25_f32 * (expert as f32 + 1.0),
-            };
-            for col in 0..8 {
-                values.push(if col == 0 {
-                    boost
-                } else {
-                    0.01 * (col as f32) * (expert as f32 + 1.0)
-                });
-            }
-        }
-    } else if name == "layers.1.router.weight" {
-        // Make experts 6 and 1 clearly win on layer 1.
-        for expert in 0..8 {
-            let boost = match expert {
-                6 => 3.5_f32,
-                1 => 1.75_f32,
-                4 => 0.25_f32,
-                _ => -0.3_f32 * (expert as f32 + 1.0),
-            };
-            for col in 0..8 {
-                values.push(if col == 0 {
-                    boost
-                } else {
-                    -0.01 * (col as f32) * (expert as f32 + 1.0)
-                });
-            }
-        }
-    } else if name.contains(".experts.") {
-        let layer = if name.starts_with("layers.0.") {
-            0_usize
-        } else {
-            1_usize
-        };
-        let expert = name
-            .split(".experts.")
-            .nth(1)
-            .and_then(|rest| rest.split('.').next())
-            .and_then(|digits| digits.parse::<usize>().ok())
-            .unwrap_or(0);
-        let proj = if name.ends_with(".gate.weight") {
-            1.0_f32
-        } else if name.ends_with(".up.weight") {
-            1.25_f32
-        } else {
-            0.8_f32
-        };
-        for index in 0..count {
-            let row = index / 8;
-            let col = index % 8;
-            let diag = if row == col {
-                0.2_f32 * proj * (1.0 + 0.1 * expert as f32 + 0.05 * layer as f32)
-            } else {
-                0.01_f32 * (((row + col + expert + layer) % 5) as f32 - 2.0)
-            };
-            values.push(diag);
-        }
-    } else if name == "final_norm.weight" {
-        for index in 0..count {
-            values.push(1.0 + 0.1 * (index as f32));
-        }
-    } else if name == "lm_head.weight" {
-        for vocab in 0..16 {
-            for col in 0..8 {
-                // Make vocabulary entry 11 have a strong positive alignment
-                let scale = if vocab == 11 {
-                    2.5_f32
-                } else {
-                    ((vocab as f32) - 8.0) * 0.15
-                };
-                values.push(scale * (1.0 + 0.05 * col as f32));
-            }
-        }
-    } else {
-        values.resize(count, 0.0);
-    }
-    values
+mod fixtures {
+    include!("support/forward_fixture.rs");
 }
-
-fn synthetic_tensor_declarations(config: &SyntheticMoeConfig) -> Vec<(String, Vec<u64>)> {
-    let h = u64::from(config.hidden_size());
-    let v = u64::from(config.vocabulary_size());
-    let e = u64::from(config.experts());
-    let mut list = vec![("token_embedding.weight".to_owned(), vec![v, h])];
-    for layer in 0..config.layers() {
-        list.push((format!("layers.{layer}.attention.norm.weight"), vec![h]));
-        for proj in ["query", "key", "value", "output"] {
-            list.push((
-                format!("layers.{layer}.attention.{proj}.weight"),
-                vec![h, h],
-            ));
-        }
-        list.push((format!("layers.{layer}.router.weight"), vec![e, h]));
-        for expert in 0..config.experts() {
-            for proj in ["gate", "up", "down"] {
-                list.push((
-                    format!("layers.{layer}.experts.{expert}.{proj}.weight"),
-                    vec![h, h],
-                ));
-            }
-        }
-    }
-    list.push(("final_norm.weight".to_owned(), vec![h]));
-    list.push(("lm_head.weight".to_owned(), vec![v, h]));
-    list
-}
-
-fn build_synthetic_checkpoint(
-    config: &SyntheticMoeConfig,
-) -> (
-    tempfile::TempDir,
-    CheckpointIndex,
-    std::collections::BTreeMap<String, Vec<f32>>,
-) {
-    let dir = ok(tempfile::tempdir());
-    let mut header = serde_json::Map::new();
-    let mut payload = Vec::new();
-    let mut weights = std::collections::BTreeMap::new();
-    for (name, shape) in synthetic_tensor_declarations(config) {
-        let values = synthetic_tensor_values(&name, &shape);
-        let start = payload.len();
-        for &value in &values {
-            payload.extend_from_slice(&value.to_le_bytes());
-        }
-        let end = payload.len();
-        header.insert(
-            name.clone(),
-            serde_json::json!({
-                "dtype": "F32",
-                "shape": shape,
-                "data_offsets": [start, end]
-            }),
-        );
-        weights.insert(name, values);
-    }
-    let header_bytes = ok(serde_json::to_vec(&header));
-    let mut file_bytes = (header_bytes.len() as u64).to_le_bytes().to_vec();
-    file_bytes.extend_from_slice(&header_bytes);
-    file_bytes.extend_from_slice(&payload);
-    let path = dir.path().join("synthetic.safetensors");
-    ok(fs::write(&path, file_bytes));
-    let index = ok(CheckpointIndex::open(CheckpointSource::SingleFile(path)));
-    (dir, index, weights)
-}
-
-fn cpu_oracle_rms_norm(input: &[f32], weight: &[f32], eps: f32) -> Vec<f32> {
-    let sum_sq: f32 = input.iter().map(|&x| x * x).sum();
-    let scale = 1.0_f32 / (sum_sq / (input.len() as f32) + eps).sqrt();
-    input
-        .iter()
-        .zip(weight.iter())
-        .map(|(&x, &w)| x * scale * w)
-        .collect()
-}
-
-fn cpu_oracle_linear(input: &[f32], weight: &[f32], cols: usize, rows: usize) -> Vec<f32> {
-    let mut out = vec![0.0_f32; rows];
-    for (r, out_val) in out.iter_mut().enumerate() {
-        let mut sum = 0.0_f32;
-        for c in 0..cols {
-            sum += input[c] * weight[r * cols + c];
-        }
-        *out_val = sum;
-    }
-    out
-}
-
-fn cpu_oracle_rotary(input: &[f32], rotary_dims: usize, base: f32, pos: u64) -> Vec<f32> {
-    let mut out = input.to_vec();
-    let half = rotary_dims / 2;
-    for pair in 0..half {
-        let exponent = (2 * pair) as f32 / (rotary_dims as f32);
-        let theta = (pos as f32) * base.powf(-exponent);
-        let (sin_t, cos_t) = theta.sin_cos();
-        let x0 = input[2 * pair];
-        let x1 = input[2 * pair + 1];
-        out[2 * pair] = x0 * cos_t - x1 * sin_t;
-        out[2 * pair + 1] = x0 * sin_t + x1 * cos_t;
-    }
-    out
-}
-
-fn cpu_oracle_silu(x: f32) -> f32 {
-    x / (1.0_f32 + (-x).exp())
-}
-
-struct OracleTrace {
-    embedding: Vec<f32>,
-    layer_attention: [Vec<f32>; 2],
-    layer_selected_experts: [Vec<(usize, f32, f32)>; 2],
-    layer_expert_out: [Vec<f32>; 2],
-    layer_residual: [Vec<f32>; 2],
-    final_norm: Vec<f32>,
-    logits: Vec<f32>,
-    selected_token: TokenId,
-}
-
-fn run_independent_cpu_oracle(
-    weights: &std::collections::BTreeMap<String, Vec<f32>>,
-    token_id: u64,
-    token_position: u64,
-) -> OracleTrace {
-    let h = 8_usize;
-    let v = 16_usize;
-    let emb_table = &weights["token_embedding.weight"];
-    let t = token_id as usize;
-    let embedding = emb_table[t * h..(t + 1) * h].to_vec();
-    let mut hidden = embedding.clone();
-    let mut layer_attention = [Vec::new(), Vec::new()];
-    let mut layer_selected_experts = [Vec::new(), Vec::new()];
-    let mut layer_expert_out = [Vec::new(), Vec::new()];
-    let mut layer_residual = [Vec::new(), Vec::new()];
-
-    for layer in 0..2 {
-        let norm_w = &weights[&format!("layers.{layer}.attention.norm.weight")];
-        let q_w = &weights[&format!("layers.{layer}.attention.query.weight")];
-        let k_w = &weights[&format!("layers.{layer}.attention.key.weight")];
-        let v_w = &weights[&format!("layers.{layer}.attention.value.weight")];
-        let o_w = &weights[&format!("layers.{layer}.attention.output.weight")];
-
-        let normed = cpu_oracle_rms_norm(&hidden, norm_w, 1e-5);
-        let q = cpu_oracle_linear(&normed, q_w, h, h);
-        let k = cpu_oracle_linear(&normed, k_w, h, h);
-        let val = cpu_oracle_linear(&normed, v_w, h, h);
-        let _rq = cpu_oracle_rotary(&q, 2, 10000.0, token_position);
-        let _rk = cpu_oracle_rotary(&k, 2, 10000.0, token_position);
-        let context = val;
-        let projected = cpu_oracle_linear(&context, o_w, h, h);
-        let attn_out: Vec<f32> = hidden
-            .iter()
-            .zip(projected.iter())
-            .map(|(&l, &r)| l + r)
-            .collect();
-        layer_attention[layer] = attn_out.clone();
-
-        let router_w = &weights[&format!("layers.{layer}.router.weight")];
-        let scores = cpu_oracle_linear(&attn_out, router_w, h, 8);
-        let mut ranked: Vec<(usize, f32)> = scores.into_iter().enumerate().collect();
-        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let top2 = &ranked[..2];
-        let max_score = top2[0].1.max(top2[1].1);
-        let e0 = (top2[0].1 - max_score).exp();
-        let e1 = (top2[1].1 - max_score).exp();
-        let sum = e0 + e1;
-        let selected = vec![
-            (top2[0].0, top2[0].1, e0 / sum),
-            (top2[1].0, top2[1].1, e1 / sum),
-        ];
-        layer_selected_experts[layer] = selected.clone();
-
-        let mut combined = vec![0.0_f32; h];
-        for &(expert_idx, _raw, norm_weight) in &selected {
-            let gate_w = &weights[&format!("layers.{layer}.experts.{expert_idx}.gate.weight")];
-            let up_w = &weights[&format!("layers.{layer}.experts.{expert_idx}.up.weight")];
-            let down_w = &weights[&format!("layers.{layer}.experts.{expert_idx}.down.weight")];
-
-            let gate = cpu_oracle_linear(&attn_out, gate_w, h, h);
-            let up = cpu_oracle_linear(&attn_out, up_w, h, h);
-            let prod: Vec<f32> = gate
-                .iter()
-                .zip(up.iter())
-                .map(|(&g, &u)| cpu_oracle_silu(g) * u)
-                .collect();
-            let down = cpu_oracle_linear(&prod, down_w, h, h);
-            for (acc, &d) in combined.iter_mut().zip(down.iter()) {
-                *acc += d * norm_weight;
-            }
-        }
-        layer_expert_out[layer] = combined.clone();
-        let residual: Vec<f32> = attn_out
-            .iter()
-            .zip(combined.iter())
-            .map(|(&l, &r)| l + r)
-            .collect();
-        layer_residual[layer] = residual.clone();
-        hidden = residual;
-    }
-
-    let final_norm_w = &weights["final_norm.weight"];
-    let final_norm = cpu_oracle_rms_norm(&hidden, final_norm_w, 1e-5);
-    let lm_head_w = &weights["lm_head.weight"];
-    let logits = cpu_oracle_linear(&final_norm, lm_head_w, h, v);
-    let selected_token = ok(select_next_token(&logits));
-
-    OracleTrace {
-        embedding,
-        layer_attention,
-        layer_selected_experts,
-        layer_expert_out,
-        layer_residual,
-        final_norm,
-        logits,
-        selected_token,
-    }
-}
+use fixtures::*;
+include!("support/forward_oracle.rs");
 
 fn read_f32_activation(runtime: &Runtime<ReferenceDeviceMemory>, id: ActivationId) -> Vec<f32> {
     let activation = runtime
@@ -781,6 +444,9 @@ fn synthetic_forward_pass_matches_independent_cpu_oracle_at_every_stage_and_leav
     assert_eq!(summary.ram_hits, 0);
     assert_eq!(summary.vram_hits, 0);
     assert_eq!(summary.score_readback_bytes, 64);
+    assert_eq!(summary.logits_readback_bytes_attempted, 64);
+    assert_eq!(summary.logits_readback_bytes, 64);
+    assert_eq!(summary.logits_readback_bytes_uncertain, 0);
     assert_eq!(summary.quarantined_bytes, 0);
     assert_eq!(summary.cleanup, CleanupStatus::Released);
     assert!(!summary.failed);
@@ -913,6 +579,17 @@ fn forward_pass_emits_correlated_structured_events_and_single_token_summary() {
     assert!(
         summary_events[0]
             .1
+            .contains("logits_readback_bytes_attempted=64")
+    );
+    assert!(summary_events[0].1.contains("logits_readback_bytes=64"));
+    assert!(
+        summary_events[0]
+            .1
+            .contains("logits_readback_bytes_uncertain=0")
+    );
+    assert!(
+        summary_events[0]
+            .1
             .contains("scope=routing_and_selected_experts")
     );
 
@@ -937,6 +614,59 @@ fn forward_pass_emits_correlated_structured_events_and_single_token_summary() {
         assert!(fields.contains("execution_trace_id=8842"));
         assert!(fields.contains("token_position=4"));
         assert!(fields.contains("execution_source=device_resident"));
+    }
+
+    for synchronization_failure in [false, true] {
+        let (_directory, checkpoint, _) = build_synthetic_checkpoint(&config);
+        let plan = ok(SyntheticMoeAdapter.build_plan(&config, &checkpoint));
+        let faults = if synchronization_failure {
+            ReferenceFaultPlan::new().fail_synchronize_router_readback_on_call(3)
+        } else {
+            ReferenceFaultPlan::new().fail_router_readback_on_call(3)
+        };
+        let mut failed_runtime = ok(Runtime::new(
+            plan,
+            checkpoint,
+            HostStoreCapacity::new(65536),
+            ok(RuntimeDeviceCapacity::new(
+                DeviceStoreCapacity::new(65536),
+                ActivationStoreCapacity::new(256),
+            )),
+            ReferenceDeviceMemory::with_reported_capacity_and_fault_plan(131072, faults),
+        ));
+        let capture = EventCapture::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        let error = tracing::subscriber::with_default(subscriber, || {
+            failed_runtime.execute_single_token_forward(ExecutionContext::new(
+                ExecutionTraceId::new(8842),
+                TokenId::new(3),
+                TokenPosition::new(5),
+            ))
+        })
+        .expect_err("logits readback failure");
+        assert!(matches!(
+            error,
+            RuntimeError::LogitsReadback { operation: 10, .. }
+        ));
+        let events = ok(capture.events.lock());
+        let summaries: Vec<_> = events
+            .iter()
+            .filter(|(msg, _)| msg == "token routing summary")
+            .collect();
+        assert_eq!(summaries.len(), 1);
+        let fields = &summaries[0].1;
+        assert!(fields.contains("execution_trace_id=8842"));
+        assert!(fields.contains("token_position=5"));
+        assert!(fields.contains("failed=true"));
+        assert!(fields.contains("logits_readback_bytes_attempted=64"));
+        assert!(fields.contains("logits_readback_bytes=0"));
+        assert!(fields.contains(if synchronization_failure {
+            "logits_readback_bytes_uncertain=64"
+        } else {
+            "logits_readback_bytes_uncertain=0"
+        }));
+        assert_eq!(failed_runtime.activation_store().resident_bytes(), 0);
+        assert_eq!(failed_runtime.activation_store().reserved_bytes(), 0);
     }
 }
 
@@ -1088,7 +818,7 @@ fn forward_pass_cleans_up_intermediate_activations_and_quarantines_uncertain_rel
         );
     }
 
-    for successful_commits in [0_usize, 1, 5, 10, 20, 35, 42, 43] {
+    for failure_case in [0_usize, 1, 5, 10, 20, 35, 42, 43] {
         let (_dir, checkpoint, _) = build_synthetic_checkpoint(&config);
         let plan = ok(SyntheticMoeAdapter.build_plan(&config, &checkpoint));
         let mut runtime = ok(Runtime::new(
@@ -1101,7 +831,7 @@ fn forward_pass_cleans_up_intermediate_activations_and_quarantines_uncertain_rel
             )),
             ReferenceDeviceMemory::with_reported_capacity(131_072),
         ));
-        if successful_commits == 0 {
+        if failure_case == 0 {
             let bad_exec = ExecutionContext::new(
                 ExecutionTraceId::new(1),
                 TokenId::new(99),
@@ -1114,8 +844,7 @@ fn forward_pass_cleans_up_intermediate_activations_and_quarantines_uncertain_rel
             assert_eq!(runtime.activation_store().resident_bytes(), 0);
             assert_eq!(runtime.activation_store().reserved_bytes(), 0);
         } else {
-            let alloc_fault =
-                ReferenceFaultPlan::new().fail_allocate_on_call(successful_commits as u64);
+            let alloc_fault = ReferenceFaultPlan::new().fail_allocate_on_call(failure_case as u64);
             let (_dir3, checkpoint3, _) = build_synthetic_checkpoint(&config);
             let plan3 = ok(SyntheticMoeAdapter.build_plan(&config, &checkpoint3));
             let mut fault_runtime = ok(Runtime::new(
@@ -1132,11 +861,61 @@ fn forward_pass_cleans_up_intermediate_activations_and_quarantines_uncertain_rel
                 fault_runtime
                     .execute_single_token_forward(execution)
                     .is_err(),
-                "allocate fault {successful_commits}"
+                "allocate fault {failure_case}"
             );
             assert_eq!(fault_runtime.activation_store().resident_bytes(), 0);
             assert_eq!(fault_runtime.activation_store().reserved_bytes(), 0);
         }
+    }
+}
+
+#[test]
+fn residual_input_release_failure_keeps_single_ownership_of_the_new_output() {
+    let _guard = ok(TEST_LOCK.lock());
+    // The first residual's right and left inputs are explicit releases 24/25.
+    // Both must preserve the real release error, with no invented secondary
+    // UnknownActivation from attempting to retire the new output twice.
+    for failed_release in [24, 25] {
+        let config = SyntheticMoeConfig::tiny();
+        let (_dir, checkpoint, _) = build_synthetic_checkpoint(&config);
+        let plan = ok(SyntheticMoeAdapter.build_plan(&config, &checkpoint));
+        let mut runtime = ok(Runtime::new(
+            plan,
+            checkpoint,
+            HostStoreCapacity::new(65536),
+            ok(RuntimeDeviceCapacity::new(
+                DeviceStoreCapacity::new(65536),
+                ActivationStoreCapacity::new(256),
+            )),
+            ReferenceDeviceMemory::with_reported_capacity_and_fault_plan(
+                131_072,
+                ReferenceFaultPlan::new().fail_release_on_call(failed_release),
+            ),
+        ));
+        let probe = runtime.device_memory().probe();
+        let error = runtime
+            .execute_single_token_forward(ExecutionContext::new(
+                ExecutionTraceId::new(7799),
+                TokenId::new(3),
+                TokenPosition::new(4),
+            ))
+            .expect_err("one deliberate residual-input release failure");
+        assert!(
+            matches!(error, RuntimeError::ActivationRelease { .. }),
+            "release {failed_release} lost or fabricated a secondary error: {error:?}"
+        );
+        assert_eq!(runtime.activation_store().resident_bytes(), 0);
+        assert_eq!(runtime.activation_store().reserved_bytes(), 0);
+        assert_eq!(runtime.activation_store().quarantined_bytes(), 32);
+        let mut releases = std::collections::BTreeMap::new();
+        for event in ok(probe.events()) {
+            if event.release_kind() == Some(ReleaseKind::Explicit) {
+                *releases
+                    .entry(event.allocation().expect("release allocation"))
+                    .or_insert(0) += 1;
+            }
+        }
+        assert!(releases.values().all(|&count| count == 1));
     }
 }
 
