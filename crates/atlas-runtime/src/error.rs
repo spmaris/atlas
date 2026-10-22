@@ -32,6 +32,12 @@ pub enum ResidencyError {
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum SchedulerError {
+    #[error("operation {operation} received invalid rank, score or routing weight")]
+    InvalidRoutingEvidence {
+        operation: usize,
+        #[source]
+        source: atlas_core::RoutingError,
+    },
     #[error("operation index {operation_index} does not exist")]
     UnknownOperation { operation_index: usize },
     #[error("operation {operation} requires explicit execution input")]
@@ -407,6 +413,44 @@ pub enum RuntimeDeviceCapacityError {
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("selected preparation state for {group:?} changed after scheduling {expected:?}")]
+    SelectedPreparationStateChanged {
+        group: WeightGroupId,
+        expected: crate::SelectedWeightWork,
+    },
+    #[error("routing cleanup failed after the primary error")]
+    RoutingCleanup {
+        #[source]
+        primary: Box<RuntimeError>,
+        secondary: Box<RuntimeError>,
+    },
+    #[error("operation {operation} requires the explicit routing execution boundary")]
+    RoutingExecutionBackendRequired { operation: usize },
+    #[error("operation {operation} has invalid or unsupported routing metadata/input")]
+    RoutingContract { operation: usize },
+    #[error("operation {operation} cannot execute selected experts in this milestone")]
+    RoutedExecutionBackendRequired { operation: usize },
+    #[error(
+        "selected-group preparation requires resolve_selected_weights for operation {operation}"
+    )]
+    SelectedWeightResolutionRequired { operation: usize },
+    #[error("operation {operation} failed score selection")]
+    RoutingSelection {
+        operation: usize,
+        #[source]
+        source: atlas_core::RoutingError,
+    },
+    #[error("operation {operation} failed bounded score readback")]
+    RouterReadback {
+        operation: usize,
+        #[source]
+        source: BackendError,
+    },
+    #[error("cannot reserve bounded router host score memory")]
+    RouterHostAllocation {
+        #[source]
+        source: std::collections::TryReserveError,
+    },
     #[error("operation {operation} requires the focused attention execution boundaries")]
     AttentionExecutionBackendRequired { operation: usize },
     #[error("attention operation {operation} has invalid or unsupported execution metadata")]

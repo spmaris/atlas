@@ -22,6 +22,7 @@ pub struct Operation {
     required_weight_groups: Vec<WeightGroupId>,
     routed_weight_groups: Option<RoutedWeightGroups>,
     attention: Option<crate::AttentionPlan>,
+    routing: Option<crate::RoutingPlan>,
 }
 
 impl Operation {
@@ -32,6 +33,7 @@ impl Operation {
             required_weight_groups,
             routed_weight_groups: None,
             attention: None,
+            routing: None,
         }
     }
 
@@ -50,6 +52,7 @@ impl Operation {
                 max_active,
             }),
             attention: None,
+            routing: None,
         }
     }
 
@@ -69,11 +72,26 @@ impl Operation {
             required_weight_groups: vec![group],
             routed_weight_groups: None,
             attention: Some(attention),
+            routing: None,
         }
     }
     #[must_use]
     pub const fn attention(&self) -> Option<crate::AttentionPlan> {
         self.attention
+    }
+    #[must_use]
+    pub fn with_routing(layer: u32, group: WeightGroupId, routing: crate::RoutingPlan) -> Self {
+        Self {
+            kind: OperationKind::Routing { layer },
+            required_weight_groups: vec![group],
+            routed_weight_groups: None,
+            attention: None,
+            routing: Some(routing),
+        }
+    }
+    #[must_use]
+    pub const fn routing(&self) -> Option<&crate::RoutingPlan> {
+        self.routing.as_ref()
     }
     #[must_use]
     pub fn required_weight_groups(&self) -> impl ExactSizeIterator<Item = WeightGroupId> + '_ {
@@ -233,6 +251,23 @@ impl ModelPlan {
             }
         }
         for (operation_index, operation) in operations.iter().enumerate() {
+            if let Some(crate::RoutingPlan::Dense(metadata)) = operation.routing() {
+                match validate_dense_routing(
+                    operation,
+                    metadata,
+                    &operations,
+                    &indexed_groups,
+                    &indexed_tensors,
+                ) {
+                    Ok(()) => {}
+                    Err(source) => {
+                        return Err(PlanError::Routing {
+                            operation: operation_index,
+                            source,
+                        });
+                    }
+                }
+            }
             if let Some(crate::AttentionPlan::DensePrefix(metadata)) = operation.attention() {
                 match validate_dense_attention(
                     operation,
@@ -380,6 +415,67 @@ impl ModelPlan {
     pub fn exclusions(&self) -> &[PlanExclusion] {
         &self.exclusions
     }
+}
+
+fn validate_dense_routing(
+    operation: &Operation,
+    metadata: &crate::DenseRoutingPlan,
+    operations: &[Operation],
+    groups: &BTreeMap<WeightGroupId, WeightGroup>,
+    tensors: &BTreeMap<TensorId, TensorSpec>,
+) -> Result<(), crate::RoutingError> {
+    let invalid = crate::RoutingError::PlanContract;
+    let layer = match operation.kind() {
+        OperationKind::Routing { layer } => *layer,
+        _ => return Err(invalid),
+    };
+    let mut required = operation.required_weight_groups();
+    let group = match required.next().and_then(|id| groups.get(&id)) {
+        Some(g) if required.next().is_none() && g.kind() == &WeightGroupKind::Router { layer } => g,
+        _ => return Err(invalid),
+    };
+    let mut members = group.members();
+    let member = match members.next() {
+        Some(m) if members.next().is_none() && m.role() == TensorRole::Weight => m,
+        _ => return Err(invalid),
+    };
+    let tensor = match tensors.get(&member.tensor()) {
+        Some(t) => t,
+        None => return Err(invalid),
+    };
+    if tensor.shape() != [metadata.candidates().len() as u64, metadata.hidden_size()]
+        || !matches!(tensor.stored_dtype(), StoredDType::F32 | StoredDType::Bf16)
+        || tensor.quantization().is_some()
+        || tensor.packed_layout().is_some()
+    {
+        return Err(invalid);
+    }
+    let mut consumers = operations
+        .iter()
+        .filter(|o| o.kind() == &OperationKind::SparseExperts { layer });
+    let consumer = match consumers.next() {
+        Some(v) if consumers.next().is_none() => v,
+        _ => return Err(invalid),
+    };
+    let routed = match consumer.routed_weight_groups() {
+        Some(v) => v,
+        None => return Err(invalid),
+    };
+    if routed.max_active() != metadata.top_k()
+        || !routed
+            .candidates()
+            .eq(metadata.candidates().iter().copied())
+    {
+        return Err(invalid);
+    }
+    for id in metadata.candidates() {
+        match groups.get(id) {
+            Some(g) if matches!(g.kind(),WeightGroupKind::Expert{layer:actual,..}if *actual==layer) =>
+                {}
+            _ => return Err(invalid),
+        }
+    }
+    Ok(())
 }
 
 fn validate_dense_attention(

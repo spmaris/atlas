@@ -426,10 +426,10 @@ where
         action: SchedulerAction,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
         match action {
-            action
-            @ (SchedulerAction::EnsureHost { .. } | SchedulerAction::EnsureDevice { .. }) => {
-                self.execute_scheduler_action(action)
-            }
+            action @ (SchedulerAction::EnsureHost { .. }
+            | SchedulerAction::EnsureDevice { .. }
+            | SchedulerAction::PrepareSelectedGroup { .. }
+            | SchedulerAction::ExecuteRouted { .. }) => self.execute_scheduler_action(action),
             SchedulerAction::Execute {
                 operation_index,
                 input,

@@ -18,6 +18,8 @@ use crate::{
 use atlas_core::{StoredDType, TokenId};
 #[path = "numerical_memory.rs"]
 mod numerical_execution;
+#[path = "routing_memory.rs"]
+mod routing_readback;
 
 fn hip_memory_status(operation: DeviceMemoryOperation, status: i32) -> BackendError {
     let (name, message) = hip_error_text(status);

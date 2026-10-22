@@ -1,0 +1,269 @@
+use crate::RuntimeError;
+use atlas_backends::DeviceId;
+use atlas_core::{ExecutionContext, ExpertSelection};
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WeightSource {
+    DeviceResidentHit,
+    HostResidentHit,
+    StorageLoad,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WeightMovement {
+    DeviceOnly,
+    HostToDevice,
+    StorageToHostToDevice,
+}
+impl WeightSource {
+    #[must_use]
+    pub const fn movement(self) -> WeightMovement {
+        match self {
+            Self::DeviceResidentHit => WeightMovement::DeviceOnly,
+            Self::HostResidentHit => WeightMovement::HostToDevice,
+            Self::StorageLoad => WeightMovement::StorageToHostToDevice,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PreparationMeasurements {
+    pub measurement_saturated: bool,
+    pub checkpoint_bytes_attempted: u64,
+    pub checkpoint_bytes: u64,
+    pub h2d_bytes_attempted: u64,
+    pub h2d_bytes: u64,
+    pub h2d_bytes_uncertain: u64,
+    pub synchronization_nanoseconds: u128,
+    pub preparation_nanoseconds: u128,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResolutionResult {
+    Ready,
+    CapacityRefused,
+    Failed,
+    NotAttempted,
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RoutingMeasurements {
+    pub measurement_saturated: bool,
+    pub score_cleanup_attempted: bool,
+    pub preparation: PreparationMeasurements,
+    pub execution_nanoseconds: u128,
+    pub synchronization_nanoseconds: u128,
+    pub score_readback_bytes_attempted: u64,
+    pub score_readback_bytes: u64,
+    pub score_readback_nanoseconds: u128,
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CleanupStatus {
+    #[default]
+    NotNeeded,
+    Released,
+    Failed,
+    Quarantined,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeightResolution {
+    pub execution: ExecutionContext,
+    pub operation_index: usize,
+    pub layer: u32,
+    pub selection: ExpertSelection,
+    pub initial_source: WeightSource,
+    pub movement: WeightMovement,
+    pub measurements: PreparationMeasurements,
+    pub host_bytes_retained: u64,
+    pub device_ready: bool,
+    pub device: DeviceId,
+    pub result: ResolutionResult,
+    pub cleanup: CleanupStatus,
+    pub quarantined_bytes: u64,
+}
+#[must_use = "inspect the typed preparation result and its measurements"]
+#[derive(Debug)]
+pub struct WeightResolutionOutcome {
+    pub observation: WeightResolution,
+    pub result: Result<(), RuntimeError>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TokenSummary {
+    pub execution: ExecutionContext,
+    pub selected_expert_count: u64,
+    pub vram_hits: u64,
+    pub ram_hits: u64,
+    pub storage_hits: u64,
+    pub checkpoint_bytes: u64,
+    pub checkpoint_bytes_attempted: u64,
+    pub h2d_bytes: u64,
+    pub h2d_bytes_attempted: u64,
+    pub h2d_bytes_uncertain: u64,
+    pub preparation_nanoseconds: u128,
+    pub execution_nanoseconds: u128,
+    pub synchronization_nanoseconds: u128,
+    pub score_readback_bytes: u64,
+    pub score_readback_bytes_attempted: u64,
+    pub score_readback_nanoseconds: u128,
+    pub quarantined_bytes: u64,
+    pub cleanup: CleanupStatus,
+    pub failed: bool,
+    pub measurement_saturated: bool,
+}
+#[must_use = "finish the token explicitly to emit its single summary"]
+pub struct TokenExecution {
+    pub(crate) summary: TokenSummary,
+}
+impl TokenExecution {
+    pub fn new(execution: ExecutionContext) -> Self {
+        Self {
+            summary: TokenSummary {
+                execution,
+                selected_expert_count: 0,
+                vram_hits: 0,
+                ram_hits: 0,
+                storage_hits: 0,
+                checkpoint_bytes: 0,
+                checkpoint_bytes_attempted: 0,
+                h2d_bytes: 0,
+                h2d_bytes_attempted: 0,
+                h2d_bytes_uncertain: 0,
+                preparation_nanoseconds: 0,
+                execution_nanoseconds: 0,
+                synchronization_nanoseconds: 0,
+                score_readback_bytes: 0,
+                score_readback_bytes_attempted: 0,
+                score_readback_nanoseconds: 0,
+                quarantined_bytes: 0,
+                cleanup: CleanupStatus::NotNeeded,
+                failed: false,
+                measurement_saturated: false,
+            },
+        }
+    }
+    #[must_use]
+    pub fn finish(self) -> TokenSummary {
+        let s = self.summary;
+        atlas_utils::info!(execution_trace_id=s.execution.execution_trace_id().value(),token_id=s.execution.token_id().value(),token_position=s.execution.token_position().value(),selected_expert_count=s.selected_expert_count,vram_hit_count=s.vram_hits,ram_hit_count=s.ram_hits,storage_hit_count=s.storage_hits,checkpoint_bytes=s.checkpoint_bytes,checkpoint_bytes_attempted=s.checkpoint_bytes_attempted,h2d_bytes=s.h2d_bytes,h2d_bytes_attempted=s.h2d_bytes_attempted,h2d_bytes_uncertain=s.h2d_bytes_uncertain,preparation_nanoseconds=s.preparation_nanoseconds,execution_nanoseconds=s.execution_nanoseconds,synchronization_nanoseconds=s.synchronization_nanoseconds,score_readback_bytes=s.score_readback_bytes,score_readback_bytes_attempted=s.score_readback_bytes_attempted,score_readback_nanoseconds=s.score_readback_nanoseconds,quarantined_bytes=s.quarantined_bytes,cleanup=?s.cleanup,failed=s.failed,measurement_saturated=s.measurement_saturated,scope="routing_and_preparation",expert_execution=false,"token routing summary");
+        s
+    }
+    pub(crate) fn record_preparation(&mut self, m: PreparationMeasurements) {
+        let s = &mut self.summary;
+        s.measurement_saturated |= m.measurement_saturated;
+        add(
+            &mut s.checkpoint_bytes,
+            m.checkpoint_bytes,
+            &mut s.measurement_saturated,
+        );
+        add(
+            &mut s.checkpoint_bytes_attempted,
+            m.checkpoint_bytes_attempted,
+            &mut s.measurement_saturated,
+        );
+        add(&mut s.h2d_bytes, m.h2d_bytes, &mut s.measurement_saturated);
+        add(
+            &mut s.h2d_bytes_attempted,
+            m.h2d_bytes_attempted,
+            &mut s.measurement_saturated,
+        );
+        add(
+            &mut s.h2d_bytes_uncertain,
+            m.h2d_bytes_uncertain,
+            &mut s.measurement_saturated,
+        );
+        add_time(
+            &mut s.preparation_nanoseconds,
+            m.preparation_nanoseconds,
+            &mut s.measurement_saturated,
+        );
+        add_time(
+            &mut s.synchronization_nanoseconds,
+            m.synchronization_nanoseconds,
+            &mut s.measurement_saturated,
+        );
+    }
+    pub(crate) fn record_router(&mut self, m: RoutingMeasurements) {
+        self.record_preparation(m.preparation);
+        let s = &mut self.summary;
+        s.measurement_saturated |= m.measurement_saturated;
+        add_time(
+            &mut s.execution_nanoseconds,
+            m.execution_nanoseconds,
+            &mut s.measurement_saturated,
+        );
+        add_time(
+            &mut s.synchronization_nanoseconds,
+            m.synchronization_nanoseconds,
+            &mut s.measurement_saturated,
+        );
+        add_time(
+            &mut s.score_readback_nanoseconds,
+            m.score_readback_nanoseconds,
+            &mut s.measurement_saturated,
+        );
+        add(
+            &mut s.score_readback_bytes,
+            m.score_readback_bytes,
+            &mut s.measurement_saturated,
+        );
+        add(
+            &mut s.score_readback_bytes_attempted,
+            m.score_readback_bytes_attempted,
+            &mut s.measurement_saturated,
+        );
+    }
+    pub(crate) fn selected(&mut self, source: WeightSource) {
+        let s = &mut self.summary;
+        add(
+            &mut s.selected_expert_count,
+            1,
+            &mut s.measurement_saturated,
+        );
+        let count = match source {
+            WeightSource::DeviceResidentHit => &mut s.vram_hits,
+            WeightSource::HostResidentHit => &mut s.ram_hits,
+            WeightSource::StorageLoad => &mut s.storage_hits,
+        };
+        add(count, 1, &mut s.measurement_saturated);
+    }
+    pub(crate) fn cleanup(&mut self, status: CleanupStatus) {
+        let rank = |s| match s {
+            CleanupStatus::NotNeeded => 0,
+            CleanupStatus::Released => 1,
+            CleanupStatus::Failed => 2,
+            CleanupStatus::Quarantined => 3,
+        };
+        if rank(status) > rank(self.summary.cleanup) {
+            self.summary.cleanup = status;
+        }
+    }
+    pub(crate) fn quarantine(&mut self, bytes: u64) {
+        add(
+            &mut self.summary.quarantined_bytes,
+            bytes,
+            &mut self.summary.measurement_saturated,
+        );
+        if bytes != 0 {
+            self.cleanup(CleanupStatus::Quarantined);
+        }
+    }
+}
+pub(crate) fn add(value: &mut u64, amount: u64, saturated: &mut bool) {
+    *value = match value.checked_add(amount) {
+        Some(v) => v,
+        None => {
+            *saturated = true;
+            u64::MAX
+        }
+    };
+}
+pub(crate) fn add_time(value: &mut u128, amount: u128, saturated: &mut bool) {
+    *value = match value.checked_add(amount) {
+        Some(v) => v,
+        None => {
+            *saturated = true;
+            u128::MAX
+        }
+    };
+}
+pub(crate) fn emit_resolution(routing_operation_index: usize, r: &WeightResolution) {
+    let e = r.execution;
+    let selected = r.selection;
+    atlas_utils::info!(execution_trace_id=e.execution_trace_id().value(),token_id=e.token_id().value(),token_position=e.token_position().value(),operation_index=r.operation_index,routing_operation_index,layer=r.layer,group_id=selected.group().value(),selection_rank=selected.rank(),raw_router_score=f64::from(selected.raw_score()),normalized_routing_weight=selected.normalized_weight().map(f64::from),initial_source=?r.initial_source,movement_path=?r.movement,cache_result=if r.initial_source==WeightSource::StorageLoad{"miss"}else{"hit"},checkpoint_bytes_attempted=r.measurements.checkpoint_bytes_attempted,checkpoint_bytes=r.measurements.checkpoint_bytes,host_bytes_retained=r.host_bytes_retained,h2d_bytes_attempted=r.measurements.h2d_bytes_attempted,h2d_bytes=r.measurements.h2d_bytes,h2d_bytes_uncertain=r.measurements.h2d_bytes_uncertain,backend_kind=r.device.backend().name(),device_ordinal=r.device.ordinal(),device_ready=r.device_ready,preparation_nanoseconds=r.measurements.preparation_nanoseconds,synchronization_nanoseconds=r.measurements.synchronization_nanoseconds,execution_nanoseconds=0_u64,quarantined_bytes=r.quarantined_bytes,cleanup=?r.cleanup,result=?r.result,movement_completed=r.result==ResolutionResult::Ready,eviction="not_requested",expert_execution=false,"selected weight resolution");
+}

@@ -325,6 +325,9 @@ fn synthetic_adapter_builds_expert_groups_through_the_public_trait() {
         plan.operations()[1].attention(),
         Some(atlas_core::AttentionPlan::DensePrefix(_))
     ));
+    assert!(
+        matches!(plan.operations()[2].routing(),Some(atlas_core::RoutingPlan::Dense(p)) if p.hidden_size()==8 && p.top_k()==2 && p.normalization()==atlas_core::RoutingNormalization::SelectedSoftmax)
+    );
 
     assert!(
         plan.weight_groups()
@@ -338,6 +341,48 @@ fn synthetic_adapter_builds_expert_groups_through_the_public_trait() {
         plan.operations().last().map(|op| op.kind()),
         Some(OperationKind::LanguageModelHead)
     ));
+}
+#[test]
+fn synthetic_router_metadata_cannot_disagree_with_router_weights_or_expert_order() {
+    let config = SyntheticMoeConfig::tiny();
+    let (_directory, index) = checkpoint(&synthetic_names(&config));
+    let plan = require_ok(SyntheticMoeAdapter.build_plan(&config, &index));
+    let router_group = plan.operations()[2]
+        .required_weight_groups()
+        .next()
+        .expect("router");
+    let candidates: Vec<_> = plan.operations()[3]
+        .routed_weight_groups()
+        .expect("experts")
+        .candidates()
+        .collect();
+    for case in 0..3 {
+        let mut operations = plan.operations().to_vec();
+        let mut selected = candidates.clone();
+        if case == 1 {
+            selected.reverse();
+        }
+        let metadata = require_ok(atlas_core::DenseRoutingPlan::new(
+            if case == 0 { 7 } else { 8 },
+            selected,
+            if case == 2 { 1 } else { 2 },
+            atlas_core::RoutingNormalization::SelectedSoftmax,
+        ));
+        operations[2] = atlas_core::Operation::with_routing(
+            0,
+            router_group,
+            atlas_core::RoutingPlan::Dense(metadata),
+        );
+        assert!(
+            atlas_core::ModelPlan::new(
+                "bad routing",
+                plan.tensors().cloned().collect(),
+                plan.weight_groups().cloned().collect(),
+                operations
+            )
+            .is_err()
+        );
+    }
 }
 
 #[test]
@@ -368,6 +413,10 @@ fn deepseek_adapter_keeps_model_specific_names_at_the_adapter_boundary() {
     };
     let scale_id = Some(atlas_core::TensorId::from_name(
         "layers.0.ffn.experts.0.w1.scale",
+    ));
+    assert!(matches!(
+        plan.operations()[2].routing(),
+        Some(atlas_core::RoutingPlan::Unsupported)
     ));
     assert_eq!(
         weight.quantization().map(|metadata| metadata.block_size()),

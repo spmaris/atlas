@@ -24,6 +24,9 @@ use crate::{
 
 #[path = "attention_execution.rs"]
 mod attention_execution;
+#[path = "routing_execution.rs"]
+mod routing_execution;
+pub use routing_execution::RouterActionOutcome;
 #[path = "linear_execution.rs"]
 mod linear_execution;
 
@@ -286,6 +289,16 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         action: SchedulerAction,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
         match action {
+            SchedulerAction::PrepareSelectedGroup {
+                operation_index, ..
+            } => Err(RuntimeError::SelectedWeightResolutionRequired {
+                operation: operation_index,
+            }),
+            SchedulerAction::ExecuteRouted {
+                operation_index, ..
+            } => Err(RuntimeError::RoutedExecutionBackendRequired {
+                operation: operation_index,
+            }),
             SchedulerAction::EnsureHost {
                 group,
                 operation_index,
@@ -306,6 +319,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             {
                 Some(OperationKind::LanguageModelHead) => {
                     Err(RuntimeError::LinearExecutionBackendRequired {
+                        operation: operation_index,
+                    })
+                }
+                Some(OperationKind::Routing { .. }) => {
+                    Err(RuntimeError::RoutingExecutionBackendRequired {
                         operation: operation_index,
                     })
                 }
@@ -1145,6 +1163,20 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         operation_index: usize,
         execution: atlas_core::ExecutionContext,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
+        self.ensure_host_group_measured(
+            group,
+            operation_index,
+            execution,
+            &mut crate::PreparationMeasurements::default(),
+        )
+    }
+    fn ensure_host_group_measured(
+        &mut self,
+        group: WeightGroupId,
+        operation_index: usize,
+        execution: atlas_core::ExecutionContext,
+        measurements: &mut crate::PreparationMeasurements,
+    ) -> Result<SchedulerActionOutcome, RuntimeError> {
         let expected = match self.expected_groups.get(&group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
@@ -1256,12 +1288,28 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 requested_bytes = tensor.byte_len,
                 "loading host tensor payload"
             );
+            crate::observability::add(
+                &mut measurements.checkpoint_bytes_attempted,
+                tensor.byte_len,
+                &mut measurements.measurement_saturated,
+            );
             let payload = match self
                 .checkpoint
                 .read_tensor_payload_exact(&tensor.logical_name, tensor.byte_len)
             {
                 Ok(value) => value,
                 Err(source) => {
+                    match &source {
+                        atlas_checkpoint::CheckpointError::PayloadRead { read, .. }
+                        | atlas_checkpoint::CheckpointError::PayloadShortRead { read, .. } => {
+                            crate::observability::add(
+                                &mut measurements.checkpoint_bytes,
+                                *read,
+                                &mut measurements.measurement_saturated,
+                            )
+                        }
+                        _ => {}
+                    }
                     let primary = RuntimeError::Checkpoint {
                         group,
                         tensor: tensor.id,
@@ -1276,6 +1324,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     ));
                 }
             };
+            crate::observability::add(
+                &mut measurements.checkpoint_bytes,
+                payload.byte_len(),
+                &mut measurements.measurement_saturated,
+            );
             atlas_utils::debug!(
                 execution_trace_id = execution.execution_trace_id().value(),
                 token_position = execution.token_position().value(),
@@ -1366,6 +1419,20 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         group: WeightGroupId,
         operation_index: usize,
         execution: atlas_core::ExecutionContext,
+    ) -> Result<SchedulerActionOutcome, RuntimeError> {
+        self.ensure_device_group_measured(
+            group,
+            operation_index,
+            execution,
+            &mut crate::PreparationMeasurements::default(),
+        )
+    }
+    fn ensure_device_group_measured(
+        &mut self,
+        group: WeightGroupId,
+        operation_index: usize,
+        execution: atlas_core::ExecutionContext,
+        measurements: &mut crate::PreparationMeasurements,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
         let started = Instant::now();
         let backend_kind = self.device_memory.device().backend().name();
@@ -1545,12 +1612,22 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     ));
                 }
             };
+            crate::observability::add(
+                &mut measurements.h2d_bytes_attempted,
+                tensor.byte_len,
+                &mut measurements.measurement_saturated,
+            );
             match self
                 .device_memory
                 .populate_device_allocation_from_host(&mut allocation, 0, bytes)
             {
                 Ok(()) => {}
                 Err(source) => {
+                    crate::observability::add(
+                        &mut measurements.h2d_bytes_uncertain,
+                        tensor.byte_len,
+                        &mut measurements.measurement_saturated,
+                    );
                     let primary = RuntimeError::DeviceTransfer {
                         group,
                         tensor: tensor.id,
@@ -1569,6 +1646,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     ));
                 }
             }
+            crate::observability::add(
+                &mut measurements.h2d_bytes,
+                tensor.byte_len,
+                &mut measurements.measurement_saturated,
+            );
             // One allocation per tensor is the current staging strategy only.
             // The span is allocation-relative, so a later strategy may place
             // several tensors in one allocation without changing the store.
@@ -1599,7 +1681,14 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 span: DeviceAllocationSpan::new(allocation_index, 0, tensor.byte_len),
             });
         }
-        match self.device_memory.synchronize_device_transfers() {
+        let synchronization_started = Instant::now();
+        let synchronization_result = self.device_memory.synchronize_device_transfers();
+        crate::observability::add_time(
+            &mut measurements.synchronization_nanoseconds,
+            synchronization_started.elapsed().as_nanos(),
+            &mut measurements.measurement_saturated,
+        );
+        match synchronization_result {
             Ok(()) => {}
             Err(source) => {
                 let primary = RuntimeError::DeviceSynchronize { group, source };
@@ -1694,10 +1783,10 @@ impl<B: EmbeddingExecutionBackend> Runtime<B> {
         action: SchedulerAction,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
         match action {
-            action
-            @ (SchedulerAction::EnsureHost { .. } | SchedulerAction::EnsureDevice { .. }) => {
-                self.execute_scheduler_action(action)
-            }
+            action @ (SchedulerAction::EnsureHost { .. }
+            | SchedulerAction::EnsureDevice { .. }
+            | SchedulerAction::PrepareSelectedGroup { .. }
+            | SchedulerAction::ExecuteRouted { .. }) => self.execute_scheduler_action(action),
             SchedulerAction::Execute {
                 operation_index,
                 input,

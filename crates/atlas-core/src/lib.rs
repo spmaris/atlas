@@ -20,3 +20,8 @@ pub use tensor::{
     LogicalElementKind, PackedElementOrder, PackedTensorLayout, QuantizationMetadata, TensorSpec,
 };
 pub use weight_group::{TensorRole, WeightGroup, WeightGroupKind, WeightGroupMember};
+mod routing;
+pub use routing::{
+    DenseRoutingPlan, ExpertSelection, RoutingDecision, RoutingError, RoutingNormalization,
+    RoutingPlan,
+};

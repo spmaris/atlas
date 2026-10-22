@@ -118,10 +118,6 @@ impl ModelAdapter<SyntheticMoeConfig> for SyntheticMoeAdapter {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
-            operations.push(Operation::new(
-                OperationKind::Routing { layer },
-                vec![router_group],
-            ));
 
             let mut expert_groups = Vec::new();
             for expert in 0..config.experts() {
@@ -162,6 +158,25 @@ impl ModelAdapter<SyntheticMoeConfig> for SyntheticMoeAdapter {
                 ));
                 expert_groups.push(group_id);
             }
+            let routing = match atlas_core::DenseRoutingPlan::new(
+                hidden,
+                expert_groups.clone(),
+                config.top_k() as usize,
+                atlas_core::RoutingNormalization::SelectedSoftmax,
+            ) {
+                Ok(v) => v,
+                Err(source) => {
+                    return Err(ModelError::Plan(atlas_core::PlanError::Routing {
+                        operation: operations.len(),
+                        source,
+                    }));
+                }
+            };
+            operations.push(Operation::with_routing(
+                layer,
+                router_group,
+                atlas_core::RoutingPlan::Dense(routing),
+            ));
             operations.push(Operation::with_routed_weights(
                 OperationKind::SparseExperts { layer },
                 Vec::new(),

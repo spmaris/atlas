@@ -1,5 +1,10 @@
 use std::fs;
 
+// All cases share tracing callsites. Serialize execution, not just subscriber
+// creation: an uncaptured test can otherwise register a callsite concurrently
+// with a scoped subscriber's process-wide interest-cache rebuild.
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 use atlas_backends::{
     DeviceMemoryBackend, DeviceMemoryOperation, DeviceMemoryOutcome, ReferenceDeviceMemory,
     ReferenceFaultPlan, ReferenceMemoryProbe, ReleaseKind,
@@ -280,6 +285,7 @@ fn two_tensor_group_plan() -> (ModelPlan, WeightGroupId, TensorId, TensorId) {
 
 #[test]
 fn device_loading_preserves_the_independent_host_resident_state() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let group = WeightGroupId::new(9);
     let mut residency = ResidencyManager::new([group]);
     require_ok(residency.apply(group, ResidencyTransition::BeginHostLoad));
@@ -298,6 +304,7 @@ fn device_loading_preserves_the_independent_host_resident_state() {
 
 #[test]
 fn a_tier_failure_recovers_to_absent_without_destroying_other_tiers() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let group = WeightGroupId::new(2);
     let mut residency = ResidencyManager::new([group]);
     require_ok(residency.apply(group, ResidencyTransition::BeginHostLoad));
@@ -319,6 +326,7 @@ fn a_tier_failure_recovers_to_absent_without_destroying_other_tiers() {
 
 #[test]
 fn host_eviction_preserves_a_resident_device_copy() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let group = WeightGroupId::new(3);
     let mut residency = ResidencyManager::new([group]);
     for transition in [
@@ -344,6 +352,7 @@ fn host_eviction_preserves_a_resident_device_copy() {
 
 #[test]
 fn host_eviction_cannot_remove_the_source_of_an_in_flight_device_transfer() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let group = WeightGroupId::new(4);
     let mut residency = ResidencyManager::new([group]);
     for transition in [
@@ -364,6 +373,7 @@ fn host_eviction_cannot_remove_the_source_of_an_in_flight_device_transfer() {
 
 #[test]
 fn tier_failures_must_match_an_active_operation_and_cannot_overwrite_failure() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let group = WeightGroupId::new(5);
     let mut residency = ResidencyManager::new([group]);
 
@@ -385,6 +395,7 @@ fn tier_failures_must_match_an_active_operation_and_cannot_overwrite_failure() {
 
 #[test]
 fn scheduler_refuses_routed_candidates_without_a_routing_decision() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let config = SyntheticMoeConfig::tiny();
     let (_directory, index) = checkpoint(&synthetic_names(&config));
     let plan = require_ok(SyntheticMoeAdapter.build_plan(&config, &index));
@@ -411,6 +422,7 @@ fn scheduler_refuses_routed_candidates_without_a_routing_decision() {
 
 #[test]
 fn scheduler_validates_routing_membership_uniqueness_and_limit() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let config = SyntheticMoeConfig::tiny();
     let (_directory, index) = checkpoint(&synthetic_names(&config));
     let plan = require_ok(SyntheticMoeAdapter.build_plan(&config, &index));
@@ -431,7 +443,7 @@ fn scheduler_validates_routing_membership_uniqueness_and_limit() {
     let candidates: Vec<_> = routed.candidates().collect();
     let mut too_many_groups = candidates;
     too_many_groups.push(first);
-    let too_many = RoutingDecision::new(too_many_groups);
+    let too_many = routing_evidence(too_many_groups);
     assert!(matches!(
         Scheduler::next_actions(
             &plan,
@@ -443,7 +455,7 @@ fn scheduler_validates_routing_membership_uniqueness_and_limit() {
         Err(SchedulerError::TooManyRoutedGroups { operation, .. })
             if operation == operation_index
     ));
-    let duplicate = RoutingDecision::new(vec![first, first]);
+    let duplicate = routing_evidence(vec![first, first]);
     assert!(matches!(
         Scheduler::next_actions(
             &plan,
@@ -455,7 +467,7 @@ fn scheduler_validates_routing_membership_uniqueness_and_limit() {
         Err(SchedulerError::DuplicateRoutedGroup { group, .. }) if group == first
     ));
     let unknown = WeightGroupId::new(u64::MAX);
-    let invalid = RoutingDecision::new(vec![unknown]);
+    let invalid = routing_evidence(vec![unknown]);
     assert!(matches!(
         Scheduler::next_actions(
             &plan,
@@ -468,8 +480,19 @@ fn scheduler_validates_routing_membership_uniqueness_and_limit() {
     ));
 }
 
+fn routing_evidence(groups: Vec<WeightGroupId>) -> RoutingDecision {
+    RoutingDecision::new(
+        groups
+            .into_iter()
+            .enumerate()
+            .map(|(rank, group)| atlas_core::ExpertSelection::new(group, rank, 0., None))
+            .collect(),
+    )
+}
+
 #[test]
 fn scheduler_only_prepares_missing_residency_then_executes() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let config = SyntheticMoeConfig::tiny();
     let (_directory, index) = checkpoint(&synthetic_names(&config));
     let plan = require_ok(SyntheticMoeAdapter.build_plan(&config, &index));
@@ -537,6 +560,7 @@ fn scheduler_only_prepares_missing_residency_then_executes() {
 
 #[test]
 fn scheduler_does_not_reissue_preparation_while_a_tier_transition_is_in_progress() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let config = SyntheticMoeConfig::tiny();
     let (_directory, index) = checkpoint(&synthetic_names(&config));
     let plan = require_ok(SyntheticMoeAdapter.build_plan(&config, &index));
@@ -562,6 +586,7 @@ fn scheduler_does_not_reissue_preparation_while_a_tier_transition_is_in_progress
 
 #[test]
 fn synthetic_model_uses_adapter_plan_and_generic_runtime_driver() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let config = SyntheticMoeConfig::tiny();
     let (_directory, index) = checkpoint(&synthetic_names(&config));
     let plan = require_ok(SyntheticMoeAdapter.build_plan(&config, &index));
@@ -571,6 +596,7 @@ fn synthetic_model_uses_adapter_plan_and_generic_runtime_driver() {
 
 #[test]
 fn runtime_binds_checkpoint_metadata_by_logical_name_not_numeric_id() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, index) = checkpoint(&["weight".to_owned()]);
     let tensor = TensorSpec::new(TensorId::new(7), "weight", vec![1], StoredDType::F32, None);
     let plan = require_ok(ModelPlan::new(
@@ -586,6 +612,7 @@ fn runtime_binds_checkpoint_metadata_by_logical_name_not_numeric_id() {
 
 #[test]
 fn runtime_rejects_checkpoint_dtype_and_shape_mismatches() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, dtype_index) = checkpoint(&["weight".to_owned()]);
     let dtype_tensor = TensorSpec::new(
         TensorId::from_name("weight"),
@@ -629,6 +656,7 @@ fn runtime_rejects_checkpoint_dtype_and_shape_mismatches() {
 
 #[test]
 fn capacity_rejection_precedes_checkpoint_io_and_releases_pending_bytes() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, group, _, _) = two_tensor_group_plan();
     let (_directory, path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -668,6 +696,7 @@ fn capacity_rejection_precedes_checkpoint_io_and_releases_pending_bytes() {
 
 #[test]
 fn capacity_backpressure_can_be_retried_after_explicit_eviction() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let first_tensor = TensorId::from_name("first");
     let second_tensor = TensorId::from_name("second");
     let first_group = WeightGroupId::new(51);
@@ -764,6 +793,7 @@ fn capacity_backpressure_can_be_retried_after_explicit_eviction() {
 
 #[test]
 fn ensure_host_commits_a_complete_group_before_marking_it_resident() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, group, first, second) = two_tensor_group_plan();
     let (_directory, _path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -818,6 +848,7 @@ fn ensure_host_commits_a_complete_group_before_marking_it_resident() {
 
 #[test]
 fn later_tensor_failure_keeps_no_partial_group_and_marks_load_failed() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let directory = require_ok(tempfile::tempdir());
     let first_path = directory.path().join("first.safetensors");
     let second_path = directory.path().join("second.safetensors");
@@ -862,6 +893,7 @@ fn later_tensor_failure_keeps_no_partial_group_and_marks_load_failed() {
 
 #[test]
 fn checkpoint_failure_requires_explicit_recovery_before_retry() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, group, _, _) = two_tensor_group_plan();
     let (_directory, path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -906,6 +938,7 @@ fn checkpoint_failure_requires_explicit_recovery_before_retry() {
 
 #[test]
 fn complete_resident_group_is_a_cache_hit_without_checkpoint_io() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, group, _, _) = two_tensor_group_plan();
     let (_directory, path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -946,6 +979,7 @@ fn complete_resident_group_is_a_cache_hit_without_checkpoint_io() {
 
 #[test]
 fn host_eviction_removes_owned_buffers_and_accounting() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, group, _, _) = two_tensor_group_plan();
     let (_directory, _path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -978,6 +1012,7 @@ fn host_eviction_removes_owned_buffers_and_accounting() {
 
 #[test]
 fn synthetic_adapter_to_scheduler_action_stages_nonzero_embedding_bytes() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let config = SyntheticMoeConfig::tiny();
     let names = synthetic_names(&config);
     let directory = require_ok(tempfile::tempdir());
@@ -1051,6 +1086,7 @@ fn synthetic_adapter_to_scheduler_action_stages_nonzero_embedding_bytes() {
 
 #[test]
 fn execute_rejects_an_unknown_operation_without_changing_residency() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, group, _, _) = two_tensor_group_plan();
     let (_directory, _path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -1079,6 +1115,7 @@ fn execute_rejects_an_unknown_operation_without_changing_residency() {
 
 #[test]
 fn ensure_device_refuses_absent_or_incomplete_host_group() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, group, _, _) = two_tensor_group_plan();
     let (_directory, _path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -1114,6 +1151,7 @@ fn ensure_device_refuses_absent_or_incomplete_host_group() {
 
 #[test]
 fn device_capacity_refusal_leaves_absent_and_calls_no_backend_operation() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, group, _, _) = two_tensor_group_plan();
     let (_directory, _path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -1168,6 +1206,7 @@ fn device_capacity_refusal_leaves_absent_and_calls_no_backend_operation() {
 
 #[test]
 fn begin_device_transfer_precedes_first_allocation() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, group, _, _) = two_tensor_group_plan();
     let (_directory, _path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -1216,6 +1255,7 @@ fn begin_device_transfer_precedes_first_allocation() {
 
 #[test]
 fn device_becomes_resident_only_after_sync_and_atomic_commit() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, group, _, _) = two_tensor_group_plan();
     let (_directory, _path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -1319,6 +1359,7 @@ fn device_becomes_resident_only_after_sync_and_atomic_commit() {
 
 #[test]
 fn complete_device_group_is_zero_work_cache_hit() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, group, _, _) = two_tensor_group_plan();
     let (_directory, _path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -1372,6 +1413,7 @@ fn complete_device_group_is_zero_work_cache_hit() {
 
 #[test]
 fn device_metadata_contains_logical_facts_and_spans_only() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, group, first, second) = two_tensor_group_plan();
     let (_directory, _path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -1437,6 +1479,7 @@ fn device_metadata_contains_logical_facts_and_spans_only() {
 
 #[test]
 fn device_eviction_releases_allocations_and_capacity_preserving_host() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, group, first, _) = two_tensor_group_plan();
     let (_directory, _path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -1495,6 +1538,7 @@ fn device_eviction_releases_allocations_and_capacity_preserving_host() {
 
 #[test]
 fn host_eviction_preserves_device_allocations_and_residency() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, group, first, _) = two_tensor_group_plan();
     let (_directory, _path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -1549,6 +1593,7 @@ fn host_eviction_preserves_device_allocations_and_residency() {
 
 #[test]
 fn device_capacity_evict_then_retry_succeeds() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, first_group, second_group, _, second_tensor) = two_group_plan();
     let (_directory, _path, index) = write_checkpoint(&[
         ("first", "U8", &[3_u64], &[1, 2, 3]),
@@ -1657,6 +1702,7 @@ fn device_capacity_evict_then_retry_succeeds() {
 
 #[test]
 fn synthetic_adapter_to_scheduler_actions_stages_embedding_on_reference_device() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let config = SyntheticMoeConfig::tiny();
     let names = synthetic_names(&config);
     let directory = require_ok(tempfile::tempdir());
@@ -1847,6 +1893,7 @@ fn staged_failure_fixture(
 
 #[test]
 fn first_allocation_failure_preserves_host_and_fails_device() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, group) =
         staged_failure_fixture(ReferenceFaultPlan::new().fail_allocate_on_call(1));
     let probe = runtime.device_memory().probe();
@@ -1878,6 +1925,7 @@ fn first_allocation_failure_preserves_host_and_fails_device() {
 
 #[test]
 fn later_allocation_failure_releases_all_earlier_allocations_once() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, group) =
         staged_failure_fixture(ReferenceFaultPlan::new().fail_allocate_on_call(2));
     let probe = runtime.device_memory().probe();
@@ -1911,6 +1959,7 @@ fn later_allocation_failure_releases_all_earlier_allocations_once() {
 
 #[test]
 fn first_copy_failure_releases_its_allocation_once() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, group) =
         staged_failure_fixture(ReferenceFaultPlan::new().fail_populate_on_call(1));
     let probe = runtime.device_memory().probe();
@@ -1941,6 +1990,7 @@ fn first_copy_failure_releases_its_allocation_once() {
 
 #[test]
 fn later_copy_failure_releases_all_partial_allocations_once() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, group) =
         staged_failure_fixture(ReferenceFaultPlan::new().fail_populate_on_call(2));
     let probe = runtime.device_memory().probe();
@@ -1976,6 +2026,7 @@ fn later_copy_failure_releases_all_partial_allocations_once() {
 
 #[test]
 fn synchronization_failure_releases_every_staged_allocation_once() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, group) =
         staged_failure_fixture(ReferenceFaultPlan::new().fail_synchronize_on_call(1));
     let probe = runtime.device_memory().probe();
@@ -2005,6 +2056,7 @@ fn synchronization_failure_releases_every_staged_allocation_once() {
 
 #[test]
 fn copy_failure_with_release_failure_preserves_both_and_uses_one_fallback() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, group) = staged_failure_fixture(
         ReferenceFaultPlan::new()
             .fail_populate_on_call(2)
@@ -2064,6 +2116,7 @@ fn copy_failure_with_release_failure_preserves_both_and_uses_one_fallback() {
 
 #[test]
 fn device_failure_requires_explicit_recovery_before_retry() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, group) =
         staged_failure_fixture(ReferenceFaultPlan::new().fail_allocate_on_call(1));
     assert!(matches!(
@@ -2119,6 +2172,7 @@ fn device_failure_requires_explicit_recovery_before_retry() {
 
 #[test]
 fn device_recovery_rejects_unknown_group() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, _group) = staged_failure_fixture(ReferenceFaultPlan::new());
     let unknown = WeightGroupId::new(u64::MAX);
 
@@ -2130,6 +2184,7 @@ fn device_recovery_rejects_unknown_group() {
 
 #[test]
 fn device_recovery_rejects_healthy_state() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, group) = staged_failure_fixture(ReferenceFaultPlan::new());
 
     assert!(matches!(
@@ -2163,6 +2218,7 @@ fn device_recovery_rejects_healthy_state() {
 
 #[test]
 fn device_eviction_release_failure_preserves_primary_and_uses_drop_fallback() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, group) =
         staged_failure_fixture(ReferenceFaultPlan::new().fail_release_on_call(1));
     let probe = runtime.device_memory().probe();
@@ -2221,6 +2277,7 @@ fn device_eviction_release_failure_preserves_primary_and_uses_drop_fallback() {
 
 #[test]
 fn runtime_drop_releases_every_live_device_allocation_once() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, group) = staged_failure_fixture(ReferenceFaultPlan::new());
     let probe = runtime.device_memory().probe();
     require_ok(
@@ -2248,6 +2305,7 @@ fn runtime_drop_releases_every_live_device_allocation_once() {
 
 #[test]
 fn runtime_drop_release_failure_uses_one_fallback() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, group) =
         staged_failure_fixture(ReferenceFaultPlan::new().fail_release_on_call(1));
     let probe = runtime.device_memory().probe();
@@ -2368,6 +2426,7 @@ fn field<'a>(event: &'a CapturedEvent, name: &str) -> &'a str {
 
 #[test]
 fn device_staging_observation_reports_identity_bytes_result_and_elapsed_time() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, group, _, _) = two_tensor_group_plan();
     let (_directory, _path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -2428,6 +2487,7 @@ fn device_staging_observation_reports_identity_bytes_result_and_elapsed_time() {
 
 #[test]
 fn device_capacity_refusal_observation_reports_refused_capacity() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, group, _, _) = two_tensor_group_plan();
     let (_directory, _path, index) = write_checkpoint(&[
         ("first", "U8", &[2_u64], &[1, 2]),
@@ -2471,6 +2531,7 @@ fn device_capacity_refusal_observation_reports_refused_capacity() {
 
 #[test]
 fn failed_device_release_quarantines_capacity_and_refuses_reuse() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (plan, first_group, second_group, _, _) = two_group_plan();
     let (_directory, _path, index) = write_checkpoint(&[
         ("first", "U8", &[3_u64], &[1, 2, 3]),
@@ -2555,6 +2616,7 @@ fn failed_device_release_quarantines_capacity_and_refuses_reuse() {
 
 #[test]
 fn failed_staging_release_quarantines_capacity() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, group) = staged_failure_fixture(
         ReferenceFaultPlan::new()
             .fail_populate_on_call(2)

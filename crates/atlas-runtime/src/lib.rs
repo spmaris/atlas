@@ -7,9 +7,17 @@ mod activation_store;
 mod device_store;
 mod error;
 mod host_store;
+mod observability;
 mod residency;
 mod runtime;
 mod scheduler;
+pub use atlas_core::RoutingDecision;
+pub use observability::RoutingMeasurements;
+pub use observability::{
+    CleanupStatus, PreparationMeasurements, ResolutionResult, WeightMovement, WeightResolution,
+    WeightResolutionOutcome, WeightSource,
+};
+pub use observability::{TokenExecution, TokenSummary};
 
 pub use activation_store::{
     ActivationStoreCapacity, ActivationStoreCommitFailure, DeviceActivation, DeviceActivationSpan,
@@ -28,8 +36,10 @@ pub use residency::{
     BackingState, FailureKind, ResidencyManager, ResidencyState, ResidencyTier,
     ResidencyTransition, TierFailure, TierState,
 };
+pub use runtime::RouterActionOutcome;
 pub use runtime::{
     ActivationEvictionOutcome, DeviceEvictionOutcome, HostEvictionOutcome, Runtime,
     RuntimeDeviceCapacity, SchedulerActionOutcome,
 };
-pub use scheduler::{OperationInput, RoutingDecision, Scheduler, SchedulerAction};
+pub use scheduler::SelectedWeightWork;
+pub use scheduler::{OperationInput, Scheduler, SchedulerAction};

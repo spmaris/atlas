@@ -107,9 +107,10 @@ impl ModelAdapter<DeepSeekV4FlashConfig> for DeepSeekV4FlashAdapter {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
-            operations.push(Operation::new(
-                OperationKind::Routing { layer },
-                vec![router_group],
+            operations.push(Operation::with_routing(
+                layer,
+                router_group,
+                atlas_core::RoutingPlan::Unsupported,
             ));
 
             let mut routed_expert_groups = Vec::new();

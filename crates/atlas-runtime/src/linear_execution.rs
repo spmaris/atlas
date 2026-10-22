@@ -2,18 +2,18 @@ use super::*;
 use crate::LinearContract;
 use atlas_backends::{LinearExecutionBackend, LinearExecutionOperation, LinearGeometry};
 
-struct CheckedLinear {
-    input: ActivationId,
-    group: WeightGroupId,
-    tensor: TensorId,
-    columns: u64,
-    rows: u64,
-    dtype: StoredDType,
-    output_bytes: u64,
+pub(super) struct CheckedLinear {
+    pub(super) input: ActivationId,
+    pub(super) group: WeightGroupId,
+    pub(super) tensor: TensorId,
+    pub(super) columns: u64,
+    pub(super) rows: u64,
+    pub(super) dtype: StoredDType,
+    pub(super) output_bytes: u64,
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
-    fn validate_linear(
+    pub(super) fn validate_linear(
         &self,
         operation_index: usize,
         input: OperationInput,
@@ -30,7 +30,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 ));
             }
         };
-        if operation.kind() != &OperationKind::LanguageModelHead {
+        if !matches!(
+            operation.kind(),
+            OperationKind::LanguageModelHead | OperationKind::Routing { .. }
+        ) {
             return Err(RuntimeError::UnsupportedOperation {
                 operation: operation_index,
                 kind: operation.kind().clone(),
@@ -52,7 +55,21 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
-        if expected.kind != WeightGroupKind::LanguageModelHead {
+        let group_kind = match operation.kind() {
+            OperationKind::Routing { layer } => {
+                match operation.routing() {
+                    Some(atlas_core::RoutingPlan::Dense(_)) => {}
+                    _ => {
+                        return Err(RuntimeError::RoutingContract {
+                            operation: operation_index,
+                        });
+                    }
+                }
+                WeightGroupKind::Router { layer: *layer }
+            }
+            _ => WeightGroupKind::LanguageModelHead,
+        };
+        if expected.kind != group_kind {
             return Err(invalid(LinearContract::GroupKind));
         }
         if expected.tensors.len() != 1 {
@@ -223,14 +240,25 @@ impl<B: LinearExecutionBackend> Runtime<B> {
         action: SchedulerAction,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
         match action {
-            action
-            @ (SchedulerAction::EnsureHost { .. } | SchedulerAction::EnsureDevice { .. }) => {
-                self.execute_scheduler_action(action)
-            }
+            action @ (SchedulerAction::EnsureHost { .. }
+            | SchedulerAction::EnsureDevice { .. }
+            | SchedulerAction::PrepareSelectedGroup { .. }
+            | SchedulerAction::ExecuteRouted { .. }) => self.execute_scheduler_action(action),
             SchedulerAction::Execute {
                 operation_index,
                 input,
             } => {
+                if matches!(
+                    self.plan
+                        .operations()
+                        .get(operation_index)
+                        .map(|o| o.kind()),
+                    Some(OperationKind::Routing { .. })
+                ) {
+                    return Err(RuntimeError::RoutingExecutionBackendRequired {
+                        operation: operation_index,
+                    });
+                }
                 let execution = input.execution();
                 let started = Instant::now();
                 let result = self.execute_linear_operation(operation_index, input, started);
@@ -294,7 +322,12 @@ impl<B: LinearExecutionBackend> Runtime<B> {
         staged.push_allocation(allocation, checked.output_bytes);
         // Stores remain borrowed throughout backend execution and synchronization.
         // The only mutable activation is the unpublished staged output.
-        let execution_result = self.execute_staged_linear(operation_index, &checked, &mut staged);
+        let execution_result = self.execute_staged_linear(
+            operation_index,
+            &checked,
+            &mut staged,
+            &mut crate::RoutingMeasurements::default(),
+        );
         match execution_result {
             Ok(()) => {}
             Err(primary) => {
@@ -344,11 +377,12 @@ impl<B: LinearExecutionBackend> Runtime<B> {
         })
     }
 
-    fn execute_staged_linear(
+    pub(super) fn execute_staged_linear(
         &mut self,
         operation: usize,
         checked: &CheckedLinear,
         staged: &mut StagedDeviceActivation<B::Allocation>,
+        measurements: &mut crate::RoutingMeasurements,
     ) -> Result<(), RuntimeError> {
         let invalid = |contract| RuntimeError::LinearContract {
             operation,
@@ -401,18 +435,32 @@ impl<B: LinearExecutionBackend> Runtime<B> {
             Ok(value) => value,
             Err(source) => return Err(backend_error(source)),
         };
-        match self.device_memory.execute_linear_to_f32(
+        let execution_started = Instant::now();
+        let execution_result = self.device_memory.execute_linear_to_f32(
             input,
             weights,
             checked.columns,
             checked.rows,
             checked.dtype,
             output,
-        ) {
+        );
+        crate::observability::add_time(
+            &mut measurements.execution_nanoseconds,
+            execution_started.elapsed().as_nanos(),
+            &mut measurements.measurement_saturated,
+        );
+        match execution_result {
             Ok(()) => {}
             Err(source) => return Err(backend_error(source)),
         }
-        match self.device_memory.synchronize_linear_execution() {
+        let synchronization_started = Instant::now();
+        let synchronization_result = self.device_memory.synchronize_linear_execution();
+        crate::observability::add_time(
+            &mut measurements.synchronization_nanoseconds,
+            synchronization_started.elapsed().as_nanos(),
+            &mut measurements.measurement_saturated,
+        );
+        match synchronization_result {
             Ok(()) => Ok(()),
             Err(source) => Err(RuntimeError::LinearBackend {
                 operation,

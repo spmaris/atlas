@@ -6,6 +6,20 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum BackendError {
+    #[error("router score count is zero or overflows byte geometry")]
+    RouterScoreGeometry,
+    #[error("reference router readback {operation:?} failed on call {call}")]
+    ReferenceRouterReadbackFault {
+        operation: crate::RouterReadbackOperation,
+        call: u64,
+    },
+    #[error("HIP router readback {operation:?} failed: {name} ({status}): {message}")]
+    HipRouterReadbackStatus {
+        operation: crate::RouterReadbackOperation,
+        status: i32,
+        name: String,
+        message: String,
+    },
     #[error("HIP {primitive:?} failed during {operation:?}: {name} ({status}): {message}")]
     HipNumericalStatus {
         primitive: crate::NumericalPrimitive,

@@ -2,10 +2,40 @@ use std::collections::BTreeSet;
 
 use atlas_core::{ActivationId, ExecutionContext, ModelPlan, OperationKind, WeightGroupId};
 
+use crate::WeightSource;
 use crate::{ResidencyManager, ResidencyTier, SchedulerError, TierState};
+use atlas_core::{ExpertSelection, RoutingDecision};
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SelectedWeightWork {
+    ValidateDeviceResident,
+    TransferHostToDevice,
+    LoadAndTransfer,
+}
+impl SelectedWeightWork {
+    pub(crate) const fn initial_source(self) -> WeightSource {
+        match self {
+            Self::ValidateDeviceResident => WeightSource::DeviceResidentHit,
+            Self::TransferHostToDevice => WeightSource::HostResidentHit,
+            Self::LoadAndTransfer => WeightSource::StorageLoad,
+        }
+    }
+}
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SchedulerAction {
+    PrepareSelectedGroup {
+        operation_index: usize,
+        execution: ExecutionContext,
+        layer: u32,
+        selection: ExpertSelection,
+        initial_source: WeightSource,
+        work: SelectedWeightWork,
+    },
+    ExecuteRouted {
+        operation_index: usize,
+        input: OperationInput,
+        decision: RoutingDecision,
+    },
     EnsureHost {
         group: WeightGroupId,
         operation_index: usize,
@@ -42,23 +72,6 @@ impl OperationInput {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RoutingDecision {
-    selected_groups: Vec<WeightGroupId>,
-}
-
-impl RoutingDecision {
-    #[must_use]
-    pub const fn new(selected_groups: Vec<WeightGroupId>) -> Self {
-        Self { selected_groups }
-    }
-
-    #[must_use]
-    pub fn selected_groups(&self) -> impl ExactSizeIterator<Item = WeightGroupId> + '_ {
-        self.selected_groups.iter().copied()
-    }
-}
-
 pub struct Scheduler;
 
 impl Scheduler {
@@ -73,7 +86,7 @@ impl Scheduler {
             Some(value) => value,
             None => return Err(SchedulerError::UnknownOperation { operation_index }),
         };
-        let mut groups: Vec<WeightGroupId> = operation.required_weight_groups().collect();
+        let groups: Vec<WeightGroupId> = operation.required_weight_groups().collect();
         match (operation.routed_weight_groups(), routing) {
             (Some(_), None) => {
                 return Err(SchedulerError::MissingRoutingDecision {
@@ -110,9 +123,26 @@ impl Scheduler {
                         });
                     }
                 }
-                for candidate in candidates.candidates() {
-                    if selected_set.contains(&candidate) {
-                        groups.push(candidate);
+                let metadata = match operation.kind() {
+                    OperationKind::SparseExperts { layer } => plan
+                        .operations()
+                        .iter()
+                        .find(|o| o.kind() == &OperationKind::Routing { layer: *layer })
+                        .and_then(|o| o.routing()),
+                    _ => None,
+                };
+                let (normalization, top_k) = match metadata {
+                    Some(atlas_core::RoutingPlan::Dense(p)) => (p.normalization(), Some(p.top_k())),
+                    _ => (atlas_core::RoutingNormalization::None, None),
+                };
+                let order: Vec<_> = candidates.candidates().collect();
+                match decision.validate_selected(&order, normalization, top_k) {
+                    Ok(()) => {}
+                    Err(source) => {
+                        return Err(SchedulerError::InvalidRoutingEvidence {
+                            operation: operation_index,
+                            source,
+                        });
                     }
                 }
             }
@@ -131,6 +161,10 @@ impl Scheduler {
             (OperationKind::Embedding, OperationInput::Token { .. }) => {}
             (OperationKind::LanguageModelHead, OperationInput::Activation { .. }) => {}
             (OperationKind::Attention { .. }, OperationInput::Activation { .. }) => {}
+            (
+                OperationKind::Routing { .. } | OperationKind::SparseExperts { .. },
+                OperationInput::Activation { .. },
+            ) => {}
             (kind, provided) => {
                 return Err(SchedulerError::InappropriateOperationInput {
                     operation: operation_index,
@@ -163,10 +197,45 @@ impl Scheduler {
                 Err(error) => return Err(error),
             }
         }
-        actions.push(SchedulerAction::Execute {
-            operation_index,
-            input,
-        });
+        if let (OperationKind::SparseExperts { layer }, Some(decision)) =
+            (operation.kind(), routing)
+        {
+            for selection in decision.selections() {
+                let group = selection.group();
+                let state = match residency.state(group) {
+                    Some(v) => v,
+                    None => {
+                        return Err(SchedulerError::UnknownWeightGroup {
+                            operation: operation_index,
+                            group,
+                        });
+                    }
+                };
+                let work =
+                    match work_from_tiers(operation_index, group, state.host(), state.device()) {
+                        Ok(v) => v,
+                        Err(e) => return Err(e),
+                    };
+                actions.push(SchedulerAction::PrepareSelectedGroup {
+                    operation_index,
+                    execution: input.execution(),
+                    layer: *layer,
+                    selection,
+                    initial_source: work.initial_source(),
+                    work,
+                });
+            }
+            actions.push(SchedulerAction::ExecuteRouted {
+                operation_index,
+                input,
+                decision: decision.clone(),
+            });
+        } else {
+            actions.push(SchedulerAction::Execute {
+                operation_index,
+                input,
+            });
+        }
         Ok(actions)
     }
 }
@@ -179,6 +248,9 @@ fn append_residency_actions(
     device: TierState,
     actions: &mut Vec<SchedulerAction>,
 ) -> Result<(), SchedulerError> {
+    if device == TierState::Resident {
+        return Ok(());
+    }
     match host {
         TierState::Absent => actions.push(SchedulerAction::EnsureHost {
             group,
@@ -212,4 +284,34 @@ fn append_residency_actions(
         }
     }
     Ok(())
+}
+
+fn work_from_tiers(
+    operation: usize,
+    group: WeightGroupId,
+    host: TierState,
+    device: TierState,
+) -> Result<SelectedWeightWork, SchedulerError> {
+    match device {
+        TierState::Resident => return Ok(SelectedWeightWork::ValidateDeviceResident),
+        TierState::Absent => {}
+        state => {
+            return Err(SchedulerError::TierNotReady {
+                operation,
+                group,
+                tier: ResidencyTier::Device,
+                state,
+            });
+        }
+    }
+    match host {
+        TierState::Resident => Ok(SelectedWeightWork::TransferHostToDevice),
+        TierState::Absent => Ok(SelectedWeightWork::LoadAndTransfer),
+        state => Err(SchedulerError::TierNotReady {
+            operation,
+            group,
+            tier: ResidencyTier::Host,
+            state,
+        }),
+    }
 }

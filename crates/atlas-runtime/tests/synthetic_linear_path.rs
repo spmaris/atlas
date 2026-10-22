@@ -21,13 +21,17 @@ fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
 
 #[test]
 fn synthetic_adapter_embedding_and_head_produce_literal_logits() {
-    exercise_adapter(false);
+    exercise_adapter(false, false);
 }
 #[test]
 fn synthetic_adapter_executes_embedding_attention_prefix_then_isolated_head() {
-    exercise_adapter(true);
+    exercise_adapter(true, false);
 }
-fn exercise_adapter(include_attention: bool) {
+#[test]
+fn synthetic_adapter_routes_and_prepares_only_selected_experts() {
+    exercise_adapter(true, true);
+}
+fn exercise_adapter(include_attention: bool, include_routing: bool) {
     let config = SyntheticMoeConfig::tiny();
     let mut tensors = vec![("token_embedding.weight".to_owned(), vec![16_u64, 8])];
     for layer in 0..2 {
@@ -134,6 +138,24 @@ fn exercise_adapter(include_attention: bool) {
     } else {
         input
     };
+    if include_routing {
+        let mut token = atlas_runtime::TokenExecution::new(execution);
+        let decision = ok(token.route_and_prepare(&mut runtime, 2, 3, input));
+        for entry in decision.selections() {
+            assert_eq!(entry.raw_score(), 0.);
+            assert_eq!(entry.normalized_weight(), Some(0.5));
+        }
+        let summary = token.finish();
+        assert_eq!(
+            (
+                summary.selected_expert_count,
+                summary.storage_hits,
+                summary.checkpoint_bytes,
+                summary.h2d_bytes
+            ),
+            (2, 2, 1600, 1600)
+        );
+    }
     let mut output = None;
     for action in ok(runtime.next_actions(
         head,
