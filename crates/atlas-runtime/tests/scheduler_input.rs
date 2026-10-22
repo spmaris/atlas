@@ -38,7 +38,11 @@ fn scheduler_retains_exact_token_in_self_contained_execute_action() {
     let (plan, group) = embedding_plan();
     let residency = ResidencyManager::new([group]);
     let input = OperationInput::Token {
-        token: TokenId::new(3),
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            TokenId::new(3),
+            atlas_core::TokenPosition::new(0),
+        ),
     };
 
     let actions = require_ok(Scheduler::next_actions(
@@ -52,8 +56,24 @@ fn scheduler_retains_exact_token_in_self_contained_execute_action() {
     assert_eq!(
         actions,
         vec![
-            SchedulerAction::EnsureHost { group },
-            SchedulerAction::EnsureDevice { group },
+            SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(3),
+                    atlas_core::TokenPosition::new(0)
+                )
+            },
+            SchedulerAction::EnsureDevice {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(3),
+                    atlas_core::TokenPosition::new(0)
+                )
+            },
             SchedulerAction::Execute {
                 operation_index: 0,
                 input,
@@ -104,7 +124,11 @@ fn scheduler_rejects_token_input_for_non_embedding_operation() {
             0,
             &residency,
             Some(OperationInput::Token {
-                token: TokenId::new(0),
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    TokenId::new(0),
+                    atlas_core::TokenPosition::new(0)
+                )
             }),
             None,
         ),

@@ -20,8 +20,8 @@ pub use device_store::{
     DeviceTensorBuffer, DeviceWeightGroup, OwnedDeviceAllocation, StagedDeviceWeightGroup,
 };
 pub use error::{
-    ActivationStoreError, DeviceCleanupFailure, DeviceStoreError, HostStoreError, ResidencyError,
-    RuntimeDeviceCapacityError, RuntimeError, SchedulerError,
+    ActivationStoreError, DeviceCleanupFailure, DeviceStoreError, HostStoreError, LinearContract,
+    ResidencyError, RuntimeDeviceCapacityError, RuntimeError, SchedulerError,
 };
 pub use host_store::{HostStore, HostStoreCapacity, HostTensorBuffer, HostWeightGroup};
 pub use residency::{

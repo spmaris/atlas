@@ -12,6 +12,7 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_hip_bridge.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_hip_bridge.cpp".to_owned(),
         "cargo:rerun-if-changed=native/atlas_embedding.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_linear.hip".to_owned(),
         format!(
             "cargo:rustc-link-search=native={}",
             rocm_path.join("lib").display()
@@ -32,6 +33,7 @@ fn main() {
         .include(rocm_path.join("include"))
         .file("native/atlas_hip_bridge.cpp")
         .file("native/atlas_embedding.hip")
+        .file("native/atlas_linear.hip")
         .try_compile("atlas_hip_bridge");
     match compile_result {
         Ok(()) => {}

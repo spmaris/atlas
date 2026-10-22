@@ -29,7 +29,11 @@ fn runtime_device_capacity(weights: u64, activations: u64) -> RuntimeDeviceCapac
 
 fn token_input() -> OperationInput {
     OperationInput::Token {
-        token: TokenId::new(0),
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
     }
 }
 
@@ -480,8 +484,24 @@ fn scheduler_only_prepares_missing_residency_then_executes() {
             None,
         )),
         vec![
-            SchedulerAction::EnsureHost { group },
-            SchedulerAction::EnsureDevice { group },
+            SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0)
+                )
+            },
+            SchedulerAction::EnsureDevice {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0)
+                )
+            },
             SchedulerAction::Execute {
                 operation_index: 0,
                 input: token_input(),
@@ -615,7 +635,15 @@ fn capacity_rejection_precedes_checkpoint_io_and_releases_pending_bytes() {
     // clean capacity refusal proves no read was attempted.
     truncate_to_empty(&path);
 
-    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group });
+    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+        group,
+        operation_index: 0,
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            atlas_core::TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
+    });
 
     assert!(matches!(
         result,
@@ -666,11 +694,25 @@ fn capacity_backpressure_can_be_retried_after_explicit_eviction() {
     ]);
     let mut runtime = require_ok(host_runtime(plan, index, 3));
     require_ok(
-        runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group: first_group }),
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group: first_group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
     );
 
     let refused = runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
         group: second_group,
+        operation_index: 0,
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            atlas_core::TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
     });
 
     assert!(matches!(
@@ -694,6 +736,12 @@ fn capacity_backpressure_can_be_retried_after_explicit_eviction() {
         require_ok(
             runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
                 group: second_group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0)
+                )
             })
         ),
         SchedulerActionOutcome::HostLoaded {
@@ -719,8 +767,17 @@ fn ensure_host_commits_a_complete_group_before_marking_it_resident() {
     ]);
     let mut runtime = require_ok(host_runtime(plan, index, 5));
 
-    let outcome =
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+    let outcome = require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
 
     assert_eq!(
         outcome,
@@ -778,7 +835,15 @@ fn later_tensor_failure_keeps_no_partial_group_and_marks_load_failed() {
     let mut runtime = require_ok(host_runtime(plan, index, 5));
     truncate_to_empty(&second_path);
 
-    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group });
+    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+        group,
+        operation_index: 0,
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            atlas_core::TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
+    });
 
     assert!(matches!(result, Err(RuntimeError::Checkpoint { .. })));
     assert!(runtime.host_store().group(group).is_none());
@@ -803,7 +868,15 @@ fn checkpoint_failure_requires_explicit_recovery_before_retry() {
     truncate_to_empty(&path);
 
     assert!(matches!(
-        runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }),
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0)
+            )
+        }),
         Err(RuntimeError::Checkpoint { .. })
     ));
     assert!(matches!(
@@ -822,7 +895,7 @@ fn checkpoint_failure_requires_explicit_recovery_before_retry() {
         Some(TierState::Absent)
     );
     assert!(matches!(
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group })),
+        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group, operation_index: 0, execution: atlas_core::ExecutionContext::new(atlas_core::ExecutionTraceId::new(1), atlas_core::TokenId::new(0), atlas_core::TokenPosition::new(0)) })),
         SchedulerActionOutcome::HostLoaded { group: loaded, bytes: 5 } if loaded == group
     ));
 }
@@ -836,13 +909,33 @@ fn complete_resident_group_is_a_cache_hit_without_checkpoint_io() {
     ]);
     let mut runtime = require_ok(host_runtime(plan, index, 5));
     assert!(matches!(
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group })),
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0)
+                )
+            })
+        ),
         SchedulerActionOutcome::HostLoaded { .. }
     ));
     require_ok(fs::remove_file(path));
 
     assert_eq!(
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group })),
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0)
+                )
+            })
+        ),
         SchedulerActionOutcome::HostCacheHit { group, bytes: 5 }
     );
 }
@@ -855,7 +948,17 @@ fn host_eviction_removes_owned_buffers_and_accounting() {
         ("second", "U8", &[3_u64], &[3, 4, 5]),
     ]);
     let mut runtime = require_ok(host_runtime(plan, index, 5));
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
 
     let evicted = require_ok(runtime.evict_host_group(group));
 
@@ -915,7 +1018,7 @@ fn synthetic_adapter_to_scheduler_action_stages_nonzero_embedding_bytes() {
         None => panic!("scheduler produced no actions"),
     };
     let group = match action {
-        SchedulerAction::EnsureHost { group } => group,
+        SchedulerAction::EnsureHost { group, .. } => group,
         _ => unreachable!(),
     };
 
@@ -980,7 +1083,15 @@ fn ensure_device_refuses_absent_or_incomplete_host_group() {
     let mut runtime = require_ok(reference_runtime(plan, index, 5, 5));
     let probe = runtime.device_memory().probe();
 
-    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group });
+    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+        group,
+        operation_index: 0,
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            atlas_core::TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
+    });
 
     assert!(matches!(
         result,
@@ -1005,10 +1116,28 @@ fn device_capacity_refusal_leaves_absent_and_calls_no_backend_operation() {
         ("second", "U8", &[3_u64], &[3, 4, 5]),
     ]);
     let mut runtime = require_ok(reference_runtime(plan, index, 5, 4));
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
     let probe = runtime.device_memory().probe();
 
-    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group });
+    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+        group,
+        operation_index: 0,
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            atlas_core::TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
+    });
 
     assert!(matches!(
         result,
@@ -1047,9 +1176,27 @@ fn begin_device_transfer_precedes_first_allocation() {
         5,
         ReferenceFaultPlan::new().fail_allocate_on_call(1),
     ));
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
 
-    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group });
+    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+        group,
+        operation_index: 0,
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            atlas_core::TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
+    });
 
     assert!(matches!(result, Err(RuntimeError::DeviceAllocation { .. })));
     // FailDevice(Transfer) is legal only from Loading, so reaching Failed
@@ -1072,10 +1219,29 @@ fn device_becomes_resident_only_after_sync_and_atomic_commit() {
     ]);
     let mut runtime = require_ok(reference_runtime(plan, index, 5, 5));
     let probe = runtime.device_memory().probe();
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
 
-    let outcome =
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+    let outcome = require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
 
     assert_eq!(
         outcome,
@@ -1110,9 +1276,27 @@ fn device_becomes_resident_only_after_sync_and_atomic_commit() {
         5,
         ReferenceFaultPlan::new().fail_synchronize_on_call(1),
     ));
-    require_ok(unsynchronized.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+    require_ok(
+        unsynchronized.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
 
-    let result = unsynchronized.execute_scheduler_action(SchedulerAction::EnsureDevice { group });
+    let result = unsynchronized.execute_scheduler_action(SchedulerAction::EnsureDevice {
+        group,
+        operation_index: 0,
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            atlas_core::TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
+    });
 
     assert!(matches!(
         result,
@@ -1138,12 +1322,41 @@ fn complete_device_group_is_zero_work_cache_hit() {
     ]);
     let mut runtime = require_ok(reference_runtime(plan, index, 5, 5));
     let probe = runtime.device_memory().probe();
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
     let before = operations(&probe);
 
-    let outcome =
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+    let outcome = require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
 
     assert_eq!(
         outcome,
@@ -1161,8 +1374,28 @@ fn device_metadata_contains_logical_facts_and_spans_only() {
         ("second", "U8", &[3_u64], &[3, 4, 5]),
     ]);
     let mut runtime = require_ok(reference_runtime(plan, index, 5, 5));
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
 
     let device_id = runtime.device_memory().device().id();
     let stored = match runtime.device_store().group(group) {
@@ -1207,8 +1440,28 @@ fn device_eviction_releases_allocations_and_capacity_preserving_host() {
     ]);
     let mut runtime = require_ok(reference_runtime(plan, index, 5, 5));
     let probe = runtime.device_memory().probe();
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
 
     let evicted = require_ok(runtime.evict_device_group(group));
 
@@ -1245,8 +1498,28 @@ fn host_eviction_preserves_device_allocations_and_residency() {
     ]);
     let mut runtime = require_ok(reference_runtime(plan, index, 5, 5));
     let probe = runtime.device_memory().probe();
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
 
     require_ok(runtime.evict_host_group(group));
 
@@ -1279,19 +1552,47 @@ fn device_capacity_evict_then_retry_succeeds() {
     ]);
     let mut runtime = require_ok(reference_runtime(plan, index, 6, 3));
     require_ok(
-        runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group: first_group }),
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group: first_group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
     );
     require_ok(
-        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group: first_group }),
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group: first_group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
     );
     require_ok(
         runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
             group: second_group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
         }),
     );
 
     let refused = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
         group: second_group,
+        operation_index: 0,
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            atlas_core::TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
     });
 
     assert!(matches!(
@@ -1315,6 +1616,12 @@ fn device_capacity_evict_then_retry_succeeds() {
         require_ok(
             runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
                 group: second_group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0)
+                )
             })
         ),
         SchedulerActionOutcome::DeviceLoaded {
@@ -1380,14 +1687,33 @@ fn synthetic_adapter_to_scheduler_actions_stages_embedding_on_reference_device()
     let mut runtime = require_ok(reference_runtime(plan, index, 512, 512));
     let actions = require_ok(runtime.next_actions(0, Some(token_input()), None));
     let group = match actions.first() {
-        Some(SchedulerAction::EnsureHost { group }) => *group,
+        Some(SchedulerAction::EnsureHost { group, .. }) => *group,
         Some(value) => panic!("unexpected first action: {value:?}"),
         None => panic!("scheduler produced no actions"),
     };
 
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
-    let outcome =
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
+    let outcome = require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
 
     assert_eq!(
         outcome,
@@ -1501,7 +1827,17 @@ fn staged_failure_fixture(
         ("second", "U8", &[3_u64], &[3, 4, 5]),
     ]);
     let mut runtime = require_ok(faulted_runtime(plan, index, 5, 5, faults));
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
     (directory, runtime, group)
 }
 
@@ -1511,7 +1847,15 @@ fn first_allocation_failure_preserves_host_and_fails_device() {
         staged_failure_fixture(ReferenceFaultPlan::new().fail_allocate_on_call(1));
     let probe = runtime.device_memory().probe();
 
-    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group });
+    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+        group,
+        operation_index: 0,
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            atlas_core::TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
+    });
 
     assert!(matches!(
         result,
@@ -1534,7 +1878,15 @@ fn later_allocation_failure_releases_all_earlier_allocations_once() {
         staged_failure_fixture(ReferenceFaultPlan::new().fail_allocate_on_call(2));
     let probe = runtime.device_memory().probe();
 
-    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group });
+    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+        group,
+        operation_index: 0,
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            atlas_core::TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
+    });
 
     assert!(matches!(
         result,
@@ -1559,7 +1911,15 @@ fn first_copy_failure_releases_its_allocation_once() {
         staged_failure_fixture(ReferenceFaultPlan::new().fail_populate_on_call(1));
     let probe = runtime.device_memory().probe();
 
-    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group });
+    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+        group,
+        operation_index: 0,
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            atlas_core::TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
+    });
 
     assert!(matches!(
         result,
@@ -1581,7 +1941,15 @@ fn later_copy_failure_releases_all_partial_allocations_once() {
         staged_failure_fixture(ReferenceFaultPlan::new().fail_populate_on_call(2));
     let probe = runtime.device_memory().probe();
 
-    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group });
+    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+        group,
+        operation_index: 0,
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            atlas_core::TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
+    });
 
     assert!(matches!(
         result,
@@ -1608,7 +1976,15 @@ fn synchronization_failure_releases_every_staged_allocation_once() {
         staged_failure_fixture(ReferenceFaultPlan::new().fail_synchronize_on_call(1));
     let probe = runtime.device_memory().probe();
 
-    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group });
+    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+        group,
+        operation_index: 0,
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            atlas_core::TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
+    });
 
     assert!(matches!(
         result,
@@ -1632,7 +2008,15 @@ fn copy_failure_with_release_failure_preserves_both_and_uses_one_fallback() {
     );
     let probe = runtime.device_memory().probe();
 
-    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group });
+    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+        group,
+        operation_index: 0,
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            atlas_core::TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
+    });
 
     let detail = match result {
         Err(RuntimeError::DeviceCleanup {
@@ -1679,12 +2063,28 @@ fn device_failure_requires_explicit_recovery_before_retry() {
     let (_directory, mut runtime, group) =
         staged_failure_fixture(ReferenceFaultPlan::new().fail_allocate_on_call(1));
     assert!(matches!(
-        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }),
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0)
+            )
+        }),
         Err(RuntimeError::DeviceAllocation { .. })
     ));
 
     assert!(matches!(
-        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }),
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0)
+            )
+        }),
         Err(RuntimeError::DeviceStateNotReady {
             device: TierState::Failed(_),
             ..
@@ -1698,7 +2098,17 @@ fn device_failure_requires_explicit_recovery_before_retry() {
         Some(TierState::Absent)
     );
     assert_eq!(
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group })),
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0)
+                )
+            })
+        ),
         SchedulerActionOutcome::DeviceLoaded { group, bytes: 5 }
     );
 }
@@ -1726,7 +2136,17 @@ fn device_recovery_rejects_healthy_state() {
         })
     ));
 
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
 
     assert!(matches!(
         runtime.recover_device_group(group),
@@ -1742,7 +2162,17 @@ fn device_eviction_release_failure_preserves_primary_and_uses_drop_fallback() {
     let (_directory, mut runtime, group) =
         staged_failure_fixture(ReferenceFaultPlan::new().fail_release_on_call(1));
     let probe = runtime.device_memory().probe();
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
 
     let result = runtime.evict_device_group(group);
 
@@ -1789,7 +2219,17 @@ fn device_eviction_release_failure_preserves_primary_and_uses_drop_fallback() {
 fn runtime_drop_releases_every_live_device_allocation_once() {
     let (_directory, mut runtime, group) = staged_failure_fixture(ReferenceFaultPlan::new());
     let probe = runtime.device_memory().probe();
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
     assert_eq!(completed_releases(&probe), (0, 0));
 
     drop(runtime);
@@ -1807,7 +2247,17 @@ fn runtime_drop_release_failure_uses_one_fallback() {
     let (_directory, mut runtime, group) =
         staged_failure_fixture(ReferenceFaultPlan::new().fail_release_on_call(1));
     let probe = runtime.device_memory().probe();
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
 
     drop(runtime);
 
@@ -1920,10 +2370,28 @@ fn device_staging_observation_reports_identity_bytes_result_and_elapsed_time() {
         ("second", "U8", &[3_u64], &[3, 4, 5]),
     ]);
     let mut runtime = require_ok(reference_runtime(plan, index, 5, 5));
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
 
     let (outcome, events) = capture_diagnostics(|| {
-        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group })
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        })
     });
 
     assert_eq!(
@@ -1962,10 +2430,28 @@ fn device_capacity_refusal_observation_reports_refused_capacity() {
         ("second", "U8", &[3_u64], &[3, 4, 5]),
     ]);
     let mut runtime = require_ok(reference_runtime(plan, index, 5, 4));
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
 
     let (result, events) = capture_diagnostics(|| {
-        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group })
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        })
     });
 
     assert!(matches!(
@@ -1994,10 +2480,26 @@ fn failed_device_release_quarantines_capacity_and_refuses_reuse() {
         ReferenceFaultPlan::new().fail_release_on_call(1),
     ));
     require_ok(
-        runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group: first_group }),
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group: first_group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
     );
     require_ok(
-        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group: first_group }),
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group: first_group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
     );
     assert_eq!(runtime.device_store().resident_bytes(), 3);
 
@@ -2017,11 +2519,23 @@ fn failed_device_release_quarantines_capacity_and_refuses_reuse() {
     require_ok(
         runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
             group: second_group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
         }),
     );
 
     let refused = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
         group: second_group,
+        operation_index: 0,
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            atlas_core::TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
     });
 
     assert!(matches!(
@@ -2043,7 +2557,15 @@ fn failed_staging_release_quarantines_capacity() {
             .fail_release_on_call(1),
     );
 
-    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group });
+    let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+        group,
+        operation_index: 0,
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            atlas_core::TokenId::new(0),
+            atlas_core::TokenPosition::new(0),
+        ),
+    });
 
     assert!(matches!(result, Err(RuntimeError::DeviceCleanup { .. })));
     assert_eq!(runtime.device_store().quarantined_bytes(), 2);

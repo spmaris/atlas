@@ -57,6 +57,68 @@ impl TokenId {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ActivationId(u64);
 
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ExecutionTraceId(u64);
+
+impl ExecutionTraceId {
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+    #[must_use]
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct TokenPosition(u64);
+
+impl TokenPosition {
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+    #[must_use]
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExecutionContext {
+    execution_trace_id: ExecutionTraceId,
+    token_id: TokenId,
+    token_position: TokenPosition,
+}
+
+impl ExecutionContext {
+    #[must_use]
+    pub const fn new(
+        execution_trace_id: ExecutionTraceId,
+        token_id: TokenId,
+        token_position: TokenPosition,
+    ) -> Self {
+        Self {
+            execution_trace_id,
+            token_id,
+            token_position,
+        }
+    }
+    #[must_use]
+    pub const fn execution_trace_id(self) -> ExecutionTraceId {
+        self.execution_trace_id
+    }
+    #[must_use]
+    pub const fn token_id(self) -> TokenId {
+        self.token_id
+    }
+    #[must_use]
+    pub const fn token_position(self) -> TokenPosition {
+        self.token_position
+    }
+}
+
 impl ActivationId {
     #[must_use]
     pub const fn new(value: u64) -> Self {

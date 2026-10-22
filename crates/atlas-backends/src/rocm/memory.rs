@@ -337,6 +337,95 @@ impl DeviceMemoryBackend for RocmDeviceMemory {
     }
 }
 
+impl crate::LinearExecutionBackend for RocmDeviceMemory {
+    fn execute_linear_to_f32(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        columns: u64,
+        rows: u64,
+        dtype: StoredDType,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        let geometry = match crate::LinearGeometry::new(columns, rows, dtype) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        match geometry.validate_views(self.device.id(), &input, &weights, dtype, &output) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        let i = match input.allocation().resource.as_ref() {
+            Some(value) => value,
+            None => {
+                return Err(BackendError::AllocationAlreadyReleased {
+                    device: input.device_id(),
+                });
+            }
+        };
+        let w = match weights.allocation().resource.as_ref() {
+            Some(value) => value,
+            None => {
+                return Err(BackendError::AllocationAlreadyReleased {
+                    device: weights.device_id(),
+                });
+            }
+        };
+        let offset = output.offset();
+        let device = output.device_id();
+        let o = match output.allocation_mut().resource.as_ref() {
+            Some(value) => value,
+            None => return Err(BackendError::AllocationAlreadyReleased { device }),
+        };
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        // SAFETY: checked views prove live allocations, same device, aligned
+        // exact spans and checked geometry. Immutable inputs and unique staged
+        // output stay owned through launch; runtime synchronizes before publish.
+        let status = unsafe {
+            super::ffi::atlas_hip_linear_to_f32_v1(
+                i.pointer,
+                input.offset(),
+                w.pointer,
+                weights.offset(),
+                columns,
+                rows,
+                if dtype == StoredDType::F32 { 1 } else { 2 },
+                o.pointer,
+                offset,
+            )
+        };
+        linear_status(crate::LinearExecutionOperation::Execute, status)
+    }
+    fn synchronize_linear_execution(&mut self) -> Result<(), BackendError> {
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        // SAFETY: this pointer-free ABI synchronizes work on the bound device.
+        let status = unsafe { super::ffi::atlas_hip_synchronize_linear_v1() };
+        linear_status(crate::LinearExecutionOperation::Synchronize, status)
+    }
+}
+
+fn linear_status(
+    operation: crate::LinearExecutionOperation,
+    status: i32,
+) -> Result<(), BackendError> {
+    if status == 0 {
+        return Ok(());
+    }
+    let (name, message) = hip_error_text(status);
+    Err(BackendError::HipLinearStatus {
+        operation,
+        status,
+        name,
+        message,
+    })
+}
+
 impl EmbeddingExecutionBackend for RocmDeviceMemory {
     fn execute_embedding_to_f32(
         &mut self,

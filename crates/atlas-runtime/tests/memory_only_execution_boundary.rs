@@ -100,11 +100,31 @@ fn memory_only_backend_stages_weights_and_rejects_only_numerical_execute() {
     ));
 
     assert_eq!(
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group })),
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0)
+                )
+            })
+        ),
         SchedulerActionOutcome::HostLoaded { group, bytes: 8 }
     );
     assert_eq!(
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group })),
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0)
+                )
+            })
+        ),
         SchedulerActionOutcome::DeviceLoaded { group, bytes: 8 }
     );
     let before_execute = require_ok(probe.timeline()).len();
@@ -113,7 +133,11 @@ fn memory_only_backend_stages_weights_and_rejects_only_numerical_execute() {
         runtime.execute_scheduler_action(SchedulerAction::Execute {
             operation_index: 0,
             input: OperationInput::Token {
-                token: TokenId::new(0),
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    TokenId::new(0),
+                    atlas_core::TokenPosition::new(0)
+                )
             },
         }),
         Err(RuntimeError::EmbeddingExecutionBackendRequired { operation: 0 })

@@ -7,7 +7,10 @@ mod weight_group;
 
 pub use dtype::StoredDType;
 pub use error::PlanError;
-pub use id::{ActivationId, TensorId, TokenId, WeightGroupId};
+pub use id::{
+    ActivationId, ExecutionContext, ExecutionTraceId, TensorId, TokenId, TokenPosition,
+    WeightGroupId,
+};
 pub use plan::{
     ModelPlan, Operation, OperationKind, PlanExclusion, PlanExclusionReason, RoutedWeightGroups,
 };

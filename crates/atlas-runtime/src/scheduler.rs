@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use atlas_core::{ModelPlan, OperationKind, TokenId, WeightGroupId};
+use atlas_core::{ActivationId, ExecutionContext, ModelPlan, OperationKind, WeightGroupId};
 
 use crate::{ResidencyManager, ResidencyTier, SchedulerError, TierState};
 
@@ -8,9 +8,13 @@ use crate::{ResidencyManager, ResidencyTier, SchedulerError, TierState};
 pub enum SchedulerAction {
     EnsureHost {
         group: WeightGroupId,
+        operation_index: usize,
+        execution: ExecutionContext,
     },
     EnsureDevice {
         group: WeightGroupId,
+        operation_index: usize,
+        execution: ExecutionContext,
     },
     Execute {
         operation_index: usize,
@@ -20,7 +24,22 @@ pub enum SchedulerAction {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OperationInput {
-    Token { token: TokenId },
+    Token {
+        execution: ExecutionContext,
+    },
+    Activation {
+        execution: ExecutionContext,
+        activation: ActivationId,
+    },
+}
+
+impl OperationInput {
+    #[must_use]
+    pub const fn execution(self) -> ExecutionContext {
+        match self {
+            Self::Token { execution } | Self::Activation { execution, .. } => execution,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -110,6 +129,7 @@ impl Scheduler {
         };
         match (operation.kind(), input) {
             (OperationKind::Embedding, OperationInput::Token { .. }) => {}
+            (OperationKind::LanguageModelHead, OperationInput::Activation { .. }) => {}
             (kind, provided) => {
                 return Err(SchedulerError::InappropriateOperationInput {
                     operation: operation_index,
@@ -132,6 +152,7 @@ impl Scheduler {
             };
             match append_residency_actions(
                 operation_index,
+                input.execution(),
                 group,
                 state.host(),
                 state.device(),
@@ -151,13 +172,18 @@ impl Scheduler {
 
 fn append_residency_actions(
     operation: usize,
+    execution: ExecutionContext,
     group: WeightGroupId,
     host: TierState,
     device: TierState,
     actions: &mut Vec<SchedulerAction>,
 ) -> Result<(), SchedulerError> {
     match host {
-        TierState::Absent => actions.push(SchedulerAction::EnsureHost { group }),
+        TierState::Absent => actions.push(SchedulerAction::EnsureHost {
+            group,
+            operation_index: operation,
+            execution,
+        }),
         TierState::Resident => {}
         TierState::Loading | TierState::Evicting | TierState::Failed(_) => {
             return Err(SchedulerError::TierNotReady {
@@ -169,7 +195,11 @@ fn append_residency_actions(
         }
     }
     match device {
-        TierState::Absent => actions.push(SchedulerAction::EnsureDevice { group }),
+        TierState::Absent => actions.push(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: operation,
+            execution,
+        }),
         TierState::Resident => {}
         TierState::Loading | TierState::Evicting | TierState::Failed(_) => {
             return Err(SchedulerError::TierNotReady {

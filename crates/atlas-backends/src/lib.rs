@@ -9,6 +9,7 @@ mod device;
 mod device_memory;
 mod embedding;
 mod error;
+mod linear;
 mod reference_memory;
 mod selection;
 
@@ -24,6 +25,7 @@ pub use embedding::{
     EmbeddingExecutionOperation,
 };
 pub use error::BackendError;
+pub use linear::{LinearExecutionBackend, LinearExecutionOperation, LinearGeometry, LinearSpan};
 pub use reference_memory::{
     AllocationSerial, DeviceMemoryEvent, DeviceMemoryOutcome, ReferenceAllocation,
     ReferenceDeviceMemory, ReferenceEvent, ReferenceFaultPlan, ReferenceMemoryProbe,

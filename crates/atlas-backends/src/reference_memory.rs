@@ -30,6 +30,8 @@ pub enum ReferenceOperation {
     Memory(DeviceMemoryOperation),
     ExecuteEmbedding,
     SynchronizeEmbedding,
+    ExecuteLinear,
+    SynchronizeLinear,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -125,9 +127,21 @@ pub struct ReferenceFaultPlan {
     release: Option<u64>,
     execute_embedding: Option<u64>,
     synchronize_embedding: Option<u64>,
+    execute_linear: Option<u64>,
+    synchronize_linear: Option<u64>,
 }
 
 impl ReferenceFaultPlan {
+    #[must_use]
+    pub const fn fail_execute_linear_on_call(mut self, call: u64) -> Self {
+        self.execute_linear = Some(call);
+        self
+    }
+    #[must_use]
+    pub const fn fail_synchronize_linear_on_call(mut self, call: u64) -> Self {
+        self.synchronize_linear = Some(call);
+        self
+    }
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -137,6 +151,8 @@ impl ReferenceFaultPlan {
             release: None,
             execute_embedding: None,
             synchronize_embedding: None,
+            execute_linear: None,
+            synchronize_linear: None,
         }
     }
 
@@ -319,6 +335,8 @@ pub struct ReferenceDeviceMemory {
     release_calls: u64,
     execute_embedding_calls: u64,
     synchronize_embedding_calls: u64,
+    execute_linear_calls: u64,
+    synchronize_linear_calls: u64,
 }
 
 impl ReferenceDeviceMemory {
@@ -356,6 +374,8 @@ impl ReferenceDeviceMemory {
             release_calls: 0,
             execute_embedding_calls: 0,
             synchronize_embedding_calls: 0,
+            execute_linear_calls: 0,
+            synchronize_linear_calls: 0,
         }
     }
 
@@ -509,6 +529,165 @@ impl ReferenceDeviceMemory {
         ) {
             Ok(()) => Some(BackendError::ReferenceEmbeddingFault { operation, call }),
             Err(error) => Some(error),
+        }
+    }
+}
+
+impl ReferenceDeviceMemory {
+    fn linear_event(
+        &self,
+        operation: crate::LinearExecutionOperation,
+        serial: Option<AllocationSerial>,
+        bytes: u64,
+        failed: bool,
+    ) -> Result<(), BackendError> {
+        record_execution(
+            &self.journal,
+            ReferenceEvent {
+                operation: match operation {
+                    crate::LinearExecutionOperation::Execute => ReferenceOperation::ExecuteLinear,
+                    crate::LinearExecutionOperation::Synchronize => {
+                        ReferenceOperation::SynchronizeLinear
+                    }
+                },
+                allocation: serial,
+                offset: 0,
+                byte_len: bytes,
+                outcome: if failed {
+                    DeviceMemoryOutcome::Failed
+                } else {
+                    DeviceMemoryOutcome::Completed
+                },
+                release_kind: None,
+            },
+        )
+    }
+}
+
+impl crate::LinearExecutionBackend for ReferenceDeviceMemory {
+    fn execute_linear_to_f32(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        input_features: u64,
+        output_features: u64,
+        dtype: StoredDType,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        let geometry = match crate::LinearGeometry::new(input_features, output_features, dtype) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        match geometry.validate_views(self.device.id(), &input, &weights, dtype, &output) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        let n = match device_length_to_usize(input_features) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let m = match device_length_to_usize(output_features) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let ix = match device_length_to_usize(input.offset()) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let wx = match device_length_to_usize(weights.offset()) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let ox = match device_length_to_usize(output.offset()) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let input_data = match input.allocation().resource.as_ref() {
+            Some(value) => value,
+            None => {
+                return Err(BackendError::AllocationAlreadyReleased {
+                    device: input.device_id(),
+                });
+            }
+        };
+        let weight_data = match weights.allocation().resource.as_ref() {
+            Some(value) => value,
+            None => {
+                return Err(BackendError::AllocationAlreadyReleased {
+                    device: weights.device_id(),
+                });
+            }
+        };
+        self.execute_linear_calls = match self.execute_linear_calls.checked_add(1) {
+            Some(value) => value,
+            None => return Err(BackendError::LinearCallCounterOverflow),
+        };
+        let operation = crate::LinearExecutionOperation::Execute;
+        let serial = output.allocation_mut().serial;
+        if self.faults.execute_linear == Some(self.execute_linear_calls) {
+            match self.linear_event(operation, Some(serial), geometry.output_bytes(), true) {
+                Ok(()) => {}
+                Err(error) => return Err(error),
+            }
+            return Err(BackendError::ReferenceLinearFault {
+                operation,
+                call: self.execute_linear_calls,
+            });
+        }
+        let out_device = output.device_id();
+        let out = match output.allocation_mut().resource.as_mut() {
+            Some(value) => value,
+            None => return Err(BackendError::AllocationAlreadyReleased { device: out_device }),
+        };
+        let stride = if dtype == StoredDType::Bf16 { 2 } else { 4 };
+        for row in 0..m {
+            let mut sum = 0_f32;
+            for column in 0..n {
+                let i = ix + column * 4;
+                let x = f32::from_le_bytes([
+                    input_data[i],
+                    input_data[i + 1],
+                    input_data[i + 2],
+                    input_data[i + 3],
+                ]);
+                let w = wx + (row * n + column) * stride;
+                let weight = if stride == 2 {
+                    f32::from_bits(
+                        u32::from(u16::from_le_bytes([weight_data[w], weight_data[w + 1]])) << 16,
+                    )
+                } else {
+                    f32::from_le_bytes([
+                        weight_data[w],
+                        weight_data[w + 1],
+                        weight_data[w + 2],
+                        weight_data[w + 3],
+                    ])
+                };
+                sum += x * weight;
+            }
+            out[ox + row * 4..ox + row * 4 + 4].copy_from_slice(&sum.to_le_bytes());
+        }
+        self.linear_event(operation, Some(serial), geometry.output_bytes(), false)
+    }
+
+    fn synchronize_linear_execution(&mut self) -> Result<(), BackendError> {
+        self.synchronize_linear_calls = match self.synchronize_linear_calls.checked_add(1) {
+            Some(value) => value,
+            None => return Err(BackendError::LinearCallCounterOverflow),
+        };
+        let operation = crate::LinearExecutionOperation::Synchronize;
+        let failed = self.faults.synchronize_linear == Some(self.synchronize_linear_calls);
+        match self.linear_event(operation, None, 0, failed) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        if failed {
+            Err(BackendError::ReferenceLinearFault {
+                operation,
+                call: self.synchronize_linear_calls,
+            })
+        } else {
+            Ok(())
         }
     }
 }

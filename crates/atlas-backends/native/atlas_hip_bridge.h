@@ -49,6 +49,13 @@ int32_t atlas_hip_embedding_to_f32_v1(const void* weights, uint64_t weights_offs
                                       uint64_t output_offset);
 int32_t atlas_hip_synchronize_embedding_v1(void);
 
+/* Checked by the safe Rust caller: F32 input/output and row-major F32/BF16
+ * weights; dtype 1 = F32, 2 = BF16. No model or checkpoint semantics. */
+int32_t atlas_hip_linear_to_f32_v1(const void* input, uint64_t input_offset,
+    const void* weights, uint64_t weight_offset, uint64_t columns, uint64_t rows,
+    uint32_t dtype, void* output, uint64_t output_offset);
+int32_t atlas_hip_synchronize_linear_v1(void);
+
 #ifdef __cplusplus
 }
 #endif

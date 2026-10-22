@@ -6,6 +6,41 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum BackendError {
+    #[error("HIP linear operation {operation:?} failed with {name} ({status}): {message}")]
+    HipLinearStatus {
+        operation: crate::LinearExecutionOperation,
+        status: i32,
+        name: String,
+        message: String,
+    },
+    #[error("linear dimensions must be nonzero: input={input_features}, output={output_features}")]
+    LinearZeroDimension {
+        input_features: u64,
+        output_features: u64,
+    },
+    #[error("linear geometry arithmetic overflowed")]
+    LinearGeometryOverflow,
+    #[error("linear execution does not support {stored_dtype:?} weights")]
+    UnsupportedLinearDType { stored_dtype: StoredDType },
+    #[error("linear {span:?} span offset {offset} is not aligned to {alignment}")]
+    LinearSpanMisaligned {
+        span: crate::LinearSpan,
+        offset: u64,
+        alignment: u64,
+    },
+    #[error("linear {span:?} span has {actual} bytes, expected {expected}")]
+    LinearByteLengthMismatch {
+        span: crate::LinearSpan,
+        expected: u64,
+        actual: u64,
+    },
+    #[error("reference linear operation {operation:?} failed on call {call}")]
+    ReferenceLinearFault {
+        operation: crate::LinearExecutionOperation,
+        call: u64,
+    },
+    #[error("linear call counter overflowed")]
+    LinearCallCounterOverflow,
     #[error("backend {backend:?} does not provide device memory")]
     UnsupportedMemoryBackend { backend: BackendKind },
     #[error("a device allocation of zero bytes is not meaningful")]

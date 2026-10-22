@@ -22,6 +22,9 @@ use crate::{
     StagedDeviceActivation, StagedDeviceWeightGroup, TierState,
 };
 
+#[path = "linear_execution.rs"]
+mod linear_execution;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RuntimeDeviceCapacity {
     weights: DeviceStoreCapacity,
@@ -281,13 +284,33 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         action: SchedulerAction,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
         match action {
-            SchedulerAction::EnsureHost { group } => self.ensure_host_group(group),
-            SchedulerAction::EnsureDevice { group } => self.ensure_device_group(group),
+            SchedulerAction::EnsureHost {
+                group,
+                operation_index,
+                execution,
+            } => self.ensure_host_group(group, operation_index, execution),
+            SchedulerAction::EnsureDevice {
+                group,
+                operation_index,
+                execution,
+            } => self.ensure_device_group(group, operation_index, execution),
             SchedulerAction::Execute {
                 operation_index, ..
-            } => Err(RuntimeError::EmbeddingExecutionBackendRequired {
-                operation: operation_index,
-            }),
+            } => match self
+                .plan
+                .operations()
+                .get(operation_index)
+                .map(|operation| operation.kind())
+            {
+                Some(OperationKind::LanguageModelHead) => {
+                    Err(RuntimeError::LinearExecutionBackendRequired {
+                        operation: operation_index,
+                    })
+                }
+                _ => Err(RuntimeError::EmbeddingExecutionBackendRequired {
+                    operation: operation_index,
+                }),
+            },
         }
     }
 
@@ -365,9 +388,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         B: EmbeddingExecutionBackend,
     {
         let started = Instant::now();
-        let token = match input {
-            OperationInput::Token { token } => token,
-        };
+        let execution = input.execution();
+        let token = execution.token_id();
         let operation = match self.plan.operations().get(operation_index) {
             Some(value) => value,
             None => {
@@ -381,6 +403,15 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 operation: operation_index,
                 kind: operation.kind().clone(),
             });
+        }
+        if !matches!(input, OperationInput::Token { .. }) {
+            return Err(RuntimeError::Scheduler(
+                crate::SchedulerError::InappropriateOperationInput {
+                    operation: operation_index,
+                    kind: operation.kind().clone(),
+                    input,
+                },
+            ));
         }
         if operation.routed_weight_groups().is_some() {
             return Err(RuntimeError::EmbeddingRoutedGroups {
@@ -528,6 +559,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(value) => value,
             Err(ActivationStoreError::CapacityExceeded { .. }) => {
                 atlas_utils::warn!(
+                    execution_trace_id = execution.execution_trace_id().value(),
+                    token_position = execution.token_position().value(),
                     operation_index,
                     token_id = token.value(),
                     group_id = group.value(),
@@ -556,6 +589,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(value) => value,
             Err(source) => {
                 atlas_utils::error!(
+                    execution_trace_id = execution.execution_trace_id().value(),
+                    token_position = execution.token_position().value(),
                     operation_index,
                     token_id = token.value(),
                     activation_id = activation.value(),
@@ -609,6 +644,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     activation,
                     staged,
                     primary,
+                    execution,
+                    operation_index,
                 ));
             }
         };
@@ -631,6 +668,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     activation,
                     staged,
                     primary,
+                    execution,
+                    operation_index,
                 ));
             }
         };
@@ -649,6 +688,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     activation,
                     staged,
                     primary,
+                    execution,
+                    operation_index,
                 ));
             }
         };
@@ -667,10 +708,14 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     activation,
                     staged,
                     primary,
+                    execution,
+                    operation_index,
                 ));
             }
         };
         atlas_utils::info!(
+                    execution_trace_id = execution.execution_trace_id().value(),
+                    token_position = execution.token_position().value(),
             operation_index,
             token_id = token.value(),
             group_id = group.value(),
@@ -695,6 +740,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(()) => {}
             Err(source) => {
                 atlas_utils::error!(
+                    execution_trace_id = execution.execution_trace_id().value(),
+                    token_position = execution.token_position().value(),
                     operation_index,
                     token_id = token.value(),
                     activation_id = activation.value(),
@@ -724,6 +771,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     activation,
                     staged,
                     primary,
+                    execution,
+                    operation_index,
                 ));
             }
         }
@@ -731,6 +780,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(()) => {}
             Err(source) => {
                 atlas_utils::error!(
+                    execution_trace_id = execution.execution_trace_id().value(),
+                    token_position = execution.token_position().value(),
                     operation_index,
                     token_id = token.value(),
                     activation_id = activation.value(),
@@ -759,6 +810,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     activation,
                     staged,
                     primary,
+                    execution,
+                    operation_index,
                 ));
             }
         }
@@ -767,6 +820,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Err(failure) => {
                 let (source, recovered) = failure.into_parts();
                 atlas_utils::error!(
+                    execution_trace_id = execution.execution_trace_id().value(),
+                    token_position = execution.token_position().value(),
                     operation_index,
                     token_id = token.value(),
                     activation_id = activation.value(),
@@ -789,10 +844,14 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     activation,
                     recovered,
                     primary,
+                    execution,
+                    operation_index,
                 ));
             }
         }
         atlas_utils::info!(
+                    execution_trace_id = execution.execution_trace_id().value(),
+                    token_position = execution.token_position().value(),
             operation_index,
             token_id = token.value(),
             activation_id = activation.value(),
@@ -1076,6 +1135,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     fn ensure_host_group(
         &mut self,
         group: WeightGroupId,
+        operation_index: usize,
+        execution: atlas_core::ExecutionContext,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
         let expected = match self.expected_groups.get(&group) {
             Some(value) => value,
@@ -1103,6 +1164,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     }
                 }
                 atlas_utils::info!(
+                    execution_trace_id = execution.execution_trace_id().value(),
+                    token_position = execution.token_position().value(),
+                    token_id = execution.token_id().value(),
+                    operation_index,
                     group_id = group.value(),
                     bytes = expected.byte_len,
                     cache_result = "hit",
@@ -1124,6 +1189,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             (host, _) => return Err(RuntimeError::HostStateNotReady { group, host }),
         }
         atlas_utils::info!(
+            execution_trace_id = execution.execution_trace_id().value(),
+            token_position = execution.token_position().value(),
+            token_id = execution.token_id().value(),
+            operation_index,
             group_id = group.value(),
             bytes = expected.byte_len,
             tensor_count = expected.tensors.len(),
@@ -1158,6 +1227,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             }
         }
         atlas_utils::info!(
+            execution_trace_id = execution.execution_trace_id().value(),
+            token_position = execution.token_position().value(),
+            token_id = execution.token_id().value(),
+            operation_index,
             group_id = group.value(),
             bytes = expected.byte_len,
             tensor_count = expected.tensors.len(),
@@ -1166,6 +1239,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let mut buffers = Vec::with_capacity(expected.tensors.len());
         for tensor in &expected.tensors {
             atlas_utils::debug!(
+                execution_trace_id = execution.execution_trace_id().value(),
+                token_position = execution.token_position().value(),
+                token_id = execution.token_id().value(),
+                operation_index,
                 group_id = group.value(),
                 tensor_id = tensor.id.value(),
                 tensor = tensor.logical_name,
@@ -1193,6 +1270,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 }
             };
             atlas_utils::debug!(
+                execution_trace_id = execution.execution_trace_id().value(),
+                token_position = execution.token_position().value(),
+                token_id = execution.token_id().value(),
+                operation_index,
                 group_id = group.value(),
                 tensor_id = tensor.id.value(),
                 tensor = tensor.logical_name,
@@ -1241,6 +1322,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         {
             Ok(()) => {
                 atlas_utils::info!(
+                    execution_trace_id = execution.execution_trace_id().value(),
+                    token_position = execution.token_position().value(),
+                    token_id = execution.token_id().value(),
+                    operation_index,
                     group_id = group.value(),
                     loaded_bytes = expected.byte_len,
                     resident_bytes = self.host_store.resident_bytes(),
@@ -1272,6 +1357,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     fn ensure_device_group(
         &mut self,
         group: WeightGroupId,
+        operation_index: usize,
+        execution: atlas_core::ExecutionContext,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
         let started = Instant::now();
         let backend_kind = self.device_memory.device().backend().name();
@@ -1302,6 +1389,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     }
                 }
                 atlas_utils::info!(
+                    execution_trace_id = execution.execution_trace_id().value(),
+                    token_position = execution.token_position().value(),
+                    token_id = execution.token_id().value(),
+                    operation_index,
                     group_id = group.value(),
                     transferred_bytes = 0_u64,
                     resident_bytes = self.device_store.resident_bytes(),
@@ -1355,6 +1446,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             }
         }
         atlas_utils::info!(
+            execution_trace_id = execution.execution_trace_id().value(),
+            token_position = execution.token_position().value(),
+            token_id = execution.token_id().value(),
+            operation_index,
             group_id = group.value(),
             requested_bytes = expected.byte_len,
             tensor_count = expected.tensors.len(),
@@ -1371,6 +1466,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(()) => {}
             Err(DeviceStoreError::CapacityExceeded { .. }) => {
                 atlas_utils::info!(
+                    execution_trace_id = execution.execution_trace_id().value(),
+                    token_position = execution.token_position().value(),
+                    token_id = execution.token_id().value(),
+                    operation_index,
                     group_id = group.value(),
                     capacity_result = "refused",
                     requested_bytes = expected.byte_len,
@@ -1468,6 +1567,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             // several tensors in one allocation without changing the store.
             let allocation_index = staged.push_allocation(allocation, tensor.byte_len);
             atlas_utils::debug!(
+                execution_trace_id = execution.execution_trace_id().value(),
+                token_position = execution.token_position().value(),
+                token_id = execution.token_id().value(),
+                operation_index,
                 group_id = group.value(),
                 tensor_id = tensor.id.value(),
                 tensor = tensor.logical_name,
@@ -1544,6 +1647,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         {
             Ok(()) => {
                 atlas_utils::info!(
+                    execution_trace_id = execution.execution_trace_id().value(),
+                    token_position = execution.token_position().value(),
+                    token_id = execution.token_id().value(),
+                    operation_index,
                     group_id = group.value(),
                     transferred_bytes = expected.byte_len,
                     resident_bytes = self.device_store.resident_bytes(),
@@ -1792,6 +1899,8 @@ fn cleanup_staged_activation<B: DeviceMemoryBackend>(
     activation: ActivationId,
     staged: StagedDeviceActivation<B::Allocation>,
     primary: RuntimeError,
+    execution: atlas_core::ExecutionContext,
+    operation_index: usize,
 ) -> RuntimeError {
     let mut allocations = staged.into_allocations();
     let mut failures = ReleaseFailures::none();
@@ -1812,6 +1921,10 @@ fn cleanup_staged_activation<B: DeviceMemoryBackend>(
                     release = "uncertain",
                     phase = "cleanup",
                     result = "quarantined",
+                    operation_index,
+                    execution_trace_id = execution.execution_trace_id().value(),
+                    token_id = execution.token_id().value(),
+                    token_position = execution.token_position().value(),
                     "withheld activation capacity after release failure"
                 );
             }
@@ -2284,8 +2397,28 @@ mod tests {
     }
 
     fn stage_embedding_fixture(runtime: &mut Runtime<ReferenceDeviceMemory>, group: WeightGroupId) {
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
     }
 
     #[test]
@@ -2302,7 +2435,11 @@ mod tests {
             let result = runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
                 operation_index: 0,
                 input: OperationInput::Token {
-                    token: atlas_core::TokenId::new(1),
+                    execution: atlas_core::ExecutionContext::new(
+                        atlas_core::ExecutionTraceId::new(1),
+                        atlas_core::TokenId::new(1),
+                        atlas_core::TokenPosition::new(0),
+                    ),
                 },
             });
 
@@ -2369,7 +2506,11 @@ mod tests {
             SchedulerAction::Execute {
                 operation_index: 0,
                 input: OperationInput::Token {
-                    token: atlas_core::TokenId::new(0),
+                    execution: atlas_core::ExecutionContext::new(
+                        atlas_core::ExecutionTraceId::new(1),
+                        atlas_core::TokenId::new(0),
+                        atlas_core::TokenPosition::new(0),
+                    ),
                 },
             },
         )) {
@@ -2427,8 +2568,19 @@ mod tests {
             },
         };
 
-        let result =
-            cleanup_staged_activation(&mut store, &mut backend, activation, staged, primary);
+        let result = cleanup_staged_activation(
+            &mut store,
+            &mut backend,
+            activation,
+            staged,
+            primary,
+            atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+            0,
+        );
 
         assert!(matches!(
             result,
@@ -2492,6 +2644,12 @@ mod tests {
             RuntimeError::ActivationByteOverflow {
                 tensor: TensorId::new(999),
             },
+            atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+            0,
         );
         assert!(matches!(
             result,
@@ -2521,7 +2679,11 @@ mod tests {
             runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
                 operation_index: 0,
                 input: OperationInput::Token {
-                    token: atlas_core::TokenId::new(0),
+                    execution: atlas_core::ExecutionContext::new(
+                        atlas_core::ExecutionTraceId::new(1),
+                        atlas_core::TokenId::new(0),
+                        atlas_core::TokenPosition::new(0)
+                    )
                 },
             }),
             Err(RuntimeError::DeviceStoreResidencyMismatch {
@@ -2538,7 +2700,11 @@ mod tests {
             runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
                 operation_index: 0,
                 input: OperationInput::Token {
-                    token: atlas_core::TokenId::new(0),
+                    execution: atlas_core::ExecutionContext::new(
+                        atlas_core::ExecutionTraceId::new(1),
+                        atlas_core::TokenId::new(0),
+                        atlas_core::TokenPosition::new(0)
+                    )
                 },
             }),
             Err(RuntimeError::DeviceStoreResidencyMismatch {
@@ -2565,7 +2731,11 @@ mod tests {
             runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
                 operation_index: 0,
                 input: OperationInput::Token {
-                    token: atlas_core::TokenId::new(0),
+                    execution: atlas_core::ExecutionContext::new(
+                        atlas_core::ExecutionTraceId::new(1),
+                        atlas_core::TokenId::new(0),
+                        atlas_core::TokenPosition::new(0)
+                    )
                 },
             }),
             Err(RuntimeError::DeviceStoreContentsMismatch { .. })
@@ -2622,7 +2792,17 @@ mod tests {
             runtime_device_capacity(0),
             ReferenceDeviceMemory::new(),
         ));
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
         require_ok(
             runtime
                 .residency
@@ -2698,7 +2878,7 @@ mod tests {
         );
 
         assert!(matches!(
-            runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }),
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group, operation_index: 0, execution: atlas_core::ExecutionContext::new(atlas_core::ExecutionTraceId::new(1), atlas_core::TokenId::new(0), atlas_core::TokenPosition::new(0)) }),
             Err(RuntimeError::HostStoreResidencyMismatch {
                 group: failed_group,
                 host: TierState::Resident,
@@ -2742,7 +2922,17 @@ mod tests {
             runtime_device_capacity(0),
             ReferenceDeviceMemory::new(),
         ));
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
         require_ok(
             runtime
                 .residency
@@ -2755,7 +2945,7 @@ mod tests {
         );
 
         assert!(matches!(
-            runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }),
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group, operation_index: 0, execution: atlas_core::ExecutionContext::new(atlas_core::ExecutionTraceId::new(1), atlas_core::TokenId::new(0), atlas_core::TokenPosition::new(0)) }),
             Err(RuntimeError::HostStoreResidencyMismatch {
                 group: failed_group,
                 host: TierState::Absent,
@@ -2922,7 +3112,17 @@ mod device_invariant_tests {
     fn ensure_device_detects_device_store_residency_disagreement_both_directions() {
         let group = WeightGroupId::new(70);
         let (_directory, mut runtime) = runtime_fixture(group);
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
 
         require_ok(
             runtime
@@ -2935,7 +3135,7 @@ mod device_invariant_tests {
                 .apply(group, ResidencyTransition::CompleteDeviceTransfer),
         );
         assert!(matches!(
-            runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }),
+            runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group, operation_index: 0, execution: atlas_core::ExecutionContext::new(atlas_core::ExecutionTraceId::new(1), atlas_core::TokenId::new(0), atlas_core::TokenPosition::new(0)) }),
             Err(RuntimeError::DeviceStoreResidencyMismatch {
                 group: failed,
                 device: TierState::Resident,
@@ -2945,8 +3145,28 @@ mod device_invariant_tests {
 
         let group = WeightGroupId::new(71);
         let (_directory, mut runtime) = runtime_fixture(group);
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
         require_ok(
             runtime
                 .residency
@@ -2958,7 +3178,7 @@ mod device_invariant_tests {
                 .apply(group, ResidencyTransition::CompleteDeviceEviction),
         );
         assert!(matches!(
-            runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }),
+            runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group, operation_index: 0, execution: atlas_core::ExecutionContext::new(atlas_core::ExecutionTraceId::new(1), atlas_core::TokenId::new(0), atlas_core::TokenPosition::new(0)) }),
             Err(RuntimeError::DeviceStoreResidencyMismatch {
                 group: failed,
                 device: TierState::Absent,
@@ -2982,7 +3202,7 @@ mod device_invariant_tests {
                 .apply(group, ResidencyTransition::CompleteHostLoad),
         );
         assert!(matches!(
-            runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }),
+            runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group, operation_index: 0, execution: atlas_core::ExecutionContext::new(atlas_core::ExecutionTraceId::new(1), atlas_core::TokenId::new(0), atlas_core::TokenPosition::new(0)) }),
             Err(RuntimeError::HostStoreResidencyMismatch {
                 group: failed,
                 host: TierState::Resident,
@@ -2992,7 +3212,17 @@ mod device_invariant_tests {
 
         let group = WeightGroupId::new(73);
         let (_directory, mut runtime) = runtime_fixture(group);
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
         require_ok(
             runtime
                 .residency
@@ -3004,7 +3234,7 @@ mod device_invariant_tests {
                 .apply(group, ResidencyTransition::CompleteHostEviction),
         );
         assert!(matches!(
-            runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }),
+            runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group, operation_index: 0, execution: atlas_core::ExecutionContext::new(atlas_core::ExecutionTraceId::new(1), atlas_core::TokenId::new(0), atlas_core::TokenPosition::new(0)) }),
             Err(RuntimeError::HostStoreResidencyMismatch {
                 group: failed,
                 host: TierState::Absent,
@@ -3017,7 +3247,17 @@ mod device_invariant_tests {
     fn commit_failure_returns_staged_ownership_for_cleanup() {
         let group = WeightGroupId::new(75);
         let (_directory, mut runtime) = runtime_fixture(group);
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
         let probe = runtime.device_memory.probe();
         require_ok(runtime.device_store.reserve_group(group, 1));
         require_ok(
@@ -3064,8 +3304,28 @@ mod device_invariant_tests {
     fn completion_transition_failure_removes_committed_group_and_releases_allocations() {
         let group = WeightGroupId::new(76);
         let (_directory, mut runtime) = runtime_fixture(group);
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
         let probe = runtime.device_memory.probe();
         assert_eq!(runtime.device_store.resident_bytes(), 1);
         let primary = RuntimeError::Residency(crate::ResidencyError::UnknownGroup { group });
@@ -3102,8 +3362,28 @@ mod device_invariant_tests {
         let group = WeightGroupId::new(79);
         let (_directory, mut runtime) =
             faulted_runtime_fixture(group, ReferenceFaultPlan::new().fail_release_on_call(1));
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
         let probe = runtime.device_memory.probe();
         assert_eq!(runtime.device_store.resident_bytes(), 1);
         assert_eq!(runtime.device_store.quarantined_bytes(), 0);
@@ -3145,7 +3425,17 @@ mod device_invariant_tests {
     fn device_recovery_rejects_active_reservation() {
         let group = WeightGroupId::new(77);
         let (_directory, mut runtime) = runtime_fixture(group);
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
         require_ok(
             runtime
                 .residency
@@ -3171,8 +3461,28 @@ mod device_invariant_tests {
     fn device_recovery_rejects_committed_buffers() {
         let group = WeightGroupId::new(78);
         let (_directory, mut runtime) = runtime_fixture(group);
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
         require_ok(
             runtime
                 .residency
@@ -3197,7 +3507,17 @@ mod device_invariant_tests {
     fn host_eviction_is_rejected_during_device_loading() {
         let group = WeightGroupId::new(74);
         let (_directory, mut runtime) = runtime_fixture(group);
-        require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+        require_ok(
+            runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+                group,
+                operation_index: 0,
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    atlas_core::TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
+            }),
+        );
         require_ok(
             runtime
                 .residency

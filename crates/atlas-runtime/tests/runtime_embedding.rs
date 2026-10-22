@@ -14,6 +14,9 @@ use atlas_runtime::{
     RuntimeDeviceCapacity, RuntimeError, SchedulerAction, SchedulerActionOutcome,
 };
 
+// Serialize scoped subscriber capture with callsite registration in this binary.
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
     match result {
         Ok(value) => value,
@@ -261,7 +264,11 @@ fn validation_runtime(
 
 fn stage_embedding_weights(runtime: &mut Runtime<ReferenceDeviceMemory>) {
     let input = OperationInput::Token {
-        token: TokenId::new(1),
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            TokenId::new(1),
+            atlas_core::TokenPosition::new(0),
+        ),
     };
     let actions = require_ok(runtime.next_actions(0, Some(input), None));
     for action in actions {
@@ -274,9 +281,14 @@ fn stage_embedding_weights(runtime: &mut Runtime<ReferenceDeviceMemory>) {
 
 #[test]
 fn runtime_executes_one_embedding_and_publishes_exact_f32_activation() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, group) = embedding_runtime(8);
     let input = OperationInput::Token {
-        token: TokenId::new(1),
+        execution: atlas_core::ExecutionContext::new(
+            atlas_core::ExecutionTraceId::new(1),
+            TokenId::new(1),
+            atlas_core::TokenPosition::new(0),
+        ),
     };
     let actions = require_ok(runtime.next_actions(0, Some(input), None));
     let mut execution = None;
@@ -325,13 +337,18 @@ fn runtime_executes_one_embedding_and_publishes_exact_f32_activation() {
 
 #[test]
 fn embedding_success_observation_contains_execution_and_commit_context() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, _) = embedding_runtime(8);
     stage_embedding_weights(&mut runtime);
     let (result, events) = capture_diagnostics(|| {
         runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
             operation_index: 0,
             input: OperationInput::Token {
-                token: TokenId::new(1),
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    TokenId::new(1),
+                    atlas_core::TokenPosition::new(0),
+                ),
             },
         })
     });
@@ -348,6 +365,8 @@ fn embedding_success_observation_contains_execution_and_commit_context() {
     };
     assert_eq!(captured_field(execute, "operation_index"), "0");
     assert_eq!(captured_field(execute, "token_id"), "1");
+    assert_eq!(captured_field(execute, "execution_trace_id"), "1");
+    assert_eq!(captured_field(execute, "token_position"), "0");
     assert_eq!(captured_field(execute, "group_id"), "7");
     assert_eq!(captured_field(execute, "backend_kind"), "cpu");
     assert_eq!(captured_field(execute, "device_ordinal"), "0");
@@ -376,6 +395,7 @@ fn embedding_success_observation_contains_execution_and_commit_context() {
 
 #[test]
 fn embedding_validation_rejects_plan_contract_violations_before_backend_work() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let cases = [
         (
             validation_runtime(
@@ -460,7 +480,11 @@ fn embedding_validation_rejects_plan_contract_violations_before_backend_work() {
         let result = runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
             operation_index: 0,
             input: OperationInput::Token {
-                token: TokenId::new(0),
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
             },
         });
         match expected {
@@ -498,13 +522,18 @@ fn embedding_validation_rejects_plan_contract_violations_before_backend_work() {
 
 #[test]
 fn embedding_validation_nonresident_and_token_bounds_precede_backend_execution() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, group) = embedding_runtime(8);
     let probe = runtime.device_memory().probe();
     assert!(matches!(
         runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
             operation_index: 0,
             input: OperationInput::Token {
-                token: TokenId::new(0),
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    TokenId::new(0),
+                    atlas_core::TokenPosition::new(0)
+                )
             },
         }),
         Err(RuntimeError::DeviceStateNotReady { .. })
@@ -516,7 +545,11 @@ fn embedding_validation_nonresident_and_token_bounds_precede_backend_execution()
         runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
             operation_index: 0,
             input: OperationInput::Token {
-                token: TokenId::new(3),
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    TokenId::new(3),
+                    atlas_core::TokenPosition::new(0)
+                )
             },
         }),
         Err(RuntimeError::EmbeddingTokenOutOfBounds { .. })
@@ -528,6 +561,7 @@ fn embedding_validation_nonresident_and_token_bounds_precede_backend_execution()
 
 #[test]
 fn activation_capacity_refusal_does_no_backend_work_and_is_retriable() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, group) = embedding_runtime(4);
     stage_embedding_weights(&mut runtime);
     let probe = runtime.device_memory().probe();
@@ -537,7 +571,11 @@ fn activation_capacity_refusal_does_no_backend_work_and_is_retriable() {
         runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
             operation_index: 0,
             input: OperationInput::Token {
-                token: TokenId::new(1),
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    TokenId::new(1),
+                    atlas_core::TokenPosition::new(0),
+                ),
             },
         })
     });
@@ -570,6 +608,7 @@ fn activation_capacity_refusal_does_no_backend_work_and_is_retriable() {
 
 #[test]
 fn embedding_failure_output_allocation_cancels_prior_reservation_without_release() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let faults = ReferenceFaultPlan::new().fail_allocate_on_call(2);
     let (_directory, mut runtime, group) = embedding_runtime_with_faults(8, faults);
     stage_embedding_weights(&mut runtime);
@@ -578,7 +617,11 @@ fn embedding_failure_output_allocation_cancels_prior_reservation_without_release
     let result = runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
         operation_index: 0,
         input: OperationInput::Token {
-            token: TokenId::new(1),
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                TokenId::new(1),
+                atlas_core::TokenPosition::new(0),
+            ),
         },
     });
 
@@ -628,6 +671,7 @@ fn embedding_failure_output_allocation_cancels_prior_reservation_without_release
 
 #[test]
 fn execute_and_sync_failures_cleanup_output_without_touching_resident_weights() {
+    let _guard = require_ok(TEST_LOCK.lock());
     for (faults, execution_failure) in [
         (
             ReferenceFaultPlan::new().fail_execute_embedding_on_call(1),
@@ -643,7 +687,11 @@ fn execute_and_sync_failures_cleanup_output_without_touching_resident_weights() 
         let result = runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
             operation_index: 0,
             input: OperationInput::Token {
-                token: TokenId::new(1),
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    TokenId::new(1),
+                    atlas_core::TokenPosition::new(0),
+                ),
             },
         });
 
@@ -667,6 +715,7 @@ fn execute_and_sync_failures_cleanup_output_without_touching_resident_weights() 
 
 #[test]
 fn cleanup_release_failure_preserves_primary_and_quarantines_activation_capacity() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let faults = ReferenceFaultPlan::new()
         .fail_execute_embedding_on_call(1)
         .fail_release_on_call(1);
@@ -677,7 +726,11 @@ fn cleanup_release_failure_preserves_primary_and_quarantines_activation_capacity
     let result = runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
         operation_index: 0,
         input: OperationInput::Token {
-            token: TokenId::new(1),
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                TokenId::new(1),
+                atlas_core::TokenPosition::new(0),
+            ),
         },
     });
 
@@ -705,6 +758,7 @@ fn cleanup_release_failure_preserves_primary_and_quarantines_activation_capacity
 
 #[test]
 fn embedding_cleanup_sync_and_release_failures_preserve_primary_and_quarantine() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let faults = ReferenceFaultPlan::new()
         .fail_synchronize_embedding_on_call(1)
         .fail_release_on_call(1);
@@ -716,7 +770,11 @@ fn embedding_cleanup_sync_and_release_failures_preserve_primary_and_quarantine()
         runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
             operation_index: 0,
             input: OperationInput::Token {
-                token: TokenId::new(1),
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    TokenId::new(1),
+                    atlas_core::TokenPosition::new(0),
+                ),
             },
         })
     });
@@ -790,12 +848,17 @@ fn embedding_cleanup_sync_and_release_failures_preserve_primary_and_quarantine()
 
 #[test]
 fn repeat_execution_is_bounded_until_the_prior_activation_is_evicted() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, _) = embedding_runtime(8);
     stage_embedding_weights(&mut runtime);
     let action = SchedulerAction::Execute {
         operation_index: 0,
         input: OperationInput::Token {
-            token: TokenId::new(2),
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                TokenId::new(2),
+                atlas_core::TokenPosition::new(0),
+            ),
         },
     };
     let first = match require_ok(runtime.execute_embedding_scheduler_action(action.clone())) {
@@ -815,6 +878,7 @@ fn repeat_execution_is_bounded_until_the_prior_activation_is_evicted() {
 
 #[test]
 fn activation_quarantine_explicit_eviction_release_failure_removes_without_reuse() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let faults = ReferenceFaultPlan::new().fail_release_on_call(1);
     let (_directory, mut runtime, group) = embedding_runtime_with_faults(8, faults);
     stage_embedding_weights(&mut runtime);
@@ -822,7 +886,11 @@ fn activation_quarantine_explicit_eviction_release_failure_removes_without_reuse
         SchedulerAction::Execute {
             operation_index: 0,
             input: OperationInput::Token {
-                token: TokenId::new(2),
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    TokenId::new(2),
+                    atlas_core::TokenPosition::new(0),
+                ),
             },
         },
     )) {
@@ -876,13 +944,18 @@ fn activation_quarantine_explicit_eviction_release_failure_removes_without_reuse
 
 #[test]
 fn runtime_drop_releases_activation_before_weight_allocation() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, _) = embedding_runtime(8);
     stage_embedding_weights(&mut runtime);
     require_ok(
         runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
             operation_index: 0,
             input: OperationInput::Token {
-                token: TokenId::new(0),
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
             },
         }),
     );
@@ -902,6 +975,7 @@ fn runtime_drop_releases_activation_before_weight_allocation() {
 
 #[test]
 fn runtime_drop_activation_release_failure_continues_to_weights_and_reports_uncertainty() {
+    let _guard = require_ok(TEST_LOCK.lock());
     let faults = ReferenceFaultPlan::new().fail_release_on_call(1);
     let (_directory, mut runtime, _) = embedding_runtime_with_faults(8, faults);
     stage_embedding_weights(&mut runtime);
@@ -909,7 +983,11 @@ fn runtime_drop_activation_release_failure_continues_to_weights_and_reports_unce
         runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
             operation_index: 0,
             input: OperationInput::Token {
-                token: TokenId::new(0),
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    TokenId::new(0),
+                    atlas_core::TokenPosition::new(0),
+                ),
             },
         }),
     );

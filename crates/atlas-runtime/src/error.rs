@@ -4,6 +4,20 @@ use thiserror::Error;
 
 use crate::{OperationInput, ResidencyState, ResidencyTier, ResidencyTransition, TierState};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinearContract {
+    InputKind,
+    GroupCount,
+    GroupKind,
+    RoutedGroups,
+    TensorCount,
+    TensorRole,
+    TensorRank,
+    TensorMetadata,
+    ActivationMetadata,
+    InputFeatures,
+}
+
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum ResidencyError {
     #[error("unknown weight group {group:?}")]
@@ -393,6 +407,22 @@ pub enum RuntimeDeviceCapacityError {
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error(
+        "numerical Execute for operation {operation} requires execute_linear_scheduler_action and a LinearExecutionBackend"
+    )]
+    LinearExecutionBackendRequired { operation: usize },
+    #[error("linear operation {operation} has invalid {contract:?}")]
+    LinearContract {
+        operation: usize,
+        contract: LinearContract,
+    },
+    #[error("linear operation {operation} failed during {phase:?}")]
+    LinearBackend {
+        operation: usize,
+        phase: atlas_backends::LinearExecutionOperation,
+        #[source]
+        source: BackendError,
+    },
     #[error("runtime requested {requested} device bytes but {device:?} reports {reported}")]
     DeviceCapacityExceedsReported {
         requested: u64,

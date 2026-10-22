@@ -116,7 +116,17 @@ fn real_deepseek_embedding_executes_one_bf16_row_through_runtime() {
     ));
 
     let host_started = Instant::now();
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureHost { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
     let host_elapsed = host_started.elapsed();
     let token = TokenId::new(1);
     let prefix_elements = usize::try_from(hidden_size.min(8)).unwrap_or(8);
@@ -140,13 +150,29 @@ fn real_deepseek_embedding_executes_one_bf16_row_through_runtime() {
     let expected = bf16_prefix_to_f32(&host_tensor.bytes()[row_start..row_start + prefix_bytes]);
 
     let device_started = Instant::now();
-    require_ok(runtime.execute_scheduler_action(SchedulerAction::EnsureDevice { group }));
+    require_ok(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {
+            group,
+            operation_index: 0,
+            execution: atlas_core::ExecutionContext::new(
+                atlas_core::ExecutionTraceId::new(1),
+                atlas_core::TokenId::new(0),
+                atlas_core::TokenPosition::new(0),
+            ),
+        }),
+    );
     let device_elapsed = device_started.elapsed();
     let execution_started = Instant::now();
     let activation = match require_ok(runtime.execute_embedding_scheduler_action(
         SchedulerAction::Execute {
             operation_index: 0,
-            input: OperationInput::Token { token },
+            input: OperationInput::Token {
+                execution: atlas_core::ExecutionContext::new(
+                    atlas_core::ExecutionTraceId::new(1),
+                    token,
+                    atlas_core::TokenPosition::new(0),
+                ),
+            },
         },
     )) {
         SchedulerActionOutcome::Executed { activation, .. } => activation,
