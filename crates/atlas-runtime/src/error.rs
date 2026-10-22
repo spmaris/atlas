@@ -413,6 +413,21 @@ pub enum RuntimeDeviceCapacityError {
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("expert operation {operation} violates its numerical contract")]
+    ExpertContract { operation: usize },
+    #[error("expert operation {operation} backend failed during {phase:?}")]
+    ExpertBackend {
+        operation: usize,
+        phase: atlas_backends::NumericalExecutionOperation,
+        #[source]
+        source: BackendError,
+    },
+    #[error("expert cleanup failed after an earlier error")]
+    ExpertCleanup {
+        #[source]
+        primary: Box<RuntimeError>,
+        secondary: Box<RuntimeError>,
+    },
     #[error("selected preparation state for {group:?} changed after scheduling {expected:?}")]
     SelectedPreparationStateChanged {
         group: WeightGroupId,

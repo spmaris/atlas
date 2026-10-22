@@ -23,6 +23,7 @@ pub struct Operation {
     routed_weight_groups: Option<RoutedWeightGroups>,
     attention: Option<crate::AttentionPlan>,
     routing: Option<crate::RoutingPlan>,
+    expert: Option<crate::ExpertPlan>,
 }
 
 impl Operation {
@@ -34,6 +35,7 @@ impl Operation {
             routed_weight_groups: None,
             attention: None,
             routing: None,
+            expert: None,
         }
     }
 
@@ -53,6 +55,7 @@ impl Operation {
             }),
             attention: None,
             routing: None,
+            expert: None,
         }
     }
 
@@ -73,6 +76,7 @@ impl Operation {
             routed_weight_groups: None,
             attention: Some(attention),
             routing: None,
+            expert: None,
         }
     }
     #[must_use]
@@ -87,11 +91,21 @@ impl Operation {
             routed_weight_groups: None,
             attention: None,
             routing: Some(routing),
+            expert: None,
         }
     }
     #[must_use]
     pub const fn routing(&self) -> Option<&crate::RoutingPlan> {
         self.routing.as_ref()
+    }
+    #[must_use]
+    pub const fn with_expert_execution(mut self, expert: crate::ExpertPlan) -> Self {
+        self.expert = Some(expert);
+        self
+    }
+    #[must_use]
+    pub const fn expert_execution(&self) -> Option<crate::ExpertPlan> {
+        self.expert
     }
     #[must_use]
     pub fn required_weight_groups(&self) -> impl ExactSizeIterator<Item = WeightGroupId> + '_ {
@@ -284,6 +298,22 @@ impl ModelPlan {
                     }
                 }
             }
+            if let Some(expert) = operation.expert_execution() {
+                match validate_expert_operation(
+                    operation,
+                    expert,
+                    &indexed_groups,
+                    &indexed_tensors,
+                ) {
+                    Ok(()) => {}
+                    Err(source) => {
+                        return Err(PlanError::Expert {
+                            operation: operation_index,
+                            source,
+                        });
+                    }
+                }
+            }
             let mut referenced = BTreeSet::new();
             for group in operation.required_weight_groups() {
                 let weight_group = match indexed_groups.get(&group) {
@@ -461,6 +491,13 @@ fn validate_dense_routing(
         Some(v) => v,
         None => return Err(invalid),
     };
+    if let Some(expert) = consumer.expert_execution()
+        && (expert.hidden_size() != metadata.hidden_size()
+            || (expert.weight_source() == crate::RoutingWeightSource::Normalized
+                && metadata.normalization() != crate::RoutingNormalization::SelectedSoftmax))
+    {
+        return Err(invalid);
+    }
     if routed.max_active() != metadata.top_k()
         || !routed
             .candidates()
@@ -686,6 +723,49 @@ fn validate_quantization(
     Ok(())
 }
 
+fn validate_expert_operation(
+    operation: &Operation,
+    metadata: crate::ExpertPlan,
+    groups: &BTreeMap<WeightGroupId, WeightGroup>,
+    tensors: &BTreeMap<TensorId, TensorSpec>,
+) -> Result<(), crate::ExpertPlanError> {
+    let layer = match operation.kind() {
+        OperationKind::SparseExperts { layer } => *layer,
+        _ => return Err(crate::ExpertPlanError::Contract),
+    };
+    let routed = match operation.routed_weight_groups() {
+        Some(v) => v,
+        None => return Err(crate::ExpertPlanError::Contract),
+    };
+    for id in routed.candidates() {
+        let group = match groups.get(&id) {
+            Some(g) if matches!(g.kind(),WeightGroupKind::Expert{layer:l,..} if *l==layer) => g,
+            _ => return Err(crate::ExpertPlanError::Contract),
+        };
+        for m in group.members() {
+            let tensor = match tensors.get(&m.tensor()) {
+                Some(t) => t,
+                None => return Err(crate::ExpertPlanError::Contract),
+            };
+            match m.role() {
+                TensorRole::ExpertGateWeight
+                | TensorRole::ExpertUpWeight
+                | TensorRole::ExpertDownWeight => {
+                    match metadata.validate_projection(m.role(), tensor) {
+                        Ok(()) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                TensorRole::ExpertGateScale
+                | TensorRole::ExpertUpScale
+                | TensorRole::ExpertDownScale
+                    if tensor.stored_dtype() == StoredDType::F8E8M0 => {}
+                _ => return Err(crate::ExpertPlanError::Contract),
+            }
+        }
+    }
+    Ok(())
+}
 fn validate_expert_roles(
     group: &WeightGroup,
     tensors: &BTreeMap<TensorId, TensorSpec>,

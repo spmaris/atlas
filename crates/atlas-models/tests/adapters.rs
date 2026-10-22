@@ -321,6 +321,17 @@ fn synthetic_adapter_builds_expert_groups_through_the_public_trait() {
     let (_directory, checkpoint) = checkpoint(&synthetic_names(&config));
     let adapter: &dyn ModelAdapter<SyntheticMoeConfig> = &SyntheticMoeAdapter;
     let plan = require_ok(adapter.build_plan(&config, &checkpoint));
+    let expert = plan.operations()[3]
+        .expert_execution()
+        .expect("expert semantics");
+    assert_eq!(
+        expert.weight_source(),
+        atlas_core::RoutingWeightSource::Normalized
+    );
+    assert_eq!(
+        expert.weight_placement(),
+        atlas_core::RoutingWeightPlacement::AfterDown
+    );
     assert!(matches!(
         plan.operations()[1].attention(),
         Some(atlas_core::AttentionPlan::DensePrefix(_))
@@ -390,6 +401,13 @@ fn deepseek_adapter_keeps_model_specific_names_at_the_adapter_boundary() {
     let config = deepseek_v4_config();
     let (_directory, checkpoint) = realistic_deepseek_v4_checkpoint("I8");
     let plan = require_ok(DeepSeekV4FlashAdapter.build_plan(&config, &checkpoint));
+    let expert = plan.operations()[3]
+        .expert_execution()
+        .expect("expert semantics");
+    assert_eq!(
+        expert.weight_placement(),
+        atlas_core::RoutingWeightPlacement::BeforeDown
+    );
 
     assert_eq!(plan.name(), "deepseek-v4-flash");
     assert_eq!(

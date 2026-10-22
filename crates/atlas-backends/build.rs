@@ -14,6 +14,7 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_embedding.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_linear.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_attention_prefix.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_expert.hip".to_owned(),
         format!(
             "cargo:rustc-link-search=native={}",
             rocm_path.join("lib").display()
@@ -36,6 +37,7 @@ fn main() {
         .file("native/atlas_embedding.hip")
         .file("native/atlas_linear.hip")
         .file("native/atlas_attention_prefix.hip")
+        .file("native/atlas_expert.hip")
         .try_compile("atlas_hip_bridge");
     match compile_result {
         Ok(()) => {}

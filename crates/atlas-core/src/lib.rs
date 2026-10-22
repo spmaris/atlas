@@ -1,4 +1,6 @@
 mod attention;
+mod expert;
+pub use expert::{ExpertPlan, ExpertPlanError, RoutingWeightPlacement, RoutingWeightSource};
 mod dtype;
 pub use attention::{AttentionPlan, AttentionPlanError, DENSE_ATTENTION_ROLES, DenseAttentionPlan};
 mod error;

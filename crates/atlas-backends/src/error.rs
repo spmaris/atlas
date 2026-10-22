@@ -6,6 +6,10 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum BackendError {
+    #[error("packed F4 dimensions are zero, odd on the packed axis, or overflow byte geometry")]
+    PackedF4Geometry,
+    #[error("expert pointwise scalar is invalid")]
+    ExpertScalar,
     #[error("router score count is zero or overflows byte geometry")]
     RouterScoreGeometry,
     #[error("reference router readback {operation:?} failed on call {call}")]

@@ -161,12 +161,30 @@ impl ModelAdapter<DeepSeekV4FlashConfig> for DeepSeekV4FlashAdapter {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
-            operations.push(Operation::with_routed_weights(
-                OperationKind::SparseExperts { layer },
-                vec![shared_group, auxiliary_group],
-                routed_expert_groups,
-                config.top_k() as usize,
-            ));
+            let expert_plan = match atlas_core::ExpertPlan::new(
+                u64::from(config.hidden_size()),
+                u64::from(config.moe_intermediate_size()),
+                config.swiglu_limit(),
+                atlas_core::RoutingWeightSource::Normalized,
+                atlas_core::RoutingWeightPlacement::BeforeDown,
+            ) {
+                Ok(v) => v,
+                Err(source) => {
+                    return Err(ModelError::Plan(atlas_core::PlanError::Expert {
+                        operation: operations.len(),
+                        source,
+                    }));
+                }
+            };
+            operations.push(
+                Operation::with_routed_weights(
+                    OperationKind::SparseExperts { layer },
+                    vec![shared_group, auxiliary_group],
+                    routed_expert_groups,
+                    config.top_k() as usize,
+                )
+                .with_expert_execution(expert_plan),
+            );
             operations.push(Operation::new(
                 OperationKind::Residual { layer },
                 Vec::new(),

@@ -3,6 +3,12 @@ use thiserror::Error;
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum PlanError {
+    #[error("expert operation {operation} has invalid metadata")]
+    Expert {
+        operation: usize,
+        #[source]
+        source: crate::ExpertPlanError,
+    },
     #[error("routing operation {operation} has invalid metadata")]
     Routing {
         operation: usize,

@@ -1,0 +1,48 @@
+#include "atlas_hip_bridge.h"
+#include <hip/hip_runtime.h>
+#include <cmath>
+#include <limits>
+namespace {
+template<unsigned Kind> __global__ void pointwise(const float* x,const float* r,uint64_t n,float scalar,float* y){
+    for(uint64_t i=0;i<n;++i){
+        if constexpr(Kind==0){const float v=scalar>0.0f && x[i]>scalar?scalar:x[i];y[i]=v/(1.0f+expf(-v));}
+        if constexpr(Kind==1){const float v=scalar>0.0f?(r[i]>scalar?scalar:(r[i]<-scalar?-scalar:r[i])):r[i];y[i]=__fmul_rn(x[i],v);}
+        if constexpr(Kind==2){y[i]=__fmul_rn(x[i],scalar);}
+    }
+}
+bool span(const void* p,uint64_t offset,uint64_t n){const uint64_t max=static_cast<uint64_t>(std::numeric_limits<size_t>::max());return p!=nullptr && n!=0u && offset<=max && n<=(max-offset)/4u;}
+__global__ void packed_f4(const float* x,const unsigned char* w,const unsigned char* s,uint64_t columns,uint64_t rows,float* y){
+    const uint64_t row=static_cast<uint64_t>(blockIdx.x)*blockDim.x+threadIdx.x;
+    if(row>=rows)return;
+    const uint64_t blocks=columns/32u+(columns%32u!=0u);
+    const float magnitudes[8]={0.0f,0.5f,1.0f,1.5f,2.0f,3.0f,4.0f,6.0f};
+    float sum=0.0f;
+    for(uint64_t c=0;c<columns;++c){
+        const unsigned byte=w[row*(columns/2u)+c/2u];const unsigned nibble=c%2u==0u?byte&15u:byte>>4u;
+        const unsigned encoded=s[row*blocks+c/32u];
+        const float scale=encoded==0u?__uint_as_float(0x00400000u):(encoded==255u?__uint_as_float(0x7fc00000u):__uint_as_float(encoded<<23u));
+        const float v=nibble&8u?-magnitudes[nibble&7u]:magnitudes[nibble&7u];
+        sum=__fadd_rn(sum,__fmul_rn(x[c],__fmul_rn(v,scale)));
+    }y[row]=sum;
+}
+}
+extern "C" int32_t atlas_hip_packed_f4_v1(const void* input,uint64_t io,const void* weights,uint64_t wo,const void* scales,uint64_t so,uint64_t columns,uint64_t rows,void* output,uint64_t oo){
+    const uint64_t max=static_cast<uint64_t>(std::numeric_limits<size_t>::max());
+    if(columns==0u || columns%2u!=0u || rows==0u || columns>UINT64_MAX/rows/4u || !span(input,io,columns) || !span(output,oo,rows) || weights==nullptr || scales==nullptr || wo>max || so>max)return static_cast<int32_t>(hipErrorInvalidValue);
+    const uint64_t blocks=columns/32u+(columns%32u!=0u);
+    if(rows*(columns/2u)>max-wo || rows*blocks>max-so)return static_cast<int32_t>(hipErrorInvalidValue);
+    constexpr uint32_t block=64u;const uint64_t grid=rows/block+(rows%block!=0u);
+    if(grid>UINT32_MAX)return static_cast<int32_t>(hipErrorInvalidConfiguration);
+    hipLaunchKernelGGL(packed_f4,dim3(static_cast<uint32_t>(grid)),dim3(block),0,nullptr,reinterpret_cast<const float*>(static_cast<const unsigned char*>(input)+io),static_cast<const unsigned char*>(weights)+wo,static_cast<const unsigned char*>(scales)+so,columns,rows,reinterpret_cast<float*>(static_cast<unsigned char*>(output)+oo));
+    return static_cast<int32_t>(hipGetLastError());
+}
+extern "C" int32_t atlas_hip_expert_pointwise_v1(uint32_t kind,const void* input,uint64_t io,const void* right,uint64_t ro,uint64_t n,float scalar,void* output,uint64_t oo){
+    if(kind>2u || !std::isfinite(scalar) || (kind!=2u && scalar<0.0f) || !span(input,io,n) || !span(right,ro,n) || !span(output,oo,n))return static_cast<int32_t>(hipErrorInvalidValue);
+    const float* x=reinterpret_cast<const float*>(static_cast<const unsigned char*>(input)+io);
+    const float* r=reinterpret_cast<const float*>(static_cast<const unsigned char*>(right)+ro);
+    float* y=reinterpret_cast<float*>(static_cast<unsigned char*>(output)+oo);
+    if(kind==0u)hipLaunchKernelGGL(pointwise<0>,dim3(1),dim3(1),0,nullptr,x,r,n,scalar,y);
+    if(kind==1u)hipLaunchKernelGGL(pointwise<1>,dim3(1),dim3(1),0,nullptr,x,r,n,scalar,y);
+    if(kind==2u)hipLaunchKernelGGL(pointwise<2>,dim3(1),dim3(1),0,nullptr,x,r,n,scalar,y);
+    return static_cast<int32_t>(hipGetLastError());
+}

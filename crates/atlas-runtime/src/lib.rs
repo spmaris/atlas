@@ -8,6 +8,7 @@ mod device_store;
 mod error;
 mod host_store;
 mod observability;
+pub use observability::ExpertMeasurements;
 mod residency;
 mod runtime;
 mod scheduler;

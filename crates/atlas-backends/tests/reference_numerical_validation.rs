@@ -11,6 +11,7 @@ fn execute(
 ) -> Result<(), BackendError> {
     let [a, c, d] = inputs;
     match p {
+        NumericalPrimitive::PackedF4 => panic!("packed spans have their own geometry probes"),
         NumericalPrimitive::RmsNormalization => {
             b.execute_rms_normalization(a, c, 4, StoredDType::F32, 3., output)
         }
@@ -21,17 +22,23 @@ fn execute(
             b.execute_single_token_attention(a, c, d, 2, 2, output)
         }
         NumericalPrimitive::Residual => b.execute_residual_add(a, c, 4, output),
+        NumericalPrimitive::Silu => b.execute_silu(a, 4, 0., output),
+        NumericalPrimitive::Multiply => b.execute_multiply(a, c, 4, 0., output),
+        NumericalPrimitive::Scale => b.execute_scale(a, 4, 2., output),
     }
 }
-const PRIMITIVES: [NumericalPrimitive; 4] = [
+const PRIMITIVES: [NumericalPrimitive; 7] = [
     NumericalPrimitive::RmsNormalization,
     NumericalPrimitive::Rotary,
     NumericalPrimitive::SingleTokenAttention,
     NumericalPrimitive::Residual,
+    NumericalPrimitive::Silu,
+    NumericalPrimitive::Multiply,
+    NumericalPrimitive::Scale,
 ];
 fn count(p: NumericalPrimitive) -> usize {
     match p {
-        NumericalPrimitive::Rotary => 1,
+        NumericalPrimitive::Rotary | NumericalPrimitive::Silu | NumericalPrimitive::Scale => 1,
         NumericalPrimitive::SingleTokenAttention => 3,
         _ => 2,
     }
@@ -107,10 +114,14 @@ fn aligned_nonzero_spans_preserve_guards_and_all_input_bytes() {
         assert_eq!(&actual[..4], [0xbb; 4]);
         assert_eq!(&actual[20..], [0xbb; 4]);
         let expected = match p {
+            NumericalPrimitive::PackedF4 => panic!("packed spans have their own geometry probes"),
             NumericalPrimitive::RmsNormalization => [1., 2., 3., 4.],
             NumericalPrimitive::Rotary => [1.; 4],
             NumericalPrimitive::SingleTokenAttention => [3., 4., 5., 6.],
             NumericalPrimitive::Residual => [3., 5., 7., 9.],
+            NumericalPrimitive::Silu => [0.7310586; 4],
+            NumericalPrimitive::Multiply => [2., 4., 6., 8.],
+            NumericalPrimitive::Scale => [2.; 4],
         };
         assert_eq!(&actual[4..20], bytes(&expected));
         for (i, a) in buffers.iter().enumerate() {

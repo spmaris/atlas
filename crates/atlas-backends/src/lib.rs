@@ -4,6 +4,10 @@
 )]
 
 mod attention;
+mod expert;
+mod packed_f4;
+pub use expert::{MultiplyExecutionBackend, ScaleExecutionBackend, SiluExecutionBackend};
+pub use packed_f4::{PackedF4ExecutionBackend, PackedF4Geometry};
 mod backend;
 mod elementwise;
 mod normalization;

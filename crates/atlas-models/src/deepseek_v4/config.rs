@@ -33,6 +33,8 @@ pub struct DeepSeekV4FlashConfig {
     hc_mult: u32,
     expert_dtype: DeepSeekExpertDType,
     #[serde(default)]
+    swiglu_limit: f32,
+    #[serde(default)]
     quantization_config: Option<QuantizationConfig>,
 }
 
@@ -55,6 +57,10 @@ struct QuantizationConfig {
 }
 
 impl DeepSeekV4FlashConfig {
+    #[must_use]
+    pub const fn swiglu_limit(&self) -> f32 {
+        self.swiglu_limit
+    }
     pub fn validate(&self) -> Result<(), ModelError> {
         for (field, value) in [
             ("layers", self.layers),

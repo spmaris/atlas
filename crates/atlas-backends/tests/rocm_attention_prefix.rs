@@ -64,6 +64,12 @@ fn evaluate<B: TestMemory>(
     let third = ok(DeviceAllocationView::new(&allocations[2], 0, 64));
     let out = ok(DeviceAllocationViewMut::new(&mut output, 0, 64));
     match p {
+        NumericalPrimitive::PackedF4 => {
+            panic!("packed projections have their own comparison target")
+        }
+        NumericalPrimitive::Silu | NumericalPrimitive::Multiply | NumericalPrimitive::Scale => {
+            panic!("expert primitives have their own comparison target")
+        }
         NumericalPrimitive::RmsNormalization => {
             ok(b.execute_rms_normalization(input, other, 16, dtype, 1e-5, out));
             ok(b.synchronize_rms_normalization());

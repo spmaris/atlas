@@ -33,6 +33,29 @@ impl RawRocmDeviceV1 {
 }
 
 unsafe extern "C" {
+    pub(crate) fn atlas_hip_packed_f4_v1(
+        input: *const c_void,
+        input_offset: u64,
+        weights: *const c_void,
+        weight_offset: u64,
+        scales: *const c_void,
+        scale_offset: u64,
+        columns: u64,
+        rows: u64,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_expert_pointwise_v1(
+        kind: u32,
+        input: *const c_void,
+        input_offset: u64,
+        right: *const c_void,
+        right_offset: u64,
+        features: u64,
+        scalar: f32,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
     pub(crate) fn atlas_hip_rms_v1(
         input: *const c_void,
         input_offset: u64,

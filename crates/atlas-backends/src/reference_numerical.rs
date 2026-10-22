@@ -1,4 +1,279 @@
 use super::*;
+impl crate::PackedF4ExecutionBackend for ReferenceDeviceMemory {
+    fn execute_packed_f4_to_f32(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        scales: DeviceAllocationView<'_, Self::Allocation>,
+        g: crate::PackedF4Geometry,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match g.validate(self.device.id(), &input, &weights, &scales, &output) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        };
+        let x = match source(&input) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let w = match source(&weights) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let s = match source(&scales) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let columns = match device_length_to_usize(g.columns()) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let rows = match device_length_to_usize(g.rows()) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let blocks = columns.div_ceil(32);
+        let serial = output.allocation_mut().serial;
+        let offset = output.offset();
+        match self.numerical_begin(
+            Primitive::PackedF4,
+            Stage::Execute,
+            Some(serial),
+            offset,
+            g.rows() * 4,
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        };
+        let y = match destination(&mut output) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        for row in 0..rows {
+            let mut sum = 0_f32;
+            for c in 0..columns {
+                let byte = w[row * (columns / 2) + c / 2];
+                let nibble = if c % 2 == 0 { byte & 15 } else { byte >> 4 };
+                let value = crate::packed_f4::decode(nibble, s[row * blocks + c / 32]);
+                sum += f32_at(x, c) * value;
+            }
+            put(y, row, sum);
+        }
+        self.numerical_finish(
+            Primitive::PackedF4,
+            Stage::Execute,
+            Some(serial),
+            offset,
+            g.rows() * 4,
+        )
+    }
+    fn synchronize_packed_f4(&mut self) -> Result<(), BackendError> {
+        self.numerical_sync(Primitive::PackedF4)
+    }
+}
+
+impl crate::SiluExecutionBackend for ReferenceDeviceMemory {
+    fn execute_silu(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        features: u64,
+        scalar: f32,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        let bytes = match crate::expert::validate(
+            self.device.id(),
+            &input,
+            features,
+            scalar,
+            Primitive::Silu,
+            &output,
+        ) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+
+        let x = match source(&input) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+
+        let n = match device_length_to_usize(features) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let offset = output.offset();
+        let serial = output.allocation_mut().serial;
+        match self.numerical_begin(Primitive::Silu, Stage::Execute, Some(serial), offset, bytes) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        };
+        let y = match destination(&mut output) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        for i in 0..n {
+            let value = {
+                let v = if scalar > 0. && f32_at(x, i) > scalar {
+                    scalar
+                } else {
+                    f32_at(x, i)
+                };
+                v / (1. + (-v).exp())
+            };
+            put(y, i, value);
+        }
+        self.numerical_finish(Primitive::Silu, Stage::Execute, Some(serial), offset, bytes)
+    }
+    fn synchronize_silu(&mut self) -> Result<(), BackendError> {
+        self.numerical_sync(Primitive::Silu)
+    }
+}
+
+impl crate::MultiplyExecutionBackend for ReferenceDeviceMemory {
+    fn execute_multiply(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        right: DeviceAllocationView<'_, Self::Allocation>,
+        features: u64,
+        scalar: f32,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        let bytes = match crate::expert::validate(
+            self.device.id(),
+            &input,
+            features,
+            scalar,
+            Primitive::Multiply,
+            &output,
+        ) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        match crate::numerical::check_read(
+            self.device.id(),
+            &right,
+            bytes,
+            4,
+            crate::NumericalOperand::Right,
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        };
+        let x = match source(&input) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let r = match source(&right) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let n = match device_length_to_usize(features) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let offset = output.offset();
+        let serial = output.allocation_mut().serial;
+        match self.numerical_begin(
+            Primitive::Multiply,
+            Stage::Execute,
+            Some(serial),
+            offset,
+            bytes,
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        };
+        let y = match destination(&mut output) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        for i in 0..n {
+            let value = {
+                let v = f32_at(r, i);
+                let v = if scalar > 0. {
+                    v.clamp(-scalar, scalar)
+                } else {
+                    v
+                };
+                f32_at(x, i) * v
+            };
+            put(y, i, value);
+        }
+        self.numerical_finish(
+            Primitive::Multiply,
+            Stage::Execute,
+            Some(serial),
+            offset,
+            bytes,
+        )
+    }
+    fn synchronize_multiply(&mut self) -> Result<(), BackendError> {
+        self.numerical_sync(Primitive::Multiply)
+    }
+}
+
+impl crate::ScaleExecutionBackend for ReferenceDeviceMemory {
+    fn execute_scale(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        features: u64,
+        scalar: f32,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        let bytes = match crate::expert::validate(
+            self.device.id(),
+            &input,
+            features,
+            scalar,
+            Primitive::Scale,
+            &output,
+        ) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+
+        let x = match source(&input) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+
+        let n = match device_length_to_usize(features) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let offset = output.offset();
+        let serial = output.allocation_mut().serial;
+        match self.numerical_begin(
+            Primitive::Scale,
+            Stage::Execute,
+            Some(serial),
+            offset,
+            bytes,
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        };
+        let y = match destination(&mut output) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        for i in 0..n {
+            let value = { f32_at(x, i) * scalar };
+            put(y, i, value);
+        }
+        self.numerical_finish(
+            Primitive::Scale,
+            Stage::Execute,
+            Some(serial),
+            offset,
+            bytes,
+        )
+    }
+    fn synchronize_scale(&mut self) -> Result<(), BackendError> {
+        self.numerical_sync(Primitive::Scale)
+    }
+}
+
 use crate::{
     NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive, RotaryParameters,
 };

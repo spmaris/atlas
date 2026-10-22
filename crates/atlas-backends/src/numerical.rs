@@ -38,6 +38,10 @@ pub enum NumericalPrimitive {
     Rotary,
     SingleTokenAttention,
     Residual,
+    Silu,
+    Multiply,
+    Scale,
+    PackedF4,
 }
 impl NumericalPrimitive {
     pub(crate) const fn index(self) -> usize {
@@ -46,6 +50,10 @@ impl NumericalPrimitive {
             Self::Rotary => 1,
             Self::SingleTokenAttention => 2,
             Self::Residual => 3,
+            Self::Silu => 4,
+            Self::Multiply => 5,
+            Self::Scale => 6,
+            Self::PackedF4 => 7,
         }
     }
 }
@@ -73,6 +81,7 @@ pub enum NumericalGeometryFailure {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NumericalOperand {
+    Scales,
     Input,
     Weights,
     Query,

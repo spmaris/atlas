@@ -177,12 +177,30 @@ impl ModelAdapter<SyntheticMoeConfig> for SyntheticMoeAdapter {
                 router_group,
                 atlas_core::RoutingPlan::Dense(routing),
             ));
-            operations.push(Operation::with_routed_weights(
-                OperationKind::SparseExperts { layer },
-                Vec::new(),
-                expert_groups,
-                config.top_k() as usize,
-            ));
+            let expert_plan = match atlas_core::ExpertPlan::new(
+                hidden,
+                hidden,
+                0.,
+                atlas_core::RoutingWeightSource::Normalized,
+                atlas_core::RoutingWeightPlacement::AfterDown,
+            ) {
+                Ok(v) => v,
+                Err(source) => {
+                    return Err(ModelError::Plan(atlas_core::PlanError::Expert {
+                        operation: operations.len(),
+                        source,
+                    }));
+                }
+            };
+            operations.push(
+                Operation::with_routed_weights(
+                    OperationKind::SparseExperts { layer },
+                    Vec::new(),
+                    expert_groups,
+                    config.top_k() as usize,
+                )
+                .with_expert_execution(expert_plan),
+            );
             operations.push(Operation::new(
                 OperationKind::Residual { layer },
                 Vec::new(),

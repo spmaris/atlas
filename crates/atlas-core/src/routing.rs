@@ -134,6 +134,39 @@ pub struct RoutingDecision {
     selected: Vec<ExpertSelection>,
 }
 impl RoutingDecision {
+    pub fn validate_expert_evidence(
+        &self,
+        candidates: &[WeightGroupId],
+        source: crate::RoutingWeightSource,
+    ) -> Result<(), RoutingError> {
+        if self.selected.is_empty() {
+            return Err(RoutingError::DecisionContract);
+        }
+        let mut previous: Option<(f32, usize)> = None;
+        for (rank, e) in self.selected.iter().enumerate() {
+            let ordinal = match candidates.iter().position(|id| *id == e.group) {
+                Some(v) => v,
+                None => return Err(RoutingError::DecisionContract),
+            };
+            if e.rank != rank
+                || !e.raw_score.is_finite()
+                || self.selected[..rank].iter().any(|s| s.group == e.group)
+                || previous.is_some_and(|(score, index)| {
+                    score < e.raw_score || (score == e.raw_score && index > ordinal)
+                })
+            {
+                return Err(RoutingError::DecisionContract);
+            }
+            match (source, e.normalized_weight) {
+                (crate::RoutingWeightSource::Normalized, Some(w)) if w.is_finite() && w >= 0. => {}
+                (crate::RoutingWeightSource::Unit | crate::RoutingWeightSource::RawScore, None) => {
+                }
+                _ => return Err(RoutingError::DecisionContract),
+            }
+            previous = Some((e.raw_score, ordinal));
+        }
+        Ok(())
+    }
     pub fn validate_selected(
         &self,
         candidates: &[WeightGroupId],

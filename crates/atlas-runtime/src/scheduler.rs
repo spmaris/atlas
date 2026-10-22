@@ -136,7 +136,14 @@ impl Scheduler {
                     _ => (atlas_core::RoutingNormalization::None, None),
                 };
                 let order: Vec<_> = candidates.candidates().collect();
-                match decision.validate_selected(&order, normalization, top_k) {
+                let validation = match (metadata, operation.expert_execution()) {
+                    (Some(atlas_core::RoutingPlan::Dense(_)), _) => {
+                        decision.validate_selected(&order, normalization, top_k)
+                    }
+                    (_, Some(p)) => decision.validate_expert_evidence(&order, p.weight_source()),
+                    _ => decision.validate_selected(&order, normalization, top_k),
+                };
+                match validation {
                     Ok(()) => {}
                     Err(source) => {
                         return Err(SchedulerError::InvalidRoutingEvidence {

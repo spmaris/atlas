@@ -60,6 +60,16 @@ pub enum CleanupStatus {
     Failed,
     Quarantined,
 }
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ExpertMeasurements {
+    pub allocated_outputs: u64,
+    pub execution_nanoseconds: u128,
+    pub synchronization_nanoseconds: u128,
+    pub measurement_saturated: bool,
+    pub executed_experts: u64,
+    pub quarantined_bytes: u64,
+    pub cleanup: CleanupStatus,
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct WeightResolution {
     pub execution: ExecutionContext,
@@ -86,6 +96,8 @@ pub struct WeightResolutionOutcome {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TokenSummary {
     pub execution: ExecutionContext,
+    pub expert_execution_attempted: bool,
+    pub executed_expert_count: u64,
     pub selected_expert_count: u64,
     pub vram_hits: u64,
     pub ram_hits: u64,
@@ -115,6 +127,8 @@ impl TokenExecution {
         Self {
             summary: TokenSummary {
                 execution,
+                expert_execution_attempted: false,
+                executed_expert_count: 0,
                 selected_expert_count: 0,
                 vram_hits: 0,
                 ram_hits: 0,
@@ -140,7 +154,7 @@ impl TokenExecution {
     #[must_use]
     pub fn finish(self) -> TokenSummary {
         let s = self.summary;
-        atlas_utils::info!(execution_trace_id=s.execution.execution_trace_id().value(),token_id=s.execution.token_id().value(),token_position=s.execution.token_position().value(),selected_expert_count=s.selected_expert_count,vram_hit_count=s.vram_hits,ram_hit_count=s.ram_hits,storage_hit_count=s.storage_hits,checkpoint_bytes=s.checkpoint_bytes,checkpoint_bytes_attempted=s.checkpoint_bytes_attempted,h2d_bytes=s.h2d_bytes,h2d_bytes_attempted=s.h2d_bytes_attempted,h2d_bytes_uncertain=s.h2d_bytes_uncertain,preparation_nanoseconds=s.preparation_nanoseconds,execution_nanoseconds=s.execution_nanoseconds,synchronization_nanoseconds=s.synchronization_nanoseconds,score_readback_bytes=s.score_readback_bytes,score_readback_bytes_attempted=s.score_readback_bytes_attempted,score_readback_nanoseconds=s.score_readback_nanoseconds,quarantined_bytes=s.quarantined_bytes,cleanup=?s.cleanup,failed=s.failed,measurement_saturated=s.measurement_saturated,scope="routing_and_preparation",expert_execution=false,"token routing summary");
+        atlas_utils::info!(execution_trace_id=s.execution.execution_trace_id().value(),token_id=s.execution.token_id().value(),token_position=s.execution.token_position().value(),selected_expert_count=s.selected_expert_count,vram_hit_count=s.vram_hits,ram_hit_count=s.ram_hits,storage_hit_count=s.storage_hits,checkpoint_bytes=s.checkpoint_bytes,checkpoint_bytes_attempted=s.checkpoint_bytes_attempted,h2d_bytes=s.h2d_bytes,h2d_bytes_attempted=s.h2d_bytes_attempted,h2d_bytes_uncertain=s.h2d_bytes_uncertain,preparation_nanoseconds=s.preparation_nanoseconds,execution_nanoseconds=s.execution_nanoseconds,synchronization_nanoseconds=s.synchronization_nanoseconds,score_readback_bytes=s.score_readback_bytes,score_readback_bytes_attempted=s.score_readback_bytes_attempted,score_readback_nanoseconds=s.score_readback_nanoseconds,quarantined_bytes=s.quarantined_bytes,cleanup=?s.cleanup,failed=s.failed,measurement_saturated=s.measurement_saturated,executed_expert_count=s.executed_expert_count,expert_execution_attempted=s.expert_execution_attempted,scope=if s.expert_execution_attempted{"routing_and_selected_experts"}else{"routing_and_preparation"},expert_execution=s.executed_expert_count>0,"token routing summary");
         s
     }
     pub(crate) fn record_preparation(&mut self, m: PreparationMeasurements) {

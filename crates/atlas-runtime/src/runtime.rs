@@ -24,6 +24,8 @@ use crate::{
 
 #[path = "attention_execution.rs"]
 mod attention_execution;
+#[path = "expert_execution.rs"]
+mod expert_execution;
 #[path = "routing_execution.rs"]
 mod routing_execution;
 pub use routing_execution::RouterActionOutcome;

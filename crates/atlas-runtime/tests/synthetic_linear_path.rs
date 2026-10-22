@@ -11,6 +11,26 @@ use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, OperationInput, Runtime,
     RuntimeDeviceCapacity, SchedulerActionOutcome,
 };
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+type Event = std::collections::BTreeMap<String, String>;
+#[derive(Default)]
+struct Fields(Event);
+impl tracing::field::Visit for Fields {
+    fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+        self.0.insert(f.name().into(), format!("{v:?}"));
+    }
+    fn record_str(&mut self, f: &tracing::field::Field, v: &str) {
+        self.0.insert(f.name().into(), v.into());
+    }
+}
+struct Capture(std::sync::Arc<std::sync::Mutex<Vec<Event>>>);
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
+    fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut f = Fields::default();
+        e.record(&mut f);
+        ok(self.0.lock()).push(f.0);
+    }
+}
 
 fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
     match r {
@@ -21,17 +41,70 @@ fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
 
 #[test]
 fn synthetic_adapter_embedding_and_head_produce_literal_logits() {
+    let _guard = ok(TEST_LOCK.lock());
     exercise_adapter(false, false);
 }
 #[test]
 fn synthetic_adapter_executes_embedding_attention_prefix_then_isolated_head() {
+    let _guard = ok(TEST_LOCK.lock());
     exercise_adapter(true, false);
 }
 #[test]
 fn synthetic_adapter_routes_and_prepares_only_selected_experts() {
+    let _guard = ok(TEST_LOCK.lock());
     exercise_adapter(true, true);
 }
+#[test]
+fn synthetic_adapter_routes_and_executes_selected_experts() {
+    let _guard = ok(TEST_LOCK.lock());
+    use tracing_subscriber::layer::SubscriberExt;
+    let sink = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let subscriber = tracing_subscriber::registry().with(Capture(std::sync::Arc::clone(&sink)));
+    tracing::subscriber::with_default(subscriber, exercise_expert_adapter);
+    let events = ok(sink.lock());
+    for position in [8, 9, 10] {
+        let named = |message: &str| {
+            events
+                .iter()
+                .filter(|e| {
+                    e.get("message").map(String::as_str) == Some(message)
+                        && e.get("token_position").map(String::as_str)
+                            == Some(position.to_string().as_str())
+                })
+                .collect::<Vec<_>>()
+        };
+        let resolutions = named("selected weight resolution");
+        let executions = named("expert execution finished");
+        assert_eq!(resolutions.len(), 2);
+        assert_eq!(executions.len(), 2);
+        assert_eq!(named("selected expert operation finished").len(), 1);
+        assert_eq!(named("token routing summary").len(), 1);
+        for e in executions {
+            assert_eq!(e.get("execution_trace_id"), Some(&"903".into()));
+            assert_eq!(e.get("result"), Some(&"contribution_ready".into()));
+            let resolution = resolutions
+                .iter()
+                .find(|r| r.get("group_id") == e.get("group_id"))
+                .expect("correlated resolution");
+            for key in [
+                "selection_rank",
+                "raw_router_score",
+                "normalized_routing_weight",
+                "layer",
+                "operation_index",
+            ] {
+                assert_eq!(e.get(key), resolution.get(key));
+            }
+        }
+    }
+}
+fn exercise_expert_adapter() {
+    exercise_adapter_mode(true, true, true);
+}
 fn exercise_adapter(include_attention: bool, include_routing: bool) {
+    exercise_adapter_mode(include_attention, include_routing, false);
+}
+fn exercise_adapter_mode(include_attention: bool, include_routing: bool, include_experts: bool) {
     let config = SyntheticMoeConfig::tiny();
     let mut tensors = vec![("token_embedding.weight".to_owned(), vec![16_u64, 8])];
     for layer in 0..2 {
@@ -97,9 +170,9 @@ fn exercise_adapter(include_attention: bool, include_routing: bool) {
         HostStoreCapacity::new(4096),
         ok(RuntimeDeviceCapacity::new(
             DeviceStoreCapacity::new(4096),
-            ActivationStoreCapacity::new(160),
+            ActivationStoreCapacity::new(if include_experts { 192 } else { 160 }),
         )),
-        ReferenceDeviceMemory::with_reported_capacity(4256),
+        ReferenceDeviceMemory::with_reported_capacity(if include_experts { 4288 } else { 4256 }),
     ));
     let execution = ExecutionContext::new(
         ExecutionTraceId::new(903),
@@ -140,12 +213,39 @@ fn exercise_adapter(include_attention: bool, include_routing: bool) {
     };
     if include_routing {
         let mut token = atlas_runtime::TokenExecution::new(execution);
-        let decision = ok(token.route_and_prepare(&mut runtime, 2, 3, input));
+        let decision = if include_experts {
+            let (decision, out) = ok(token.route_and_execute(&mut runtime, 2, 3, input));
+            let id = match out {
+                SchedulerActionOutcome::Executed { activation, .. } => activation,
+                _ => panic!("expert output"),
+            };
+            let a = runtime
+                .activation_store()
+                .activation(id)
+                .expect("expert output");
+            assert_eq!(
+                ok(runtime.device_memory().read_allocation_bytes(
+                    a.allocations()[0].allocation(),
+                    0,
+                    a.byte_len()
+                )),
+                vec![0; 32]
+            );
+            ok(runtime.evict_activation(id));
+            decision
+        } else {
+            ok(token.route_and_prepare(&mut runtime, 2, 3, input))
+        };
         for entry in decision.selections() {
             assert_eq!(entry.raw_score(), 0.);
             assert_eq!(entry.normalized_weight(), Some(0.5));
         }
         let summary = token.finish();
+        assert_eq!(summary.expert_execution_attempted, include_experts);
+        assert_eq!(
+            summary.executed_expert_count,
+            if include_experts { 2 } else { 0 }
+        );
         assert_eq!(
             (
                 summary.selected_expert_count,
@@ -155,6 +255,47 @@ fn exercise_adapter(include_attention: bool, include_routing: bool) {
             ),
             (2, 2, 1600, 1600)
         );
+        if include_experts {
+            let first = decision.selected_groups().next().expect("selected");
+            for (position, storage) in [(9, false), (10, true)] {
+                ok(runtime.evict_device_group(first));
+                if storage {
+                    ok(runtime.evict_host_group(first));
+                }
+                let mut token = atlas_runtime::TokenExecution::new(ExecutionContext::new(
+                    ExecutionTraceId::new(903),
+                    TokenId::new(3),
+                    TokenPosition::new(position),
+                ));
+                let (_, out) = ok(token.route_and_execute(&mut runtime, 2, 3, input));
+                let id = match out {
+                    SchedulerActionOutcome::Executed { activation, .. } => activation,
+                    _ => panic!("expert output"),
+                };
+                ok(runtime.evict_activation(id));
+                let s = token.finish();
+                assert_eq!(
+                    (
+                        s.selected_expert_count,
+                        s.executed_expert_count,
+                        s.vram_hits,
+                        s.ram_hits,
+                        s.storage_hits,
+                        s.checkpoint_bytes,
+                        s.h2d_bytes
+                    ),
+                    (
+                        2,
+                        2,
+                        1,
+                        u64::from(!storage),
+                        u64::from(storage),
+                        if storage { 768 } else { 0 },
+                        768
+                    )
+                );
+            }
+        }
     }
     let mut output = None;
     for action in ok(runtime.next_actions(
