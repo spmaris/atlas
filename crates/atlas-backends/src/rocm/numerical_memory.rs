@@ -56,6 +56,65 @@ impl crate::PackedF4ExecutionBackend for RocmDeviceMemory {
     }
 }
 
+impl crate::BlockScaledFp8LinearBackend for RocmDeviceMemory {
+    fn execute_block_scaled_fp8_linear_to_f32(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        scales: DeviceAllocationView<'_, Self::Allocation>,
+        g: crate::BlockScaledFp8Geometry,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match g.validate(self.device.id(), &input, &weights, &scales, &output) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        };
+        let x = match source(&input) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let w = match source(&weights) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let s = match source(&scales) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let offset = output.offset();
+        let y = match destination(&mut output) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        };
+        // SAFETY: checked geometry proves the weight and scale element counts
+        // and exact live spans cover every load/store on the bound device.
+        // Read-only borrows and the unique staged output remain owned through
+        // explicit synchronization.
+        let value = unsafe {
+            ffi::atlas_hip_block_scaled_fp8_linear_v1(
+                x,
+                input.offset(),
+                w,
+                weights.offset(),
+                s,
+                scales.offset(),
+                g.in_features(),
+                g.out_features(),
+                y,
+                offset,
+            )
+        };
+        status(Primitive::BlockScaledFp8Linear, Stage::Execute, value)
+    }
+    fn synchronize_block_scaled_fp8_linear(&mut self) -> Result<(), BackendError> {
+        self.synchronize_numerical(Primitive::BlockScaledFp8Linear)
+    }
+}
+
 impl crate::SiluExecutionBackend for RocmDeviceMemory {
     fn execute_silu(
         &mut self,

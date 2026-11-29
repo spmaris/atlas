@@ -42,6 +42,7 @@ pub enum NumericalPrimitive {
     Multiply,
     Scale,
     PackedF4,
+    BlockScaledFp8Linear,
 }
 impl NumericalPrimitive {
     pub(crate) const fn index(self) -> usize {
@@ -54,6 +55,7 @@ impl NumericalPrimitive {
             Self::Multiply => 5,
             Self::Scale => 6,
             Self::PackedF4 => 7,
+            Self::BlockScaledFp8Linear => 8,
         }
     }
 }

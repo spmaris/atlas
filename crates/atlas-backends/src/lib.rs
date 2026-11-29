@@ -4,8 +4,10 @@
 )]
 
 mod attention;
+mod block_scaled_fp8;
 mod expert;
 mod packed_f4;
+pub use block_scaled_fp8::{BlockScaledFp8Geometry, BlockScaledFp8LinearBackend};
 pub use expert::{MultiplyExecutionBackend, ScaleExecutionBackend, SiluExecutionBackend};
 pub use packed_f4::{PackedF4ExecutionBackend, PackedF4Geometry};
 mod backend;

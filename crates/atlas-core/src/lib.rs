@@ -1,4 +1,5 @@
 mod attention;
+mod block_scaled_fp8;
 mod dtype;
 mod error;
 mod expert;
@@ -11,6 +12,7 @@ mod tensor;
 mod weight_group;
 
 pub use attention::{AttentionPlan, AttentionPlanError, DENSE_ATTENTION_ROLES, DenseAttentionPlan};
+pub use block_scaled_fp8::{BLOCK_SCALED_FP8_BLOCK_EDGE, BlockScaledFp8Error, BlockScaledFp8Pair};
 pub use dtype::StoredDType;
 pub use error::PlanError;
 pub use expert::{ExpertPlan, ExpertPlanError, RoutingWeightPlacement, RoutingWeightSource};

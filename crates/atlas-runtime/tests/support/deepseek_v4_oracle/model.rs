@@ -735,3 +735,48 @@ pub fn forward(
         selected_token,
     })
 }
+
+pub fn layer0_attn_norm_input(
+    checkpoint: &Checkpoint,
+    args: &ModelArgs,
+    token: u32,
+    mode: NumericsMode,
+) -> Result<Vec<f32>, OracleError> {
+    args.validate()?;
+    if token as usize >= args.vocab_size {
+        return Err(OracleError::InvalidToken {
+            token,
+            vocab_size: args.vocab_size,
+        });
+    }
+    let dim = args.dim;
+    checkpoint.expect("embed.weight", &["BF16"], &[args.vocab_size, dim])?;
+    let row_bytes = dim * 2;
+    let bytes = checkpoint.read(
+        "embed.weight",
+        u64::from(token) * row_bytes as u64,
+        row_bytes,
+    )?;
+    let embedding = decode_float_tensor("BF16", &bytes);
+    let mut streams = Vec::with_capacity(args.hc_mult * dim);
+    for _ in 0..args.hc_mult {
+        streams.extend_from_slice(&embedding);
+    }
+    let hc = HcParams {
+        hc: args.hc_mult,
+        dim,
+        sinkhorn_iters: args.hc_sinkhorn_iters,
+        norm_eps: args.norm_eps,
+        eps: args.hc_eps,
+    };
+    let hc_fn = read_floats(
+        checkpoint,
+        "layers.0.hc_attn_fn",
+        &[args.mix_hc(), args.hc_mult * dim],
+    )?;
+    let hc_base = read_floats(checkpoint, "layers.0.hc_attn_base", &[args.mix_hc()])?;
+    let hc_scale = read_floats(checkpoint, "layers.0.hc_attn_scale", &[3])?;
+    let norm = read_floats(checkpoint, "layers.0.attn_norm.weight", &[dim])?;
+    let (mixed, _) = ops::hc_pre(&streams, &hc_fn, &hc_scale, &hc_base, &hc, mode)?;
+    Ok(ops::rms_norm(&mixed, &norm, args.norm_eps, mode))
+}

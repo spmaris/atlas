@@ -72,6 +72,87 @@ impl crate::PackedF4ExecutionBackend for ReferenceDeviceMemory {
     }
 }
 
+impl crate::BlockScaledFp8LinearBackend for ReferenceDeviceMemory {
+    fn execute_block_scaled_fp8_linear_to_f32(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        scales: DeviceAllocationView<'_, Self::Allocation>,
+        g: crate::BlockScaledFp8Geometry,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match g.validate(self.device.id(), &input, &weights, &scales, &output) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        };
+        let x = match source(&input) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let w = match source(&weights) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let s = match source(&scales) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let columns = match device_length_to_usize(g.in_features()) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let rows = match device_length_to_usize(g.out_features()) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let scale_columns = match device_length_to_usize(g.scale_columns()) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let serial = output.allocation_mut().serial;
+        let offset = output.offset();
+        match self.numerical_begin(
+            Primitive::BlockScaledFp8Linear,
+            Stage::Execute,
+            Some(serial),
+            offset,
+            g.output_bytes(),
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        };
+        let y = match destination(&mut output) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        for row in 0..rows {
+            let mut accumulator = 0_f32;
+            for block in 0..scale_columns {
+                let low = block * 128;
+                let high = (low + 128).min(columns);
+                let mut partial = 0_f32;
+                for k in low..high {
+                    partial +=
+                        f32_at(x, k) * crate::block_scaled_fp8::decode_e4m3(w[row * columns + k]);
+                }
+                let scale = crate::packed_f4::decode_ue8m0(s[(row / 128) * scale_columns + block]);
+                accumulator += partial * scale;
+            }
+            put(y, row, accumulator);
+        }
+        self.numerical_finish(
+            Primitive::BlockScaledFp8Linear,
+            Stage::Execute,
+            Some(serial),
+            offset,
+            g.output_bytes(),
+        )
+    }
+    fn synchronize_block_scaled_fp8_linear(&mut self) -> Result<(), BackendError> {
+        self.numerical_sync(Primitive::BlockScaledFp8Linear)
+    }
+}
+
 impl crate::SiluExecutionBackend for ReferenceDeviceMemory {
     fn execute_silu(
         &mut self,

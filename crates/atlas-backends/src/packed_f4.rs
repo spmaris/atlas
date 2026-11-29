@@ -95,10 +95,14 @@ pub(crate) fn decode(nibble: u8, scale: u8) -> f32 {
     } else {
         -magnitude
     };
-    let scale = match scale {
+    value * decode_ue8m0(scale)
+}
+
+/// UE8M0 scale byte: 2^(byte-127), with byte 0 as 2^-127 and 255 as NaN.
+pub(crate) fn decode_ue8m0(scale: u8) -> f32 {
+    match scale {
         0 => f32::from_bits(0x00400000),
         255 => f32::NAN,
         s => f32::from_bits(u32::from(s) << 23),
-    };
-    value * scale
+    }
 }

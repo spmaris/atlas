@@ -1119,3 +1119,28 @@ fn real_checkpoint_f32_vs_upstream_qat() {
         args.n_activated_experts
     );
 }
+
+#[test]
+fn layer0_attn_norm_input_equals_the_full_forward_stage() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let args = synthetic_checkpoint(dir.path(), &|_| {});
+    let checkpoint = Checkpoint::open(dir.path()).expect("open synthetic checkpoint");
+    for numerics in [NumericsMode::F32, NumericsMode::UpstreamQat] {
+        let full = run(dir.path(), &args, &options(numerics));
+        let direct = model::layer0_attn_norm_input(&checkpoint, &args, 3, numerics)
+            .expect("layer 0 attn_norm input");
+        assert_eq!(
+            bytes_f32(&direct),
+            bytes_f32(tensor_values(&full, "layer_0_attn_norm"))
+        );
+    }
+    assert!(matches!(
+        model::layer0_attn_norm_input(
+            &checkpoint,
+            &args,
+            args.vocab_size as u32,
+            NumericsMode::F32
+        ),
+        Err(OracleError::InvalidToken { .. })
+    ));
+}
