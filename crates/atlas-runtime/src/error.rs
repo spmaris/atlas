@@ -413,6 +413,10 @@ pub enum RuntimeDeviceCapacityError {
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("the runtime cannot execute declared quantized-input policy {policy:?}")]
+    UnsupportedQuantizedInputPolicy {
+        policy: atlas_core::QuantizedInputPolicy,
+    },
     #[error("residual operation {operation} requires the explicit residual execution boundary")]
     ResidualExecutionBackendRequired { operation: usize },
     #[error("residual operation {operation} violates its numerical or input contract")]

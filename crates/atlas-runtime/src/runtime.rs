@@ -200,6 +200,12 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         device_capacity: RuntimeDeviceCapacity,
         device_memory: B,
     ) -> Result<Self, RuntimeError> {
+        match plan.quantized_input_policy() {
+            atlas_core::QuantizedInputPolicy::NoneF32 => {}
+            policy @ atlas_core::QuantizedInputPolicy::DynamicBlockFp8Ue8m0(_) => {
+                return Err(RuntimeError::UnsupportedQuantizedInputPolicy { policy });
+            }
+        }
         for tensor in plan.tensors() {
             let indexed = match checkpoint.tensor_by_name(tensor.name()) {
                 Some(value) => value,

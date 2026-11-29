@@ -9,10 +9,10 @@ use atlas_backends::{
 };
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{
-    ActivationId, ExecutionContext, ExecutionTraceId, ModelPlan, NormalizationPlan,
-    NormalizationPlanError, Operation, OperationKind, PlanError, RmsNormalizationPlan, StoredDType,
-    TensorId, TensorRole, TensorSpec, TokenId, TokenPosition, WeightGroup, WeightGroupId,
-    WeightGroupKind, WeightGroupMember,
+    ActivationId, DynamicBlockFp8Ue8m0Policy, ExecutionContext, ExecutionTraceId, ModelPlan,
+    NormalizationPlan, NormalizationPlanError, Operation, OperationKind, OutputRounding, PlanError,
+    QuantizedInputPolicy, RmsNormalizationPlan, StoredDType, TensorId, TensorRole, TensorSpec,
+    TokenId, TokenPosition, WeightGroup, WeightGroupId, WeightGroupKind, WeightGroupMember,
 };
 use atlas_models::{
     ModelAdapter,
@@ -979,4 +979,36 @@ fn non_finite_lm_head_weights_fail_selection_and_clean_up_logits_activation() {
     ));
     assert_eq!(runtime.activation_store().resident_bytes(), 0);
     assert_eq!(runtime.activation_store().reserved_bytes(), 0);
+}
+
+#[test]
+fn runtime_rejects_a_declared_quantized_input_policy_it_cannot_execute() {
+    let _guard = ok(TEST_LOCK.lock());
+    let config = SyntheticMoeConfig::tiny();
+    let (_dir, checkpoint, _) = build_synthetic_checkpoint(&config);
+    let policy = QuantizedInputPolicy::DynamicBlockFp8Ue8m0(ok(DynamicBlockFp8Ue8m0Policy::new(
+        128,
+        64,
+        OutputRounding::Bf16,
+    )));
+    let plan = ok(SyntheticMoeAdapter.build_plan(&config, &checkpoint))
+        .with_quantized_input_policy(policy);
+    // No allocation/residency hook exists: the device memory is consumed by
+    // `Runtime::new` and dropped on failure, so the typed error is the check.
+    match Runtime::new(
+        plan,
+        checkpoint,
+        HostStoreCapacity::new(65536),
+        ok(RuntimeDeviceCapacity::new(
+            DeviceStoreCapacity::new(65536),
+            ActivationStoreCapacity::new(1024),
+        )),
+        ReferenceDeviceMemory::with_reported_capacity(131_072),
+    ) {
+        Err(RuntimeError::UnsupportedQuantizedInputPolicy { policy: rejected }) => {
+            assert_eq!(rejected, policy);
+        }
+        Err(other) => panic!("unexpected error: {other:?}"),
+        Ok(_) => panic!("runtime accepted an unsupported quantized-input policy"),
+    }
 }

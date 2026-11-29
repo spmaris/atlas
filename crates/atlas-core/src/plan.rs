@@ -208,6 +208,7 @@ pub struct ModelPlan {
     weight_groups: BTreeMap<WeightGroupId, WeightGroup>,
     operations: Vec<Operation>,
     exclusions: Vec<PlanExclusion>,
+    quantized_input_policy: crate::QuantizedInputPolicy,
 }
 
 impl ModelPlan {
@@ -454,7 +455,22 @@ impl ModelPlan {
             weight_groups: indexed_groups,
             operations,
             exclusions,
+            quantized_input_policy: crate::QuantizedInputPolicy::NoneF32,
         })
+    }
+
+    #[must_use]
+    pub const fn with_quantized_input_policy(
+        mut self,
+        policy: crate::QuantizedInputPolicy,
+    ) -> Self {
+        self.quantized_input_policy = policy;
+        self
+    }
+
+    #[must_use]
+    pub const fn quantized_input_policy(&self) -> crate::QuantizedInputPolicy {
+        self.quantized_input_policy
     }
 
     #[must_use]

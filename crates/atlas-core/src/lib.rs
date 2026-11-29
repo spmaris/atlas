@@ -4,6 +4,7 @@ mod error;
 mod expert;
 mod id;
 mod normalization;
+mod numerics;
 mod plan;
 mod routing;
 mod tensor;
@@ -18,6 +19,9 @@ pub use id::{
     WeightGroupId,
 };
 pub use normalization::{NormalizationPlan, NormalizationPlanError, RmsNormalizationPlan};
+pub use numerics::{
+    DynamicBlockFp8Ue8m0Policy, NumericsPolicyError, OutputRounding, QuantizedInputPolicy,
+};
 pub use plan::{
     ModelPlan, Operation, OperationKind, PlanExclusion, PlanExclusionReason, RoutedWeightGroups,
 };

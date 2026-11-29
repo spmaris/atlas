@@ -733,3 +733,23 @@ fn synthetic_adapter_rejects_a_missing_required_tensor() {
 
     assert!(result.is_err());
 }
+
+#[test]
+fn adapters_declare_unquantized_f32_inputs_by_default() {
+    let synthetic = SyntheticMoeConfig::tiny();
+    let (_synthetic_directory, synthetic_checkpoint) = checkpoint(&synthetic_names(&synthetic));
+    let synthetic_plan =
+        require_ok(SyntheticMoeAdapter.build_plan(&synthetic, &synthetic_checkpoint));
+    assert_eq!(
+        synthetic_plan.quantized_input_policy(),
+        atlas_core::QuantizedInputPolicy::NoneF32
+    );
+
+    let (_deepseek_directory, deepseek_checkpoint) = realistic_deepseek_v4_checkpoint("I8");
+    let deepseek_plan =
+        require_ok(DeepSeekV4FlashAdapter.build_plan(&deepseek_v4_config(), &deepseek_checkpoint));
+    assert_eq!(
+        deepseek_plan.quantized_input_policy(),
+        atlas_core::QuantizedInputPolicy::NoneF32
+    );
+}
