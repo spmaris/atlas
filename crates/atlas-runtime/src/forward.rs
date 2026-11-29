@@ -2,15 +2,19 @@
 #[path = "forward_corrections_tests.rs"]
 mod corrections_tests;
 
+#[cfg(test)]
+#[path = "forward_hyper_connection_tests.rs"]
+mod hyper_connection_tests;
+
 use std::time::Instant;
 
 use atlas_backends::{
     BackendError, BoundedF32ReadbackBackend, DeviceAllocation, DeviceAllocationView,
     DeviceAllocationViewMut, DeviceId, DeviceMemoryBackend, EmbeddingExecutionBackend,
-    LinearExecutionBackend, MultiplyExecutionBackend, NumericalExecutionOperation,
-    PackedF4ExecutionBackend, ResidualExecutionBackend, RmsNormalizationExecutionBackend,
-    RotaryExecutionBackend, RouterScoreReadbackBackend, ScaleExecutionBackend,
-    SiluExecutionBackend, SingleTokenAttentionExecutionBackend,
+    HyperConnectionExecutionBackend, LinearExecutionBackend, MultiplyExecutionBackend,
+    NumericalExecutionOperation, PackedF4ExecutionBackend, ResidualExecutionBackend,
+    RmsNormalizationExecutionBackend, RotaryExecutionBackend, RouterScoreReadbackBackend,
+    ScaleExecutionBackend, SiluExecutionBackend, SingleTokenAttentionExecutionBackend,
 };
 use atlas_core::{
     ActivationId, ExecutionContext, NormalizationPlan, OperationKind, RmsNormalizationPlan,
@@ -104,7 +108,7 @@ struct CheckedFinalNormalization {
 /// contract error, so every single-row consumer rejects multi-row (residual
 /// stream) activations explicitly. Multi-row consumers use
 /// `DeviceActivationStore::rows_view`.
-fn activation_view_1d<A: DeviceAllocation>(
+pub(crate) fn activation_view_1d<A: DeviceAllocation>(
     store: &DeviceActivationStore<A>,
     id: ActivationId,
     expected_width: Option<u64>,
@@ -832,6 +836,7 @@ where
         + MultiplyExecutionBackend
         + ScaleExecutionBackend
         + PackedF4ExecutionBackend
+        + HyperConnectionExecutionBackend
         + BoundedF32ReadbackBackend,
 {
     pub fn execute_single_token_forward(
@@ -841,7 +846,14 @@ where
         let mut token = TokenExecution::new(execution);
         let before_activation_quarantine = self.activation_store.quarantined_bytes();
         let before_weight_quarantine = self.device_store.quarantined_bytes();
-        let mut slots = [None; 3];
+        // Four fixed ownership slots. Single-stream plans use three: current,
+        // next and the residual output. Hyper-connection plans use all four:
+        // streams, coefficients, mixed row / sublayer output, and the next
+        // streams or sublayer output, because streams, coefficients, sublayer
+        // output and new streams are all live while StreamCombine retires.
+        // Every live activation enters exactly one slot before retirement can
+        // fail, so the outer failure drain remains the sole cleanup owner.
+        let mut slots = [None; 4];
         let result = self.run_forward_plan(execution, &mut token, &mut slots);
         match result {
             Ok((logits, selected_token)) => {
@@ -880,7 +892,7 @@ where
 
     fn drain_forward_slots(
         &mut self,
-        slots: &mut [Option<ActivationId>; 3],
+        slots: &mut [Option<ActivationId>; 4],
         mut primary: Option<RuntimeError>,
         token: &mut TokenExecution,
     ) -> Option<RuntimeError> {
@@ -906,7 +918,7 @@ where
 
     fn retire_forward_slot(
         &mut self,
-        slots: &mut [Option<ActivationId>; 3],
+        slots: &mut [Option<ActivationId>; 4],
         index: usize,
         token: &mut TokenExecution,
     ) -> Result<(), RuntimeError> {
@@ -990,7 +1002,7 @@ where
         &mut self,
         execution: ExecutionContext,
         token: &mut TokenExecution,
-        slots: &mut [Option<ActivationId>; 3],
+        slots: &mut [Option<ActivationId>; 4],
     ) -> Result<(ActivationId, TokenId), RuntimeError> {
         let operation_count = self.plan.operations().len();
         if operation_count == 0 {
@@ -1051,54 +1063,36 @@ where
                     index += 1;
                 }
                 OperationKind::Attention { .. } => {
+                    if slots[1].is_some() {
+                        // Hyper-connection data flow: the mixed row (slot 2) is
+                        // the sublayer input; streams and coefficients stay live.
+                        let current = match (slots[0], slots[1], slots[2], slots[3]) {
+                            (Some(_), Some(_), Some(mixed), None) => mixed,
+                            _ => return Err(RuntimeError::ForwardContract),
+                        };
+                        let output =
+                            match self.run_attention_operation(index, current, execution, token) {
+                                Ok(value) => value,
+                                Err(error) => return Err(error),
+                            };
+                        slots[3] = Some(output);
+                        match self.retire_forward_slot(slots, 2, token) {
+                            Ok(()) => {}
+                            Err(error) => return Err(error),
+                        }
+                        slots[2] = slots[3].take();
+                        index += 1;
+                        continue;
+                    }
                     let current = match slots[0] {
                         Some(value) if slots[1].is_none() => value,
                         _ => return Err(RuntimeError::ForwardContract),
                     };
-                    let actions = match self.next_actions(
-                        index,
-                        Some(OperationInput::Activation {
-                            execution,
-                            activation: current,
-                        }),
-                        None,
-                    ) {
-                        Ok(value) => value,
-                        Err(error) => return Err(error),
-                    };
-                    let mut output = None;
-                    for action in actions {
-                        match action {
-                            SchedulerAction::EnsureHost { .. }
-                            | SchedulerAction::EnsureDevice { .. } => {
-                                match self.prepare_action_measured(action, token) {
-                                    Ok(()) => {}
-                                    Err(error) => return Err(error),
-                                }
-                            }
-                            SchedulerAction::Execute { .. } => {
-                                let mut measurements =
-                                    crate::observability::ExecutionMeasurements::default();
-                                let res = self.execute_attention_scheduler_action_measured(
-                                    action,
-                                    &mut measurements,
-                                );
-                                token.record_execution(measurements);
-                                match res {
-                                    Ok(SchedulerActionOutcome::Executed { activation, .. }) => {
-                                        output = Some(activation);
-                                    }
-                                    Ok(_) => return Err(RuntimeError::ForwardContract),
-                                    Err(error) => return Err(error),
-                                }
-                            }
-                            _ => return Err(RuntimeError::ForwardContract),
-                        }
-                    }
-                    let next_activation = match output {
-                        Some(value) => value,
-                        None => return Err(RuntimeError::ForwardContract),
-                    };
+                    let next_activation =
+                        match self.run_attention_operation(index, current, execution, token) {
+                            Ok(value) => value,
+                            Err(error) => return Err(error),
+                        };
                     slots[1] = Some(next_activation);
                     match self.retire_forward_slot(slots, 0, token) {
                         Ok(()) => {}
@@ -1107,10 +1101,112 @@ where
                     slots[0] = slots[1].take();
                     index += 1;
                 }
-                OperationKind::Routing { layer } => {
-                    let current = match slots[0] {
-                        Some(value) if slots[1].is_none() => value,
+                OperationKind::StreamMix { .. } => {
+                    let streams = match (slots[0], slots[1], slots[2], slots[3]) {
+                        (Some(value), None, None, None) => value,
                         _ => return Err(RuntimeError::ForwardContract),
+                    };
+                    let outcome = match self.run_stream_operation(
+                        index,
+                        OperationInput::Activation {
+                            execution,
+                            activation: streams,
+                        },
+                        token,
+                    ) {
+                        Ok(value) => value,
+                        Err(error) => return Err(error),
+                    };
+                    match outcome {
+                        SchedulerActionOutcome::StreamMixed {
+                            mixed,
+                            coefficients,
+                            ..
+                        } => {
+                            slots[1] = Some(coefficients);
+                            slots[2] = Some(mixed);
+                        }
+                        _ => return Err(RuntimeError::ForwardContract),
+                    }
+                    index += 1;
+                }
+                OperationKind::StreamCombine { .. } => {
+                    let (streams, coefficients, sublayer) =
+                        match (slots[0], slots[1], slots[2], slots[3]) {
+                            (Some(a), Some(b), Some(c), None) => (a, b, c),
+                            _ => return Err(RuntimeError::ForwardContract),
+                        };
+                    let outcome = match self.run_stream_operation(
+                        index,
+                        OperationInput::StreamCombine {
+                            execution,
+                            streams,
+                            coefficients,
+                            sublayer,
+                        },
+                        token,
+                    ) {
+                        Ok(value) => value,
+                        Err(error) => return Err(error),
+                    };
+                    match outcome {
+                        SchedulerActionOutcome::Executed { activation, .. } => {
+                            slots[3] = Some(activation);
+                        }
+                        _ => return Err(RuntimeError::ForwardContract),
+                    }
+                    // Every input is retired at its last use; each activation
+                    // owns exactly one slot, so a failure is drained once.
+                    for slot_index in [2, 1, 0] {
+                        match self.retire_forward_slot(slots, slot_index, token) {
+                            Ok(()) => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    slots[0] = slots[3].take();
+                    index += 1;
+                }
+                OperationKind::StreamCollapse => {
+                    let streams = match (slots[0], slots[1], slots[2], slots[3]) {
+                        (Some(value), None, None, None) => value,
+                        _ => return Err(RuntimeError::ForwardContract),
+                    };
+                    let outcome = match self.run_stream_operation(
+                        index,
+                        OperationInput::Activation {
+                            execution,
+                            activation: streams,
+                        },
+                        token,
+                    ) {
+                        Ok(value) => value,
+                        Err(error) => return Err(error),
+                    };
+                    match outcome {
+                        SchedulerActionOutcome::Executed { activation, .. } => {
+                            slots[1] = Some(activation);
+                        }
+                        _ => return Err(RuntimeError::ForwardContract),
+                    }
+                    match self.retire_forward_slot(slots, 0, token) {
+                        Ok(()) => {}
+                        Err(error) => return Err(error),
+                    }
+                    slots[0] = slots[1].take();
+                    index += 1;
+                }
+                OperationKind::Routing { layer } => {
+                    let hyper_connection = slots[1].is_some();
+                    let current = if hyper_connection {
+                        match (slots[0], slots[2], slots[3]) {
+                            (Some(_), Some(mixed), None) => mixed,
+                            _ => return Err(RuntimeError::ForwardContract),
+                        }
+                    } else {
+                        match slots[0] {
+                            Some(value) if slots[1].is_none() => value,
+                            _ => return Err(RuntimeError::ForwardContract),
+                        }
                     };
                     let routed_index = match index.checked_add(1) {
                         Some(value) if value < operation_count => value,
@@ -1129,7 +1225,16 @@ where
                         SchedulerActionOutcome::Executed { activation, .. } => activation,
                         _ => return Err(RuntimeError::ForwardContract),
                     };
-                    slots[1] = Some(expert_output);
+                    if hyper_connection {
+                        slots[3] = Some(expert_output);
+                        match self.retire_forward_slot(slots, 2, token) {
+                            Ok(()) => {}
+                            Err(error) => return Err(error),
+                        }
+                        slots[2] = slots[3].take();
+                    } else {
+                        slots[1] = Some(expert_output);
+                    }
                     index = match routed_index.checked_add(1) {
                         Some(value) => value,
                         None => return Err(RuntimeError::ForwardContract),
@@ -1333,6 +1438,99 @@ where
             }
         }
         Err(RuntimeError::ForwardContract)
+    }
+
+    fn run_attention_operation(
+        &mut self,
+        index: usize,
+        current: ActivationId,
+        execution: ExecutionContext,
+        token: &mut TokenExecution,
+    ) -> Result<ActivationId, RuntimeError> {
+        let actions = match self.next_actions(
+            index,
+            Some(OperationInput::Activation {
+                execution,
+                activation: current,
+            }),
+            None,
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let mut output = None;
+        for action in actions {
+            match action {
+                SchedulerAction::EnsureHost { .. } | SchedulerAction::EnsureDevice { .. } => {
+                    match self.prepare_action_measured(action, token) {
+                        Ok(()) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                SchedulerAction::Execute { .. } => {
+                    let mut measurements = crate::observability::ExecutionMeasurements::default();
+                    let res =
+                        self.execute_attention_scheduler_action_measured(action, &mut measurements);
+                    token.record_execution(measurements);
+                    match res {
+                        Ok(SchedulerActionOutcome::Executed { activation, .. }) => {
+                            output = Some(activation);
+                        }
+                        Ok(_) => return Err(RuntimeError::ForwardContract),
+                        Err(error) => return Err(error),
+                    }
+                }
+                _ => return Err(RuntimeError::ForwardContract),
+            }
+        }
+        match output {
+            Some(value) => Ok(value),
+            None => Err(RuntimeError::ForwardContract),
+        }
+    }
+
+    fn run_stream_operation(
+        &mut self,
+        index: usize,
+        input: OperationInput,
+        token: &mut TokenExecution,
+    ) -> Result<SchedulerActionOutcome, RuntimeError> {
+        let actions = match self.next_actions(index, Some(input), None) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let mut outcome = None;
+        for action in actions {
+            match action {
+                SchedulerAction::EnsureHost { .. } | SchedulerAction::EnsureDevice { .. } => {
+                    match self.prepare_action_measured(action, token) {
+                        Ok(()) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                SchedulerAction::Execute {
+                    operation_index,
+                    input,
+                } => {
+                    let res = self.execute_stream_measured(
+                        operation_index,
+                        input,
+                        &mut token.summary.execution_nanoseconds,
+                        &mut token.summary.synchronization_nanoseconds,
+                        &mut token.summary.measurement_saturated,
+                    );
+                    match res {
+                        Ok(value) => outcome = Some(value),
+                        Err(error) => return Err(error),
+                    }
+                }
+                _ => return Err(RuntimeError::ForwardContract),
+            }
+        }
+        match outcome {
+            Some(value) => Ok(value),
+            None => Err(RuntimeError::ForwardContract),
+        }
     }
 
     fn read_and_select_logits(

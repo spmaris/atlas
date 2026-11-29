@@ -12,6 +12,14 @@ int32_t atlas_hip_packed_f4_v1(const void* input,uint64_t input_offset,const voi
 /* FP8 E4M3 weights [rows, columns] with UE8M0 128x128 block scales; F32 in/out. Checked by safe Rust. */
 int32_t atlas_hip_block_scaled_fp8_linear_v1(const void* input,uint64_t input_offset,const void* weights,uint64_t weight_offset,const void* scales,uint64_t scale_offset,uint64_t columns,uint64_t rows,void* output,uint64_t output_offset);
 
+/* mHC data-plane kernels. F32 only; every span, offset, geometry product and
+ * epsilon is checked by safe Rust and re-checked here. Coefficients are
+ * `pre[streams]`, `post[streams]`, then row-major `comb[j][k]`. */
+int32_t atlas_hip_hyper_connection_coefficients_v1(const void* streams,uint64_t streams_offset,const void* hc_fn,uint64_t fn_offset,const void* base,uint64_t base_offset,const void* scale,uint64_t scale_offset,uint64_t stream_count,uint64_t hidden,uint32_t iterations,float norm_eps,float hc_eps,void* coefficients,uint64_t coefficient_offset);
+int32_t atlas_hip_hyper_connection_mix_v1(const void* streams,uint64_t streams_offset,const void* coefficients,uint64_t coefficient_offset,uint64_t stream_count,uint64_t hidden,void* mixed,uint64_t mixed_offset);
+int32_t atlas_hip_hyper_connection_post_v1(const void* sublayer,uint64_t sublayer_offset,const void* residual,uint64_t residual_offset,const void* coefficients,uint64_t coefficient_offset,uint64_t stream_count,uint64_t hidden,void* output,uint64_t output_offset);
+int32_t atlas_hip_hyper_connection_head_v1(const void* streams,uint64_t streams_offset,const void* hc_fn,uint64_t fn_offset,const void* base,uint64_t base_offset,const void* scale,uint64_t scale_offset,uint64_t stream_count,uint64_t hidden,float norm_eps,float hc_eps,void* output,uint64_t output_offset);
+
 #define ATLAS_HIP_DEVICE_INFO_ABI_V1 1u
 #define ATLAS_HIP_TEXT_CAPACITY 256u
 

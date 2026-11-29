@@ -3,6 +3,12 @@ use thiserror::Error;
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum PlanError {
+    #[error("hyper-connection operation {operation} is invalid")]
+    HyperConnection {
+        operation: usize,
+        #[source]
+        source: crate::HyperConnectionPlanError,
+    },
     #[error("normalization operation {operation} has invalid metadata")]
     Normalization {
         operation: usize,

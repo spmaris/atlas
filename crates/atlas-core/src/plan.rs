@@ -8,12 +8,29 @@ use crate::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OperationKind {
     Embedding,
-    Attention { layer: u32 },
-    Routing { layer: u32 },
-    SparseExperts { layer: u32 },
-    Residual { layer: u32 },
+    Attention {
+        layer: u32,
+    },
+    Routing {
+        layer: u32,
+    },
+    SparseExperts {
+        layer: u32,
+    },
+    Residual {
+        layer: u32,
+    },
     FinalNormalization,
     LanguageModelHead,
+    StreamMix {
+        layer: u32,
+        site: crate::HyperConnectionSite,
+    },
+    StreamCombine {
+        layer: u32,
+        site: crate::HyperConnectionSite,
+    },
+    StreamCollapse,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -25,6 +42,8 @@ pub struct Operation {
     routing: Option<crate::RoutingPlan>,
     expert: Option<crate::ExpertPlan>,
     normalization: Option<crate::NormalizationPlan>,
+    hyper_connection: Option<crate::HyperConnectionPlan>,
+    stream_collapse: Option<crate::StreamCollapsePlan>,
 }
 
 impl Operation {
@@ -38,6 +57,8 @@ impl Operation {
             routing: None,
             expert: None,
             normalization: None,
+            hyper_connection: None,
+            stream_collapse: None,
         }
     }
 
@@ -59,6 +80,8 @@ impl Operation {
             routing: None,
             expert: None,
             normalization: None,
+            hyper_connection: None,
+            stream_collapse: None,
         }
     }
 
@@ -81,6 +104,8 @@ impl Operation {
             routing: None,
             expert: None,
             normalization: None,
+            hyper_connection: None,
+            stream_collapse: None,
         }
     }
     #[must_use]
@@ -97,6 +122,8 @@ impl Operation {
             routing: Some(routing),
             expert: None,
             normalization: None,
+            hyper_connection: None,
+            stream_collapse: None,
         }
     }
     #[must_use]
@@ -125,11 +152,72 @@ impl Operation {
             routing: None,
             expert: None,
             normalization: Some(normalization),
+            hyper_connection: None,
+            stream_collapse: None,
         }
     }
     #[must_use]
     pub const fn normalization(&self) -> Option<crate::NormalizationPlan> {
         self.normalization
+    }
+    #[must_use]
+    pub fn with_stream_mix(
+        layer: u32,
+        site: crate::HyperConnectionSite,
+        group: WeightGroupId,
+        plan: crate::HyperConnectionPlan,
+    ) -> Self {
+        Self {
+            kind: OperationKind::StreamMix { layer, site },
+            required_weight_groups: vec![group],
+            routed_weight_groups: None,
+            attention: None,
+            routing: None,
+            expert: None,
+            normalization: None,
+            hyper_connection: Some(plan),
+            stream_collapse: None,
+        }
+    }
+    #[must_use]
+    pub const fn with_stream_combine(
+        layer: u32,
+        site: crate::HyperConnectionSite,
+        plan: crate::HyperConnectionPlan,
+    ) -> Self {
+        Self {
+            kind: OperationKind::StreamCombine { layer, site },
+            required_weight_groups: Vec::new(),
+            routed_weight_groups: None,
+            attention: None,
+            routing: None,
+            expert: None,
+            normalization: None,
+            hyper_connection: Some(plan),
+            stream_collapse: None,
+        }
+    }
+    #[must_use]
+    pub fn with_stream_collapse(group: WeightGroupId, plan: crate::StreamCollapsePlan) -> Self {
+        Self {
+            kind: OperationKind::StreamCollapse,
+            required_weight_groups: vec![group],
+            routed_weight_groups: None,
+            attention: None,
+            routing: None,
+            expert: None,
+            normalization: None,
+            hyper_connection: None,
+            stream_collapse: Some(plan),
+        }
+    }
+    #[must_use]
+    pub const fn hyper_connection(&self) -> Option<crate::HyperConnectionPlan> {
+        self.hyper_connection
+    }
+    #[must_use]
+    pub const fn stream_collapse(&self) -> Option<crate::StreamCollapsePlan> {
+        self.stream_collapse
     }
     #[must_use]
     pub fn required_weight_groups(&self) -> impl ExactSizeIterator<Item = WeightGroupId> + '_ {
@@ -283,6 +371,8 @@ impl ModelPlan {
                 | WeightGroupKind::Router { .. }
                 | WeightGroupKind::SharedExpert { .. }
                 | WeightGroupKind::FeedForwardAuxiliary { .. }
+                | WeightGroupKind::HyperConnection { .. }
+                | WeightGroupKind::StreamCollapse
                 | WeightGroupKind::Normalization
                 | WeightGroupKind::LanguageModelHead => {}
             }
@@ -356,6 +446,21 @@ impl ModelPlan {
                     }
                 }
             }
+            match validate_stream_operation(
+                operation_index,
+                operation,
+                &operations,
+                &indexed_groups,
+                &indexed_tensors,
+            ) {
+                Ok(()) => {}
+                Err(source) => {
+                    return Err(PlanError::HyperConnection {
+                        operation: operation_index,
+                        source,
+                    });
+                }
+            }
             let mut referenced = BTreeSet::new();
             for group in operation.required_weight_groups() {
                 let weight_group = match indexed_groups.get(&group) {
@@ -394,7 +499,10 @@ impl ModelPlan {
                     | OperationKind::Routing { .. }
                     | OperationKind::Residual { .. }
                     | OperationKind::FinalNormalization
-                    | OperationKind::LanguageModelHead,
+                    | OperationKind::LanguageModelHead
+                    | OperationKind::StreamMix { .. }
+                    | OperationKind::StreamCombine { .. }
+                    | OperationKind::StreamCollapse,
                     Some(_),
                 ) => {
                     return Err(PlanError::UnexpectedRoutedWeightGroups {
@@ -407,7 +515,10 @@ impl ModelPlan {
                     | OperationKind::Routing { .. }
                     | OperationKind::Residual { .. }
                     | OperationKind::FinalNormalization
-                    | OperationKind::LanguageModelHead,
+                    | OperationKind::LanguageModelHead
+                    | OperationKind::StreamMix { .. }
+                    | OperationKind::StreamCombine { .. }
+                    | OperationKind::StreamCollapse,
                     None,
                 ) => {}
             }
@@ -486,6 +597,30 @@ impl ModelPlan {
         self.residual_streams
     }
 
+    /// Checks that every hyper-connection operation carries exactly the declared
+    /// number of residual streams. Residual streams are declared after plan
+    /// construction, so this cannot run inside `ModelPlan::new`.
+    pub fn validate_stream_topology(&self) -> Result<(), PlanError> {
+        let declared = self.residual_streams.get();
+        for (operation, entry) in self.operations.iter().enumerate() {
+            let plan_streams = match (entry.hyper_connection(), entry.stream_collapse()) {
+                (Some(plan), _) => plan.streams(),
+                (None, Some(plan)) => plan.streams(),
+                (None, None) => continue,
+            };
+            if plan_streams != declared {
+                return Err(PlanError::HyperConnection {
+                    operation,
+                    source: crate::HyperConnectionPlanError::StreamTopology {
+                        plan: plan_streams,
+                        declared,
+                    },
+                });
+            }
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
@@ -513,6 +648,93 @@ impl ModelPlan {
     #[must_use]
     pub fn exclusions(&self) -> &[PlanExclusion] {
         &self.exclusions
+    }
+}
+
+fn validate_stream_operation(
+    operation_index: usize,
+    operation: &Operation,
+    operations: &[Operation],
+    groups: &BTreeMap<WeightGroupId, WeightGroup>,
+    tensors: &BTreeMap<TensorId, TensorSpec>,
+) -> Result<(), crate::HyperConnectionPlanError> {
+    use crate::HyperConnectionPlanError as Error;
+    let single_group = || -> Result<&WeightGroup, Error> {
+        if operation.routed_weight_groups().is_some() {
+            return Err(Error::Contract);
+        }
+        let mut required = operation.required_weight_groups();
+        match required.next().and_then(|id| groups.get(&id)) {
+            Some(group) if required.next().is_none() => Ok(group),
+            _ => Err(Error::Contract),
+        }
+    };
+    match operation.kind() {
+        OperationKind::StreamMix { layer, site } => {
+            let plan = match operation.hyper_connection() {
+                Some(value) => value,
+                None => return Err(Error::Contract),
+            };
+            if plan.streams() < 2 {
+                return Err(Error::SingleStream);
+            }
+            let group = match single_group() {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
+            plan.validate_group(*layer, *site, group, tensors)
+        }
+        OperationKind::StreamCombine { layer, site } => {
+            let plan = match operation.hyper_connection() {
+                Some(value) => value,
+                None => return Err(Error::Contract),
+            };
+            if plan.streams() < 2 {
+                return Err(Error::SingleStream);
+            }
+            if operation.required_weight_groups().len() != 0
+                || operation.routed_weight_groups().is_some()
+            {
+                return Err(Error::Contract);
+            }
+            let mix = operations[..operation_index].iter().find(|candidate| {
+                candidate.kind()
+                    == &(OperationKind::StreamMix {
+                        layer: *layer,
+                        site: *site,
+                    })
+            });
+            match mix.and_then(Operation::hyper_connection) {
+                Some(mix_plan)
+                    if mix_plan.streams() == plan.streams()
+                        && mix_plan.hidden() == plan.hidden() =>
+                {
+                    Ok(())
+                }
+                _ => Err(Error::Contract),
+            }
+        }
+        OperationKind::StreamCollapse => {
+            let plan = match operation.stream_collapse() {
+                Some(value) => value,
+                None => return Err(Error::Contract),
+            };
+            if plan.streams() < 2 {
+                return Err(Error::SingleStream);
+            }
+            let group = match single_group() {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
+            plan.validate_group(group, tensors)
+        }
+        OperationKind::Embedding
+        | OperationKind::Attention { .. }
+        | OperationKind::Routing { .. }
+        | OperationKind::SparseExperts { .. }
+        | OperationKind::Residual { .. }
+        | OperationKind::FinalNormalization
+        | OperationKind::LanguageModelHead => Ok(()),
     }
 }
 

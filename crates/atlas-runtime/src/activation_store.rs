@@ -190,6 +190,11 @@ pub struct ActivationRowsView<'a, A: DeviceAllocation> {
 
 impl<'a, A: DeviceAllocation> ActivationRowsView<'a, A> {
     #[must_use]
+    pub fn into_view(self) -> DeviceAllocationView<'a, A> {
+        self.view
+    }
+
+    #[must_use]
     pub const fn view(&self) -> &DeviceAllocationView<'a, A> {
         &self.view
     }

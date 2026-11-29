@@ -1,8 +1,14 @@
+#![allow(
+    clippy::question_mark,
+    reason = "Atlas requires explicit match-based Result propagation at subsystem boundaries"
+)]
+
 mod attention;
 mod block_scaled_fp8;
 mod dtype;
 mod error;
 mod expert;
+mod hyper_connection;
 mod id;
 mod normalization;
 mod numerics;
@@ -17,6 +23,9 @@ pub use block_scaled_fp8::{BLOCK_SCALED_FP8_BLOCK_EDGE, BlockScaledFp8Error, Blo
 pub use dtype::StoredDType;
 pub use error::PlanError;
 pub use expert::{ExpertPlan, ExpertPlanError, RoutingWeightPlacement, RoutingWeightSource};
+pub use hyper_connection::{
+    HyperConnectionEpsilon, HyperConnectionPlan, HyperConnectionPlanError, StreamCollapsePlan,
+};
 pub use id::{
     ActivationId, ExecutionContext, ExecutionTraceId, TensorId, TokenId, TokenPosition,
     WeightGroupId,
@@ -36,4 +45,6 @@ pub use routing::{
 pub use tensor::{
     LogicalElementKind, PackedElementOrder, PackedTensorLayout, QuantizationMetadata, TensorSpec,
 };
-pub use weight_group::{TensorRole, WeightGroup, WeightGroupKind, WeightGroupMember};
+pub use weight_group::{
+    HyperConnectionSite, TensorRole, WeightGroup, WeightGroupKind, WeightGroupMember,
+};

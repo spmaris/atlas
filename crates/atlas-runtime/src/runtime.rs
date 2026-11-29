@@ -31,6 +31,8 @@ pub(crate) mod forward;
 #[path = "routing_execution.rs"]
 mod routing_execution;
 pub use routing_execution::RouterActionOutcome;
+#[path = "hyper_connection_execution.rs"]
+mod hyper_connection_execution;
 #[path = "linear_execution.rs"]
 mod linear_execution;
 
@@ -108,6 +110,15 @@ pub enum SchedulerActionOutcome {
         logical_dtype: StoredDType,
         shape: [u64; 2],
         byte_len: u64,
+    },
+    /// `StreamMix` publishes two activations: the site-normalized mixed row
+    /// `[1, hidden]` and the coefficients `[1, streams + streams^2]`.
+    StreamMixed {
+        operation_index: usize,
+        mixed: ActivationId,
+        coefficients: ActivationId,
+        hidden: u64,
+        coefficient_features: u64,
     },
 }
 
@@ -205,6 +216,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             policy @ atlas_core::QuantizedInputPolicy::DynamicBlockFp8Ue8m0(_) => {
                 return Err(RuntimeError::UnsupportedQuantizedInputPolicy { policy });
             }
+        }
+        match plan.validate_stream_topology() {
+            Ok(()) => {}
+            Err(source) => return Err(RuntimeError::StreamTopology { source }),
         }
         for tensor in plan.tensors() {
             let indexed = match checkpoint.tensor_by_name(tensor.name()) {
@@ -352,6 +367,13 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                         operation: operation_index,
                     })
                 }
+                Some(
+                    OperationKind::StreamMix { .. }
+                    | OperationKind::StreamCombine { .. }
+                    | OperationKind::StreamCollapse,
+                ) => Err(RuntimeError::StreamExecutionBackendRequired {
+                    operation: operation_index,
+                }),
                 _ => Err(RuntimeError::EmbeddingExecutionBackendRequired {
                     operation: operation_index,
                 }),

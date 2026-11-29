@@ -66,6 +66,12 @@ pub enum OperationInput {
         left: ActivationId,
         right: ActivationId,
     },
+    StreamCombine {
+        execution: ExecutionContext,
+        streams: ActivationId,
+        coefficients: ActivationId,
+        sublayer: ActivationId,
+    },
 }
 
 impl OperationInput {
@@ -74,7 +80,8 @@ impl OperationInput {
         match self {
             Self::Token { execution }
             | Self::Activation { execution, .. }
-            | Self::Residual { execution, .. } => execution,
+            | Self::Residual { execution, .. }
+            | Self::StreamCombine { execution, .. } => execution,
         }
     }
 }
@@ -181,6 +188,11 @@ impl Scheduler {
             ) => {}
             (OperationKind::Residual { .. }, OperationInput::Residual { .. }) => {}
             (OperationKind::FinalNormalization, OperationInput::Activation { .. }) => {}
+            (
+                OperationKind::StreamMix { .. } | OperationKind::StreamCollapse,
+                OperationInput::Activation { .. },
+            ) => {}
+            (OperationKind::StreamCombine { .. }, OperationInput::StreamCombine { .. }) => {}
             (kind, provided) => {
                 return Err(SchedulerError::InappropriateOperationInput {
                     operation: operation_index,

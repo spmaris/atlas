@@ -33,6 +33,61 @@ impl RawRocmDeviceV1 {
 }
 
 unsafe extern "C" {
+    pub(crate) fn atlas_hip_hyper_connection_coefficients_v1(
+        streams: *const c_void,
+        streams_offset: u64,
+        hc_fn: *const c_void,
+        fn_offset: u64,
+        base: *const c_void,
+        base_offset: u64,
+        scale: *const c_void,
+        scale_offset: u64,
+        stream_count: u64,
+        hidden: u64,
+        iterations: u32,
+        norm_eps: f32,
+        hc_eps: f32,
+        coefficients: *mut c_void,
+        coefficient_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_hyper_connection_mix_v1(
+        streams: *const c_void,
+        streams_offset: u64,
+        coefficients: *const c_void,
+        coefficient_offset: u64,
+        stream_count: u64,
+        hidden: u64,
+        mixed: *mut c_void,
+        mixed_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_hyper_connection_post_v1(
+        sublayer: *const c_void,
+        sublayer_offset: u64,
+        residual: *const c_void,
+        residual_offset: u64,
+        coefficients: *const c_void,
+        coefficient_offset: u64,
+        stream_count: u64,
+        hidden: u64,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_hyper_connection_head_v1(
+        streams: *const c_void,
+        streams_offset: u64,
+        hc_fn: *const c_void,
+        fn_offset: u64,
+        base: *const c_void,
+        base_offset: u64,
+        scale: *const c_void,
+        scale_offset: u64,
+        stream_count: u64,
+        hidden: u64,
+        norm_eps: f32,
+        hc_eps: f32,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
     pub(crate) fn atlas_hip_block_scaled_fp8_linear_v1(
         input: *const c_void,
         input_offset: u64,

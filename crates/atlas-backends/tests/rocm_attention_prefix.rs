@@ -64,8 +64,15 @@ fn evaluate<B: TestMemory>(
     let third = ok(DeviceAllocationView::new(&allocations[2], 0, 64));
     let out = ok(DeviceAllocationViewMut::new(&mut output, 0, 64));
     match p {
-        NumericalPrimitive::PackedF4 | NumericalPrimitive::BlockScaledFp8Linear => {
-            panic!("packed and block-scaled projections have their own comparison target")
+        NumericalPrimitive::PackedF4
+        | NumericalPrimitive::BlockScaledFp8Linear
+        | NumericalPrimitive::HyperConnectionCoefficients
+        | NumericalPrimitive::HyperConnectionMix
+        | NumericalPrimitive::HyperConnectionPost
+        | NumericalPrimitive::HyperConnectionHead => {
+            panic!(
+                "packed, block-scaled and hyper-connection primitives have their own comparison target"
+            )
         }
         NumericalPrimitive::Silu | NumericalPrimitive::Multiply | NumericalPrimitive::Scale => {
             panic!("expert primitives have their own comparison target")

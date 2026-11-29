@@ -7,7 +7,12 @@ namespace {
 __global__ void rms(const float* x, const unsigned char* w, uint64_t n,
                     uint32_t dtype, float epsilon, float* y) {
     float sum = 0.0f;
-    for (uint64_t i = 0; i < n; ++i) sum = __fadd_rn(sum, __fmul_rn(x[i], x[i]));
+    for (uint64_t low = 0; low < n; low += 128u) {
+        const uint64_t high = low + 128u < n ? low + 128u : n;
+        float partial = 0.0f;
+        for (uint64_t i = low; i < high; ++i) partial = __fadd_rn(partial, __fmul_rn(x[i], x[i]));
+        sum = __fadd_rn(sum, partial);
+    }
     const float scale = 1.0f / sqrtf(sum / static_cast<float>(n) + epsilon);
     for (uint64_t i = 0; i < n; ++i) {
         const float weight = dtype == 1u ? reinterpret_cast<const float*>(w)[i]

@@ -43,6 +43,10 @@ pub enum NumericalPrimitive {
     Scale,
     PackedF4,
     BlockScaledFp8Linear,
+    HyperConnectionCoefficients,
+    HyperConnectionMix,
+    HyperConnectionPost,
+    HyperConnectionHead,
 }
 impl NumericalPrimitive {
     pub(crate) const fn index(self) -> usize {
@@ -56,6 +60,10 @@ impl NumericalPrimitive {
             Self::Scale => 6,
             Self::PackedF4 => 7,
             Self::BlockScaledFp8Linear => 8,
+            Self::HyperConnectionCoefficients => 9,
+            Self::HyperConnectionMix => 10,
+            Self::HyperConnectionPost => 11,
+            Self::HyperConnectionHead => 12,
         }
     }
 }
@@ -80,6 +88,7 @@ pub enum NumericalGeometryFailure {
     RotaryDimensions,
     RotaryBase,
     Position,
+    Iterations,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NumericalOperand {
@@ -92,6 +101,11 @@ pub enum NumericalOperand {
     Left,
     Right,
     Output,
+    Streams,
+    Coefficients,
+    Sublayer,
+    Base,
+    Scale,
 }
 
 pub(crate) fn invalid(

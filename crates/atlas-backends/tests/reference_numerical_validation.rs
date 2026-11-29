@@ -11,8 +11,13 @@ fn execute(
 ) -> Result<(), BackendError> {
     let [a, c, d] = inputs;
     match p {
-        NumericalPrimitive::PackedF4 | NumericalPrimitive::BlockScaledFp8Linear => {
-            panic!("packed and block-scaled spans have their own geometry probes")
+        NumericalPrimitive::PackedF4
+        | NumericalPrimitive::BlockScaledFp8Linear
+        | NumericalPrimitive::HyperConnectionCoefficients
+        | NumericalPrimitive::HyperConnectionMix
+        | NumericalPrimitive::HyperConnectionPost
+        | NumericalPrimitive::HyperConnectionHead => {
+            panic!("packed, block-scaled and hyper-connection spans have their own geometry probes")
         }
         NumericalPrimitive::RmsNormalization => {
             b.execute_rms_normalization(a, c, 4, StoredDType::F32, 3., output)
@@ -116,8 +121,15 @@ fn aligned_nonzero_spans_preserve_guards_and_all_input_bytes() {
         assert_eq!(&actual[..4], [0xbb; 4]);
         assert_eq!(&actual[20..], [0xbb; 4]);
         let expected = match p {
-            NumericalPrimitive::PackedF4 | NumericalPrimitive::BlockScaledFp8Linear => {
-                panic!("packed and block-scaled spans have their own geometry probes")
+            NumericalPrimitive::PackedF4
+            | NumericalPrimitive::BlockScaledFp8Linear
+            | NumericalPrimitive::HyperConnectionCoefficients
+            | NumericalPrimitive::HyperConnectionMix
+            | NumericalPrimitive::HyperConnectionPost
+            | NumericalPrimitive::HyperConnectionHead => {
+                panic!(
+                    "packed, block-scaled and hyper-connection spans have their own geometry probes"
+                )
             }
             NumericalPrimitive::RmsNormalization => [1., 2., 3., 4.],
             NumericalPrimitive::Rotary => [1.; 4],

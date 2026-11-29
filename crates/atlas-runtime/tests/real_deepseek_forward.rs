@@ -239,7 +239,10 @@ fn audit_operations(plan: &ModelPlan, gaps: &mut Vec<ContractGap>) {
             OperationKind::Embedding | OperationKind::LanguageModelHead => {
                 audit_single_weight_group(plan, operation, entry, gaps);
             }
-            OperationKind::Residual { .. } => {}
+            OperationKind::Residual { .. }
+            | OperationKind::StreamMix { .. }
+            | OperationKind::StreamCombine { .. }
+            | OperationKind::StreamCollapse => {}
         }
     }
 }

@@ -41,14 +41,36 @@ impl WeightGroupMember {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum HyperConnectionSite {
+    Attention,
+    FeedForward,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WeightGroupKind {
     Embedding,
-    Attention { layer: u32 },
-    Router { layer: u32 },
-    Expert { layer: u32, expert: u32 },
-    SharedExpert { layer: u32 },
-    FeedForwardAuxiliary { layer: u32 },
+    Attention {
+        layer: u32,
+    },
+    Router {
+        layer: u32,
+    },
+    Expert {
+        layer: u32,
+        expert: u32,
+    },
+    SharedExpert {
+        layer: u32,
+    },
+    FeedForwardAuxiliary {
+        layer: u32,
+    },
+    HyperConnection {
+        layer: u32,
+        site: HyperConnectionSite,
+    },
+    StreamCollapse,
     Normalization,
     LanguageModelHead,
 }

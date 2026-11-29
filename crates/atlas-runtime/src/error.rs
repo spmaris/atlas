@@ -452,6 +452,22 @@ pub enum RuntimeDeviceCapacityError {
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("the plan declares an invalid residual stream topology")]
+    StreamTopology {
+        #[source]
+        source: atlas_core::PlanError,
+    },
+    #[error("stream operation {operation} requires the hyper-connection execution boundary")]
+    StreamExecutionBackendRequired { operation: usize },
+    #[error("stream operation {operation} violates its numerical, weight or input contract")]
+    StreamContract { operation: usize },
+    #[error("stream operation {operation} backend failed during {phase:?}")]
+    StreamBackend {
+        operation: usize,
+        phase: atlas_backends::NumericalExecutionOperation,
+        #[source]
+        source: BackendError,
+    },
     #[error("the runtime cannot execute declared quantized-input policy {policy:?}")]
     UnsupportedQuantizedInputPolicy {
         policy: atlas_core::QuantizedInputPolicy,
