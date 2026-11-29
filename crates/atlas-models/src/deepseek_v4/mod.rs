@@ -1,15 +1,20 @@
 mod config;
 
-pub use config::{DeepSeekExpertDType, DeepSeekScaleFormat, DeepSeekV4FlashConfig};
+pub use config::{
+    DeepSeekExpertDType, DeepSeekScaleFormat, DeepSeekScoringFunction, DeepSeekV4FlashConfig,
+    DeepSeekYarn,
+};
 
 use std::collections::BTreeSet;
 
 use atlas_checkpoint::CheckpointIndex;
 use atlas_core::{
-    LogicalElementKind, ModelPlan, Operation, OperationKind, PackedElementOrder,
-    PackedTensorLayout, PlanExclusion, PlanExclusionReason, QuantizationMetadata, StoredDType,
-    TensorId, TensorRole, TensorSpec, WeightGroup, WeightGroupId, WeightGroupKind,
-    WeightGroupMember,
+    AttentionCompression, AttentionPlanError, CompressorGeometry, HashedRoutingPlan,
+    HyperConnectionSite, IndexerGeometry, LatentSinkAttentionPlan, LogicalElementKind, ModelPlan,
+    Operation, OperationKind, PackedElementOrder, PackedTensorLayout, PlanExclusion,
+    PlanExclusionReason, QuantizationMetadata, ResidualStreams, RopePlan, RoutingScore,
+    RoutingWeightNormalization, ScoredRoutingPlan, StoredDType, TensorId, TensorRole, TensorSpec,
+    WeightGroup, WeightGroupId, WeightGroupKind, WeightGroupMember, YarnPlan,
 };
 
 use crate::{
@@ -18,6 +23,15 @@ use crate::{
 };
 
 pub struct DeepSeekV4FlashAdapter;
+
+struct LayerGroups {
+    attention_mix: WeightGroupId,
+    attention: WeightGroupId,
+    feed_forward_mix: WeightGroupId,
+    router: WeightGroupId,
+    routed_experts: Vec<WeightGroupId>,
+    shared_expert: WeightGroupId,
+}
 
 impl ModelAdapter<DeepSeekV4FlashConfig> for DeepSeekV4FlashAdapter {
     fn build_plan(
@@ -38,6 +52,10 @@ impl ModelAdapter<DeepSeekV4FlashConfig> for DeepSeekV4FlashAdapter {
                 return Err(ModelError::MissingExpertQuantizationConfig);
             }
         }
+        let residual_streams = match ResidualStreams::new(config.hyper_connection_multiplier()) {
+            Ok(value) => value,
+            Err(source) => return Err(ModelError::ResidualStreams(source)),
+        };
 
         let mut tensors = Vec::new();
         let mut groups = Vec::new();
@@ -73,13 +91,10 @@ impl ModelAdapter<DeepSeekV4FlashConfig> for DeepSeekV4FlashAdapter {
         ));
 
         for layer in 0..config.layers() {
-            let attention = match attention_bindings(config, checkpoint, layer) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let attention_group = match append_weight_group(
-                attention,
-                WeightGroupKind::Attention { layer },
+            let layer_groups = match append_layer_groups(
+                config,
+                checkpoint,
+                layer,
                 &mut next_group,
                 &mut tensors,
                 &mut groups,
@@ -87,109 +102,41 @@ impl ModelAdapter<DeepSeekV4FlashConfig> for DeepSeekV4FlashAdapter {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
-            operations.push(Operation::with_attention(
-                layer,
-                attention_group,
-                atlas_core::AttentionPlan::Unsupported,
-            ));
-
-            let router = match router_bindings(config, checkpoint, layer) {
-                Ok(value) => value,
+            match append_layer_operations(config, layer, layer_groups, &mut operations) {
+                Ok(()) => {}
                 Err(error) => return Err(error),
-            };
-            let router_group = match append_weight_group(
-                router,
-                WeightGroupKind::Router { layer },
-                &mut next_group,
-                &mut tensors,
-                &mut groups,
-            ) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            operations.push(Operation::with_routing(
-                layer,
-                router_group,
-                atlas_core::RoutingPlan::Unsupported,
-            ));
-
-            let mut routed_expert_groups = Vec::new();
-            for expert in 0..config.experts() {
-                let expert_tensors = match routed_expert_bindings(config, checkpoint, layer, expert)
-                {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                let expert_group = match append_weight_group(
-                    expert_tensors,
-                    WeightGroupKind::Expert { layer, expert },
-                    &mut next_group,
-                    &mut tensors,
-                    &mut groups,
-                ) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                routed_expert_groups.push(expert_group);
             }
-
-            let shared = match shared_expert_bindings(config, checkpoint, layer) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let shared_group = match append_weight_group(
-                shared,
-                WeightGroupKind::SharedExpert { layer },
-                &mut next_group,
-                &mut tensors,
-                &mut groups,
-            ) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let auxiliary = match feed_forward_auxiliary_bindings(config, checkpoint, layer) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let auxiliary_group = match append_weight_group(
-                auxiliary,
-                WeightGroupKind::FeedForwardAuxiliary { layer },
-                &mut next_group,
-                &mut tensors,
-                &mut groups,
-            ) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let expert_plan = match atlas_core::ExpertPlan::new(
-                u64::from(config.hidden_size()),
-                u64::from(config.moe_intermediate_size()),
-                config.swiglu_limit(),
-                atlas_core::RoutingWeightSource::Normalized,
-                atlas_core::RoutingWeightPlacement::BeforeDown,
-            ) {
-                Ok(v) => v,
-                Err(source) => {
-                    return Err(ModelError::Plan(atlas_core::PlanError::Expert {
-                        operation: operations.len(),
-                        source,
-                    }));
-                }
-            };
-            operations.push(
-                Operation::with_routed_weights(
-                    OperationKind::SparseExperts { layer },
-                    vec![shared_group, auxiliary_group],
-                    routed_expert_groups,
-                    config.top_k() as usize,
-                )
-                .with_expert_execution(expert_plan),
-            );
-            operations.push(Operation::new(
-                OperationKind::Residual { layer },
-                Vec::new(),
-            ));
         }
+
+        let collapse_bindings = match stream_collapse_bindings(config, checkpoint) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let collapse_group = match append_weight_group(
+            collapse_bindings,
+            WeightGroupKind::StreamCollapse,
+            &mut next_group,
+            &mut tensors,
+            &mut groups,
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let collapse = match atlas_core::StreamCollapsePlan::new(
+            config.hyper_connection_multiplier(),
+            u64::from(config.hidden_size()),
+            config.rms_norm_eps(),
+            config.hc_eps(),
+        ) {
+            Ok(value) => value,
+            Err(source) => {
+                return Err(ModelError::Plan(atlas_core::PlanError::HyperConnection {
+                    operation: operations.len(),
+                    source,
+                }));
+            }
+        };
+        operations.push(Operation::with_stream_collapse(collapse_group, collapse));
 
         let final_norm = match plain_binding(
             checkpoint,
@@ -211,9 +158,21 @@ impl ModelAdapter<DeepSeekV4FlashConfig> for DeepSeekV4FlashAdapter {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
+        let final_normalization = match atlas_core::RmsNormalizationPlan::new(
+            u64::from(config.hidden_size()),
+            config.rms_norm_eps(),
+        ) {
+            Ok(value) => value,
+            Err(source) => {
+                return Err(ModelError::Plan(atlas_core::PlanError::Normalization {
+                    operation: operations.len(),
+                    source,
+                }));
+            }
+        };
         operations.push(Operation::with_normalization(
             norm_group,
-            atlas_core::NormalizationPlan::Unsupported,
+            atlas_core::NormalizationPlan::Rms(final_normalization),
         ));
 
         let head = match head_bindings(config, checkpoint) {
@@ -251,8 +210,364 @@ impl ModelAdapter<DeepSeekV4FlashConfig> for DeepSeekV4FlashAdapter {
             operations,
             exclusions,
         ) {
-            Ok(value) => Ok(value),
+            Ok(value) => Ok(value.with_residual_streams(residual_streams)),
             Err(source) => Err(ModelError::Plan(source)),
+        }
+    }
+}
+
+fn append_layer_groups(
+    config: &DeepSeekV4FlashConfig,
+    checkpoint: &CheckpointIndex,
+    layer: u32,
+    next_group: &mut u64,
+    tensors: &mut Vec<TensorSpec>,
+    groups: &mut Vec<WeightGroup>,
+) -> Result<LayerGroups, ModelError> {
+    let attention_mix_bindings = match hyper_connection_bindings(
+        config,
+        checkpoint,
+        layer,
+        HyperConnectionSite::Attention,
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let attention_mix = match append_weight_group(
+        attention_mix_bindings,
+        WeightGroupKind::HyperConnection {
+            layer,
+            site: HyperConnectionSite::Attention,
+        },
+        next_group,
+        tensors,
+        groups,
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let attention_bindings = match attention_bindings(config, checkpoint, layer) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let attention = match append_weight_group(
+        attention_bindings,
+        WeightGroupKind::Attention { layer },
+        next_group,
+        tensors,
+        groups,
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let feed_forward_mix_bindings = match hyper_connection_bindings(
+        config,
+        checkpoint,
+        layer,
+        HyperConnectionSite::FeedForward,
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let feed_forward_mix = match append_weight_group(
+        feed_forward_mix_bindings,
+        WeightGroupKind::HyperConnection {
+            layer,
+            site: HyperConnectionSite::FeedForward,
+        },
+        next_group,
+        tensors,
+        groups,
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let router_bindings = match router_bindings(config, checkpoint, layer) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let router = match append_weight_group(
+        router_bindings,
+        WeightGroupKind::Router { layer },
+        next_group,
+        tensors,
+        groups,
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    // Ascending expert index: the plan requires it, because the routed outputs
+    // are summed in candidate order.
+    let mut routed_experts = Vec::new();
+    for expert in 0..config.experts() {
+        let expert_tensors = match routed_expert_bindings(config, checkpoint, layer, expert) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let expert_group = match append_weight_group(
+            expert_tensors,
+            WeightGroupKind::Expert { layer, expert },
+            next_group,
+            tensors,
+            groups,
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        routed_experts.push(expert_group);
+    }
+    let shared = match shared_expert_bindings(config, checkpoint, layer) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let shared_expert = match append_weight_group(
+        shared,
+        WeightGroupKind::SharedExpert { layer },
+        next_group,
+        tensors,
+        groups,
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    Ok(LayerGroups {
+        attention_mix,
+        attention,
+        feed_forward_mix,
+        router,
+        routed_experts,
+        shared_expert,
+    })
+}
+
+fn append_layer_operations(
+    config: &DeepSeekV4FlashConfig,
+    layer: u32,
+    layer_groups: LayerGroups,
+    operations: &mut Vec<Operation>,
+) -> Result<(), ModelError> {
+    let hidden = u64::from(config.hidden_size());
+    let stream_plan = match atlas_core::HyperConnectionPlan::new(
+        config.hyper_connection_multiplier(),
+        hidden,
+        config.hc_sinkhorn_iters(),
+        config.rms_norm_eps(),
+        config.hc_eps(),
+        config.rms_norm_eps(),
+    ) {
+        Ok(value) => value,
+        Err(source) => {
+            return Err(ModelError::Plan(atlas_core::PlanError::HyperConnection {
+                operation: operations.len(),
+                source,
+            }));
+        }
+    };
+    operations.push(Operation::with_stream_mix(
+        layer,
+        HyperConnectionSite::Attention,
+        layer_groups.attention_mix,
+        stream_plan,
+    ));
+
+    let attention_plan = match latent_attention_plan(config, layer, operations.len()) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    operations.push(Operation::with_attention(
+        layer,
+        layer_groups.attention,
+        attention_plan,
+    ));
+    operations.push(Operation::with_stream_combine(
+        layer,
+        HyperConnectionSite::Attention,
+        stream_plan,
+    ));
+    operations.push(Operation::with_stream_mix(
+        layer,
+        HyperConnectionSite::FeedForward,
+        layer_groups.feed_forward_mix,
+        stream_plan,
+    ));
+
+    let routing = match routing_plan(
+        config,
+        layer,
+        layer_groups.routed_experts.clone(),
+        operations.len(),
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    operations.push(Operation::with_routing(layer, layer_groups.router, routing));
+
+    let expert_plan = match atlas_core::ExpertPlan::new(
+        hidden,
+        u64::from(config.moe_intermediate_size()),
+        config.swiglu_limit(),
+        atlas_core::RoutingWeightSource::Normalized,
+        atlas_core::RoutingWeightPlacement::BeforeDown,
+    ) {
+        Ok(value) => value.with_shared_group(layer_groups.shared_expert),
+        Err(source) => {
+            return Err(ModelError::Plan(atlas_core::PlanError::Expert {
+                operation: operations.len(),
+                source,
+            }));
+        }
+    };
+    operations.push(
+        Operation::with_routed_weights(
+            OperationKind::SparseExperts { layer },
+            vec![layer_groups.shared_expert],
+            layer_groups.routed_experts,
+            config.top_k() as usize,
+        )
+        .with_expert_execution(expert_plan),
+    );
+    operations.push(Operation::with_stream_combine(
+        layer,
+        HyperConnectionSite::FeedForward,
+        stream_plan,
+    ));
+    Ok(())
+}
+
+fn latent_attention_plan(
+    config: &DeepSeekV4FlashConfig,
+    layer: u32,
+    operation: usize,
+) -> Result<atlas_core::AttentionPlan, ModelError> {
+    let plan_error = |source: AttentionPlanError| {
+        ModelError::Plan(atlas_core::PlanError::Attention { operation, source })
+    };
+    let ratio = match config.compression_ratio(layer) {
+        Some(value) => value,
+        None => {
+            return Err(ModelError::InvalidCompressionRatioCount {
+                expected: u64::from(config.layers()) + u64::from(config.nextn_predict_layers()),
+                actual: layer as usize,
+            });
+        }
+    };
+    let head_dim = u64::from(config.head_dim());
+    let (rope, compression) = match ratio {
+        0 => {
+            let rope = match RopePlan::new(config.rope_theta(), None) {
+                Ok(value) => value,
+                Err(source) => return Err(plan_error(source)),
+            };
+            (rope, AttentionCompression::None)
+        }
+        4 | 128 => {
+            let scaling = config.yarn();
+            let yarn = match YarnPlan::new(
+                scaling.factor,
+                scaling.original_max_position_embeddings,
+                scaling.beta_fast,
+                scaling.beta_slow,
+            ) {
+                Ok(value) => value,
+                Err(source) => return Err(plan_error(source)),
+            };
+            let rope = match RopePlan::new(config.compress_rope_theta(), Some(yarn)) {
+                Ok(value) => value,
+                Err(source) => return Err(plan_error(source)),
+            };
+            let coefficient = if ratio == 4 { 2 } else { 1 };
+            let compressor = match CompressorGeometry::new(head_dim, coefficient) {
+                Ok(value) => value,
+                Err(source) => return Err(plan_error(source)),
+            };
+            let indexer = if ratio == 4 {
+                let index_head_dim = u64::from(config.index_head_dim());
+                let inner = match CompressorGeometry::new(index_head_dim, 2) {
+                    Ok(value) => value,
+                    Err(source) => return Err(plan_error(source)),
+                };
+                match IndexerGeometry::new(u64::from(config.index_heads()), index_head_dim, inner) {
+                    Ok(value) => Some(value),
+                    Err(source) => return Err(plan_error(source)),
+                }
+            } else {
+                None
+            };
+            let compression = match AttentionCompression::compressed(ratio, compressor, indexer) {
+                Ok(value) => value,
+                Err(source) => return Err(plan_error(source)),
+            };
+            (rope, compression)
+        }
+        other => {
+            return Err(ModelError::UnsupportedCompressionRatio {
+                layer: layer as usize,
+                ratio: other,
+            });
+        }
+    };
+    match LatentSinkAttentionPlan::new(
+        u64::from(config.hidden_size()),
+        u64::from(config.attention_heads()),
+        head_dim,
+        u64::from(config.rope_head_dim()),
+        u64::from(config.q_lora_rank()),
+        u64::from(config.output_groups()),
+        u64::from(config.output_lora_rank()),
+        config.rms_norm_eps(),
+        u64::from(config.sliding_window()),
+        rope,
+        compression,
+    ) {
+        Ok(value) => Ok(atlas_core::AttentionPlan::LatentSink(value)),
+        Err(source) => Err(plan_error(source)),
+    }
+}
+
+fn routing_plan(
+    config: &DeepSeekV4FlashConfig,
+    layer: u32,
+    candidates: Vec<WeightGroupId>,
+    operation: usize,
+) -> Result<atlas_core::RoutingPlan, ModelError> {
+    let scoring = match config.scoring_function() {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let (score, normalization) = match scoring {
+        DeepSeekScoringFunction::SqrtSoftplus => {
+            (RoutingScore::SqrtSoftplus, RoutingWeightNormalization::Sum)
+        }
+        DeepSeekScoringFunction::Sigmoid => {
+            (RoutingScore::Sigmoid, RoutingWeightNormalization::Sum)
+        }
+        DeepSeekScoringFunction::Softmax => {
+            (RoutingScore::Softmax, RoutingWeightNormalization::None)
+        }
+    };
+    let hidden = u64::from(config.hidden_size());
+    let top_k = config.top_k() as usize;
+    let scale = config.routed_scaling_factor();
+    let plan_error = |source: atlas_core::RoutingError| {
+        ModelError::Plan(atlas_core::PlanError::Routing { operation, source })
+    };
+    if layer < config.hash_layers() {
+        match HashedRoutingPlan::new(
+            hidden,
+            candidates,
+            top_k,
+            u64::from(config.vocabulary_size()),
+            score,
+            normalization,
+            scale,
+        ) {
+            Ok(value) => Ok(atlas_core::RoutingPlan::Hashed(value)),
+            Err(source) => Err(plan_error(source)),
+        }
+    } else {
+        match ScoredRoutingPlan::new(hidden, candidates, top_k, score, true, normalization, scale) {
+            Ok(value) => Ok(atlas_core::RoutingPlan::Scored(value)),
+            Err(source) => Err(plan_error(source)),
         }
     }
 }
@@ -422,21 +737,21 @@ fn attention_bindings(
             format!("{prefix}.attn_sink"),
             vec![heads],
             StoredDType::F32,
-            TensorRole::Weight,
+            TensorRole::AttentionSink,
         ),
         plain_binding(
             checkpoint,
             format!("{prefix}.q_norm.weight"),
             vec![query_rank],
             StoredDType::Bf16,
-            TensorRole::Normalization,
+            TensorRole::QueryNormalization,
         ),
         plain_binding(
             checkpoint,
             format!("{prefix}.kv_norm.weight"),
             vec![head_dim],
             StoredDType::Bf16,
-            TensorRole::Normalization,
+            TensorRole::KeyValueNormalization,
         ),
     ] {
         match binding {
@@ -449,24 +764,24 @@ fn attention_bindings(
             checkpoint,
             format!("{prefix}.wq_a.weight"),
             [query_rank, hidden],
-            TensorRole::Weight,
-            TensorRole::QuantizationScale,
+            TensorRole::QueryDownWeight,
+            TensorRole::QueryDownScale,
             block_size,
         ),
         fp8_pair(
             checkpoint,
             format!("{prefix}.wq_b.weight"),
             [heads * head_dim, query_rank],
-            TensorRole::Weight,
-            TensorRole::QuantizationScale,
+            TensorRole::QueryUpWeight,
+            TensorRole::QueryUpScale,
             block_size,
         ),
         fp8_pair(
             checkpoint,
             format!("{prefix}.wkv.weight"),
             [head_dim, hidden],
-            TensorRole::Weight,
-            TensorRole::QuantizationScale,
+            TensorRole::KeyValueWeight,
+            TensorRole::KeyValueScale,
             block_size,
         ),
         fp8_pair(
@@ -476,16 +791,16 @@ fn attention_bindings(
                 output_groups * output_rank,
                 heads * head_dim / output_groups,
             ],
-            TensorRole::Weight,
-            TensorRole::QuantizationScale,
+            TensorRole::OutputDownWeight,
+            TensorRole::OutputDownScale,
             block_size,
         ),
         fp8_pair(
             checkpoint,
             format!("{prefix}.wo_b.weight"),
             [hidden, output_groups * output_rank],
-            TensorRole::Weight,
-            TensorRole::QuantizationScale,
+            TensorRole::OutputUpWeight,
+            TensorRole::OutputUpScale,
             block_size,
         ),
     ] {
@@ -506,14 +821,14 @@ fn attention_bindings(
     };
     if ratio != 0 {
         let coefficient = if ratio == 4 { 2_u64 } else { 1_u64 };
-        let compressor_prefix = format!("{prefix}.compressor");
         match append_compressor_bindings(
             checkpoint,
-            &compressor_prefix,
+            &format!("{prefix}.compressor"),
             ratio,
             head_dim,
             hidden,
             coefficient,
+            COMPRESSOR_ROLES,
             &mut bindings,
         ) {
             Ok(()) => {}
@@ -523,24 +838,22 @@ fn attention_bindings(
             let index_heads = u64::from(config.index_heads());
             let index_head_dim = u64::from(config.index_head_dim());
             let index_prefix = format!("{prefix}.indexer");
-            for binding in [plain_binding(
+            match plain_binding(
                 checkpoint,
                 format!("{index_prefix}.weights_proj.weight"),
                 vec![index_heads, hidden],
                 StoredDType::Bf16,
-                TensorRole::Weight,
-            )] {
-                match binding {
-                    Ok(value) => bindings.push(value),
-                    Err(error) => return Err(error),
-                }
+                TensorRole::IndexerHeadWeight,
+            ) {
+                Ok(value) => bindings.push(value),
+                Err(error) => return Err(error),
             }
             match fp8_pair(
                 checkpoint,
                 format!("{index_prefix}.wq_b.weight"),
                 [index_heads * index_head_dim, query_rank],
-                TensorRole::Weight,
-                TensorRole::QuantizationScale,
+                TensorRole::IndexerQueryUpWeight,
+                TensorRole::IndexerQueryUpScale,
                 block_size,
             ) {
                 Ok(mut value) => bindings.append(&mut value),
@@ -553,6 +866,7 @@ fn attention_bindings(
                 index_head_dim,
                 hidden,
                 2,
+                INDEXER_COMPRESSOR_ROLES,
                 &mut bindings,
             ) {
                 Ok(()) => {}
@@ -560,31 +874,25 @@ fn attention_bindings(
             }
         }
     }
-    match append_hyper_connection_bindings(
-        checkpoint,
-        &format!("layers.{layer}.hc_attn"),
-        config,
-        &mut bindings,
-    ) {
-        Ok(()) => {}
-        Err(error) => return Err(error),
-    }
-    match plain_binding(
-        checkpoint,
-        format!("layers.{layer}.attn_norm.weight"),
-        vec![hidden],
-        StoredDType::Bf16,
-        TensorRole::Normalization,
-    ) {
-        Ok(value) => bindings.push(value),
-        Err(error) => return Err(error),
-    }
     Ok(bindings)
 }
 
+const COMPRESSOR_ROLES: [TensorRole; 4] = [
+    TensorRole::CompressorPositionBias,
+    TensorRole::CompressorKeyValueWeight,
+    TensorRole::CompressorGateWeight,
+    TensorRole::CompressorNormalization,
+];
+const INDEXER_COMPRESSOR_ROLES: [TensorRole; 4] = [
+    TensorRole::IndexerCompressorPositionBias,
+    TensorRole::IndexerCompressorKeyValueWeight,
+    TensorRole::IndexerCompressorGateWeight,
+    TensorRole::IndexerCompressorNormalization,
+];
+
 #[allow(
     clippy::too_many_arguments,
-    reason = "compressor tensor geometry is fully explicit at the model boundary"
+    reason = "compressor tensor geometry and roles are fully explicit at the model boundary"
 )]
 fn append_compressor_bindings(
     checkpoint: &CheckpointIndex,
@@ -593,36 +901,38 @@ fn append_compressor_bindings(
     head_dim: u64,
     hidden: u64,
     coefficient: u64,
+    roles: [TensorRole; 4],
     bindings: &mut Vec<TensorBinding>,
 ) -> Result<(), ModelError> {
+    let [position_bias, key_value, gate, normalization] = roles;
     for binding in [
         plain_binding(
             checkpoint,
             format!("{prefix}.ape"),
             vec![u64::from(ratio), coefficient * head_dim],
             StoredDType::F32,
-            TensorRole::Weight,
+            position_bias,
         ),
         plain_binding(
             checkpoint,
             format!("{prefix}.norm.weight"),
             vec![head_dim],
             StoredDType::Bf16,
-            TensorRole::Normalization,
+            normalization,
         ),
         plain_binding(
             checkpoint,
             format!("{prefix}.wgate.weight"),
             vec![coefficient * head_dim, hidden],
             StoredDType::Bf16,
-            TensorRole::Weight,
+            gate,
         ),
         plain_binding(
             checkpoint,
             format!("{prefix}.wkv.weight"),
             vec![coefficient * head_dim, hidden],
             StoredDType::Bf16,
-            TensorRole::Weight,
+            key_value,
         ),
     ] {
         match binding {
@@ -659,7 +969,7 @@ fn router_bindings(
                 u64::from(config.top_k()),
             ],
             StoredDType::I64,
-            TensorRole::Auxiliary,
+            TensorRole::RouterHashTable,
         )
     } else {
         plain_binding(
@@ -667,7 +977,7 @@ fn router_bindings(
             format!("{prefix}.bias"),
             vec![u64::from(config.experts())],
             StoredDType::F32,
-            TensorRole::Auxiliary,
+            TensorRole::RouterSelectionBias,
         )
     };
     match routing_state {
@@ -774,42 +1084,21 @@ fn projection_bindings(
     Ok(bindings)
 }
 
-fn feed_forward_auxiliary_bindings(
+fn hyper_connection_bindings(
     config: &DeepSeekV4FlashConfig,
     checkpoint: &CheckpointIndex,
     layer: u32,
+    site: HyperConnectionSite,
 ) -> Result<Vec<TensorBinding>, ModelError> {
-    let mut bindings = Vec::new();
-    match plain_binding(
-        checkpoint,
-        format!("layers.{layer}.ffn_norm.weight"),
-        vec![u64::from(config.hidden_size())],
-        StoredDType::Bf16,
-        TensorRole::Normalization,
-    ) {
-        Ok(value) => bindings.push(value),
-        Err(error) => return Err(error),
-    }
-    match append_hyper_connection_bindings(
-        checkpoint,
-        &format!("layers.{layer}.hc_ffn"),
-        config,
-        &mut bindings,
-    ) {
-        Ok(()) => Ok(bindings),
-        Err(error) => Err(error),
-    }
-}
-
-fn append_hyper_connection_bindings(
-    checkpoint: &CheckpointIndex,
-    prefix: &str,
-    config: &DeepSeekV4FlashConfig,
-    bindings: &mut Vec<TensorBinding>,
-) -> Result<(), ModelError> {
+    let (label, norm) = match site {
+        HyperConnectionSite::Attention => ("attn", "attn_norm"),
+        HyperConnectionSite::FeedForward => ("ffn", "ffn_norm"),
+    };
     let multiplier = u64::from(config.hyper_connection_multiplier());
     let mix = (2 + multiplier) * multiplier;
-    let hidden = multiplier * u64::from(config.hidden_size());
+    let hidden = u64::from(config.hidden_size());
+    let prefix = format!("layers.{layer}.hc_{label}");
+    let mut bindings = Vec::new();
     for binding in [
         plain_binding(
             checkpoint,
@@ -821,7 +1110,7 @@ fn append_hyper_connection_bindings(
         plain_binding(
             checkpoint,
             format!("{prefix}_fn"),
-            vec![mix, hidden],
+            vec![mix, multiplier * hidden],
             StoredDType::F32,
             TensorRole::Weight,
         ),
@@ -832,16 +1121,23 @@ fn append_hyper_connection_bindings(
             StoredDType::F32,
             TensorRole::Auxiliary,
         ),
+        plain_binding(
+            checkpoint,
+            format!("layers.{layer}.{norm}.weight"),
+            vec![hidden],
+            StoredDType::Bf16,
+            TensorRole::Normalization,
+        ),
     ] {
         match binding {
             Ok(value) => bindings.push(value),
             Err(error) => return Err(error),
         }
     }
-    Ok(())
+    Ok(bindings)
 }
 
-fn head_bindings(
+fn stream_collapse_bindings(
     config: &DeepSeekV4FlashConfig,
     checkpoint: &CheckpointIndex,
 ) -> Result<Vec<TensorBinding>, ModelError> {
@@ -849,13 +1145,6 @@ fn head_bindings(
     let hidden = u64::from(config.hidden_size());
     let mut bindings = Vec::new();
     for binding in [
-        plain_binding(
-            checkpoint,
-            "head.weight",
-            vec![u64::from(config.vocabulary_size()), hidden],
-            StoredDType::Bf16,
-            TensorRole::Weight,
-        ),
         plain_binding(
             checkpoint,
             "hc_head_base",
@@ -884,6 +1173,25 @@ fn head_bindings(
         }
     }
     Ok(bindings)
+}
+
+fn head_bindings(
+    config: &DeepSeekV4FlashConfig,
+    checkpoint: &CheckpointIndex,
+) -> Result<Vec<TensorBinding>, ModelError> {
+    match plain_binding(
+        checkpoint,
+        "head.weight",
+        vec![
+            u64::from(config.vocabulary_size()),
+            u64::from(config.hidden_size()),
+        ],
+        StoredDType::Bf16,
+        TensorRole::Weight,
+    ) {
+        Ok(value) => Ok(vec![value]),
+        Err(error) => Err(error),
+    }
 }
 
 fn scale_shape(weight_shape: [u64; 2], block_size: [u32; 2]) -> [u64; 2] {

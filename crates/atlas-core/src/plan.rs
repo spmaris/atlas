@@ -586,6 +586,7 @@ impl ModelPlan {
                         candidates: candidate_count,
                     });
                 }
+                let mut previous_expert: Option<u32> = None;
                 for group in routed.candidates() {
                     let weight_group = match indexed_groups.get(&group) {
                         Some(value) => value,
@@ -596,12 +597,28 @@ impl ModelPlan {
                             });
                         }
                     };
-                    if !matches!(weight_group.kind(), WeightGroupKind::Expert { .. }) {
-                        return Err(PlanError::NonExpertRoutedCandidate {
+                    let expert = match weight_group.kind() {
+                        WeightGroupKind::Expert { expert, .. } => *expert,
+                        _ => {
+                            return Err(PlanError::NonExpertRoutedCandidate {
+                                operation: operation_index,
+                                group,
+                            });
+                        }
+                    };
+                    // Expert outputs are summed in candidate order, so the order
+                    // must be the ascending expert index.
+                    if let Some(previous) = previous_expert
+                        && expert <= previous
+                    {
+                        return Err(PlanError::UnorderedRoutedCandidates {
                             operation: operation_index,
                             group,
+                            expert,
+                            previous,
                         });
                     }
+                    previous_expert = Some(expert);
                     if !referenced.insert(group) {
                         return Err(PlanError::DuplicateOperationWeightGroup {
                             operation: operation_index,

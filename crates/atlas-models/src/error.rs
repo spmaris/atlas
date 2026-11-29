@@ -60,6 +60,28 @@ pub enum ModelError {
     InvalidHashLayerCount { hash_layers: u32, layers: u32 },
     #[error("DeepSeek V4 Flash requires exactly one shared expert, received {count:?}")]
     UnsupportedSharedExpertCount { count: Option<u32> },
+    #[error("model configuration field {field} is invalid: {reason}")]
+    InvalidConfigValue {
+        field: &'static str,
+        reason: &'static str,
+    },
+    #[error("unsupported router scoring function {value:?}")]
+    UnsupportedScoringFunction { value: String },
+    #[error("unsupported rope scaling type {kind:?}; only yarn is executable")]
+    UnsupportedRopeScaling { kind: String },
+    #[error(
+        "layer {layer} declares compression ratio {ratio}; the checkpoint format has 0, 4 or 128"
+    )]
+    UnsupportedCompressionRatio { layer: usize, ratio: u32 },
+    #[error(
+        "norm_topk_prob = {norm_topk_prob} contradicts scoring function {scoring_function:?}: the reference normalizes selected weights exactly when the score is not softmax"
+    )]
+    NormTopkProbDisagreesWithReference {
+        scoring_function: crate::deepseek_v4::DeepSeekScoringFunction,
+        norm_topk_prob: bool,
+    },
+    #[error("residual stream declaration is invalid")]
+    ResidualStreams(#[source] atlas_core::ResidualStreamsError),
     #[error("weight-group identifier space is exhausted")]
     WeightGroupIdOverflow,
     #[error("model plan validation failed")]

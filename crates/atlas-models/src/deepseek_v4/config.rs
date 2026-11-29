@@ -36,6 +36,45 @@ pub struct DeepSeekV4FlashConfig {
     swiglu_limit: f32,
     #[serde(default)]
     quantization_config: Option<QuantizationConfig>,
+    scoring_func: String,
+    routed_scaling_factor: f32,
+    norm_topk_prob: bool,
+    rms_norm_eps: f32,
+    hc_eps: f32,
+    hc_sinkhorn_iters: u32,
+    #[serde(rename = "qk_rope_head_dim")]
+    rope_head_dim: u32,
+    #[serde(rename = "sliding_window")]
+    window: u32,
+    index_topk: u32,
+    rope_theta: f64,
+    compress_rope_theta: f64,
+    rope_scaling: RopeScalingConfig,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeepSeekScoringFunction {
+    SqrtSoftplus,
+    Softmax,
+    Sigmoid,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct RopeScalingConfig {
+    #[serde(rename = "type")]
+    kind: String,
+    factor: f64,
+    original_max_position_embeddings: u64,
+    beta_fast: f64,
+    beta_slow: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeepSeekYarn {
+    pub factor: f64,
+    pub original_max_position_embeddings: u64,
+    pub beta_fast: f64,
+    pub beta_slow: f64,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -77,6 +116,10 @@ impl DeepSeekV4FlashConfig {
             ("index_n_heads", self.index_n_heads),
             ("index_head_dim", self.index_head_dim),
             ("hc_mult", self.hc_mult),
+            ("hc_sinkhorn_iters", self.hc_sinkhorn_iters),
+            ("qk_rope_head_dim", self.rope_head_dim),
+            ("sliding_window", self.window),
+            ("index_topk", self.index_topk),
         ] {
             if value == 0 {
                 return Err(ModelError::InvalidZero { field });
@@ -128,6 +171,88 @@ impl DeepSeekV4FlashConfig {
         }
         if self.quantization_config.is_none() {
             return Err(ModelError::MissingExpertQuantizationConfig);
+        }
+        match self.validate_attention_and_streams() {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        self.validate_routing_and_numerics()
+    }
+
+    fn validate_attention_and_streams(&self) -> Result<(), ModelError> {
+        for (layer, ratio) in self.compress_ratios.iter().enumerate() {
+            if !matches!(*ratio, 0 | 4 | 128) {
+                return Err(ModelError::UnsupportedCompressionRatio {
+                    layer,
+                    ratio: *ratio,
+                });
+            }
+        }
+        if self.hc_mult < 2 {
+            return Err(ModelError::InvalidConfigValue {
+                field: "hc_mult",
+                reason: "hyper-connections need at least two residual streams",
+            });
+        }
+        if !self.rope_head_dim.is_multiple_of(2) || self.rope_head_dim >= self.head_dim {
+            return Err(ModelError::InvalidConfigValue {
+                field: "qk_rope_head_dim",
+                reason: "must be even and smaller than head_dim",
+            });
+        }
+        for (field, value) in [
+            ("rope_theta", self.rope_theta),
+            ("compress_rope_theta", self.compress_rope_theta),
+        ] {
+            if !value.is_finite() || value <= 1.0 {
+                return Err(ModelError::InvalidConfigValue {
+                    field,
+                    reason: "must be finite and greater than one",
+                });
+            }
+        }
+        if self.rope_scaling.kind != "yarn" {
+            return Err(ModelError::UnsupportedRopeScaling {
+                kind: self.rope_scaling.kind.clone(),
+            });
+        }
+        let scaling = &self.rope_scaling;
+        let positive = |value: f64| value.is_finite() && value > 0.0;
+        if !positive(scaling.factor)
+            || !positive(scaling.beta_fast)
+            || !positive(scaling.beta_slow)
+            || scaling.original_max_position_embeddings == 0
+        {
+            return Err(ModelError::InvalidConfigValue {
+                field: "rope_scaling",
+                reason: "factor, beta_fast, beta_slow and original_max_position_embeddings must be positive and finite",
+            });
+        }
+        Ok(())
+    }
+
+    fn validate_routing_and_numerics(&self) -> Result<(), ModelError> {
+        for (field, value) in [
+            ("rms_norm_eps", self.rms_norm_eps),
+            ("hc_eps", self.hc_eps),
+            ("routed_scaling_factor", self.routed_scaling_factor),
+        ] {
+            if !value.is_finite() || value <= 0.0 {
+                return Err(ModelError::InvalidConfigValue {
+                    field,
+                    reason: "must be finite and greater than zero",
+                });
+            }
+        }
+        let scoring_function = match self.scoring_function() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        if self.norm_topk_prob != (scoring_function != DeepSeekScoringFunction::Softmax) {
+            return Err(ModelError::NormTopkProbDisagreesWithReference {
+                scoring_function,
+                norm_topk_prob: self.norm_topk_prob,
+            });
         }
         Ok(())
     }
@@ -208,6 +333,65 @@ impl DeepSeekV4FlashConfig {
         match &self.quantization_config {
             Some(config) => Some(config.weight_block_size),
             None => None,
+        }
+    }
+    pub fn scoring_function(&self) -> Result<DeepSeekScoringFunction, ModelError> {
+        match self.scoring_func.as_str() {
+            "sqrtsoftplus" => Ok(DeepSeekScoringFunction::SqrtSoftplus),
+            "softmax" => Ok(DeepSeekScoringFunction::Softmax),
+            "sigmoid" => Ok(DeepSeekScoringFunction::Sigmoid),
+            other => Err(ModelError::UnsupportedScoringFunction {
+                value: other.to_owned(),
+            }),
+        }
+    }
+    #[must_use]
+    pub const fn routed_scaling_factor(&self) -> f32 {
+        self.routed_scaling_factor
+    }
+    #[must_use]
+    pub const fn norm_topk_prob(&self) -> bool {
+        self.norm_topk_prob
+    }
+    #[must_use]
+    pub const fn rms_norm_eps(&self) -> f32 {
+        self.rms_norm_eps
+    }
+    #[must_use]
+    pub const fn hc_eps(&self) -> f32 {
+        self.hc_eps
+    }
+    #[must_use]
+    pub const fn hc_sinkhorn_iters(&self) -> u32 {
+        self.hc_sinkhorn_iters
+    }
+    #[must_use]
+    pub const fn rope_head_dim(&self) -> u32 {
+        self.rope_head_dim
+    }
+    #[must_use]
+    pub const fn sliding_window(&self) -> u32 {
+        self.window
+    }
+    #[must_use]
+    pub const fn index_topk(&self) -> u32 {
+        self.index_topk
+    }
+    #[must_use]
+    pub const fn rope_theta(&self) -> f64 {
+        self.rope_theta
+    }
+    #[must_use]
+    pub const fn compress_rope_theta(&self) -> f64 {
+        self.compress_rope_theta
+    }
+    #[must_use]
+    pub const fn yarn(&self) -> DeepSeekYarn {
+        DeepSeekYarn {
+            factor: self.rope_scaling.factor,
+            original_max_position_embeddings: self.rope_scaling.original_max_position_embeddings,
+            beta_fast: self.rope_scaling.beta_fast,
+            beta_slow: self.rope_scaling.beta_slow,
         }
     }
     #[must_use]

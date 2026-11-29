@@ -88,7 +88,13 @@ fn real_deepseek_embedding_executes_one_bf16_row_through_runtime() {
         Some(value) => value,
         None => panic!("DeepSeek embedding byte geometry overflowed"),
     };
-    let activation_bytes = match hidden_size.checked_mul(4) {
+    // The adapter declares the residual streams: the embedding is replicated into
+    // each stream, so the activation holds `streams` rows of `hidden_size` F32.
+    let streams = u64::from(plan.residual_streams().get());
+    let activation_bytes = match hidden_size
+        .checked_mul(4)
+        .and_then(|row_bytes| row_bytes.checked_mul(streams))
+    {
         Some(value) => value,
         None => panic!("DeepSeek activation byte geometry overflowed"),
     };
@@ -188,12 +194,16 @@ fn real_deepseek_embedding_executes_one_bf16_row_through_runtime() {
         Some(value) => value.allocation(),
         None => panic!("DeepSeek activation allocation is absent"),
     };
-    let actual = require_ok(runtime.device_memory().read_allocation_bytes(
-        allocation,
-        span.offset(),
-        u64::try_from(expected.len()).unwrap_or(u64::MAX),
-    ));
-    assert_eq!(actual, expected);
+    assert_eq!(span.length(), activation_bytes);
+    let mut actual = Vec::new();
+    for stream in 0..streams {
+        actual = require_ok(runtime.device_memory().read_allocation_bytes(
+            allocation,
+            span.offset() + stream * hidden_size * 4,
+            u64::try_from(expected.len()).unwrap_or(u64::MAX),
+        ));
+        assert_eq!(actual, expected, "stream {stream}");
+    }
 
     require_ok(runtime.evict_activation(activation));
     require_ok(runtime.evict_device_group(group));

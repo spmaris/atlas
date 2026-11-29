@@ -199,12 +199,18 @@ fn audit_operations(plan: &ModelPlan, gaps: &mut Vec<ContractGap>) {
     for (operation, entry) in plan.operations().iter().enumerate() {
         match *entry.kind() {
             OperationKind::Attention { layer } => {
-                if !matches!(entry.attention(), Some(AttentionPlan::DensePrefix(_))) {
+                if !matches!(
+                    entry.attention(),
+                    Some(AttentionPlan::DensePrefix(_) | AttentionPlan::LatentSink(_))
+                ) {
                     gaps.push(ContractGap::UnsupportedAttention { operation, layer });
                 }
             }
             OperationKind::Routing { layer } => {
-                if !matches!(entry.routing(), Some(RoutingPlan::Dense(_))) {
+                if !matches!(
+                    entry.routing(),
+                    Some(RoutingPlan::Dense(_) | RoutingPlan::Scored(_) | RoutingPlan::Hashed(_))
+                ) {
                     gaps.push(ContractGap::UnsupportedRouting { operation, layer });
                 }
             }
@@ -369,7 +375,6 @@ mod real {
     const INPUT_TOKEN: u64 = 0;
     const TRACE_ID: u64 = 6001;
     const LOGIT_BYTES_PER_ELEMENT: usize = 4;
-
     const PLACEHOLDER_HOST_BYTES: u64 = 8 << 30;
     const PLACEHOLDER_DEVICE_WEIGHT_BYTES: u64 = 16 << 30;
     const PLACEHOLDER_ACTIVATION_BYTES: u64 = 64 << 20;
@@ -387,6 +392,15 @@ mod real {
     fn runtime_failure_reason(error: &RuntimeError) -> &'static str {
         match error {
             RuntimeError::Checkpoint { .. } => "checkpoint payload staging failed",
+            RuntimeError::InsufficientHostCapacity { .. } => {
+                "host weight store capacity exhausted (placeholder capacity; sized by Task 6.2.9)"
+            }
+            RuntimeError::InsufficientDeviceCapacity { .. } => {
+                "device weight store capacity exhausted (placeholder capacity; sized by Task 6.2.9)"
+            }
+            RuntimeError::InsufficientActivationCapacity { .. } => {
+                "activation capacity exhausted (placeholder capacity; sized by Task 6.2.9)"
+            }
             _ => "runtime reported an error (details withheld; may embed paths)",
         }
     }
@@ -1040,5 +1054,104 @@ mod tests {
             assert!(!display.contains(sentinel));
             assert!(!debug.contains(sentinel));
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "shared support files are included whole; this target uses a subset"
+)]
+#[path = "support/deepseek_adapter_fixture.rs"]
+mod adapter_fixture;
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "shared support files are included whole; this target uses a subset"
+)]
+#[path = "support/latent_fixture.rs"]
+mod fixture;
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "this target uses a small part of the shared oracle"
+)]
+#[path = "support/deepseek_v4_oracle/mod.rs"]
+mod oracle;
+
+#[cfg(test)]
+mod adapter_plan_audit {
+    use atlas_core::{AttentionPlan, ModelPlan, Operation, OperationKind, RoutingPlan};
+
+    use super::*;
+
+    const SEED: u64 = 0x5eed_a0d1;
+
+    #[test]
+    fn the_adapter_plan_on_the_tiny_real_layout_checkpoint_has_no_contract_gaps() {
+        let t = adapter_fixture::adapter_tiny(SEED);
+        let index = t.index();
+        let plan = t.plan(&index);
+        let report = audit_contracts(&plan, &index);
+        assert_eq!(
+            report.gaps,
+            Vec::<ContractGap>::new(),
+            "{}",
+            report.summary()
+        );
+        assert!(report.first().is_none());
+    }
+
+    #[test]
+    fn unsupported_attention_and_routing_remain_gaps_on_the_adapter_plan() {
+        let t = adapter_fixture::adapter_tiny(SEED);
+        let index = t.index();
+        let plan = t.plan(&index);
+        let first_group = |operation: &Operation| match operation.required_weight_groups().next() {
+            Some(group) => group,
+            None => panic!("operation has no group"),
+        };
+        let operations: Vec<Operation> = plan
+            .operations()
+            .iter()
+            .map(|operation| match *operation.kind() {
+                OperationKind::Attention { layer: 1 } => {
+                    Operation::with_attention(1, first_group(operation), AttentionPlan::Unsupported)
+                }
+                OperationKind::Routing { layer: 2 } => {
+                    Operation::with_routing(2, first_group(operation), RoutingPlan::Unsupported)
+                }
+                _ => operation.clone(),
+            })
+            .collect();
+        let degraded = match ModelPlan::new(
+            "degraded",
+            plan.tensors().cloned().collect(),
+            plan.weight_groups().cloned().collect(),
+            operations,
+        ) {
+            Ok(value) => value,
+            Err(error) => panic!("degraded plan rejected: {error:?}"),
+        };
+        let mut gaps = Vec::new();
+        audit_operations(&degraded, &mut gaps);
+        let position =
+            |kind: OperationKind| match plan.operations().iter().position(|o| o.kind() == &kind) {
+                Some(value) => value,
+                None => panic!("{kind:?} missing"),
+            };
+        assert_eq!(
+            gaps,
+            vec![
+                ContractGap::UnsupportedAttention {
+                    operation: position(OperationKind::Attention { layer: 1 }),
+                    layer: 1
+                },
+                ContractGap::UnsupportedRouting {
+                    operation: position(OperationKind::Routing { layer: 2 }),
+                    layer: 2
+                },
+            ]
+        );
     }
 }

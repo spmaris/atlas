@@ -171,6 +171,15 @@ pub enum PlanError {
         operation: usize,
         group: WeightGroupId,
     },
+    #[error(
+        "operation {operation} lists routed candidate {group:?} (expert {expert}) after expert {previous}; candidates must be in strictly ascending expert order"
+    )]
+    UnorderedRoutedCandidates {
+        operation: usize,
+        group: WeightGroupId,
+        expert: u32,
+        previous: u32,
+    },
     #[error("operation {operation} has an empty routed candidate set")]
     EmptyRoutedCandidates { operation: usize },
     #[error(

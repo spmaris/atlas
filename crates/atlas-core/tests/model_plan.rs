@@ -480,3 +480,94 @@ fn non_sparse_operation_cannot_carry_routed_candidates() {
 fn sub_byte_dtype_reports_its_actual_bit_width() {
     assert_eq!(StoredDType::F4.bits_per_element(), 4);
 }
+
+fn expert_group_at(group_id: u64, expert: u32) -> (Vec<TensorSpec>, WeightGroup) {
+    let mut tensors = Vec::new();
+    let mut members = Vec::new();
+    for (name, role) in [
+        ("gate", TensorRole::ExpertGateWeight),
+        ("up", TensorRole::ExpertUpWeight),
+        ("down", TensorRole::ExpertDownWeight),
+    ] {
+        let full = format!("group{group_id}.experts.{expert}.{name}");
+        let spec = TensorSpec::new(
+            TensorId::from_name(&full),
+            full,
+            vec![1],
+            StoredDType::F32,
+            None,
+        );
+        members.push(WeightGroupMember::new(spec.id(), role));
+        tensors.push(spec);
+    }
+    (
+        tensors,
+        WeightGroup::new(
+            WeightGroupId::new(group_id),
+            WeightGroupKind::Expert { layer: 0, expert },
+            members,
+        ),
+    )
+}
+
+fn sparse_plan_over(experts: &[u32]) -> Result<ModelPlan, PlanError> {
+    let mut tensors = Vec::new();
+    let mut groups = Vec::new();
+    let mut candidates = Vec::new();
+    for (position, expert) in experts.iter().enumerate() {
+        let (mut group_tensors, group) = expert_group_at(position as u64 + 1, *expert);
+        tensors.append(&mut group_tensors);
+        candidates.push(group.id());
+        groups.push(group);
+    }
+    ModelPlan::new(
+        "candidate-order",
+        tensors,
+        groups,
+        vec![Operation::with_routed_weights(
+            OperationKind::SparseExperts { layer: 0 },
+            Vec::new(),
+            candidates,
+            1,
+        )],
+    )
+}
+
+#[test]
+fn routed_candidates_must_be_in_strictly_ascending_expert_order() {
+    match sparse_plan_over(&[0, 3, 7]) {
+        Ok(_) => {}
+        Err(error) => panic!("ascending candidates with gaps must be accepted: {error:?}"),
+    }
+    assert!(matches!(
+        sparse_plan_over(&[0, 2, 1]),
+        Err(PlanError::UnorderedRoutedCandidates {
+            operation: 0,
+            group,
+            expert: 1,
+            previous: 2,
+        }) if group == WeightGroupId::new(3)
+    ));
+    assert!(matches!(
+        sparse_plan_over(&[2, 1, 0]),
+        Err(PlanError::UnorderedRoutedCandidates {
+            operation: 0,
+            group,
+            expert: 1,
+            previous: 2,
+        }) if group == WeightGroupId::new(2)
+    ));
+}
+
+#[test]
+fn routed_candidates_cannot_repeat_an_expert_index() {
+    assert!(matches!(
+        sparse_plan_over(&[4, 4]),
+        Err(PlanError::UnorderedRoutedCandidates {
+            operation: 0,
+            expert: 4,
+            previous: 4,
+            ..
+        })
+    ));
+}
