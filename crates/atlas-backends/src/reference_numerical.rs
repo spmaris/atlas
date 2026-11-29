@@ -49,15 +49,21 @@ impl crate::PackedF4ExecutionBackend for ReferenceDeviceMemory {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
+        // Per row: each 32-column scale block is summed from zero over the
+        // unscaled E2M1 values in ascending column order, multiplied by its E8M0
+        // scale, then added to the row accumulator, blocks ascending.
         for row in 0..rows {
-            let mut sum = 0_f32;
-            for c in 0..columns {
-                let byte = w[row * (columns / 2) + c / 2];
-                let nibble = if c % 2 == 0 { byte & 15 } else { byte >> 4 };
-                let value = crate::packed_f4::decode(nibble, s[row * blocks + c / 32]);
-                sum += f32_at(x, c) * value;
+            let mut accumulator = 0_f32;
+            for block in 0..blocks {
+                let mut partial = 0_f32;
+                for c in block * 32..(block * 32 + 32).min(columns) {
+                    let byte = w[row * (columns / 2) + c / 2];
+                    let nibble = if c % 2 == 0 { byte & 15 } else { byte >> 4 };
+                    partial += f32_at(x, c) * crate::packed_f4::decode_e2m1(nibble);
+                }
+                accumulator += partial * crate::packed_f4::decode_ue8m0(s[row * blocks + block]);
             }
-            put(y, row, sum);
+            put(y, row, accumulator);
         }
         self.numerical_finish(
             Primitive::PackedF4,

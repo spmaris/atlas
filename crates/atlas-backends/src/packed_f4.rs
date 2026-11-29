@@ -88,14 +88,15 @@ pub trait PackedF4ExecutionBackend: DeviceMemoryBackend {
     ) -> Result<(), BackendError>;
     fn synchronize_packed_f4(&mut self) -> Result<(), BackendError>;
 }
-pub(crate) fn decode(nibble: u8, scale: u8) -> f32 {
+/// Unscaled E2M1 value of one nibble. The block scale is applied to the whole
+/// 32-column partial sum, not to each element.
+pub(crate) fn decode_e2m1(nibble: u8) -> f32 {
     let magnitude = [0., 0.5, 1., 1.5, 2., 3., 4., 6.][usize::from(nibble & 7)];
-    let value = if nibble & 8 == 0 {
+    if nibble & 8 == 0 {
         magnitude
     } else {
         -magnitude
-    };
-    value * decode_ue8m0(scale)
+    }
 }
 
 /// UE8M0 scale byte: 2^(byte-127), with byte 0 as 2^-127 and 255 as NaN.

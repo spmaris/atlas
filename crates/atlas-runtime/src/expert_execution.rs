@@ -14,6 +14,400 @@ mod tests {
         ));
     }
     use fixtures::*;
+    #[allow(
+        dead_code,
+        reason = "the shared-expert fixture is included whole; unit tests use a subset"
+    )]
+    mod shared_fixtures {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/shared_expert.rs"
+        ));
+    }
+    use shared_fixtures::*;
+    use std::collections::BTreeSet;
+
+    const PUBLICATIONS: u64 = 27;
+    const RELEASES: u64 = 26;
+
+    struct Case {
+        _directory: tempfile::TempDir,
+        runtime: Runtime<ReferenceDeviceMemory>,
+        input: ActivationId,
+        result: Result<SchedulerActionOutcome, RuntimeError>,
+        measurements: ExpertMeasurements,
+        setup_events: usize,
+    }
+    fn case(spec: Spec, commit_after: Option<u64>, faults: ReferenceFaultPlan) -> Case {
+        let (_directory, mut runtime, input, decision) = shared_fixture(spec, faults);
+        let setup_events = ok(runtime.device_memory().probe().events()).len();
+        if let Some(successful) = commit_after {
+            runtime
+                .activation_store
+                .fail_commit_after_for_test(successful);
+        }
+        let mut measurements = ExpertMeasurements::default();
+        let result = runtime.execute_expert_scheduler_action(
+            SchedulerAction::ExecuteRouted {
+                operation_index: 1,
+                input: OperationInput::Activation {
+                    execution: context(1),
+                    activation: input,
+                },
+                decision,
+            },
+            &mut measurements,
+        );
+        Case {
+            _directory,
+            runtime,
+            input,
+            result,
+            measurements,
+            setup_events,
+        }
+    }
+    impl Case {
+        fn events(&self, operation: DeviceMemoryOperation) -> Vec<DeviceMemoryEvent> {
+            ok(self.runtime.device_memory().probe().events())
+                .into_iter()
+                .skip(self.setup_events)
+                .filter(|e| e.operation() == operation)
+                .collect()
+        }
+        fn assert_only_the_input_remains(&self, label: &str) {
+            assert_eq!(
+                self.runtime.activation_store().resident_bytes(),
+                8,
+                "{label}"
+            );
+            assert_eq!(
+                self.runtime.activation_store().reserved_bytes(),
+                0,
+                "{label}"
+            );
+            assert_eq!(read(&self.runtime, self.input), bytes(&INPUT), "{label}");
+        }
+        fn assert_one_explicit_release_each(&self, label: &str) {
+            let releases: Vec<_> = self
+                .events(DeviceMemoryOperation::Release)
+                .into_iter()
+                .filter(|e| e.release_kind() != Some(ReleaseKind::DropFallback))
+                .collect();
+            let unique: BTreeSet<_> = releases.iter().filter_map(|e| e.allocation()).collect();
+            assert_eq!(unique.len(), releases.len(), "{label}: no double release");
+        }
+    }
+    fn release_failures(error: &RuntimeError, found: &mut Vec<u64>) {
+        match error {
+            RuntimeError::ActivationRelease {
+                source: BackendError::ReferenceMemoryFault { call, .. },
+                ..
+            } => found.push(*call),
+            RuntimeError::ExpertCleanup { primary, secondary } => {
+                release_failures(primary, found);
+                release_failures(secondary, found);
+            }
+            RuntimeError::ActivationCleanup {
+                primary, release, ..
+            } => {
+                release_failures(primary, found);
+                if let Some(BackendError::ReferenceMemoryFault { call, .. }) = release.as_deref() {
+                    found.push(*call);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn has_numerical_fault(error: &RuntimeError) -> bool {
+        match error {
+            RuntimeError::ExpertBackend {
+                source: BackendError::ReferenceNumericalFault { .. },
+                ..
+            } => true,
+            RuntimeError::ExpertCleanup { primary, secondary } => {
+                has_numerical_fault(primary) || has_numerical_fault(secondary)
+            }
+            RuntimeError::ActivationCleanup { primary, .. } => has_numerical_fault(primary),
+            _ => false,
+        }
+    }
+    #[test]
+    fn a_clean_shared_run_publishes_twenty_seven_activations_and_releases_all_but_the_output() {
+        let c = case(Spec::lifecycle(), None, ReferenceFaultPlan::new());
+        assert!(c.result.is_ok(), "{:?}", c.result);
+        assert_eq!(
+            c.events(DeviceMemoryOperation::Allocate).len() as u64,
+            PUBLICATIONS
+        );
+        assert_eq!(
+            c.events(DeviceMemoryOperation::Release).len() as u64,
+            RELEASES
+        );
+        c.assert_one_explicit_release_each("clean");
+        assert_eq!(c.runtime.activation_store().resident_bytes(), 16);
+        assert_eq!(c.runtime.activation_store().quarantined_bytes(), 0);
+    }
+    #[test]
+    fn measurements_count_every_allocation_but_only_routed_experts() {
+        let c = case(Spec::lifecycle(), None, ReferenceFaultPlan::new());
+        assert!(c.result.is_ok(), "{:?}", c.result);
+        let m = c.measurements;
+        assert_eq!(m.executed_experts, 3);
+        assert_eq!(m.allocated_outputs, PUBLICATIONS);
+        assert_eq!(m.quarantined_bytes, 0);
+        assert_eq!(m.cleanup, crate::CleanupStatus::Released);
+        assert!(!m.measurement_saturated);
+    }
+    #[test]
+    fn every_publication_commit_failure_releases_each_allocation_once_and_publishes_nothing() {
+        for successful in 0..PUBLICATIONS {
+            let c = case(
+                Spec::lifecycle(),
+                Some(successful),
+                ReferenceFaultPlan::new(),
+            );
+            let label = format!("commit {successful}");
+            match &c.result {
+                Err(RuntimeError::ActivationStore {
+                    source: ActivationStoreError::AccountingOverflow,
+                    ..
+                }) => {}
+                other => panic!("{label}: {other:?}"),
+            }
+            c.assert_only_the_input_remains(&label);
+            assert_eq!(
+                c.runtime.activation_store().quarantined_bytes(),
+                0,
+                "{label}"
+            );
+            let allocations = c.events(DeviceMemoryOperation::Allocate).len() as u64;
+            assert_eq!(allocations, successful + 1, "{label}");
+            assert_eq!(
+                c.events(DeviceMemoryOperation::Release).len() as u64,
+                allocations,
+                "{label}"
+            );
+            c.assert_one_explicit_release_each(&label);
+        }
+        let c = case(
+            Spec::lifecycle(),
+            Some(PUBLICATIONS),
+            ReferenceFaultPlan::new(),
+        );
+        assert!(
+            c.result.is_ok(),
+            "the hook must not fire past the last commit"
+        );
+    }
+    #[test]
+    fn every_release_failure_is_reported_once_and_quarantines_exactly_those_bytes() {
+        let baseline = case(Spec::lifecycle(), None, ReferenceFaultPlan::new());
+        let releases = baseline.events(DeviceMemoryOperation::Release);
+        assert_eq!(releases.len() as u64, RELEASES);
+        let setup_releases = ok(baseline.runtime.device_memory().probe().events())
+            .iter()
+            .take(baseline.setup_events)
+            .filter(|e| e.operation() == DeviceMemoryOperation::Release)
+            .count() as u64;
+        for call in 1..=RELEASES {
+            let expected = &releases[call as usize - 1];
+            let c = case(
+                Spec::lifecycle(),
+                None,
+                ReferenceFaultPlan::new().fail_release_on_call(setup_releases + call),
+            );
+            let label = format!("release {call}");
+            let error = match &c.result {
+                Err(e) => e,
+                Ok(_) => panic!("{label} must fail"),
+            };
+            let mut found = vec![];
+            release_failures(error, &mut found);
+            assert_eq!(
+                found,
+                vec![setup_releases + call],
+                "{label}: exactly the injected failure, none fabricated or dropped: {error:?}"
+            );
+            c.assert_only_the_input_remains(&label);
+            assert_eq!(
+                c.runtime.activation_store().quarantined_bytes(),
+                expected.byte_len(),
+                "{label}"
+            );
+            c.assert_one_explicit_release_each(&label);
+        }
+    }
+    #[test]
+    fn every_allocation_failure_cleans_up_and_publishes_nothing() {
+        let baseline = case(Spec::lifecycle(), None, ReferenceFaultPlan::new());
+        let setup_allocations = ok(baseline.runtime.device_memory().probe().events())
+            .iter()
+            .take(baseline.setup_events)
+            .filter(|e| e.operation() == DeviceMemoryOperation::Allocate)
+            .count() as u64;
+        for n in 1..=PUBLICATIONS {
+            let c = case(
+                Spec::lifecycle(),
+                None,
+                ReferenceFaultPlan::new().fail_allocate_on_call(setup_allocations + n),
+            );
+            let label = format!("allocation {n}");
+            match &c.result {
+                Err(RuntimeError::ActivationAllocation { .. }) => {}
+                other => panic!("{label}: {other:?}"),
+            }
+            c.assert_only_the_input_remains(&label);
+            assert_eq!(
+                c.runtime.activation_store().quarantined_bytes(),
+                0,
+                "{label}"
+            );
+            let released = c.events(DeviceMemoryOperation::Release).len() as u64;
+            assert_eq!(
+                released,
+                n - 1,
+                "{label}: every earlier allocation released"
+            );
+            c.assert_one_explicit_release_each(&label);
+        }
+        let c = case(
+            Spec::lifecycle(),
+            None,
+            ReferenceFaultPlan::new().fail_allocate_on_call(setup_allocations + PUBLICATIONS + 1),
+        );
+        assert!(c.result.is_ok());
+    }
+    #[test]
+    fn every_backend_call_of_the_shared_expert_fails_typed_and_cleans_up() {
+        use NumericalExecutionOperation as Stage;
+        for (primitive, call, last) in [
+            (NumericalPrimitive::BlockScaledFp8Linear, 1, 3),
+            (NumericalPrimitive::BlockScaledFp8Linear, 2, 3),
+            (NumericalPrimitive::BlockScaledFp8Linear, 3, 3),
+            (NumericalPrimitive::Silu, 4, 4),
+            (NumericalPrimitive::Multiply, 4, 4),
+            (NumericalPrimitive::Residual, 3, 3),
+            (NumericalPrimitive::Scale, 4, 4),
+        ] {
+            for phase in [Stage::Execute, Stage::Synchronize] {
+                let c = case(
+                    Spec::lifecycle(),
+                    None,
+                    ReferenceFaultPlan::new().fail_numerical_on_call(primitive, phase, call),
+                );
+                let label = format!("{primitive:?} {phase:?} {call}");
+                match &c.result {
+                    Err(RuntimeError::ExpertBackend {
+                        phase: actual,
+                        source:
+                            BackendError::ReferenceNumericalFault {
+                                primitive: p,
+                                call: n,
+                                ..
+                            },
+                        ..
+                    }) if *actual == phase && *p == primitive && *n == call => {}
+                    other => panic!("{label}: {other:?}"),
+                }
+                c.assert_only_the_input_remains(&label);
+                assert_eq!(
+                    c.runtime.activation_store().quarantined_bytes(),
+                    0,
+                    "{label}"
+                );
+                let allocations = c.events(DeviceMemoryOperation::Allocate).len();
+                assert_eq!(
+                    c.events(DeviceMemoryOperation::Release).len(),
+                    allocations,
+                    "{label}: every allocation released"
+                );
+                c.assert_one_explicit_release_each(&label);
+                assert_eq!(c.measurements.cleanup, crate::CleanupStatus::Released);
+                let beyond = case(
+                    Spec::lifecycle(),
+                    None,
+                    ReferenceFaultPlan::new().fail_numerical_on_call(primitive, phase, last + 1),
+                );
+                assert!(beyond.result.is_ok(), "{label}: call {} exists", last + 1);
+            }
+        }
+    }
+    #[test]
+    fn a_shared_expert_failure_keeps_the_primary_and_every_cleanup_failure_and_quarantines() {
+        use NumericalExecutionOperation as Stage;
+        let faults = ReferenceFaultPlan::new().fail_numerical_on_call(
+            NumericalPrimitive::BlockScaledFp8Linear,
+            Stage::Execute,
+            3,
+        );
+        let baseline = case(Spec::lifecycle(), None, faults);
+        assert!(has_numerical_fault(
+            baseline.result.as_ref().expect_err("fault")
+        ));
+        let released = baseline.events(DeviceMemoryOperation::Release);
+        assert_eq!(released.len(), 25);
+        for call in 23..=25_u64 {
+            let c = case(Spec::lifecycle(), None, faults.fail_release_on_call(call));
+            let label = format!("release {call}");
+            let error = c.result.as_ref().expect_err("primary");
+            assert!(
+                has_numerical_fault(error),
+                "{label}: primary survives {error:?}"
+            );
+            let mut found = vec![];
+            release_failures(error, &mut found);
+            assert_eq!(found, vec![call], "{label}: {error:?}");
+            assert_eq!(
+                c.runtime.activation_store().quarantined_bytes(),
+                released[call as usize - 1].byte_len(),
+                "{label}"
+            );
+            assert_eq!(c.measurements.cleanup, crate::CleanupStatus::Quarantined);
+            c.assert_only_the_input_remains(&label);
+            c.assert_one_explicit_release_each(&label);
+        }
+    }
+    #[test]
+    fn an_unstaged_or_inconsistent_shared_group_refuses_before_any_backend_work() {
+        let mut spec = Spec::lifecycle();
+        spec.stage_shared = false;
+        let (_d, mut r, input, decision) = shared_fixture(spec, ReferenceFaultPlan::new());
+        let before = ok(r.device_memory().probe().timeline()).len();
+        let error = run(&mut r, input, decision).expect_err("shared group is not resident");
+        assert!(
+            matches!(
+                error,
+                RuntimeError::DeviceStateNotReady { group, .. } if group.value() == SHARED_GROUP
+            ),
+            "{error:?}"
+        );
+        assert_eq!(ok(r.device_memory().probe().timeline()).len(), before);
+        assert_eq!(r.activation_store().resident_bytes(), 8);
+
+        for (tensor, field) in (0..2).flat_map(|t| (0..4).map(move |f| (t, f))) {
+            let (_d, mut r, input, decision) =
+                shared_fixture(Spec::lifecycle(), ReferenceFaultPlan::new());
+            let expected = r
+                .expected_groups
+                .get_mut(&WeightGroupId::new(SHARED_GROUP))
+                .expect("group");
+            match field {
+                0 => expected.tensors[tensor].role = TensorRole::Auxiliary,
+                1 => expected.tensors[tensor].stored_dtype = StoredDType::U8,
+                2 => expected.tensors[tensor].shape = vec![9, 9],
+                _ => expected.tensors[tensor].byte_len += 1,
+            };
+            let before = ok(r.device_memory().probe().timeline()).len();
+            assert!(
+                run(&mut r, input, decision).is_err(),
+                "tensor {tensor} field {field}"
+            );
+            assert_eq!(ok(r.device_memory().probe().timeline()).len(), before);
+            assert_eq!(r.activation_store().resident_bytes(), 8);
+            assert_eq!(r.activation_store().reserved_bytes(), 0);
+        }
+    }
     #[test]
     fn raw_normalized_and_unit_weights_have_distinct_literal_effects() {
         for (source, normalized, expected) in [
@@ -117,6 +511,7 @@ impl crate::TokenExecution {
     ) -> Result<(RoutingDecision, SchedulerActionOutcome), RuntimeError>
     where
         B: LinearExecutionBackend
+            + atlas_backends::BlockScaledFp8LinearBackend
             + atlas_backends::RouterScoreReadbackBackend
             + SiluExecutionBackend
             + MultiplyExecutionBackend
@@ -171,8 +566,9 @@ impl crate::TokenExecution {
 }
 use atlas_backends::DeviceId;
 use atlas_backends::{
-    LinearExecutionBackend, MultiplyExecutionBackend, NumericalExecutionOperation as Phase,
-    ResidualExecutionBackend, ScaleExecutionBackend, SiluExecutionBackend,
+    BlockScaledFp8Geometry, BlockScaledFp8LinearBackend, LinearExecutionBackend,
+    MultiplyExecutionBackend, NumericalExecutionOperation as Phase, ResidualExecutionBackend,
+    ScaleExecutionBackend, SiluExecutionBackend,
 };
 use atlas_core::{
     ExecutionContext, ExpertPlan, ExpertSelection, RoutingDecision, RoutingWeightPlacement,
@@ -207,6 +603,12 @@ impl Work {
             | Self::Add(_, _, n) => n,
         }
     }
+}
+#[derive(Clone, Copy)]
+enum ProjectionKind {
+    Dense,
+    PackedF4,
+    BlockScaledFp8,
 }
 fn contract(operation: usize) -> RuntimeError {
     RuntimeError::ExpertContract { operation }
@@ -299,7 +701,120 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Some(OperationKind::SparseExperts { layer }) => Some(*layer),
             _ => None,
         };
-        atlas_utils::info!(execution_trace_id=execution.execution_trace_id().value(),token_id=execution.token_id().value(),token_position=execution.token_position().value(),operation_index,layer,backend_kind=self.device_memory.device().backend().name(),device_ordinal=self.device_memory.device().ordinal(),result=if success{"completed"}else{"failed"},expert_execution=true,scope="selected_experts",execution_nanoseconds=m.execution_nanoseconds,synchronization_nanoseconds=m.synchronization_nanoseconds,quarantined_bytes=m.quarantined_bytes,cleanup=?m.cleanup,"selected expert operation finished");
+        let scope = match self
+            .plan
+            .operations()
+            .get(operation_index)
+            .and_then(|o| o.expert_execution())
+            .and_then(|p| p.shared_group())
+        {
+            Some(_) => "selected_and_shared_experts",
+            None => "selected_experts",
+        };
+        atlas_utils::info!(execution_trace_id=execution.execution_trace_id().value(),token_id=execution.token_id().value(),token_position=execution.token_position().value(),operation_index,layer,backend_kind=self.device_memory.device().backend().name(),device_ordinal=self.device_memory.device().ordinal(),result=if success{"completed"}else{"failed"},expert_execution=true,scope=scope,execution_nanoseconds=m.execution_nanoseconds,synchronization_nanoseconds=m.synchronization_nanoseconds,quarantined_bytes=m.quarantined_bytes,cleanup=?m.cleanup,"selected expert operation finished");
+    }
+    fn validate_expert_group(
+        &self,
+        operation: usize,
+        p: ExpertPlan,
+        group: WeightGroupId,
+        shared: bool,
+    ) -> Result<(), RuntimeError> {
+        let expected = match self.expected_groups.get(&group) {
+            Some(v) => v,
+            None => return Err(contract(operation)),
+        };
+        let state = match self.residency.state(group) {
+            Some(v) => v,
+            None => return Err(contract(operation)),
+        };
+        if state.device() != TierState::Resident {
+            return Err(RuntimeError::DeviceStateNotReady {
+                group,
+                device: state.device(),
+            });
+        }
+        match self.device_store.validate_complete_group(
+            group,
+            &expected.tensor_ids,
+            expected.byte_len,
+        ) {
+            Ok(()) => {}
+            Err(source) => {
+                return Err(RuntimeError::DeviceStoreContentsMismatch {
+                    group,
+                    device: state.device(),
+                    source,
+                });
+            }
+        };
+        let stored = match self.device_store.group(group) {
+            Some(v) => v,
+            None => return Err(contract(operation)),
+        };
+        for t in &expected.tensors {
+            let spec = match self.plan.tensor(t.id) {
+                Some(v) => v,
+                None => return Err(contract(operation)),
+            };
+            let a = match stored.tensor(t.id) {
+                Some(v) => v,
+                None => return Err(contract(operation)),
+            };
+            if a.role() != t.role
+                || a.shape() != t.shape
+                || a.stored_dtype() != t.stored_dtype
+                || a.byte_len() != t.byte_len
+                || a.device_id() != self.device_memory.device().id()
+            {
+                return Err(contract(operation));
+            }
+            if matches!(
+                t.role,
+                TensorRole::ExpertGateWeight
+                    | TensorRole::ExpertUpWeight
+                    | TensorRole::ExpertDownWeight
+            ) {
+                let checked = if shared {
+                    let scale = spec
+                        .quantization()
+                        .and_then(|q| q.scale())
+                        .and_then(|id| self.plan.tensor(id));
+                    p.validate_shared_projection(t.role, spec, scale)
+                } else {
+                    p.validate_projection(t.role, spec)
+                };
+                match checked {
+                    Ok(()) => {}
+                    Err(error) => {
+                        atlas_utils::warn!(
+                            operation_index = operation,
+                            group_id = group.value(),
+                            shared_expert = shared,
+                            error = ?error,
+                            "expert projection violates the plan contract"
+                        );
+                        return Err(contract(operation));
+                    }
+                };
+            }
+            let v = match weight(&self.device_store, group, t.id, operation) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            let align = match t.stored_dtype {
+                StoredDType::F32 => 4,
+                StoredDType::Bf16 => 2,
+                _ => 1,
+            };
+            if v.device_id() != self.device_memory.device().id()
+                || v.length() != t.byte_len
+                || !v.offset().is_multiple_of(align)
+            {
+                return Err(contract(operation));
+            }
+        }
+        Ok(())
     }
     fn validate_expert_input(
         &self,
@@ -357,82 +872,17 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 Some(_) => {}
                 None => return Err(contract(operation)),
             };
-            let group = s.group();
-            let expected = match self.expected_groups.get(&group) {
-                Some(v) => v,
-                None => return Err(contract(operation)),
-            };
-            let state = match self.residency.state(group) {
-                Some(v) => v,
-                None => return Err(contract(operation)),
-            };
-            if state.device() != TierState::Resident {
-                return Err(RuntimeError::DeviceStateNotReady {
-                    group,
-                    device: state.device(),
-                });
-            }
-            match self.device_store.validate_complete_group(
-                group,
-                &expected.tensor_ids,
-                expected.byte_len,
-            ) {
+            match self.validate_expert_group(operation, p, s.group(), false) {
                 Ok(()) => {}
-                Err(source) => {
-                    return Err(RuntimeError::DeviceStoreContentsMismatch {
-                        group,
-                        device: state.device(),
-                        source,
-                    });
-                }
-            };
-            let stored = match self.device_store.group(group) {
-                Some(v) => v,
-                None => return Err(contract(operation)),
-            };
-            for t in &expected.tensors {
-                let spec = match self.plan.tensor(t.id) {
-                    Some(v) => v,
-                    None => return Err(contract(operation)),
-                };
-                let a = match stored.tensor(t.id) {
-                    Some(v) => v,
-                    None => return Err(contract(operation)),
-                };
-                if a.role() != t.role
-                    || a.shape() != t.shape
-                    || a.stored_dtype() != t.stored_dtype
-                    || a.byte_len() != t.byte_len
-                    || a.device_id() != self.device_memory.device().id()
-                {
-                    return Err(contract(operation));
-                }
-                if matches!(
-                    t.role,
-                    TensorRole::ExpertGateWeight
-                        | TensorRole::ExpertUpWeight
-                        | TensorRole::ExpertDownWeight
-                ) {
-                    match p.validate_projection(t.role, spec) {
-                        Ok(()) => {}
-                        Err(_) => return Err(contract(operation)),
-                    };
-                }
-                let v = match weight(&self.device_store, group, t.id, operation) {
-                    Ok(v) => v,
-                    Err(e) => return Err(e),
-                };
-                let align = match t.stored_dtype {
-                    StoredDType::F32 => 4,
-                    StoredDType::Bf16 => 2,
-                    _ => 1,
-                };
-                if v.device_id() != self.device_memory.device().id()
-                    || v.length() != t.byte_len
-                    || !v.offset().is_multiple_of(align)
-                {
-                    return Err(contract(operation));
-                }
+                Err(e) => return Err(e),
+            }
+        }
+        // The shared expert is executed after every routed expert, so it must be
+        // as validated and resident as they are before any output is allocated.
+        if let Some(shared) = p.shared_group() {
+            match self.validate_expert_group(operation, p, shared, true) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
             }
         }
         match view(
@@ -501,12 +951,17 @@ fn routing_weight(p: ExpertPlan, s: ExpertSelection) -> Option<f32> {
 impl<B> Runtime<B>
 where
     B: LinearExecutionBackend
+        + BlockScaledFp8LinearBackend
         + SiluExecutionBackend
         + MultiplyExecutionBackend
         + ScaleExecutionBackend
         + ResidualExecutionBackend,
     B: atlas_backends::PackedF4ExecutionBackend,
 {
+    /// Executes the selected expert contributions in ascending candidate order and
+    /// then the declared shared expert, summing them into one F32 row. No
+    /// auxiliary or residual path is implied, and this method never loads or
+    /// evicts weights.
     pub fn execute_expert_scheduler_action(
         &mut self,
         action: SchedulerAction,
@@ -607,10 +1062,40 @@ where
         slots: &mut [Option<ActivationId>; 6],
         m: &mut ExpertMeasurements,
     ) -> Result<Pending<B::Allocation>, RuntimeError> {
+        // The reference sums the selected experts into an F32 row in ascending
+        // expert order, whatever their rank (the oracle loops expert ids upward).
+        // Each expert is independent, so execution order cannot change a result,
+        // but the F32 accumulation order does: contributions are executed and
+        // added in ascending candidate ordinal, not in rank order. The shared
+        // expert, which the reference adds after the routed loop, follows last.
+        // Per-expert evidence stays keyed by rank.
+        let candidates: Vec<WeightGroupId> = match self
+            .plan
+            .operations()
+            .get(op)
+            .and_then(|operation| operation.routed_weight_groups())
+        {
+            Some(routed) => routed.candidates().collect(),
+            None => return Err(contract(op)),
+        };
+        let mut ordered: Vec<(usize, ExpertSelection)> =
+            Vec::with_capacity(decision.selections().len());
         for selection in decision.selections() {
+            match candidates.iter().position(|id| *id == selection.group()) {
+                Some(ordinal) => ordered.push((ordinal, selection)),
+                None => return Err(contract(op)),
+            }
+        }
+        ordered.sort_by_key(|(ordinal, _)| *ordinal);
+        for (candidate_ordinal, selection) in ordered {
             let before_exec = m.execution_nanoseconds;
             let before_sync = m.synchronization_nanoseconds;
-            let result = self.build_contribution(op, e, p, input, selection, slots, m);
+            let scale = match routing_weight(p, selection) {
+                Some(v) => v,
+                None => return Err(contract(op)),
+            };
+            let result =
+                self.build_contribution(op, e, p, input, selection.group(), Some(scale), slots, m);
             atlas_utils::info!(
                 execution_trace_id = e.execution_trace_id().value(),
                 token_id = e.token_id().value(),
@@ -619,6 +1104,7 @@ where
                 layer,
                 group_id = selection.group().value(),
                 selection_rank = selection.rank(),
+                candidate_ordinal,
                 raw_router_score = f64::from(selection.raw_score()),
                 normalized_routing_weight = selection.normalized_weight().map(f64::from),
                 backend_kind = self.device_memory.device().backend().name(),
@@ -640,32 +1126,46 @@ where
                 Err(e) => return Err(e),
             };
             crate::observability::add(&mut m.executed_experts, 1, &mut m.measurement_saturated);
-            match slots[5] {
-                None => {
-                    slots[0] = None;
-                    slots[5] = Some(contribution);
-                }
-                Some(acc) => {
-                    let next = match self.expert_intermediate(
-                        op,
-                        e,
-                        Work::Add(acc, contribution, p.hidden_size()),
-                        slots,
-                        1,
-                        m,
-                    ) {
-                        Ok(v) => v,
-                        Err(e) => return Err(e),
-                    };
-                    for index in [0, 5] {
-                        match self.retire_expert(slots, index) {
-                            Ok(()) => {}
-                            Err(e) => return Err(e),
-                        }
-                    }
-                    slots[1] = None;
-                    slots[5] = Some(next);
-                }
+            match self.accumulate_contribution(op, e, p, contribution, slots, m) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if let Some(shared) = p.shared_group() {
+            let before_exec = m.execution_nanoseconds;
+            let before_sync = m.synchronization_nanoseconds;
+            // Weight 1.0: no Scale stage runs, rather than multiplying by one.
+            let result = self.build_contribution(op, e, p, input, shared, None, slots, m);
+            atlas_utils::info!(
+                execution_trace_id = e.execution_trace_id().value(),
+                token_id = e.token_id().value(),
+                token_position = e.token_position().value(),
+                operation_index = op,
+                layer,
+                group_id = shared.value(),
+                shared_expert = true,
+                backend_kind = self.device_memory.device().backend().name(),
+                device_ordinal = self.device_memory.device().ordinal(),
+                execution_nanoseconds = m.execution_nanoseconds.saturating_sub(before_exec),
+                synchronization_nanoseconds =
+                    m.synchronization_nanoseconds.saturating_sub(before_sync),
+                result = if result.is_ok() {
+                    "contribution_ready"
+                } else {
+                    "failed"
+                },
+                execution_source = "device_resident",
+                expert_execution = true,
+                "shared expert execution finished"
+            );
+            // Not counted in `executed_experts`: that counts routed selections.
+            let contribution = match result {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            match self.accumulate_contribution(op, e, p, contribution, slots, m) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
             }
         }
         let acc = match slots[5] {
@@ -675,6 +1175,45 @@ where
         // One explicit final staging copy avoids exposing the final output if a
         // later temporary release fails. No activation pooling is involved.
         self.stage_expert(op, e, Work::Scale(acc, p.hidden_size(), 1.), m)
+    }
+    fn accumulate_contribution(
+        &mut self,
+        op: usize,
+        e: ExecutionContext,
+        p: ExpertPlan,
+        contribution: ActivationId,
+        slots: &mut [Option<ActivationId>; 6],
+        m: &mut ExpertMeasurements,
+    ) -> Result<(), RuntimeError> {
+        match slots[5] {
+            None => {
+                slots[0] = None;
+                slots[5] = Some(contribution);
+                Ok(())
+            }
+            Some(acc) => {
+                let next = match self.expert_intermediate(
+                    op,
+                    e,
+                    Work::Add(acc, contribution, p.hidden_size()),
+                    slots,
+                    1,
+                    m,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                for index in [0, 5] {
+                    match self.retire_expert(slots, index) {
+                        Ok(()) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                slots[1] = None;
+                slots[5] = Some(next);
+                Ok(())
+            }
+        }
     }
     #[allow(
         clippy::too_many_arguments,
@@ -686,13 +1225,13 @@ where
         e: ExecutionContext,
         p: ExpertPlan,
         input: ActivationId,
-        s: ExpertSelection,
+        group: WeightGroupId,
+        scale: Option<f32>,
         slots: &mut [Option<ActivationId>; 6],
         m: &mut ExpertMeasurements,
     ) -> Result<ActivationId, RuntimeError> {
         let h = p.hidden_size();
         let n = p.intermediate_size();
-        let group = s.group();
         let work = [
             Work::Project {
                 group,
@@ -755,9 +1294,31 @@ where
                 Err(e) => return Err(e),
             }
         }
-        let scale = match routing_weight(p, s) {
+        let scale = match scale {
             Some(v) => v,
-            None => return Err(contract(op)),
+            None => {
+                let result = match self.expert_intermediate(
+                    op,
+                    e,
+                    Work::Project {
+                        group,
+                        role: TensorRole::ExpertDownWeight,
+                        input: product,
+                        columns: n,
+                        rows: h,
+                    },
+                    slots,
+                    0,
+                    m,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                return match self.retire_expert(slots, 3) {
+                    Ok(()) => Ok(result),
+                    Err(e) => Err(e),
+                };
+            }
         };
         let first = match p.weight_placement() {
             RoutingWeightPlacement::BeforeDown => Work::Scale(product, n, scale),
@@ -923,7 +1484,7 @@ where
             Err(err) => return Err(backend(op, Phase::Execute, err)),
         };
         let start = Instant::now();
-        let mut packed_projection = false;
+        let mut projection = ProjectionKind::Dense;
         let result = match work {
             Work::Project {
                 group,
@@ -953,7 +1514,7 @@ where
                     Err(e) => return Err(e),
                 };
                 if spec.packed_layout().is_some() {
-                    packed_projection = true;
+                    projection = ProjectionKind::PackedF4;
                     let scale_id = match spec.quantization().and_then(|q| q.scale()) {
                         Some(v) => v,
                         None => return Err(contract(op)),
@@ -968,6 +1529,22 @@ where
                     };
                     self.device_memory
                         .execute_packed_f4_to_f32(x, w, scales, geometry, output)
+                } else if spec.stored_dtype() == StoredDType::F8E4M3 {
+                    projection = ProjectionKind::BlockScaledFp8;
+                    let scale_id = match spec.quantization().and_then(|q| q.scale()) {
+                        Some(v) => v,
+                        None => return Err(contract(op)),
+                    };
+                    let scales = match weight(&self.device_store, group, scale_id, op) {
+                        Ok(v) => v,
+                        Err(e) => return Err(e),
+                    };
+                    let geometry = match BlockScaledFp8Geometry::new(columns, rows) {
+                        Ok(v) => v,
+                        Err(e) => return Err(backend(op, Phase::Execute, e)),
+                    };
+                    self.device_memory
+                        .execute_block_scaled_fp8_linear_to_f32(x, w, scales, geometry, output)
                 } else {
                     self.device_memory.execute_linear_to_f32(
                         x,
@@ -1027,13 +1604,13 @@ where
         };
         let start = Instant::now();
         let sync = match work {
-            Work::Project { .. } => {
-                if packed_projection {
-                    self.device_memory.synchronize_packed_f4()
-                } else {
-                    self.device_memory.synchronize_linear_execution()
+            Work::Project { .. } => match projection {
+                ProjectionKind::PackedF4 => self.device_memory.synchronize_packed_f4(),
+                ProjectionKind::BlockScaledFp8 => {
+                    self.device_memory.synchronize_block_scaled_fp8_linear()
                 }
-            }
+                ProjectionKind::Dense => self.device_memory.synchronize_linear_execution(),
+            },
             Work::Silu(..) => self.device_memory.synchronize_silu(),
             Work::Multiply(..) => self.device_memory.synchronize_multiply(),
             Work::Scale(..) => self.device_memory.synchronize_scale(),

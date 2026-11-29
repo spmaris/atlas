@@ -1288,6 +1288,70 @@ fn validate_expert_operation(
             }
         }
     }
+    validate_shared_expert(operation, metadata, layer, groups, tensors)
+}
+fn validate_shared_expert(
+    operation: &Operation,
+    metadata: crate::ExpertPlan,
+    layer: u32,
+    groups: &BTreeMap<WeightGroupId, WeightGroup>,
+    tensors: &BTreeMap<TensorId, TensorSpec>,
+) -> Result<(), crate::ExpertPlanError> {
+    let shared = match metadata.shared_group() {
+        Some(value) => value,
+        None => return Ok(()),
+    };
+    let group = match groups.get(&shared) {
+        Some(g)
+            if matches!(g.kind(), WeightGroupKind::SharedExpert { layer: l } if *l == layer)
+                && operation.required_weight_groups().any(|id| id == shared) =>
+        {
+            g
+        }
+        _ => return Err(crate::ExpertPlanError::SharedGroup),
+    };
+    let mut roles = BTreeSet::new();
+    let mut ids = BTreeSet::new();
+    for member in group.members() {
+        let known = matches!(
+            member.role(),
+            TensorRole::ExpertGateWeight
+                | TensorRole::ExpertGateScale
+                | TensorRole::ExpertUpWeight
+                | TensorRole::ExpertUpScale
+                | TensorRole::ExpertDownWeight
+                | TensorRole::ExpertDownScale
+        );
+        if !known || !roles.insert(member.role()) || !ids.insert(member.tensor()) {
+            return Err(crate::ExpertPlanError::SharedProjection);
+        }
+    }
+    let mut used = 0;
+    for (weight_role, scale_role) in [
+        (TensorRole::ExpertGateWeight, TensorRole::ExpertGateScale),
+        (TensorRole::ExpertUpWeight, TensorRole::ExpertUpScale),
+        (TensorRole::ExpertDownWeight, TensorRole::ExpertDownScale),
+    ] {
+        let find = |role: TensorRole| {
+            group
+                .members()
+                .find(|member| member.role() == role)
+                .and_then(|member| tensors.get(&member.tensor()))
+        };
+        let weight = match find(weight_role) {
+            Some(value) => value,
+            None => return Err(crate::ExpertPlanError::SharedProjection),
+        };
+        let scale = find(scale_role);
+        match metadata.validate_shared_projection(weight_role, weight, scale) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        used += 1 + usize::from(scale.is_some());
+    }
+    if used != group.members().len() {
+        return Err(crate::ExpertPlanError::SharedProjection);
+    }
     Ok(())
 }
 fn validate_expert_roles(

@@ -84,3 +84,71 @@ fn every_attempt_has_exactly_one_terminal_result_and_cleanup_is_not_execution_st
         assert_eq!(r.activation_store().resident_bytes(), 8);
     }
 }
+#[allow(
+    dead_code,
+    reason = "the shared-expert fixture is included whole; this target uses a subset"
+)]
+#[path = "support/shared_expert.rs"]
+mod shared_fixtures;
+use shared_fixtures::*;
+fn shared_events(faults: ReferenceFaultPlan) -> (Result<(), RuntimeError>, Vec<Event>) {
+    use tracing_subscriber::layer::SubscriberExt;
+    let (_d, mut r, input, decision) = shared_fixture(Spec::lifecycle(), faults);
+    let sink = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let subscriber = tracing_subscriber::registry().with(Capture(std::sync::Arc::clone(&sink)));
+    let result = tracing::subscriber::with_default(subscriber, || run(&mut r, input, decision));
+    let events = ok(sink.lock()).clone();
+    (result.map(|_| ()), events)
+}
+fn with_message<'a>(events: &'a [Event], message: &str) -> Vec<&'a Event> {
+    events
+        .iter()
+        .filter(|e| e.get("message").map(String::as_str) == Some(message))
+        .collect()
+}
+#[test]
+fn the_shared_expert_has_its_own_event_and_is_never_counted_as_a_routed_expert() {
+    let (result, events) = shared_events(ReferenceFaultPlan::new());
+    assert!(result.is_ok());
+    let routed = with_message(&events, "expert execution finished");
+    // Ascending candidate order (ordinals 0, 1, 3), each keeping its rank.
+    let order: Vec<_> = routed
+        .iter()
+        .map(|e| {
+            (
+                e["candidate_ordinal"].as_str(),
+                e["selection_rank"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(order, [("0", "2"), ("1", "0"), ("3", "1")]);
+    assert!(routed.iter().all(|e| e["result"] == "contribution_ready"));
+    assert!(routed.iter().all(|e| !e.contains_key("shared_expert")));
+    let shared = with_message(&events, "shared expert execution finished");
+    assert_eq!(shared.len(), 1);
+    assert_eq!(shared[0]["result"], "contribution_ready");
+    assert_eq!(shared[0]["shared_expert"], "true");
+    assert_eq!(shared[0]["group_id"], SHARED_GROUP.to_string());
+    let terminal = with_message(&events, "selected expert operation finished");
+    assert_eq!(terminal.len(), 1);
+    assert_eq!(terminal[0]["result"], "completed");
+    assert_eq!(terminal[0]["scope"], "selected_and_shared_experts");
+}
+#[test]
+fn a_shared_expert_failure_is_reported_once_and_ends_the_operation_failed() {
+    let (result, events) = shared_events(ReferenceFaultPlan::new().fail_numerical_on_call(
+        NumericalPrimitive::BlockScaledFp8Linear,
+        NumericalExecutionOperation::Execute,
+        2,
+    ));
+    assert!(result.is_err());
+    let routed = with_message(&events, "expert execution finished");
+    assert_eq!(routed.len(), 3);
+    assert!(routed.iter().all(|e| e["result"] == "contribution_ready"));
+    let shared = with_message(&events, "shared expert execution finished");
+    assert_eq!(shared.len(), 1);
+    assert_eq!(shared[0]["result"], "failed");
+    let terminal = with_message(&events, "selected expert operation finished");
+    assert_eq!(terminal.len(), 1);
+    assert_eq!(terminal[0]["result"], "failed");
+}

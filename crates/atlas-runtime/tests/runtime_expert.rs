@@ -402,3 +402,113 @@ fn selected_scheduler_accepts_explicit_normalized_weights_without_inventing_soft
         .is_ok()
     );
 }
+#[allow(
+    dead_code,
+    reason = "the shared-expert fixture is included whole; this target uses a subset"
+)]
+#[path = "support/shared_expert.rs"]
+mod shared_fixtures;
+use shared_fixtures::*;
+fn run_shared(spec: Spec) -> Vec<f32> {
+    let (_d, mut r, input, decision) = shared_fixture(spec, ReferenceFaultPlan::new());
+    let outcome = ok(run(&mut r, input, decision));
+    let words = output_words(&r, outcome);
+    assert_eq!(read(&r, input), bytes(&INPUT));
+    assert_eq!(r.activation_store().reserved_bytes(), 0);
+    assert_eq!(r.activation_store().quarantined_bytes(), 0);
+    assert_eq!(r.activation_store().resident_bytes(), 16);
+    words
+}
+fn bits(values: &[f32]) -> Vec<u32> {
+    values.iter().map(|v| v.to_bits()).collect()
+}
+#[test]
+fn routed_experts_accumulate_in_ascending_candidate_order_not_rank_order() {
+    let spec = Spec::ordering(false);
+    let want = expected(&spec);
+    // The fixture is only meaningful if the two summation orders differ in f32.
+    assert_ne!(bits(&want.ascending), bits(&want.rank_order));
+    assert_eq!(bits(&run_shared(spec)), bits(&want.ascending));
+}
+#[test]
+fn shared_expert_is_added_after_the_ascending_routed_sum_with_weight_one() {
+    let spec = Spec::ordering(true);
+    let want = expected(&spec);
+    assert_ne!(bits(&want.ascending), bits(&want.rank_order));
+    assert_ne!(
+        bits(&want.ascending),
+        bits(&expected(&Spec::ordering(false)).ascending),
+        "the shared output must change the sum"
+    );
+    assert_eq!(bits(&run_shared(spec)), bits(&want.ascending));
+}
+#[test]
+fn shared_expert_is_added_last_not_first() {
+    let spec = Spec::shared_dominates();
+    let want = expected(&spec);
+    assert_ne!(bits(&want.ascending), bits(&want.shared_first));
+    assert_eq!(bits(&run_shared(spec)), bits(&want.ascending));
+}
+#[test]
+fn with_zero_routed_weights_the_output_is_exactly_the_shared_expert() {
+    let mut spec = Spec::ordering(true);
+    spec.targets = [0.; 3];
+    let want = expected(&spec);
+    assert_eq!(bits(&want.ascending), bits(&want.shared));
+    assert_eq!(bits(&run_shared(spec)), bits(&want.shared));
+}
+#[test]
+fn shared_expert_uses_the_plan_clamp_gate_upper_only_and_up_symmetric() {
+    let mut spec = Spec::shared_dominates();
+    spec.targets = [1., 1., 1.];
+    spec.clamp = 1.5;
+    let clamped = expected(&spec);
+    let mut unclamped = spec;
+    unclamped.clamp = 0.;
+    assert_ne!(
+        bits(&clamped.shared),
+        bits(&expected(&unclamped).shared),
+        "the clamp must reach the shared projections"
+    );
+    // Gate 2.0 and 6.0 clamp to 1.5 while -1.75 stays; up -3.0 clamps to -1.5.
+    assert_eq!(bits(&run_shared(spec)), bits(&clamped.ascending));
+}
+#[test]
+fn shared_expert_runs_after_every_routed_expert_with_no_routing_scale() {
+    let (_d, mut r, input, decision) = shared_fixture(Spec::lifecycle(), ReferenceFaultPlan::new());
+    let probe = r.device_memory().probe();
+    let before = ok(probe.timeline()).len();
+    ok(run(&mut r, input, decision));
+    let mut sequence = vec![];
+    for event in ok(probe.timeline()).into_iter().skip(before) {
+        if event.outcome() != DeviceMemoryOutcome::Completed {
+            continue;
+        }
+        match event.operation() {
+            ReferenceOperation::ExecuteLinear => sequence.push("linear"),
+            ReferenceOperation::Numerical {
+                primitive,
+                operation: NumericalExecutionOperation::Execute,
+            } => sequence.push(match primitive {
+                NumericalPrimitive::BlockScaledFp8Linear => "fp8",
+                NumericalPrimitive::Silu => "silu",
+                NumericalPrimitive::Multiply => "multiply",
+                NumericalPrimitive::Scale => "scale",
+                NumericalPrimitive::Residual => "residual",
+                other => panic!("unexpected primitive {other:?}"),
+            }),
+            _ => {}
+        }
+    }
+    let routed = ["linear", "linear", "silu", "multiply", "linear", "scale"];
+    let mut expected_sequence = vec![];
+    expected_sequence.extend(routed);
+    expected_sequence.extend(routed);
+    expected_sequence.push("residual");
+    expected_sequence.extend(routed);
+    expected_sequence.push("residual");
+    expected_sequence.extend(["fp8", "fp8", "silu", "multiply", "fp8", "residual"]);
+    // The final staging copy of the combined row.
+    expected_sequence.push("scale");
+    assert_eq!(sequence, expected_sequence);
+}

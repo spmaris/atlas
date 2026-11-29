@@ -10,6 +10,14 @@ mod hyper_connection_tests;
 #[path = "forward_latent_attention_tests.rs"]
 mod latent_attention_tests;
 
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "the shared forward oracle is included whole; this module uses a subset"
+)]
+#[path = "forward_shared_expert_tests.rs"]
+mod shared_expert_tests;
+
 use std::time::Instant;
 
 use atlas_backends::{

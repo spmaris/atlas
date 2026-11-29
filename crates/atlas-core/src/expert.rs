@@ -1,4 +1,6 @@
-use crate::{LogicalElementKind, PackedElementOrder, StoredDType, TensorRole, TensorSpec};
+use crate::{
+    LogicalElementKind, PackedElementOrder, StoredDType, TensorRole, TensorSpec, WeightGroupId,
+};
 use thiserror::Error;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -20,6 +22,12 @@ pub enum ExpertPlanError {
     Clamp,
     #[error("expert operation, projection roles, shape or storage contract is invalid")]
     Contract,
+    #[error("declared shared expert group is not a required SharedExpert group of this layer")]
+    SharedGroup,
+    #[error(
+        "shared expert projections must be one gate, up and down weight each, F32/BF16 or a block-scaled FP8 pair, with the declared geometry"
+    )]
+    SharedProjection,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExpertPlan {
@@ -28,6 +36,7 @@ pub struct ExpertPlan {
     clamp: u32,
     weight_source: RoutingWeightSource,
     placement: RoutingWeightPlacement,
+    shared: Option<WeightGroupId>,
 }
 impl ExpertPlan {
     pub fn new(
@@ -55,7 +64,17 @@ impl ExpertPlan {
             clamp: clamp.to_bits(),
             weight_source,
             placement,
+            shared: None,
         })
+    }
+    #[must_use]
+    pub const fn with_shared_group(mut self, group: WeightGroupId) -> Self {
+        self.shared = Some(group);
+        self
+    }
+    #[must_use]
+    pub const fn shared_group(self) -> Option<WeightGroupId> {
+        self.shared
     }
     #[must_use]
     pub const fn hidden_size(self) -> u64 {
@@ -111,6 +130,39 @@ impl ExpertPlan {
                 Ok(())
             }
             _ => Err(ExpertPlanError::Contract),
+        }
+    }
+}
+impl ExpertPlan {
+    /// Validates one projection of the shared expert. Unlike a routed expert,
+    /// which stores F32/BF16 or packed FP4, a shared projection is F32/BF16
+    /// (no scale tensor) or a block-scaled FP8 pair (`scale` is the member that
+    /// carries the matching scale role).
+    pub fn validate_shared_projection(
+        self,
+        role: TensorRole,
+        weight: &TensorSpec,
+        scale: Option<&TensorSpec>,
+    ) -> Result<(), ExpertPlanError> {
+        let shape = match role {
+            TensorRole::ExpertGateWeight | TensorRole::ExpertUpWeight => {
+                [self.intermediate, self.hidden]
+            }
+            TensorRole::ExpertDownWeight => [self.hidden, self.intermediate],
+            _ => return Err(ExpertPlanError::SharedProjection),
+        };
+        if weight.packed_layout().is_some() || weight.shape() != shape {
+            return Err(ExpertPlanError::SharedProjection);
+        }
+        match (weight.stored_dtype(), weight.quantization(), scale) {
+            (StoredDType::F32 | StoredDType::Bf16, None, None) => Ok(()),
+            (StoredDType::F8E4M3, Some(_), Some(scale)) => {
+                match crate::BlockScaledFp8Pair::new(weight, scale) {
+                    Ok(_) => Ok(()),
+                    Err(_) => Err(ExpertPlanError::SharedProjection),
+                }
+            }
+            _ => Err(ExpertPlanError::SharedProjection),
         }
     }
 }

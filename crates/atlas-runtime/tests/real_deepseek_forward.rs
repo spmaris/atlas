@@ -212,13 +212,17 @@ fn audit_operations(plan: &ModelPlan, gaps: &mut Vec<ContractGap>) {
                 if entry.expert_execution().is_none() {
                     gaps.push(ContractGap::MissingExpertPlan { operation, layer });
                 }
-                let requires_shared_expert = entry.required_weight_groups().any(|group| {
-                    matches!(
-                        plan.weight_group(group).map(|value| value.kind()),
-                        Some(WeightGroupKind::SharedExpert { .. })
-                    )
-                });
-                if requires_shared_expert {
+                let executed_shared_expert = entry
+                    .expert_execution()
+                    .and_then(|expert| expert.shared_group());
+                let requires_unexecuted_shared_expert =
+                    entry.required_weight_groups().any(|group| {
+                        matches!(
+                            plan.weight_group(group).map(|value| value.kind()),
+                            Some(WeightGroupKind::SharedExpert { .. })
+                        ) && executed_shared_expert != Some(group)
+                    });
+                if requires_unexecuted_shared_expert {
                     gaps.push(ContractGap::UnexecutedSharedExpert { operation, layer });
                 }
                 let requires_feed_forward_auxiliary = entry.required_weight_groups().any(|group| {
@@ -595,8 +599,9 @@ mod tests {
     };
 
     use atlas_core::{
-        DynamicBlockFp8Ue8m0Policy, Operation, OutputRounding, QuantizedInputPolicy, StoredDType,
-        TensorId, TensorRole, TensorSpec, WeightGroup, WeightGroupId, WeightGroupMember,
+        DynamicBlockFp8Ue8m0Policy, ExpertPlan, Operation, OutputRounding, QuantizedInputPolicy,
+        RoutingWeightPlacement, RoutingWeightSource, StoredDType, TensorId, TensorRole, TensorSpec,
+        WeightGroup, WeightGroupId, WeightGroupMember,
     };
 
     use super::fixtures::build_synthetic_checkpoint;
@@ -719,6 +724,103 @@ mod tests {
                 layer: 0,
             }]
         );
+    }
+
+    fn shared_expert_plan(shared_groups: &[u64], declared: Option<u64>) -> ModelPlan {
+        let roles = [
+            TensorRole::ExpertGateWeight,
+            TensorRole::ExpertUpWeight,
+            TensorRole::ExpertDownWeight,
+        ];
+        let mut tensors = Vec::new();
+        let mut groups = Vec::new();
+        let mut next_tensor = 0_u64;
+        let mut push_group = |id: u64, kind: WeightGroupKind| {
+            let mut members = Vec::new();
+            for role in roles {
+                let tensor = TensorId::new(next_tensor);
+                tensors.push(TensorSpec::new(
+                    tensor,
+                    format!("tensor.{next_tensor}"),
+                    vec![2, 2],
+                    StoredDType::F32,
+                    None,
+                ));
+                members.push(WeightGroupMember::new(tensor, role));
+                next_tensor += 1;
+            }
+            groups.push(WeightGroup::new(WeightGroupId::new(id), kind, members));
+        };
+        push_group(
+            1,
+            WeightGroupKind::Expert {
+                layer: 0,
+                expert: 0,
+            },
+        );
+        for id in shared_groups {
+            push_group(*id, WeightGroupKind::SharedExpert { layer: 0 });
+        }
+        let mut expert = match ExpertPlan::new(
+            2,
+            2,
+            0.,
+            RoutingWeightSource::Normalized,
+            RoutingWeightPlacement::BeforeDown,
+        ) {
+            Ok(value) => value,
+            Err(error) => panic!("expert plan rejected: {error:?}"),
+        };
+        if let Some(group) = declared {
+            expert = expert.with_shared_group(WeightGroupId::new(group));
+        }
+        let operations = vec![
+            Operation::with_routed_weights(
+                OperationKind::SparseExperts { layer: 0 },
+                shared_groups
+                    .iter()
+                    .map(|id| WeightGroupId::new(*id))
+                    .collect(),
+                vec![WeightGroupId::new(1)],
+                1,
+            )
+            .with_expert_execution(expert),
+        ];
+        match ModelPlan::new("shared-expert", tensors, groups, operations) {
+            Ok(value) => value,
+            Err(error) => panic!("minimal plan rejected: {error:?}"),
+        }
+    }
+
+    #[test]
+    fn a_required_shared_expert_is_a_gap_unless_the_expert_plan_declares_it() {
+        let mut gaps = Vec::new();
+        audit_operations(&shared_expert_plan(&[2], None), &mut gaps);
+        assert_eq!(
+            gaps,
+            vec![ContractGap::UnexecutedSharedExpert {
+                operation: 0,
+                layer: 0,
+            }]
+        );
+
+        let mut gaps = Vec::new();
+        audit_operations(&shared_expert_plan(&[2], Some(2)), &mut gaps);
+        assert_eq!(gaps, Vec::<ContractGap>::new());
+
+        let mut gaps = Vec::new();
+        audit_operations(&shared_expert_plan(&[2, 3], Some(2)), &mut gaps);
+        assert_eq!(
+            gaps,
+            vec![ContractGap::UnexecutedSharedExpert {
+                operation: 0,
+                layer: 0,
+            }]
+        );
+
+        let mut gaps = Vec::new();
+        audit_operations(&shared_expert_plan(&[], None), &mut gaps);
+        assert_eq!(gaps, Vec::<ContractGap>::new());
     }
 
     fn single_group_plan(

@@ -158,3 +158,44 @@ fn partial_scale_blocks_and_low_first_order_are_not_transposed() {
         assert!(PackedF4Geometry::new(n, m).is_err());
     }
 }
+/// Columns above one 32-column scale block: the oracle (`gemm_rows` Fp4 arm)
+/// sums each block from zero over the unscaled E2M1 values in ascending column
+/// order, multiplies that partial by the block's E8M0 scale and only then adds
+/// it to the row accumulator. The flat `sum += x * (v * scale)` order differs
+/// once a block partial is rounded into a larger accumulator.
+#[test]
+fn blocks_are_summed_unscaled_then_scaled_then_accumulated() {
+    let mut b = ReferenceDeviceMemory::new();
+    let tiny = 3.0 * 2_f32.powi(-26);
+    let mut x = [0_f32; 34];
+    x[0] = 1.0;
+    x[32] = tiny;
+    x[33] = tiny;
+    let input: Vec<u8> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut row = vec![0_u8; 17];
+    row[0] = 0x02; // column 0 = 1.0, column 1 = 0.0
+    row[16] = 0x22; // columns 32 and 33 = 1.0
+    let weights: Vec<u8> = [row.clone(), row].concat();
+    let mut input = alloc(&mut b, &input);
+    let mut weights = alloc(&mut b, &weights);
+    let mut scales = alloc(&mut b, &[127, 127, 127, 128]);
+    let mut output = alloc(&mut b, &[0xaa; 8]);
+    ok(b.execute_packed_f4_to_f32(
+        ok(DeviceAllocationView::new(&input, 0, 136)),
+        ok(DeviceAllocationView::new(&weights, 0, 34)),
+        ok(DeviceAllocationView::new(&scales, 0, 4)),
+        ok(PackedF4Geometry::new(34, 2)),
+        ok(DeviceAllocationViewMut::new(&mut output, 0, 8)),
+    ));
+    ok(b.synchronize_packed_f4());
+    let bytes = ok(b.read_allocation_bytes(&output, 0, 8));
+    let first = f32::from_le_bytes(ok(bytes[..4].try_into()));
+    let second = f32::from_le_bytes(ok(bytes[4..].try_into()));
+    // 1 + 1.5 * 2^-24 rounds to 1 + 2^-23; flat order would stay at 1.0.
+    assert_eq!(first.to_bits(), (1.0_f32 + 2_f32.powi(-23)).to_bits());
+    // 1 + 1.5 * 2^-23 is a tie that rounds to even, 1 + 2^-22; flat order gives 1.0.
+    assert_eq!(second.to_bits(), (1.0_f32 + 2_f32.powi(-22)).to_bits());
+    for a in [&mut input, &mut weights, &mut scales, &mut output] {
+        ok(b.release_device_allocation(a));
+    }
+}

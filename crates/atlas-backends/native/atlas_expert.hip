@@ -2,6 +2,7 @@
 #include <hip/hip_runtime.h>
 #include <cmath>
 #include <limits>
+#pragma clang fp contract(off)
 namespace {
 template<unsigned Kind> __global__ void pointwise(const float* x,const float* r,uint64_t n,float scalar,float* y){
     for(uint64_t i=0;i<n;++i){
@@ -11,19 +12,27 @@ template<unsigned Kind> __global__ void pointwise(const float* x,const float* r,
     }
 }
 bool span(const void* p,uint64_t offset,uint64_t n){const uint64_t max=static_cast<uint64_t>(std::numeric_limits<size_t>::max());return p!=nullptr && n!=0u && offset<=max && n<=(max-offset)/4u;}
+// Per row: each 32-column scale block is summed from zero over the unscaled E2M1
+// values in ascending column order, multiplied by its E8M0 scale, then added to
+// the row accumulator, blocks ascending (the CPU reference order).
 __global__ void packed_f4(const float* x,const unsigned char* w,const unsigned char* s,uint64_t columns,uint64_t rows,float* y){
     const uint64_t row=static_cast<uint64_t>(blockIdx.x)*blockDim.x+threadIdx.x;
     if(row>=rows)return;
     const uint64_t blocks=columns/32u+(columns%32u!=0u);
     const float magnitudes[8]={0.0f,0.5f,1.0f,1.5f,2.0f,3.0f,4.0f,6.0f};
-    float sum=0.0f;
-    for(uint64_t c=0;c<columns;++c){
-        const unsigned byte=w[row*(columns/2u)+c/2u];const unsigned nibble=c%2u==0u?byte&15u:byte>>4u;
-        const unsigned encoded=s[row*blocks+c/32u];
+    float accumulator=0.0f;
+    for(uint64_t block=0;block<blocks;++block){
+        float partial=0.0f;
+        const uint64_t end=(block*32u+32u)<columns?(block*32u+32u):columns;
+        for(uint64_t c=block*32u;c<end;++c){
+            const unsigned byte=w[row*(columns/2u)+c/2u];const unsigned nibble=c%2u==0u?byte&15u:byte>>4u;
+            const float v=nibble&8u?-magnitudes[nibble&7u]:magnitudes[nibble&7u];
+            partial=__fadd_rn(partial,__fmul_rn(x[c],v));
+        }
+        const unsigned encoded=s[row*blocks+block];
         const float scale=encoded==0u?__uint_as_float(0x00400000u):(encoded==255u?__uint_as_float(0x7fc00000u):__uint_as_float(encoded<<23u));
-        const float v=nibble&8u?-magnitudes[nibble&7u]:magnitudes[nibble&7u];
-        sum=__fadd_rn(sum,__fmul_rn(x[c],__fmul_rn(v,scale)));
-    }y[row]=sum;
+        accumulator=__fadd_rn(accumulator,__fmul_rn(partial,scale));
+    }y[row]=accumulator;
 }
 }
 extern "C" int32_t atlas_hip_packed_f4_v1(const void* input,uint64_t io,const void* weights,uint64_t wo,const void* scales,uint64_t so,uint64_t columns,uint64_t rows,void* output,uint64_t oo){
