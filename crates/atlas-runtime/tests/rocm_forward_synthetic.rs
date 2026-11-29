@@ -411,3 +411,108 @@ fn rocm_synthetic_forward_pass_matches_cpu_reference() {
         "rocm_forward_probes compared_stages=9 routing_decisions=2 selected_experts=4 stage_snapshot_bytes=320 score_readback_bytes=64 bytes_processed=384 elapsed_us={probe_elapsed_us} (warm diagnostic GPU run, separate from cold coordinator measurement and CPU snapshots)"
     );
 }
+
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_four_stream_embedding_rows_are_bit_identical_to_cpu() {
+    let ordinal = std::env::var("ATLAS_ROCM_TEST_ORDINAL")
+        .map(|s| ok(s.parse()))
+        .unwrap_or(0);
+    let devices = ok(RocmBackend::new().enumerate_devices());
+    let device = ok(select_device(
+        &devices,
+        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+    ));
+    let streams = ok(atlas_core::ResidualStreams::new(4));
+    let config = SyntheticMoeConfig::tiny();
+    let execution = ExecutionContext::new(
+        ExecutionTraceId::new(6203),
+        TokenId::new(3),
+        TokenPosition::new(0),
+    );
+    let row_bytes = u64::from(config.hidden_size()) * 4;
+
+    let (_cpu_dir, cpu_checkpoint, _) = build_synthetic_checkpoint(&config);
+    let cpu_plan =
+        ok(SyntheticMoeAdapter.build_plan(&config, &cpu_checkpoint)).with_residual_streams(streams);
+    let mut cpu_runtime = ok(Runtime::new(
+        cpu_plan,
+        cpu_checkpoint,
+        HostStoreCapacity::new(65536),
+        ok(RuntimeDeviceCapacity::new(
+            DeviceStoreCapacity::new(65536),
+            ActivationStoreCapacity::new(256),
+        )),
+        ReferenceDeviceMemory::with_reported_capacity(131_072),
+    ));
+    let mut cpu_activation = None;
+    for action in ok(cpu_runtime.next_actions(0, Some(OperationInput::Token { execution }), None)) {
+        if let SchedulerActionOutcome::Executed {
+            activation, shape, ..
+        } = ok(cpu_runtime.execute_embedding_scheduler_action(action))
+        {
+            assert_eq!(shape, [4, u64::from(config.hidden_size())]);
+            cpu_activation = Some(activation);
+        }
+    }
+    let cpu_bytes = {
+        let id = cpu_activation.expect("cpu embedding activation");
+        let activation = cpu_runtime
+            .activation_store()
+            .activation(id)
+            .expect("committed cpu embedding");
+        let span = activation.span();
+        ok(cpu_runtime.device_memory().read_allocation_bytes(
+            activation.allocations()[span.allocation_index()].allocation(),
+            span.offset(),
+            span.length(),
+        ))
+    };
+    assert_eq!(cpu_bytes.len() as u64, 4 * row_bytes);
+
+    let (_gpu_dir, gpu_checkpoint, _) = build_synthetic_checkpoint(&config);
+    let gpu_plan =
+        ok(SyntheticMoeAdapter.build_plan(&config, &gpu_checkpoint)).with_residual_streams(streams);
+    let mut gpu_runtime = ok(Runtime::new(
+        gpu_plan,
+        gpu_checkpoint,
+        HostStoreCapacity::new(65536),
+        ok(RuntimeDeviceCapacity::new(
+            DeviceStoreCapacity::new(65536),
+            ActivationStoreCapacity::new(256),
+        )),
+        ok(RocmDeviceMemory::open(device)),
+    ));
+    let mut gpu_activation = None;
+    for action in ok(gpu_runtime.next_actions(0, Some(OperationInput::Token { execution }), None)) {
+        if let SchedulerActionOutcome::Executed {
+            activation, shape, ..
+        } = ok(gpu_runtime.execute_embedding_scheduler_action(action))
+        {
+            assert_eq!(shape, [4, u64::from(config.hidden_size())]);
+            gpu_activation = Some(activation);
+        }
+    }
+    let gpu_bytes = {
+        let id = gpu_activation.expect("rocm embedding activation");
+        let activation = gpu_runtime
+            .activation_store()
+            .activation(id)
+            .expect("committed rocm embedding");
+        let span = activation.span();
+        ok(gpu_runtime.device_memory().read_allocation_bytes(
+            activation.allocations()[span.allocation_index()].allocation(),
+            span.offset(),
+            span.length(),
+        ))
+    };
+    assert_eq!(gpu_bytes, cpu_bytes);
+    for row in gpu_bytes.chunks_exact(row_bytes as usize) {
+        assert_eq!(row, &cpu_bytes[..row_bytes as usize]);
+    }
+    assert_eq!(
+        gpu_runtime.activation_store().resident_bytes(),
+        4 * row_bytes
+    );
+    assert_eq!(gpu_runtime.activation_store().quarantined_bytes(), 0);
+}

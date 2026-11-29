@@ -21,16 +21,17 @@ pub use observability::{
 pub use observability::{TokenExecution, TokenSummary};
 
 pub use activation_store::{
-    ActivationStoreCapacity, ActivationStoreCommitFailure, DeviceActivation, DeviceActivationSpan,
-    DeviceActivationStore, OwnedActivationAllocation, StagedDeviceActivation,
+    ActivationRowsView, ActivationStoreCapacity, ActivationStoreCommitFailure, DeviceActivation,
+    DeviceActivationSpan, DeviceActivationStore, OwnedActivationAllocation, StagedDeviceActivation,
 };
 pub use device_store::{
     DeviceAllocationSpan, DeviceStore, DeviceStoreCapacity, DeviceStoreCommitFailure,
     DeviceTensorBuffer, DeviceWeightGroup, OwnedDeviceAllocation, StagedDeviceWeightGroup,
 };
 pub use error::{
-    ActivationStoreError, DeviceCleanupFailure, DeviceStoreError, HostStoreError, LinearContract,
-    ResidencyError, RuntimeDeviceCapacityError, RuntimeError, SchedulerError,
+    ActivationRowsViewError, ActivationStoreError, DeviceCleanupFailure, DeviceStoreError,
+    HostStoreError, LinearContract, ResidencyError, RuntimeDeviceCapacityError, RuntimeError,
+    SchedulerError,
 };
 pub use host_store::{HostStore, HostStoreCapacity, HostTensorBuffer, HostWeightGroup};
 pub use residency::{

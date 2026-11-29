@@ -7,6 +7,7 @@ mod id;
 mod normalization;
 mod numerics;
 mod plan;
+mod residual_streams;
 mod routing;
 mod tensor;
 mod weight_group;
@@ -27,6 +28,7 @@ pub use numerics::{
 pub use plan::{
     ModelPlan, Operation, OperationKind, PlanExclusion, PlanExclusionReason, RoutedWeightGroups,
 };
+pub use residual_streams::{ResidualStreams, ResidualStreamsError};
 pub use routing::{
     DenseRoutingPlan, ExpertSelection, RoutingDecision, RoutingError, RoutingNormalization,
     RoutingPlan,

@@ -209,6 +209,7 @@ pub struct ModelPlan {
     operations: Vec<Operation>,
     exclusions: Vec<PlanExclusion>,
     quantized_input_policy: crate::QuantizedInputPolicy,
+    residual_streams: crate::ResidualStreams,
 }
 
 impl ModelPlan {
@@ -456,6 +457,7 @@ impl ModelPlan {
             operations,
             exclusions,
             quantized_input_policy: crate::QuantizedInputPolicy::NoneF32,
+            residual_streams: crate::ResidualStreams::SINGLE,
         })
     }
 
@@ -471,6 +473,17 @@ impl ModelPlan {
     #[must_use]
     pub const fn quantized_input_policy(&self) -> crate::QuantizedInputPolicy {
         self.quantized_input_policy
+    }
+
+    #[must_use]
+    pub const fn with_residual_streams(mut self, streams: crate::ResidualStreams) -> Self {
+        self.residual_streams = streams;
+        self
+    }
+
+    #[must_use]
+    pub const fn residual_streams(&self) -> crate::ResidualStreams {
+        self.residual_streams
     }
 
     #[must_use]

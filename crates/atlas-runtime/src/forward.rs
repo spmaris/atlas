@@ -99,6 +99,11 @@ struct CheckedFinalNormalization {
     output_bytes: u64,
 }
 
+/// Strict single-row view: only a committed F32 `[1, width]` activation is
+/// accepted. Any other row count is refused through the caller's own typed
+/// contract error, so every single-row consumer rejects multi-row (residual
+/// stream) activations explicitly. Multi-row consumers use
+/// `DeviceActivationStore::rows_view`.
 fn activation_view_1d<A: DeviceAllocation>(
     store: &DeviceActivationStore<A>,
     id: ActivationId,

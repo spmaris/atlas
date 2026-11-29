@@ -597,7 +597,12 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             });
         }
         let hidden_size = tensor.shape[1];
-        let output_bytes = match hidden_size.checked_mul(4) {
+        let streams = u64::from(self.plan.residual_streams().get());
+        let row_bytes = match hidden_size.checked_mul(4) {
+            Some(value) => value,
+            None => return Err(RuntimeError::ActivationByteOverflow { tensor: tensor.id }),
+        };
+        let output_bytes = match row_bytes.checked_mul(streams) {
             Some(value) => value,
             None => return Err(RuntimeError::ActivationByteOverflow { tensor: tensor.id }),
         };
@@ -662,7 +667,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let mut staged = StagedDeviceActivation::new(
             activation,
             StoredDType::F32,
-            vec![1, hidden_size],
+            vec![streams, hidden_size],
             output_bytes,
             device_id,
             DeviceActivationSpan::new(0, 0, output_bytes),
@@ -695,73 +700,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 ));
             }
         };
-        let weight_view = match DeviceAllocationView::new(
-            weight_allocation,
-            weight_span.offset(),
-            weight_span.length(),
-        ) {
-            Ok(value) => value,
-            Err(source) => {
-                let primary = RuntimeError::EmbeddingExecution {
-                    operation: operation_index,
-                    token,
-                    activation,
-                    source,
-                };
-                return Err(cleanup_staged_activation(
-                    &mut self.activation_store,
-                    &mut self.device_memory,
-                    activation,
-                    staged,
-                    primary,
-                    execution,
-                    operation_index,
-                ));
-            }
-        };
-        let output_allocation = match staged.allocation_mut(output_index) {
-            Some(value) => value,
-            None => {
-                let primary = RuntimeError::ActivationStore {
-                    activation,
-                    source: ActivationStoreError::MissingAllocation {
-                        index: output_index,
-                    },
-                };
-                return Err(cleanup_staged_activation(
-                    &mut self.activation_store,
-                    &mut self.device_memory,
-                    activation,
-                    staged,
-                    primary,
-                    execution,
-                    operation_index,
-                ));
-            }
-        };
-        let output_view = match DeviceAllocationViewMut::new(output_allocation, 0, output_bytes) {
-            Ok(value) => value,
-            Err(source) => {
-                let primary = RuntimeError::EmbeddingExecution {
-                    operation: operation_index,
-                    token,
-                    activation,
-                    source,
-                };
-                return Err(cleanup_staged_activation(
-                    &mut self.activation_store,
-                    &mut self.device_memory,
-                    activation,
-                    staged,
-                    primary,
-                    execution,
-                    operation_index,
-                ));
-            }
-        };
         atlas_utils::info!(
-                    execution_trace_id = execution.execution_trace_id().value(),
-                    token_position = execution.token_position().value(),
+            execution_trace_id = execution.execution_trace_id().value(),
+            token_position = execution.token_position().value(),
             operation_index,
             token_id = token.value(),
             group_id = group.value(),
@@ -772,61 +713,137 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             output_dtype = ?StoredDType::F32,
             vocabulary = tensor.shape[0],
             hidden_size,
+            streams,
             output_bytes,
             phase = "execute",
             "executing embedding lookup"
         );
-        let execution_started = Instant::now();
-        let result = self.device_memory.execute_embedding_to_f32(
-            weight_view,
-            &tensor.shape,
-            tensor.stored_dtype,
-            token,
-            output_view,
-        );
-        crate::observability::add_time(
-            &mut measurements.execution_nanoseconds,
-            execution_started.elapsed().as_nanos(),
-            &mut measurements.measurement_saturated,
-        );
-        match result {
-            Ok(()) => {}
-            Err(source) => {
-                atlas_utils::error!(
-                    execution_trace_id = execution.execution_trace_id().value(),
-                    token_position = execution.token_position().value(),
-                    operation_index,
-                    token_id = token.value(),
-                    activation_id = activation.value(),
-                    group_id = group.value(),
-                    tensor_id = tensor.id.value(),
-                    backend_kind = self.device_memory.device().backend().name(),
-                    device_ordinal = self.device_memory.device().ordinal(),
-                    weight_dtype = ?tensor.stored_dtype,
-                    output_dtype = ?StoredDType::F32,
-                    vocabulary = tensor.shape[0],
-                    hidden_size,
-                    output_bytes,
-                    phase = "execute",
-                    result = "failed",
-                    error = %source,
-                    "embedding execution failed"
-                );
-                let primary = RuntimeError::EmbeddingExecution {
-                    operation: operation_index,
-                    token,
-                    activation,
-                    source,
+        // One existing single-row embedding execution per residual stream, each
+        // into its own sub-span of the single output allocation. A plan with
+        // one stream performs exactly one execution into the whole allocation.
+        for stream_row in 0..streams {
+            let weight_view = match DeviceAllocationView::new(
+                weight_allocation,
+                weight_span.offset(),
+                weight_span.length(),
+            ) {
+                Ok(value) => value,
+                Err(source) => {
+                    let primary = RuntimeError::EmbeddingExecution {
+                        operation: operation_index,
+                        token,
+                        activation,
+                        source,
+                    };
+                    return Err(cleanup_staged_activation(
+                        &mut self.activation_store,
+                        &mut self.device_memory,
+                        activation,
+                        staged,
+                        primary,
+                        execution,
+                        operation_index,
+                    ));
+                }
+            };
+            let output_allocation = match staged.allocation_mut(output_index) {
+                Some(value) => value,
+                None => {
+                    let primary = RuntimeError::ActivationStore {
+                        activation,
+                        source: ActivationStoreError::MissingAllocation {
+                            index: output_index,
+                        },
+                    };
+                    return Err(cleanup_staged_activation(
+                        &mut self.activation_store,
+                        &mut self.device_memory,
+                        activation,
+                        staged,
+                        primary,
+                        execution,
+                        operation_index,
+                    ));
+                }
+            };
+            // Saturation cannot be reached (`output_bytes` was checked above);
+            // if it ever were, the span check below fails with a typed error.
+            let row_offset = stream_row.saturating_mul(row_bytes);
+            let output_view =
+                match DeviceAllocationViewMut::new(output_allocation, row_offset, row_bytes) {
+                    Ok(value) => value,
+                    Err(source) => {
+                        let primary = RuntimeError::EmbeddingExecution {
+                            operation: operation_index,
+                            token,
+                            activation,
+                            source,
+                        };
+                        return Err(cleanup_staged_activation(
+                            &mut self.activation_store,
+                            &mut self.device_memory,
+                            activation,
+                            staged,
+                            primary,
+                            execution,
+                            operation_index,
+                        ));
+                    }
                 };
-                return Err(cleanup_staged_activation(
-                    &mut self.activation_store,
-                    &mut self.device_memory,
-                    activation,
-                    staged,
-                    primary,
-                    execution,
-                    operation_index,
-                ));
+            let execution_started = Instant::now();
+            let result = self.device_memory.execute_embedding_to_f32(
+                weight_view,
+                &tensor.shape,
+                tensor.stored_dtype,
+                token,
+                output_view,
+            );
+            crate::observability::add_time(
+                &mut measurements.execution_nanoseconds,
+                execution_started.elapsed().as_nanos(),
+                &mut measurements.measurement_saturated,
+            );
+            match result {
+                Ok(()) => {}
+                Err(source) => {
+                    atlas_utils::error!(
+                        execution_trace_id = execution.execution_trace_id().value(),
+                        token_position = execution.token_position().value(),
+                        operation_index,
+                        token_id = token.value(),
+                        activation_id = activation.value(),
+                        group_id = group.value(),
+                        tensor_id = tensor.id.value(),
+                        backend_kind = self.device_memory.device().backend().name(),
+                        device_ordinal = self.device_memory.device().ordinal(),
+                        weight_dtype = ?tensor.stored_dtype,
+                        output_dtype = ?StoredDType::F32,
+                        vocabulary = tensor.shape[0],
+                        hidden_size,
+                        streams,
+                        stream_row,
+                        output_bytes,
+                        phase = "execute",
+                        result = "failed",
+                        error = %source,
+                        "embedding execution failed"
+                    );
+                    let primary = RuntimeError::EmbeddingExecution {
+                        operation: operation_index,
+                        token,
+                        activation,
+                        source,
+                    };
+                    return Err(cleanup_staged_activation(
+                        &mut self.activation_store,
+                        &mut self.device_memory,
+                        activation,
+                        staged,
+                        primary,
+                        execution,
+                        operation_index,
+                    ));
+                }
             }
         }
         let synchronization_started = Instant::now();
@@ -931,7 +948,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             operation_index,
             activation,
             logical_dtype: StoredDType::F32,
-            shape: [1, hidden_size],
+            shape: [streams, hidden_size],
             byte_len: output_bytes,
         })
     }

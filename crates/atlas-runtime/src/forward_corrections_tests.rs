@@ -348,3 +348,68 @@ fn logits_readback_is_not_execution_and_only_synchronized_bytes_are_confirmed() 
         assert_eq!(read(&runtime, activation).len(), 32);
     }
 }
+
+struct RowsTestAllocation {
+    device: DeviceId,
+    bytes: u64,
+}
+
+impl DeviceAllocation for RowsTestAllocation {
+    fn device_id(&self) -> DeviceId {
+        self.device
+    }
+
+    fn byte_len(&self) -> u64 {
+        self.bytes
+    }
+
+    fn is_released(&self) -> bool {
+        false
+    }
+}
+
+fn commit_rows(
+    store: &mut DeviceActivationStore<RowsTestAllocation>,
+    device: DeviceId,
+    rows: u64,
+    width: u64,
+) -> ActivationId {
+    let bytes = rows * width * 4;
+    let id = ok(store.reserve(bytes));
+    let mut staged = StagedDeviceActivation::new(
+        id,
+        StoredDType::F32,
+        vec![rows, width],
+        bytes,
+        device,
+        DeviceActivationSpan::new(0, 0, bytes),
+    );
+    staged.push_allocation(RowsTestAllocation { device, bytes }, bytes);
+    match store.commit(id, staged) {
+        Ok(()) => id,
+        Err(failure) => panic!("commit failed: {:?}", failure.error()),
+    }
+}
+
+#[test]
+fn one_dimensional_view_accepts_one_row_and_rejects_every_other_row_count() {
+    let device = DeviceId::new(atlas_backends::BackendKind::Cpu, 0);
+    let mut store = DeviceActivationStore::new(ActivationStoreCapacity::new(1024), device);
+    let single = commit_rows(&mut store, device, 1, 4);
+    let double = commit_rows(&mut store, device, 2, 4);
+    let quad = commit_rows(&mut store, device, 4, 4);
+    let view = |id| {
+        activation_view_1d(
+            &store,
+            id,
+            Some(4),
+            device,
+            || RuntimeError::ForwardContract,
+            |_| RuntimeError::ForwardContract,
+        )
+        .map(|(_, width, bytes)| (width, bytes))
+    };
+    assert!(matches!(view(single), Ok((4, 16))));
+    assert!(matches!(view(double), Err(RuntimeError::ForwardContract)));
+    assert!(matches!(view(quad), Err(RuntimeError::ForwardContract)));
+}
