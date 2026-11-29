@@ -398,6 +398,40 @@ impl ModelPlan {
                     }
                 }
             }
+            let scored_router = match operation.routing() {
+                Some(crate::RoutingPlan::Scored(metadata)) => Some(ScoredRouter {
+                    hidden: metadata.hidden_size(),
+                    candidates: metadata.candidates(),
+                    top_k: metadata.top_k(),
+                    selection_bias: metadata.selection_bias(),
+                    vocabulary: None,
+                }),
+                Some(crate::RoutingPlan::Hashed(metadata)) => Some(ScoredRouter {
+                    hidden: metadata.hidden_size(),
+                    candidates: metadata.candidates(),
+                    top_k: metadata.top_k(),
+                    selection_bias: false,
+                    vocabulary: Some(metadata.vocabulary()),
+                }),
+                _ => None,
+            };
+            if let Some(router) = scored_router {
+                match validate_scored_routing(
+                    operation,
+                    &router,
+                    &operations,
+                    &indexed_groups,
+                    &indexed_tensors,
+                ) {
+                    Ok(()) => {}
+                    Err(source) => {
+                        return Err(PlanError::Routing {
+                            operation: operation_index,
+                            source,
+                        });
+                    }
+                }
+            }
             if let Some(crate::AttentionPlan::DensePrefix(metadata)) = operation.attention() {
                 match validate_dense_attention(
                     operation,
@@ -787,6 +821,143 @@ fn validate_dense_routing(
     {
         return Err(invalid);
     }
+    validate_routing_consumer(
+        layer,
+        metadata.hidden_size(),
+        metadata.candidates(),
+        metadata.top_k(),
+        |source| {
+            source != crate::RoutingWeightSource::Normalized
+                || metadata.normalization() == crate::RoutingNormalization::SelectedSoftmax
+        },
+        operations,
+        groups,
+    )
+}
+
+struct ScoredRouter<'a> {
+    hidden: u64,
+    candidates: &'a [WeightGroupId],
+    top_k: usize,
+    selection_bias: bool,
+    vocabulary: Option<u64>,
+}
+
+fn validate_scored_routing(
+    operation: &Operation,
+    router: &ScoredRouter<'_>,
+    operations: &[Operation],
+    groups: &BTreeMap<WeightGroupId, WeightGroup>,
+    tensors: &BTreeMap<TensorId, TensorSpec>,
+) -> Result<(), crate::RoutingError> {
+    use crate::RoutingError;
+    let layer = match operation.kind() {
+        OperationKind::Routing { layer } => *layer,
+        _ => return Err(RoutingError::PlanContract),
+    };
+    let mut required = operation.required_weight_groups();
+    let group = match required.next().and_then(|id| groups.get(&id)) {
+        Some(g)
+            if required.next().is_none()
+                && operation.routed_weight_groups().is_none()
+                && g.kind() == &WeightGroupKind::Router { layer } =>
+        {
+            g
+        }
+        _ => return Err(RoutingError::PlanContract),
+    };
+    let mut weight = None;
+    let mut bias = None;
+    let mut table = None;
+    for member in group.members() {
+        let (slot, allowed) = match member.role() {
+            TensorRole::Weight => (&mut weight, true),
+            TensorRole::RouterSelectionBias => (&mut bias, router.selection_bias),
+            TensorRole::RouterHashTable => (&mut table, router.vocabulary.is_some()),
+            role => return Err(RoutingError::RouterTensorRole { role }),
+        };
+        if !allowed || slot.replace(member.tensor()).is_some() {
+            return Err(RoutingError::RouterTensorRole {
+                role: member.role(),
+            });
+        }
+    }
+    let experts = router.candidates.len() as u64;
+    let check = |role: TensorRole,
+                 id: Option<TensorId>,
+                 shape: &[u64],
+                 dtypes: &[StoredDType]|
+     -> Result<(), RoutingError> {
+        let tensor = match id.and_then(|id| tensors.get(&id)) {
+            Some(t) => t,
+            None => return Err(RoutingError::RouterTensorRole { role }),
+        };
+        if tensor.shape() != shape
+            || tensor.quantization().is_some()
+            || tensor.packed_layout().is_some()
+        {
+            return Err(RoutingError::RouterTensorShape { role });
+        }
+        if !dtypes.contains(&tensor.stored_dtype()) {
+            return Err(RoutingError::RouterTensorDType {
+                role,
+                dtype: tensor.stored_dtype(),
+            });
+        }
+        Ok(())
+    };
+    match check(
+        TensorRole::Weight,
+        weight,
+        &[experts, router.hidden],
+        &[StoredDType::F32, StoredDType::Bf16],
+    ) {
+        Ok(()) => {}
+        Err(error) => return Err(error),
+    }
+    if router.selection_bias {
+        match check(
+            TensorRole::RouterSelectionBias,
+            bias,
+            &[experts],
+            &[StoredDType::F32],
+        ) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if let Some(vocabulary) = router.vocabulary {
+        match check(
+            TensorRole::RouterHashTable,
+            table,
+            &[vocabulary, router.top_k as u64],
+            &[StoredDType::I64],
+        ) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    validate_routing_consumer(
+        layer,
+        router.hidden,
+        router.candidates,
+        router.top_k,
+        |source| source == crate::RoutingWeightSource::Normalized,
+        operations,
+        groups,
+    )
+}
+
+fn validate_routing_consumer(
+    layer: u32,
+    hidden: u64,
+    candidates: &[WeightGroupId],
+    top_k: usize,
+    weight_source_ok: impl Fn(crate::RoutingWeightSource) -> bool,
+    operations: &[Operation],
+    groups: &BTreeMap<WeightGroupId, WeightGroup>,
+) -> Result<(), crate::RoutingError> {
+    let invalid = crate::RoutingError::PlanContract;
     let mut consumers = operations
         .iter()
         .filter(|o| o.kind() == &OperationKind::SparseExperts { layer });
@@ -799,20 +970,14 @@ fn validate_dense_routing(
         None => return Err(invalid),
     };
     if let Some(expert) = consumer.expert_execution()
-        && (expert.hidden_size() != metadata.hidden_size()
-            || (expert.weight_source() == crate::RoutingWeightSource::Normalized
-                && metadata.normalization() != crate::RoutingNormalization::SelectedSoftmax))
+        && (expert.hidden_size() != hidden || !weight_source_ok(expert.weight_source()))
     {
         return Err(invalid);
     }
-    if routed.max_active() != metadata.top_k()
-        || !routed
-            .candidates()
-            .eq(metadata.candidates().iter().copied())
-    {
+    if routed.max_active() != top_k || !routed.candidates().eq(candidates.iter().copied()) {
         return Err(invalid);
     }
-    for id in metadata.candidates() {
+    for id in candidates {
         match groups.get(id) {
             Some(g) if matches!(g.kind(),WeightGroupKind::Expert{layer:actual,..}if *actual==layer) =>
                 {}

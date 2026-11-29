@@ -58,7 +58,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let group_kind = match operation.kind() {
             OperationKind::Routing { layer } => {
                 match operation.routing() {
-                    Some(atlas_core::RoutingPlan::Dense(_)) => {}
+                    Some(
+                        atlas_core::RoutingPlan::Dense(_)
+                        | atlas_core::RoutingPlan::Scored(_)
+                        | atlas_core::RoutingPlan::Hashed(_),
+                    ) => {}
                     _ => {
                         return Err(RuntimeError::RoutingContract {
                             operation: operation_index,
@@ -72,13 +76,31 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         if expected.kind != group_kind {
             return Err(invalid(LinearContract::GroupKind));
         }
-        if expected.tensors.len() != 1 {
-            return Err(invalid(LinearContract::TensorCount));
-        }
-        let tensor = &expected.tensors[0];
-        if tensor.role != TensorRole::Weight {
-            return Err(invalid(LinearContract::TensorRole));
-        }
+        // A scored or hashed router group also holds its selection bias or hash
+        // table; those are host-side selection inputs, not linear operands.
+        let selection_members = matches!(
+            operation.routing(),
+            Some(atlas_core::RoutingPlan::Scored(_) | atlas_core::RoutingPlan::Hashed(_))
+        );
+        let tensor = if selection_members {
+            let mut weights = expected
+                .tensors
+                .iter()
+                .filter(|t| t.role == TensorRole::Weight);
+            match (weights.next(), weights.next()) {
+                (Some(value), None) => value,
+                _ => return Err(invalid(LinearContract::TensorCount)),
+            }
+        } else {
+            if expected.tensors.len() != 1 {
+                return Err(invalid(LinearContract::TensorCount));
+            }
+            let tensor = &expected.tensors[0];
+            if tensor.role != TensorRole::Weight {
+                return Err(invalid(LinearContract::TensorRole));
+            }
+            tensor
+        };
         if tensor.shape.len() != 2 {
             return Err(invalid(LinearContract::TensorRank));
         }

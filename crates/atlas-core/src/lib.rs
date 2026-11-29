@@ -16,6 +16,7 @@ mod numerics;
 mod plan;
 mod residual_streams;
 mod routing;
+mod scored_routing;
 mod tensor;
 mod weight_group;
 
@@ -46,6 +47,9 @@ pub use residual_streams::{ResidualStreams, ResidualStreamsError};
 pub use routing::{
     DenseRoutingPlan, ExpertSelection, RoutingDecision, RoutingError, RoutingNormalization,
     RoutingPlan,
+};
+pub use scored_routing::{
+    HashedRoutingPlan, RoutingScore, RoutingWeightNormalization, ScoredRoutingPlan,
 };
 pub use tensor::{
     LogicalElementKind, PackedElementOrder, PackedTensorLayout, QuantizationMetadata, TensorSpec,

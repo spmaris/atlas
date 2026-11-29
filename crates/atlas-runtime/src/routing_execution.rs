@@ -4,12 +4,26 @@ use crate::{
     WeightResolution, WeightResolutionOutcome,
 };
 use atlas_backends::{LinearExecutionBackend, RouterScoreReadbackBackend};
-use atlas_core::{ExecutionContext, ExpertSelection, RoutingDecision, RoutingPlan};
+use atlas_core::{
+    ExecutionContext, ExpertSelection, RoutingDecision, RoutingPlan, StoredDType, TensorRole,
+    WeightGroupId,
+};
 
+enum SelectionData {
+    None,
+    Bias(Vec<f32>),
+    Row(Vec<i64>),
+}
 #[derive(Debug)]
 pub enum RouterActionOutcome {
     Prepared(SchedulerActionOutcome),
     Routed(RoutingDecision),
+}
+fn executable_routing(routing: Option<&RoutingPlan>) -> bool {
+    matches!(
+        routing,
+        Some(RoutingPlan::Dense(_) | RoutingPlan::Scored(_) | RoutingPlan::Hashed(_))
+    )
 }
 fn cleanup_failed(error: &RuntimeError) -> bool {
     matches!(
@@ -101,12 +115,19 @@ impl<B: LinearExecutionBackend + RouterScoreReadbackBackend> Runtime<B> {
         measurements: &mut RoutingMeasurements,
     ) -> Result<RoutingDecision, RuntimeError> {
         if !self.plan.operations().get(operation).is_some_and(|o| {
-            matches!(o.kind(), OperationKind::Routing { .. })
-                && matches!(o.routing(), Some(RoutingPlan::Dense(_)))
+            matches!(o.kind(), OperationKind::Routing { .. }) && executable_routing(o.routing())
         }) {
             return Err(RuntimeError::RoutingContract { operation });
         }
         let checked = match self.validate_linear(operation, input) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        // Host-side selection data (bias, hash row) is read and validated before
+        // any activation is reserved or allocated: a missing or malformed host
+        // tensor, or a token outside the table, then fails without device work.
+        let selection = match self.read_selection_data(operation, checked.group, input.execution())
+        {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
@@ -221,13 +242,171 @@ impl<B: LinearExecutionBackend + RouterScoreReadbackBackend> Runtime<B> {
             .get(operation)
             .and_then(|o| o.routing())
         {
-            Some(RoutingPlan::Dense(v)) => v,
+            Some(v) if executable_routing(Some(v)) => v,
             _ => return Err(RuntimeError::RoutingContract { operation }),
         };
-        match RoutingDecision::from_scores(metadata, &scores) {
+        let decision = match (metadata, &selection) {
+            (RoutingPlan::Dense(v), SelectionData::None) => {
+                RoutingDecision::from_scores(v, &scores)
+            }
+            (RoutingPlan::Scored(v), SelectionData::Bias(bias)) => {
+                RoutingDecision::from_scored(v, &scores, Some(bias))
+            }
+            (RoutingPlan::Scored(v), SelectionData::None) => {
+                RoutingDecision::from_scored(v, &scores, None)
+            }
+            (RoutingPlan::Hashed(v), SelectionData::Row(row)) => {
+                RoutingDecision::from_hashed(v, input.execution().token_id(), &scores, row)
+            }
+            _ => return Err(RuntimeError::RoutingContract { operation }),
+        };
+        match decision {
             Ok(v) => Ok(v),
             Err(source) => Err(RuntimeError::RoutingSelection { operation, source }),
         }
+    }
+    fn read_selection_data(
+        &self,
+        operation: usize,
+        group: WeightGroupId,
+        execution: ExecutionContext,
+    ) -> Result<SelectionData, RuntimeError> {
+        let routing = match self
+            .plan
+            .operations()
+            .get(operation)
+            .and_then(|o| o.routing())
+        {
+            Some(v) => v,
+            None => return Err(RuntimeError::RoutingContract { operation }),
+        };
+        match routing {
+            RoutingPlan::Scored(v) if v.selection_bias() => {
+                let bytes = match self.host_selection_bytes(
+                    operation,
+                    group,
+                    TensorRole::RouterSelectionBias,
+                    StoredDType::F32,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                let mut bias = Vec::new();
+                match bias.try_reserve_exact(bytes.len() / 4) {
+                    Ok(()) => {}
+                    Err(source) => return Err(RuntimeError::RouterHostAllocation { source }),
+                }
+                for c in bytes.chunks_exact(4) {
+                    bias.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+                }
+                Ok(SelectionData::Bias(bias))
+            }
+            RoutingPlan::Hashed(v) => {
+                let row_index = match v.row_index(execution.token_id()) {
+                    Ok(v) => v,
+                    Err(source) => {
+                        return Err(RuntimeError::RoutingSelection { operation, source });
+                    }
+                };
+                let bytes = match self.host_selection_bytes(
+                    operation,
+                    group,
+                    TensorRole::RouterHashTable,
+                    StoredDType::I64,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                let row_bytes = match v.top_k().checked_mul(8) {
+                    Some(v) => v,
+                    None => return Err(RuntimeError::RoutingContract { operation }),
+                };
+                let row_ordinal = match usize::try_from(row_index) {
+                    Ok(v) => v,
+                    Err(_) => return Err(RuntimeError::RoutingContract { operation }),
+                };
+                let start = match row_ordinal.checked_mul(row_bytes) {
+                    Some(v) => v,
+                    None => return Err(RuntimeError::RoutingContract { operation }),
+                };
+                let row = match start
+                    .checked_add(row_bytes)
+                    .and_then(|end| bytes.get(start..end))
+                {
+                    Some(v) => v,
+                    None => return Err(RuntimeError::RoutingContract { operation }),
+                };
+                let mut ids = Vec::new();
+                match ids.try_reserve_exact(v.top_k()) {
+                    Ok(()) => {}
+                    Err(source) => return Err(RuntimeError::RouterHostAllocation { source }),
+                }
+                for c in row.chunks_exact(8) {
+                    ids.push(i64::from_le_bytes([
+                        c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7],
+                    ]));
+                }
+                // Reject a malformed row now, before any score exists.
+                match v.expert_ids(execution.token_id(), &ids) {
+                    Ok(_) => Ok(SelectionData::Row(ids)),
+                    Err(source) => Err(RuntimeError::RoutingSelection { operation, source }),
+                }
+            }
+            RoutingPlan::Dense(_) | RoutingPlan::Scored(_) => Ok(SelectionData::None),
+            RoutingPlan::Unsupported => Err(RuntimeError::RoutingContract { operation }),
+        }
+    }
+    fn host_selection_bytes(
+        &self,
+        operation: usize,
+        group: WeightGroupId,
+        role: TensorRole,
+        dtype: StoredDType,
+    ) -> Result<&[u8], RuntimeError> {
+        let expected = match self.expected_groups.get(&group) {
+            Some(v) => v,
+            None => return Err(RuntimeError::UnknownWeightGroup { group }),
+        };
+        let tensor = match expected.tensors.iter().find(|t| t.role == role) {
+            Some(v) => v,
+            None => return Err(RuntimeError::RoutingContract { operation }),
+        };
+        if tensor.stored_dtype != dtype {
+            return Err(RuntimeError::RouterHostTensorDType {
+                operation,
+                tensor: tensor.id,
+                expected: dtype,
+                actual: tensor.stored_dtype,
+            });
+        }
+        let host_group = match self.host_store.group(group) {
+            Some(v) => v,
+            None => {
+                let host = match self.residency.state(group) {
+                    Some(state) => state.host(),
+                    None => return Err(RuntimeError::UnknownWeightGroup { group }),
+                };
+                return Err(RuntimeError::HostStateNotReady { group, host });
+            }
+        };
+        let buffer = match host_group.tensor(tensor.id) {
+            Some(v) => v,
+            None => {
+                return Err(RuntimeError::MissingHostTensor {
+                    group,
+                    tensor: tensor.id,
+                });
+            }
+        };
+        if buffer.byte_len() != tensor.byte_len {
+            return Err(RuntimeError::RouterHostTensorLength {
+                operation,
+                tensor: tensor.id,
+                expected: tensor.byte_len,
+                actual: buffer.byte_len(),
+            });
+        }
+        Ok(buffer.bytes())
     }
     fn read_router_activation(
         &mut self,
@@ -504,7 +683,7 @@ impl crate::TokenExecution {
         progress: &mut RouterProgress,
     ) -> Result<RoutingDecision, RuntimeError> {
         let layer = match runtime.plan.operations().get(router_operation) {
-            Some(op) if matches!(op.routing(), Some(RoutingPlan::Dense(_))) => match op.kind() {
+            Some(op) if executable_routing(op.routing()) => match op.kind() {
                 OperationKind::Routing { layer } => *layer,
                 _ => {
                     return Err(RuntimeError::RoutingContract {
@@ -720,5 +899,330 @@ mod tests {
         ));
         assert!(next.finish().failed);
         assert_eq!(ok(r.device_memory.probe().timeline()).len(), before);
+    }
+
+    mod scored_fixtures {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/scored_routing.rs"
+        ));
+    }
+    use scored_fixtures::*;
+
+    const CAPACITY: u64 = 160;
+
+    fn timeline_len(s: &Scored) -> usize {
+        ok(s.runtime.device_memory.probe().timeline()).len()
+    }
+    fn nothing_retained_but_the_input(s: &Scored) {
+        assert_eq!(s.runtime.activation_store.resident_bytes(), 8);
+        assert_eq!(s.runtime.activation_store.reserved_bytes(), 0);
+        assert_eq!(s.runtime.activation_store.quarantined_bytes(), 0);
+    }
+    fn selection_facts(s: &Scored, role: TensorRole) -> (TensorId, StoredDType, u64) {
+        match s
+            .runtime
+            .expected_groups
+            .get(&s.router_group)
+            .and_then(|g| g.tensors.iter().find(|t| t.role == role))
+        {
+            Some(t) => (t.id, t.stored_dtype, t.byte_len),
+            None => panic!("no selection tensor"),
+        }
+    }
+    fn tamper(s: &mut Scored, role: TensorRole, dtype: Option<StoredDType>, len: Option<u64>) {
+        let group = s.router_group;
+        match s.runtime.expected_groups.get_mut(&group) {
+            Some(g) => {
+                for t in g.tensors.iter_mut().filter(|t| t.role == role) {
+                    if let Some(dtype) = dtype {
+                        t.stored_dtype = dtype;
+                    }
+                    if let Some(len) = len {
+                        t.byte_len = len;
+                    }
+                }
+            }
+            None => panic!("no router group"),
+        }
+    }
+    fn execute_action(s: &Scored, token: u64) -> SchedulerAction {
+        SchedulerAction::Execute {
+            operation_index: 1,
+            input: OperationInput::Activation {
+                execution: token_context(token),
+                activation: s.input,
+            },
+        }
+    }
+    fn route(s: &mut Scored, token: u64) -> Result<RoutingDecision, RuntimeError> {
+        TokenExecution::new(token_context(token)).route_and_prepare(&mut s.runtime, 1, 2, s.input)
+    }
+    fn picked(d: &RoutingDecision) -> Vec<(u64, usize, u32, u32, u32)> {
+        d.selections()
+            .map(|e| {
+                (
+                    e.group().value(),
+                    e.rank(),
+                    e.raw_score().to_bits(),
+                    e.selection_key().to_bits(),
+                    e.normalized_weight().map_or(0, f32::to_bits),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn scored_router_ranks_by_the_biased_key_and_weights_the_unbiased_scores() {
+        let mut s = scored_fixture(
+            Variant::ScoredWithBias,
+            CAPACITY,
+            ReferenceFaultPlan::new(),
+            true,
+        );
+        let mut token = TokenExecution::new(token_context(0));
+        let decision = ok(token.route_and_prepare(&mut s.runtime, 1, 2, s.input));
+        let (a, c) = (softplus_sqrt(2.), softplus_sqrt(5.));
+        let total = a + c;
+        assert_eq!(
+            picked(&decision),
+            vec![
+                (
+                    2,
+                    0,
+                    a.to_bits(),
+                    (a + 3.).to_bits(),
+                    ((a / total) * SCALE).to_bits()
+                ),
+                (
+                    4,
+                    1,
+                    c.to_bits(),
+                    c.to_bits(),
+                    ((c / total) * SCALE).to_bits()
+                ),
+            ]
+        );
+        assert_eq!(token.finish().selected_expert_count, 2);
+        nothing_retained_but_the_input(&s);
+    }
+
+    #[test]
+    fn hashed_router_follows_the_table_row_of_the_execution_token() {
+        let mut s = scored_fixture(Variant::Hashed, CAPACITY, ReferenceFaultPlan::new(), true);
+        let (a, b, c) = (softplus_sqrt(2.), softplus_sqrt(1.), softplus_sqrt(5.));
+        let d0 = ok(route(&mut s, 0));
+        let total = a + c;
+        assert_eq!(
+            picked(&d0),
+            vec![
+                (
+                    2,
+                    0,
+                    a.to_bits(),
+                    a.to_bits(),
+                    ((a / total) * SCALE).to_bits()
+                ),
+                (
+                    4,
+                    1,
+                    c.to_bits(),
+                    c.to_bits(),
+                    ((c / total) * SCALE).to_bits()
+                ),
+            ]
+        );
+        assert!(a < c);
+        let d1 = ok(route(&mut s, 1));
+        let total = b + c;
+        assert_eq!(
+            picked(&d1),
+            vec![
+                (
+                    3,
+                    0,
+                    b.to_bits(),
+                    b.to_bits(),
+                    ((b / total) * SCALE).to_bits()
+                ),
+                (
+                    4,
+                    1,
+                    c.to_bits(),
+                    c.to_bits(),
+                    ((c / total) * SCALE).to_bits()
+                ),
+            ]
+        );
+        nothing_retained_but_the_input(&s);
+    }
+
+    #[test]
+    fn bad_hash_tokens_and_rows_fail_before_any_device_work() {
+        for (token, expected) in [
+            (
+                4,
+                RoutingError::TokenOutOfVocabulary {
+                    token: 4,
+                    vocabulary: VOCABULARY,
+                },
+            ),
+            (
+                u64::MAX,
+                RoutingError::TokenOutOfVocabulary {
+                    token: u64::MAX,
+                    vocabulary: VOCABULARY,
+                },
+            ),
+            (2, RoutingError::HashedDuplicateExpert { candidate: 1 }),
+            (3, RoutingError::HashedNegativeExpert { slot: 1, value: -4 }),
+        ] {
+            let mut s = scored_fixture(Variant::Hashed, CAPACITY, ReferenceFaultPlan::new(), true);
+            let before = timeline_len(&s);
+            let mut execution = TokenExecution::new(token_context(token));
+            let result = execution.route_and_prepare(&mut s.runtime, 1, 2, s.input);
+            assert!(
+                matches!(&result, Err(RuntimeError::RoutingSelection { operation: 1, source }) if *source == expected),
+                "token {token}: {result:?}"
+            );
+            let summary = execution.finish();
+            assert!(summary.failed);
+            assert_eq!(summary.selected_expert_count, 0);
+            assert_eq!(
+                summary.cleanup,
+                CleanupStatus::NotNeeded,
+                "no score activation may exist"
+            );
+            assert_eq!(timeline_len(&s), before, "token {token}");
+            nothing_retained_but_the_input(&s);
+        }
+    }
+
+    #[test]
+    fn missing_or_malformed_host_selection_data_is_a_typed_error_before_device_work() {
+        for variant in [Variant::ScoredWithBias, Variant::Hashed] {
+            let mut s = scored_fixture(variant, CAPACITY, ReferenceFaultPlan::new(), true);
+            ok(s.runtime.evict_host_group(s.router_group));
+            let before = timeline_len(&s);
+            let result = s.runtime.execute_router_scheduler_action(
+                execute_action(&s, 0),
+                &mut RoutingMeasurements::default(),
+            );
+            assert!(
+                matches!(&result, Err(RuntimeError::HostStateNotReady { group, host: TierState::Absent }) if *group == s.router_group),
+                "{variant:?}: {result:?}"
+            );
+            assert_eq!(timeline_len(&s), before);
+            nothing_retained_but_the_input(&s);
+
+            let mut s = scored_fixture(variant, CAPACITY, ReferenceFaultPlan::new(), true);
+            let role = if variant == Variant::Hashed {
+                TensorRole::RouterHashTable
+            } else {
+                TensorRole::RouterSelectionBias
+            };
+            let (id, dtype, bytes_len) = selection_facts(&s, role);
+            tamper(&mut s, role, Some(StoredDType::U8), None);
+            let before = timeline_len(&s);
+            let result = s.runtime.execute_router_scheduler_action(
+                execute_action(&s, 0),
+                &mut RoutingMeasurements::default(),
+            );
+            assert!(
+                matches!(&result, Err(RuntimeError::RouterHostTensorDType { operation: 1, tensor, expected, actual: StoredDType::U8 }) if *tensor == id && *expected == dtype),
+                "{variant:?}: {result:?}"
+            );
+            assert_eq!(timeline_len(&s), before);
+            tamper(&mut s, role, Some(dtype), Some(bytes_len + 4));
+            let result = s.runtime.execute_router_scheduler_action(
+                execute_action(&s, 0),
+                &mut RoutingMeasurements::default(),
+            );
+            assert!(
+                matches!(&result, Err(RuntimeError::RouterHostTensorLength { operation: 1, tensor, expected, actual }) if *tensor == id && *expected == bytes_len + 4 && *actual == bytes_len),
+                "{variant:?}: {result:?}"
+            );
+            assert_eq!(timeline_len(&s), before);
+            nothing_retained_but_the_input(&s);
+        }
+    }
+
+    #[test]
+    fn a_scored_router_without_bias_needs_no_host_copy() {
+        let mut s = scored_fixture(
+            Variant::ScoredWithoutBias,
+            CAPACITY,
+            ReferenceFaultPlan::new(),
+            true,
+        );
+        ok(s.runtime.evict_host_group(s.router_group));
+        let decision = ok(s.runtime.execute_router_scheduler_action(
+            execute_action(&s, 0),
+            &mut RoutingMeasurements::default(),
+        ));
+        match decision {
+            RouterActionOutcome::Routed(d) => {
+                assert_eq!(
+                    d.selected_groups()
+                        .map(WeightGroupId::value)
+                        .collect::<Vec<_>>(),
+                    vec![4, 2]
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        nothing_retained_but_the_input(&s);
+    }
+
+    #[test]
+    fn scored_and_hashed_score_lifecycle_survives_commit_readback_and_release_faults() {
+        for variant in [Variant::ScoredWithBias, Variant::Hashed] {
+            let mut s = scored_fixture(variant, CAPACITY, ReferenceFaultPlan::new(), true);
+            s.runtime.activation_store.fail_next_commit_for_test();
+            let mut token = TokenExecution::new(token_context(1));
+            assert!(matches!(
+                token.route_and_prepare(&mut s.runtime, 1, 2, s.input),
+                Err(RuntimeError::ActivationStore {
+                    source: ActivationStoreError::AccountingOverflow,
+                    ..
+                })
+            ));
+            let summary = token.finish();
+            assert_eq!(summary.selected_expert_count, 0);
+            assert_eq!(summary.cleanup, CleanupStatus::Released);
+            nothing_retained_but_the_input(&s);
+
+            let mut s = scored_fixture(
+                variant,
+                CAPACITY,
+                ReferenceFaultPlan::new()
+                    .fail_router_readback_on_call(1)
+                    .fail_release_on_call(1),
+                true,
+            );
+            let mut token = TokenExecution::new(token_context(1));
+            let result = token.route_and_prepare(&mut s.runtime, 1, 2, s.input);
+            assert!(
+                matches!(&result, Err(RuntimeError::RoutingCleanup { primary, secondary })
+                    if matches!(**primary, RuntimeError::RouterReadback { source: BackendError::ReferenceRouterReadbackFault { .. }, .. })
+                        && matches!(**secondary, RuntimeError::ActivationRelease { source: BackendError::ReferenceMemoryFault { operation: DeviceMemoryOperation::Release, .. }, .. })),
+                "{variant:?}: {result:?}"
+            );
+            let summary = token.finish();
+            assert_eq!(summary.quarantined_bytes, 12);
+            assert_eq!(summary.cleanup, CleanupStatus::Quarantined);
+            assert_eq!(s.runtime.activation_store.quarantined_bytes(), 12);
+            let before = timeline_len(&s);
+            let mut next = TokenExecution::new(token_context(1));
+            assert!(matches!(
+                next.route_and_prepare(&mut s.runtime, 1, 2, s.input),
+                Err(RuntimeError::InsufficientActivationCapacity {
+                    required: 12,
+                    available: 0
+                })
+            ));
+            assert!(next.finish().failed);
+            assert_eq!(timeline_len(&s), before);
+        }
     }
 }

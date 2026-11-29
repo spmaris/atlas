@@ -212,3 +212,73 @@ fn aligned_nonzero_spans_respect_row_major_boundaries_and_output_guards() {
     expected.extend([0xaa; 4]);
     assert_eq!(ok(backend.read_allocation_bytes(&output, 0, 16)), expected);
 }
+
+/// Per output row the accumulation is blocked: each 128-column block is summed
+/// sequentially from zero, and the block partials are then summed in order.
+/// With 130 columns the second block holds columns 128 and 129, so the exact
+/// result `1 + 2^-23` (blocked) differs from the flat sequential sum, which
+/// absorbs both `2^-24` terms into `1`.
+#[test]
+fn accumulation_is_blocked_by_128_columns_and_differs_from_a_flat_sum() {
+    let columns = 130_usize;
+    let tiny = 2_f32.powi(-24);
+    let mut input = vec![0_f32; columns];
+    input[0] = 1.;
+    input[128] = 1.;
+    input[129] = 1.;
+    let mut row0 = vec![0_f32; columns];
+    row0[0] = 1.;
+    row0[128] = tiny;
+    row0[129] = tiny;
+    let mut row1 = vec![0_f32; columns];
+    row1[0] = tiny;
+    row1[1] = tiny;
+    input[1] = 1.;
+    row1[128] = 1.;
+    let expected_row0 = f32::from_bits(0x3f80_0001);
+    let expected_row1 = f32::from_bits(0x3f80_0001);
+    let mut flat = 0_f32;
+    for (x, w) in input.iter().zip(&row0) {
+        flat += x * w;
+    }
+    assert_eq!(flat, 1.0);
+    for dtype in [StoredDType::F32, StoredDType::Bf16] {
+        let mut backend = ReferenceDeviceMemory::with_reported_capacity(8192);
+        let input_bytes = bytes(&input);
+        let input_allocation = allocation(&mut backend, &input_bytes);
+        let values: Vec<f32> = row0.iter().chain(&row1).copied().collect();
+        let weight_bytes = if dtype == StoredDType::F32 {
+            bytes(&values)
+        } else {
+            values
+                .iter()
+                .flat_map(|v| ((v.to_bits() >> 16) as u16).to_le_bytes())
+                .collect()
+        };
+        let weights = allocation(&mut backend, &weight_bytes);
+        let mut output = allocation(&mut backend, &[0xaa; 8]);
+        ok(backend.execute_linear_to_f32(
+            ok(DeviceAllocationView::new(
+                &input_allocation,
+                0,
+                input_bytes.len() as u64,
+            )),
+            ok(DeviceAllocationView::new(
+                &weights,
+                0,
+                weight_bytes.len() as u64,
+            )),
+            columns as u64,
+            2,
+            dtype,
+            ok(DeviceAllocationViewMut::new(&mut output, 0, 8)),
+        ));
+        ok(backend.synchronize_linear_execution());
+        let actual = ok(backend.read_allocation_bytes(&output, 0, 8));
+        assert_eq!(
+            actual,
+            bytes(&[expected_row0, expected_row1]),
+            "{dtype:?} blocked order"
+        );
+    }
+}

@@ -9,6 +9,10 @@ use crate::{
 };
 use atlas_core::{StoredDType, TokenId};
 
+/// Columns summed sequentially before a block partial joins the row total. The
+/// HIP kernel and the independent oracle use the same blocked order.
+const LINEAR_ACCUMULATION_BLOCK: usize = 128;
+
 #[path = "reference_numerical.rs"]
 mod numerical_execution;
 #[path = "reference_routing.rs"]
@@ -679,8 +683,16 @@ impl crate::LinearExecutionBackend for ReferenceDeviceMemory {
         };
         let stride = if dtype == StoredDType::Bf16 { 2 } else { 4 };
         for row in 0..m {
+            // Blocked accumulation: every 128-column block is summed
+            // sequentially from zero and the block partials are then summed in
+            // order, exactly as the independent oracle (and the HIP kernel) do.
             let mut sum = 0_f32;
+            let mut partial = 0_f32;
             for column in 0..n {
+                if column != 0 && column % LINEAR_ACCUMULATION_BLOCK == 0 {
+                    sum += partial;
+                    partial = 0_f32;
+                }
                 let i = ix + column * 4;
                 let x = f32::from_le_bytes([
                     input_data[i],
@@ -701,8 +713,9 @@ impl crate::LinearExecutionBackend for ReferenceDeviceMemory {
                         weight_data[w + 3],
                     ])
                 };
-                sum += x * weight;
+                partial += x * weight;
             }
+            sum += partial;
             out[ox + row * 4..ox + row * 4 + 4].copy_from_slice(&sum.to_le_bytes());
         }
         self.linear_event(operation, Some(serial), geometry.output_bytes(), false)

@@ -1,4 +1,4 @@
-use crate::WeightGroupId;
+use crate::{StoredDType, TensorRole, WeightGroupId};
 use std::collections::BTreeSet;
 use thiserror::Error;
 
@@ -18,6 +18,39 @@ pub enum RoutingError {
     NonFiniteScore { candidate: usize },
     #[error("routing metadata does not match the router and expert operations")]
     PlanContract,
+    #[error("routing weight scale must be finite and positive")]
+    Scale,
+    #[error("router weight group member with role {role:?} is missing, repeated or unexpected")]
+    RouterTensorRole { role: TensorRole },
+    #[error("router tensor with role {role:?} has the wrong shape or carries quantization")]
+    RouterTensorShape { role: TensorRole },
+    #[error("router tensor with role {role:?} has unsupported storage type {dtype:?}")]
+    RouterTensorDType {
+        role: TensorRole,
+        dtype: StoredDType,
+    },
+    #[error("selection bias is declared but absent, or present but undeclared")]
+    SelectionBias,
+    #[error("selection bias holds {actual} values for {expected} candidates")]
+    BiasCount { expected: usize, actual: usize },
+    #[error("candidate {candidate} has a non-finite selection bias")]
+    NonFiniteBias { candidate: usize },
+    #[error("token {token} is outside the hash table vocabulary of {vocabulary}")]
+    TokenOutOfVocabulary { token: u64, vocabulary: u64 },
+    #[error("hash table row holds {actual} experts, expected {expected}")]
+    HashedRowLength { expected: usize, actual: usize },
+    #[error("hash table slot {slot} holds the negative expert id {value}")]
+    HashedNegativeExpert { slot: usize, value: i64 },
+    #[error("hash table slot {slot} holds expert id {value} outside {candidates} candidates")]
+    HashedExpertOutOfRange {
+        slot: usize,
+        value: i64,
+        candidates: usize,
+    },
+    #[error("hash table row repeats expert {candidate}")]
+    HashedDuplicateExpert { candidate: usize },
+    #[error("routing weight of rank {rank} is not finite")]
+    NonFiniteWeight { rank: usize },
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RoutingNormalization {
@@ -27,6 +60,8 @@ pub enum RoutingNormalization {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RoutingPlan {
     Dense(DenseRoutingPlan),
+    Scored(crate::ScoredRoutingPlan),
+    Hashed(crate::HashedRoutingPlan),
     Unsupported,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -91,11 +126,21 @@ impl DenseRoutingPlan {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
+/// * `raw_score`: the router score of the expert. For `Dense` routing it is the
+///   raw router logit. For `Scored` and `Hashed` routing it is the *unbiased*
+///   score (the score function applied to the logit), never the biased key.
+/// * `normalized_weight`: the routing weight the expert is executed with. For
+///   `Scored` and `Hashed` routing it is final: the unbiased scores of the
+///   selected experts, normalized as the plan declares and multiplied by the
+///   plan scale. It is therefore not necessarily bounded by one.
+/// * `selection_key`: the value the expert was ranked by. It is `raw_score`
+///   unless a selection-only bias took part in ranking (`Scored` with bias).
 pub struct ExpertSelection {
-    group: WeightGroupId,
-    rank: usize,
-    raw_score: f32,
-    normalized_weight: Option<f32>,
+    pub(crate) group: WeightGroupId,
+    pub(crate) rank: usize,
+    pub(crate) raw_score: f32,
+    pub(crate) normalized_weight: Option<f32>,
+    pub(crate) selection_key: f32,
 }
 impl ExpertSelection {
     #[must_use]
@@ -110,7 +155,17 @@ impl ExpertSelection {
             rank,
             raw_score,
             normalized_weight,
+            selection_key: raw_score,
         }
+    }
+    #[must_use]
+    pub const fn with_selection_key(mut self, selection_key: f32) -> Self {
+        self.selection_key = selection_key;
+        self
+    }
+    #[must_use]
+    pub const fn selection_key(self) -> f32 {
+        self.selection_key
     }
     #[must_use]
     pub const fn group(self) -> WeightGroupId {
@@ -131,7 +186,7 @@ impl ExpertSelection {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoutingDecision {
-    selected: Vec<ExpertSelection>,
+    pub(crate) selected: Vec<ExpertSelection>,
 }
 impl RoutingDecision {
     pub fn validate_expert_evidence(

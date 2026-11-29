@@ -8,16 +8,22 @@ __global__ void linear_to_f32(const float* input, const unsigned char* weights,
                              float* output) {
     const uint64_t row = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (row >= rows) return;
-    float sum = 0.0f;
-    for (uint64_t column = 0; column < columns; ++column) {
-        const uint64_t index = row * columns + column;
-        const float weight = dtype == 1u
-            ? reinterpret_cast<const float*>(weights)[index]
-            : __uint_as_float(static_cast<uint32_t>(reinterpret_cast<const uint16_t*>(weights)[index]) << 16u);
-        // Explicit separate roundings match the scalar CPU oracle's order.
-        sum = __fadd_rn(sum, __fmul_rn(input[column], weight));
+    constexpr uint64_t accumulation_block = 128u;
+    float total = 0.0f;
+    for (uint64_t start = 0; start < columns; start += accumulation_block) {
+        const uint64_t end = columns - start < accumulation_block ? columns : start + accumulation_block;
+        float partial = 0.0f;
+        for (uint64_t column = start; column < end; ++column) {
+            const uint64_t index = row * columns + column;
+            const float weight = dtype == 1u
+                ? reinterpret_cast<const float*>(weights)[index]
+                : __uint_as_float(static_cast<uint32_t>(reinterpret_cast<const uint16_t*>(weights)[index]) << 16u);
+            // Explicit separate roundings match the scalar CPU oracle's order.
+            partial = __fadd_rn(partial, __fmul_rn(input[column], weight));
+        }
+        total = __fadd_rn(total, partial);
     }
-    output[row] = sum;
+    output[row] = total;
 }
 }
 

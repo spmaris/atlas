@@ -551,6 +551,24 @@ pub enum RuntimeError {
     RoutingExecutionBackendRequired { operation: usize },
     #[error("operation {operation} has invalid or unsupported routing metadata/input")]
     RoutingContract { operation: usize },
+    #[error(
+        "operation {operation} router host tensor {tensor:?} is {actual:?}, expected {expected:?}"
+    )]
+    RouterHostTensorDType {
+        operation: usize,
+        tensor: TensorId,
+        expected: StoredDType,
+        actual: StoredDType,
+    },
+    #[error(
+        "operation {operation} router host tensor {tensor:?} holds {actual} bytes, expected {expected}"
+    )]
+    RouterHostTensorLength {
+        operation: usize,
+        tensor: TensorId,
+        expected: u64,
+        actual: u64,
+    },
     #[error("operation {operation} cannot execute selected experts in this milestone")]
     RoutedExecutionBackendRequired { operation: usize },
     #[error(

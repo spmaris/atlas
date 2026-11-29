@@ -154,6 +154,15 @@ impl Scheduler {
                     (Some(atlas_core::RoutingPlan::Dense(_)), _) => {
                         decision.validate_selected(&order, normalization, top_k)
                     }
+                    // Scored and hashed routing carry their own evidence contract:
+                    // keys descend only for scored routing, and a hash table fixes
+                    // the ids without any score order.
+                    (Some(atlas_core::RoutingPlan::Scored(p)), _) => {
+                        decision.validate_scored(&order, p)
+                    }
+                    (Some(atlas_core::RoutingPlan::Hashed(p)), _) => {
+                        decision.validate_hashed(&order, p)
+                    }
                     (_, Some(p)) => decision.validate_expert_evidence(&order, p.weight_source()),
                     _ => decision.validate_selected(&order, normalization, top_k),
                 };
@@ -202,6 +211,11 @@ impl Scheduler {
             }
         }
 
+        // A scored router with a selection bias, and a hashed router, read that
+        // data from the host store, so the host copy is required even while the
+        // device copy is resident.
+        let host_required = matches!(operation.kind(), OperationKind::Routing { .. })
+            && operation.routing().is_some_and(router_reads_host_data);
         let mut actions = Vec::new();
         for group in groups {
             let state = match residency.state(group) {
@@ -219,6 +233,7 @@ impl Scheduler {
                 group,
                 state.host(),
                 state.device(),
+                host_required,
                 &mut actions,
             ) {
                 Ok(()) => {}
@@ -268,15 +283,24 @@ impl Scheduler {
     }
 }
 
+fn router_reads_host_data(routing: &atlas_core::RoutingPlan) -> bool {
+    match routing {
+        atlas_core::RoutingPlan::Scored(p) => p.selection_bias(),
+        atlas_core::RoutingPlan::Hashed(_) => true,
+        atlas_core::RoutingPlan::Dense(_) | atlas_core::RoutingPlan::Unsupported => false,
+    }
+}
+
 fn append_residency_actions(
     operation: usize,
     execution: ExecutionContext,
     group: WeightGroupId,
     host: TierState,
     device: TierState,
+    host_required: bool,
     actions: &mut Vec<SchedulerAction>,
 ) -> Result<(), SchedulerError> {
-    if device == TierState::Resident {
+    if device == TierState::Resident && !host_required {
         return Ok(());
     }
     match host {

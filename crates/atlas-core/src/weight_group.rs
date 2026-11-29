@@ -40,6 +40,8 @@ pub enum TensorRole {
     IndexerCompressorKeyValueWeight,
     IndexerCompressorGateWeight,
     IndexerCompressorNormalization,
+    RouterSelectionBias,
+    RouterHashTable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
