@@ -918,3 +918,63 @@ pub fn head_collapse_of_embedding(
     let collapsed = ops::hc_head(&streams, &head_fn, &head_scale, &head_base, &hc, mode)?;
     Ok((streams, collapsed))
 }
+
+#[allow(
+    dead_code,
+    reason = "used only by the runtime latent-attention targets"
+)]
+#[derive(Debug, Clone)]
+pub struct AttentionStages {
+    pub q: Vec<f32>,
+    pub kv: Vec<f32>,
+    pub attn_out: Vec<f32>,
+}
+
+#[allow(
+    dead_code,
+    reason = "used only by the runtime latent-attention targets"
+)]
+pub fn attention_stages(
+    checkpoint: &Checkpoint,
+    args: &ModelArgs,
+    layer: usize,
+    x: &[f32],
+    mode: NumericsMode,
+) -> Result<AttentionStages, OracleError> {
+    let hc = HcParams {
+        hc: args.hc_mult,
+        dim: args.dim,
+        sinkhorn_iters: args.hc_sinkhorn_iters,
+        norm_eps: args.norm_eps,
+        eps: args.hc_eps,
+    };
+    let pins = BTreeMap::new();
+    let run = Run {
+        checkpoint,
+        args,
+        mode,
+        token: 0,
+        pins: &pins,
+        hc,
+    };
+    let mut stages = Vec::new();
+    let attn_out = attention_pos0(&run, layer, x, &mut stages)?;
+    let take = |suffix: &str| -> Result<Vec<f32>, OracleError> {
+        let name = format!("layer_{layer}_attn_{suffix}");
+        for stage in &stages {
+            if stage.name == name
+                && let StageValue::Tensor { values, .. } = &stage.value
+            {
+                return Ok(values.clone());
+            }
+        }
+        Err(OracleError::InvalidShape {
+            what: "attention stage is missing",
+        })
+    };
+    Ok(AttentionStages {
+        q: take("q")?,
+        kv: take("kv")?,
+        attn_out,
+    })
+}

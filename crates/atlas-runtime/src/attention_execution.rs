@@ -1,8 +1,9 @@
 use super::*;
 use atlas_backends::{
-    LinearExecutionBackend, NumericalExecutionOperation, ResidualExecutionBackend,
-    RmsNormalizationExecutionBackend, RotaryExecutionBackend, RotaryParameters,
-    SingleTokenAttentionExecutionBackend,
+    BlockScaledFp8LinearBackend, LinearExecutionBackend, NumericalExecutionOperation,
+    ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
+    RotaryParameters, SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
+    TailRotaryExecutionBackend, UnweightedRmsNormalizationExecutionBackend,
 };
 use atlas_core::{AttentionPlan, DENSE_ATTENTION_ROLES, DenseAttentionPlan, ExecutionContext};
 
@@ -209,14 +210,14 @@ enum Work {
     Attend(ActivationId, ActivationId, ActivationId),
     Residual(ActivationId, ActivationId),
 }
-struct Pending<A: DeviceAllocation> {
-    id: ActivationId,
-    staged: StagedDeviceActivation<A>,
+pub(super) struct Pending<A: DeviceAllocation> {
+    pub(super) id: ActivationId,
+    pub(super) staged: StagedDeviceActivation<A>,
 }
-fn contract(operation: usize) -> RuntimeError {
+pub(super) fn contract(operation: usize) -> RuntimeError {
     RuntimeError::AttentionContract { operation }
 }
-fn backend(
+pub(super) fn backend(
     operation: usize,
     phase: NumericalExecutionOperation,
     source: BackendError,
@@ -414,9 +415,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             weights,
         })
     }
-    fn drain_attention(
+    pub(super) fn drain_attention(
         &mut self,
-        slots: &mut [Option<ActivationId>; 8],
+        slots: &mut [Option<ActivationId>],
         mut primary: Option<RuntimeError>,
     ) -> Option<RuntimeError> {
         for slot in slots {
@@ -437,6 +438,59 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         }
         primary
     }
+    pub(super) fn retire_attention(
+        &mut self,
+        slots: &mut [Option<ActivationId>],
+        index: usize,
+    ) -> Result<(), RuntimeError> {
+        match slots[index].take() {
+            Some(id) => match self.evict_activation(id) {
+                Ok(_) => Ok(()),
+                Err(e) => Err(e),
+            },
+            None => Ok(()),
+        }
+    }
+    pub(super) fn discard_attention(
+        &mut self,
+        operation: usize,
+        execution: ExecutionContext,
+        pending: Pending<B::Allocation>,
+        primary: RuntimeError,
+    ) -> RuntimeError {
+        cleanup_staged_activation(
+            &mut self.activation_store,
+            &mut self.device_memory,
+            pending.id,
+            pending.staged,
+            primary,
+            execution,
+            operation,
+        )
+    }
+    pub(super) fn publish_attention(
+        &mut self,
+        operation: usize,
+        execution: ExecutionContext,
+        pending: Pending<B::Allocation>,
+    ) -> Result<ActivationId, RuntimeError> {
+        let id = pending.id;
+        match self.activation_store.commit(id, pending.staged) {
+            Ok(()) => Ok(id),
+            Err(failure) => {
+                let (source, staged) = failure.into_parts();
+                Err(self.discard_attention(
+                    operation,
+                    execution,
+                    Pending { id, staged },
+                    RuntimeError::ActivationStore {
+                        activation: id,
+                        source,
+                    },
+                ))
+            }
+        }
+    }
 }
 impl<B> Runtime<B>
 where
@@ -444,7 +498,11 @@ where
         + RmsNormalizationExecutionBackend
         + RotaryExecutionBackend
         + SingleTokenAttentionExecutionBackend
-        + ResidualExecutionBackend,
+        + ResidualExecutionBackend
+        + BlockScaledFp8LinearBackend
+        + UnweightedRmsNormalizationExecutionBackend
+        + TailRotaryExecutionBackend
+        + SinkAttentionExecutionBackend,
 {
     pub fn execute_attention_scheduler_action(
         &mut self,
@@ -510,6 +568,14 @@ where
         input: OperationInput,
         measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
+        if let Some(AttentionPlan::LatentSink(_)) = self
+            .plan
+            .operations()
+            .get(operation)
+            .and_then(|o| o.attention())
+        {
+            return self.execute_latent_attention(operation, input, measurements);
+        }
         let checked = match self.validate_attention(operation, input) {
             Ok(v) => v,
             Err(e) => return Err(e),
@@ -681,19 +747,6 @@ where
             measurements,
         )
     }
-    fn retire_attention(
-        &mut self,
-        slots: &mut [Option<ActivationId>; 8],
-        index: usize,
-    ) -> Result<(), RuntimeError> {
-        match slots[index].take() {
-            Some(id) => match self.evict_activation(id) {
-                Ok(_) => Ok(()),
-                Err(e) => Err(e),
-            },
-            None => Ok(()),
-        }
-    }
     #[allow(
         clippy::too_many_arguments,
         reason = "Explicit bounded output ownership and caller-owned numerical measurements are separate contracts"
@@ -718,46 +771,6 @@ where
         };
         slots[index] = Some(id);
         Ok(id)
-    }
-    fn discard_attention(
-        &mut self,
-        operation: usize,
-        execution: ExecutionContext,
-        pending: Pending<B::Allocation>,
-        primary: RuntimeError,
-    ) -> RuntimeError {
-        cleanup_staged_activation(
-            &mut self.activation_store,
-            &mut self.device_memory,
-            pending.id,
-            pending.staged,
-            primary,
-            execution,
-            operation,
-        )
-    }
-    fn publish_attention(
-        &mut self,
-        operation: usize,
-        execution: ExecutionContext,
-        pending: Pending<B::Allocation>,
-    ) -> Result<ActivationId, RuntimeError> {
-        let id = pending.id;
-        match self.activation_store.commit(id, pending.staged) {
-            Ok(()) => Ok(id),
-            Err(failure) => {
-                let (source, staged) = failure.into_parts();
-                Err(self.discard_attention(
-                    operation,
-                    execution,
-                    Pending { id, staged },
-                    RuntimeError::ActivationStore {
-                        activation: id,
-                        source,
-                    },
-                ))
-            }
-        }
     }
     fn stage_attention(
         &mut self,

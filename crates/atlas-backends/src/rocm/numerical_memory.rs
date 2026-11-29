@@ -809,3 +809,164 @@ impl crate::HyperConnectionExecutionBackend for RocmDeviceMemory {
         self.synchronize_numerical(Primitive::HyperConnectionHead)
     }
 }
+
+impl crate::UnweightedRmsNormalizationExecutionBackend for RocmDeviceMemory {
+    fn execute_unweighted_rms_normalization(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        g: crate::UnweightedRmsGeometry,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match g.validate(self.device.id(), &input, &output) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let x = match source(&input) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let offset = output.offset();
+        let y = match destination(&mut output) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        // SAFETY: checked geometry proves exact F32 spans for both operands on the
+        // bound device; the staged output is a unique exclusive borrow. Owners
+        // survive launch and explicit sync.
+        let value = unsafe {
+            ffi::atlas_hip_unweighted_rms_v1(
+                x,
+                input.offset(),
+                g.rows(),
+                g.features(),
+                g.epsilon(),
+                y,
+                offset,
+            )
+        };
+        status(Primitive::UnweightedRmsNormalization, Stage::Execute, value)
+    }
+    fn synchronize_unweighted_rms_normalization(&mut self) -> Result<(), BackendError> {
+        self.synchronize_numerical(Primitive::UnweightedRmsNormalization)
+    }
+}
+
+impl crate::TailRotaryExecutionBackend for RocmDeviceMemory {
+    fn execute_tail_rotary(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        g: crate::TailRotaryGeometry,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match g.validate(self.device.id(), &input, &output) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let x = match source(&input) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let offset = output.offset();
+        let y = match destination(&mut output) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let frequencies = g.frequencies();
+        // SAFETY: checked geometry proves exact F32 spans for both operands on the
+        // bound device; the staged output is a unique exclusive borrow. The
+        // frequency slice holds `pairs` initialized floats and is only read
+        // during this call, which copies it into the kernel argument.
+        let value = unsafe {
+            ffi::atlas_hip_tail_rotary_v1(
+                x,
+                input.offset(),
+                g.rows(),
+                g.width(),
+                g.rotary_dimensions(),
+                frequencies.as_ptr(),
+                frequencies.len() as u64,
+                g.position(),
+                u32::from(g.inverse()),
+                y,
+                offset,
+            )
+        };
+        status(Primitive::TailRotary, Stage::Execute, value)
+    }
+    fn synchronize_tail_rotary(&mut self) -> Result<(), BackendError> {
+        self.synchronize_numerical(Primitive::TailRotary)
+    }
+}
+
+impl crate::SinkAttentionExecutionBackend for RocmDeviceMemory {
+    fn execute_sink_attention(
+        &mut self,
+        query: DeviceAllocationView<'_, Self::Allocation>,
+        keys: DeviceAllocationView<'_, Self::Allocation>,
+        sinks: DeviceAllocationView<'_, Self::Allocation>,
+        g: crate::SinkAttentionGeometry,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match g.validate(self.device.id(), &query, &keys, &sinks, &output) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let q = match source(&query) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let k = match source(&keys) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let s = match source(&sinks) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let offset = output.offset();
+        let y = match destination(&mut output) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        // SAFETY: checked geometry proves exact spans for every operand (F32 query
+        // and keys, F32 or BF16 sinks, F32 output) on the bound device; the staged
+        // output is a unique exclusive borrow. Owners survive launch and sync.
+        let value = unsafe {
+            ffi::atlas_hip_sink_attention_v1(
+                q,
+                query.offset(),
+                k,
+                keys.offset(),
+                s,
+                sinks.offset(),
+                if g.sink_dtype() == StoredDType::Bf16 {
+                    2
+                } else {
+                    1
+                },
+                g.heads(),
+                g.head_dimension(),
+                g.keys(),
+                g.scale(),
+                y,
+                offset,
+            )
+        };
+        status(Primitive::SinkAttention, Stage::Execute, value)
+    }
+    fn synchronize_sink_attention(&mut self) -> Result<(), BackendError> {
+        self.synchronize_numerical(Primitive::SinkAttention)
+    }
+}

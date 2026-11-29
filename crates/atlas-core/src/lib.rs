@@ -10,6 +10,7 @@ mod error;
 mod expert;
 mod hyper_connection;
 mod id;
+mod latent_attention;
 mod normalization;
 mod numerics;
 mod plan;
@@ -29,6 +30,10 @@ pub use hyper_connection::{
 pub use id::{
     ActivationId, ExecutionContext, ExecutionTraceId, TensorId, TokenId, TokenPosition,
     WeightGroupId,
+};
+pub use latent_attention::{
+    AttentionCompression, CompressorGeometry, IndexerGeometry, LatentSinkAttentionPlan, RopePlan,
+    YarnPlan,
 };
 pub use normalization::{NormalizationPlan, NormalizationPlanError, RmsNormalizationPlan};
 pub use numerics::{

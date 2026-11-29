@@ -16,7 +16,10 @@ fn execute(
         | NumericalPrimitive::HyperConnectionCoefficients
         | NumericalPrimitive::HyperConnectionMix
         | NumericalPrimitive::HyperConnectionPost
-        | NumericalPrimitive::HyperConnectionHead => {
+        | NumericalPrimitive::HyperConnectionHead
+        | NumericalPrimitive::UnweightedRmsNormalization
+        | NumericalPrimitive::TailRotary
+        | NumericalPrimitive::SinkAttention => {
             panic!("packed, block-scaled and hyper-connection spans have their own geometry probes")
         }
         NumericalPrimitive::RmsNormalization => {
@@ -126,7 +129,10 @@ fn aligned_nonzero_spans_preserve_guards_and_all_input_bytes() {
             | NumericalPrimitive::HyperConnectionCoefficients
             | NumericalPrimitive::HyperConnectionMix
             | NumericalPrimitive::HyperConnectionPost
-            | NumericalPrimitive::HyperConnectionHead => {
+            | NumericalPrimitive::HyperConnectionHead
+            | NumericalPrimitive::UnweightedRmsNormalization
+            | NumericalPrimitive::TailRotary
+            | NumericalPrimitive::SinkAttention => {
                 panic!(
                     "packed, block-scaled and hyper-connection spans have their own geometry probes"
                 )

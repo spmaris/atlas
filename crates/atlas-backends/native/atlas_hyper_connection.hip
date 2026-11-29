@@ -26,7 +26,9 @@ __device__ float sigmoid_f(float x) {
 // rsqrt(mean(x^2) + eps) as 1 / sqrt, over the flattened streams.
 __device__ float norm_factor(const float* x, uint64_t n, float eps) {
     const float mean = __fdiv_rn(dot_blocked(x, x, n), static_cast<float>(n));
-    return __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(mean, eps)));
+    // sqrtf, not __fsqrt_rn: in this toolchain __fsqrt_rn is the native v_sqrt_f32, which is
+    // not correctly rounded, while sqrtf lowers to the correctly rounded sequence.
+    return __fdiv_rn(1.0f, sqrtf(__fadd_rn(mean, eps)));
 }
 
 __device__ void accumulate_stream(float* y, const float* x, uint64_t h, uint64_t hidden, float weight) {

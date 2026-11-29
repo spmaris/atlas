@@ -51,6 +51,8 @@ pub enum BackendError {
     },
     #[error("unsupported normalization stored dtype {dtype:?}")]
     NormalizationDType { dtype: StoredDType },
+    #[error("unsupported sink logit stored dtype {dtype:?}")]
+    SinkDType { dtype: StoredDType },
     #[error("reference {primitive:?} {operation:?} failed on call {call}")]
     ReferenceNumericalFault {
         primitive: crate::NumericalPrimitive,

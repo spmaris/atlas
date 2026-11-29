@@ -6,8 +6,22 @@
 mod activation_store;
 mod device_store;
 mod error;
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "the shared fixture is included whole; unit tests use a subset"
+)]
+#[path = "../tests/support/latent_fixture.rs"]
+mod fixture;
 mod host_store;
 mod observability;
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "the shared oracle is included whole; unit tests use a subset"
+)]
+#[path = "../tests/support/deepseek_v4_oracle/mod.rs"]
+mod oracle;
 pub use observability::ExpertMeasurements;
 mod residency;
 mod runtime;

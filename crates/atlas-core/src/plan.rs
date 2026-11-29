@@ -414,6 +414,22 @@ impl ModelPlan {
                     }
                 }
             }
+            if let Some(crate::AttentionPlan::LatentSink(metadata)) = operation.attention() {
+                match validate_latent_attention(
+                    operation,
+                    metadata,
+                    &indexed_groups,
+                    &indexed_tensors,
+                ) {
+                    Ok(()) => {}
+                    Err(source) => {
+                        return Err(PlanError::Attention {
+                            operation: operation_index,
+                            source,
+                        });
+                    }
+                }
+            }
             if let Some(expert) = operation.expert_execution() {
                 match validate_expert_operation(
                     operation,
@@ -861,6 +877,28 @@ fn validate_dense_attention(
         }
     }
     Ok(())
+}
+
+fn validate_latent_attention(
+    operation: &Operation,
+    metadata: crate::LatentSinkAttentionPlan,
+    groups: &BTreeMap<WeightGroupId, WeightGroup>,
+    tensors: &BTreeMap<TensorId, TensorSpec>,
+) -> Result<(), crate::AttentionPlanError> {
+    use crate::AttentionPlanError;
+    let layer = match operation.kind() {
+        OperationKind::Attention { layer } => *layer,
+        _ => return Err(AttentionPlanError::LatentWeightGroup),
+    };
+    if operation.routed_weight_groups().is_some() {
+        return Err(AttentionPlanError::LatentWeightGroup);
+    }
+    let mut required = operation.required_weight_groups();
+    let group = match required.next().and_then(|id| groups.get(&id)) {
+        Some(g) if required.next().is_none() => g,
+        _ => return Err(AttentionPlanError::LatentWeightGroup),
+    };
+    metadata.validate_group(layer, group, tensors)
 }
 
 fn validate_packed_layout(tensor: &TensorSpec) -> Result<(), PlanError> {

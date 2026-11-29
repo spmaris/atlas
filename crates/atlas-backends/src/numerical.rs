@@ -47,6 +47,9 @@ pub enum NumericalPrimitive {
     HyperConnectionMix,
     HyperConnectionPost,
     HyperConnectionHead,
+    UnweightedRmsNormalization,
+    TailRotary,
+    SinkAttention,
 }
 impl NumericalPrimitive {
     pub(crate) const fn index(self) -> usize {
@@ -64,6 +67,9 @@ impl NumericalPrimitive {
             Self::HyperConnectionMix => 10,
             Self::HyperConnectionPost => 11,
             Self::HyperConnectionHead => 12,
+            Self::UnweightedRmsNormalization => 13,
+            Self::TailRotary => 14,
+            Self::SinkAttention => 15,
         }
     }
 }
@@ -89,6 +95,8 @@ pub enum NumericalGeometryFailure {
     RotaryBase,
     Position,
     Iterations,
+    RotaryYarn,
+    KeyCount,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NumericalOperand {
@@ -106,6 +114,7 @@ pub enum NumericalOperand {
     Sublayer,
     Base,
     Scale,
+    Sink,
 }
 
 pub(crate) fn invalid(

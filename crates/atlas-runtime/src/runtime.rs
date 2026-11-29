@@ -28,6 +28,8 @@ mod attention_execution;
 mod expert_execution;
 #[path = "forward.rs"]
 pub(crate) mod forward;
+#[path = "latent_attention_execution.rs"]
+mod latent_attention_execution;
 #[path = "routing_execution.rs"]
 mod routing_execution;
 pub use routing_execution::RouterActionOutcome;
@@ -302,6 +304,22 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         input: Option<OperationInput>,
         routing: Option<&RoutingDecision>,
     ) -> Result<Vec<SchedulerAction>, RuntimeError> {
+        if let (Some(input), Some(operation)) = (input, self.plan.operations().get(operation_index))
+        {
+            let position = input.execution().token_position().value();
+            let needs_state = match (operation.kind(), operation.attention()) {
+                (OperationKind::Attention { .. }, Some(attention)) => {
+                    attention.requires_sequence_state()
+                }
+                _ => false,
+            };
+            if needs_state && position > 0 {
+                return Err(RuntimeError::PositionRequiresSequenceState {
+                    operation: operation_index,
+                    position,
+                });
+            }
+        }
         match Scheduler::next_actions(&self.plan, operation_index, &self.residency, input, routing)
         {
             Ok(value) => Ok(value),

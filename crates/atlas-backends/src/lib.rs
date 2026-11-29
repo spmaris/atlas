@@ -7,11 +7,17 @@ mod attention;
 mod block_scaled_fp8;
 mod expert;
 mod hyper_connection;
+mod latent_attention;
 mod packed_f4;
 pub use block_scaled_fp8::{BlockScaledFp8Geometry, BlockScaledFp8LinearBackend};
 pub use expert::{MultiplyExecutionBackend, ScaleExecutionBackend, SiluExecutionBackend};
 pub use hyper_connection::{
     HyperConnectionExecutionBackend, HyperConnectionGeometry, StreamCollapseGeometry,
+};
+pub use latent_attention::{
+    MAX_TAIL_ROTARY_PAIRS, SinkAttentionExecutionBackend, SinkAttentionGeometry,
+    TailRotaryExecutionBackend, TailRotaryGeometry, UnweightedRmsGeometry,
+    UnweightedRmsNormalizationExecutionBackend, YarnParameters,
 };
 pub use packed_f4::{PackedF4ExecutionBackend, PackedF4Geometry};
 mod backend;

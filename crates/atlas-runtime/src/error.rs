@@ -578,6 +578,14 @@ pub enum RuntimeError {
     AttentionExecutionBackendRequired { operation: usize },
     #[error("attention operation {operation} has invalid or unsupported execution metadata")]
     AttentionContract { operation: usize },
+    #[error(
+        "attention operation {operation} needs sequence state, which does not exist at token position {position}"
+    )]
+    PositionRequiresSequenceState { operation: usize, position: u64 },
+    #[error(
+        "attention operation {operation} has no internal residual and requires the hyper-connection stream operations"
+    )]
+    SublayerRequiresHyperConnection { operation: usize },
     #[error("attention operation {operation} failed during {phase:?}")]
     AttentionBackend {
         operation: usize,
@@ -585,6 +593,8 @@ pub enum RuntimeError {
         #[source]
         source: BackendError,
     },
+    /// At most one owner per attention intermediate is drained (11 for latent-sink
+    /// attention), so this chain is bounded.
     #[error("attention cleanup failed after the primary failure")]
     AttentionCleanup {
         #[source]

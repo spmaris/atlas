@@ -1,4 +1,4 @@
-use crate::{StoredDType, TensorRole};
+use crate::{BlockScaledFp8Error, LatentSinkAttentionPlan, StoredDType, TensorRole};
 use thiserror::Error;
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
@@ -28,11 +28,45 @@ pub enum AttentionPlanError {
         role: TensorRole,
         dtype: StoredDType,
     },
+    #[error(
+        "latent-sink attention dimensions must be nonzero, heads times head width and output groups must divide evenly, and byte geometry must not overflow"
+    )]
+    LatentGeometry,
+    #[error("rotary width must be positive, even, and at most the head width")]
+    LatentRotary,
+    #[error("latent-sink output rank {output_rank} must be a multiple of the 128-wide scale block")]
+    OutputRankAlignment { output_rank: u64 },
+    #[error("latent-sink epsilon, rotary base or YaRN parameters are invalid")]
+    LatentNumericalParameters,
+    #[error(
+        "latent-sink compression geometry is invalid or inconsistent with the attention geometry"
+    )]
+    CompressionGeometry,
+    #[error("latent-sink attention requires one matching attention weight group")]
+    LatentWeightGroup,
+    #[error("latent-sink attention requires exactly {expected} tensors, found {actual}")]
+    LatentRoleCount { expected: usize, actual: usize },
+    #[error("latent-sink attention has missing or repeated role {role:?}")]
+    LatentTensorRole { role: TensorRole },
+    #[error("latent-sink attention role {role:?} has invalid shape or quantization")]
+    LatentTensorShape { role: TensorRole },
+    #[error("latent-sink attention role {role:?} has unsupported dtype {dtype:?}")]
+    LatentTensorDType {
+        role: TensorRole,
+        dtype: StoredDType,
+    },
+    #[error("latent-sink attention role {role:?} is not a valid block-scaled FP8 pair")]
+    LatentFp8 {
+        role: TensorRole,
+        #[source]
+        source: BlockScaledFp8Error,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AttentionPlan {
     DensePrefix(DenseAttentionPlan),
+    LatentSink(LatentSinkAttentionPlan),
     Unsupported,
 }
 
@@ -123,3 +157,17 @@ pub const DENSE_ATTENTION_ROLES: [TensorRole; 5] = [
     TensorRole::AttentionValueWeight,
     TensorRole::AttentionOutputWeight,
 ];
+
+impl AttentionPlan {
+    /// Whether execution needs state from earlier positions (a KV cache or
+    /// compressor/indexer state). Such plans execute only at position 0 until a
+    /// sequence-state store exists, and the runtime refuses later positions
+    /// before staging anything.
+    #[must_use]
+    pub const fn requires_sequence_state(self) -> bool {
+        match self {
+            Self::LatentSink(_) => true,
+            Self::DensePrefix(_) | Self::Unsupported => false,
+        }
+    }
+}

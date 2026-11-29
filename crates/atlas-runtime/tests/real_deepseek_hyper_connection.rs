@@ -1,3 +1,7 @@
+//! The CPU reference and ROCm must both be bit-identical to the oracle (every
+//! kernel rounds each operation separately, so even the `expf` of the sigmoid
+//! and softmax agrees on this data). Requires `ATLAS_DEEPSEEK_V4_ROOT`; never prints
+//! paths.
 #[allow(
     dead_code,
     reason = "this target uses a small part of the shared oracle"
@@ -393,7 +397,7 @@ fn real_layer0_hyper_connection_matches_oracle_on_cpu_and_rocm() {
             read_bytes + flat * 4 * 2 + dim * 4,
             (dim * 3 + hc_mult * dim + mix) * 4,
         );
-        check("rocm_vs_oracle", &rocm, &site, &head_expected, false);
+        check("rocm_vs_oracle", &rocm, &site, &head_expected, true);
         report(
             "rocm_vs_cpu",
             "coefficients",
@@ -401,7 +405,7 @@ fn real_layer0_hyper_connection_matches_oracle_on_cpu_and_rocm() {
                 "rocm_vs_cpu coefficients",
                 &rocm.coefficients,
                 &cpu.coefficients,
-                false,
+                true,
             ),
         );
     }

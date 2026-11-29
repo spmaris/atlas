@@ -128,6 +128,10 @@ where
         + RotaryExecutionBackend
         + SingleTokenAttentionExecutionBackend
         + ResidualExecutionBackend
+        + atlas_backends::BlockScaledFp8LinearBackend
+        + atlas_backends::UnweightedRmsNormalizationExecutionBackend
+        + atlas_backends::TailRotaryExecutionBackend
+        + atlas_backends::SinkAttentionExecutionBackend
         + RouterScoreReadbackBackend
         + SiluExecutionBackend
         + MultiplyExecutionBackend

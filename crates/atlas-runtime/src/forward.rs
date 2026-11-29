@@ -6,19 +6,26 @@ mod corrections_tests;
 #[path = "forward_hyper_connection_tests.rs"]
 mod hyper_connection_tests;
 
+#[cfg(test)]
+#[path = "forward_latent_attention_tests.rs"]
+mod latent_attention_tests;
+
 use std::time::Instant;
 
 use atlas_backends::{
-    BackendError, BoundedF32ReadbackBackend, DeviceAllocation, DeviceAllocationView,
-    DeviceAllocationViewMut, DeviceId, DeviceMemoryBackend, EmbeddingExecutionBackend,
-    HyperConnectionExecutionBackend, LinearExecutionBackend, MultiplyExecutionBackend,
-    NumericalExecutionOperation, PackedF4ExecutionBackend, ResidualExecutionBackend,
-    RmsNormalizationExecutionBackend, RotaryExecutionBackend, RouterScoreReadbackBackend,
-    ScaleExecutionBackend, SiluExecutionBackend, SingleTokenAttentionExecutionBackend,
+    BackendError, BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend, DeviceAllocation,
+    DeviceAllocationView, DeviceAllocationViewMut, DeviceId, DeviceMemoryBackend,
+    EmbeddingExecutionBackend, HyperConnectionExecutionBackend, LinearExecutionBackend,
+    MultiplyExecutionBackend, NumericalExecutionOperation, PackedF4ExecutionBackend,
+    ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
+    RouterScoreReadbackBackend, ScaleExecutionBackend, SiluExecutionBackend,
+    SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
+    TailRotaryExecutionBackend, UnweightedRmsNormalizationExecutionBackend,
 };
 use atlas_core::{
-    ActivationId, ExecutionContext, NormalizationPlan, OperationKind, RmsNormalizationPlan,
-    StoredDType, TensorId, TensorRole, TokenId, WeightGroupId, WeightGroupKind,
+    ActivationId, AttentionPlan, ExecutionContext, NormalizationPlan, OperationKind,
+    RmsNormalizationPlan, StoredDType, TensorId, TensorRole, TokenId, WeightGroupId,
+    WeightGroupKind,
 };
 
 use crate::{
@@ -837,6 +844,10 @@ where
         + ScaleExecutionBackend
         + PackedF4ExecutionBackend
         + HyperConnectionExecutionBackend
+        + BlockScaledFp8LinearBackend
+        + UnweightedRmsNormalizationExecutionBackend
+        + TailRotaryExecutionBackend
+        + SinkAttentionExecutionBackend
         + BoundedF32ReadbackBackend,
 {
     pub fn execute_single_token_forward(
@@ -1083,6 +1094,19 @@ where
                         slots[2] = slots[3].take();
                         index += 1;
                         continue;
+                    }
+                    // Without streams the attention output replaces the hidden row,
+                    // which is only correct when the attention adds its own residual.
+                    // A latent-sink attention has none: the stream operations own it.
+                    if let Some(AttentionPlan::LatentSink(_)) = self
+                        .plan
+                        .operations()
+                        .get(index)
+                        .and_then(|operation| operation.attention())
+                    {
+                        return Err(RuntimeError::SublayerRequiresHyperConnection {
+                            operation: index,
+                        });
                     }
                     let current = match slots[0] {
                         Some(value) if slots[1].is_none() => value,

@@ -20,6 +20,14 @@ int32_t atlas_hip_hyper_connection_mix_v1(const void* streams,uint64_t streams_o
 int32_t atlas_hip_hyper_connection_post_v1(const void* sublayer,uint64_t sublayer_offset,const void* residual,uint64_t residual_offset,const void* coefficients,uint64_t coefficient_offset,uint64_t stream_count,uint64_t hidden,void* output,uint64_t output_offset);
 int32_t atlas_hip_hyper_connection_head_v1(const void* streams,uint64_t streams_offset,const void* hc_fn,uint64_t fn_offset,const void* base,uint64_t base_offset,const void* scale,uint64_t scale_offset,uint64_t stream_count,uint64_t hidden,float norm_eps,float hc_eps,void* output,uint64_t output_offset);
 
+/* Latent-sink attention. F32 activations; every span, offset, geometry product and
+ * scalar is checked by safe Rust and re-checked here. `inverse_frequencies` is a host
+ * array of `pairs` floats copied by value into the kernel argument during the call.
+ * `sink_dtype` is 1 for F32 and 2 for BF16. */
+int32_t atlas_hip_unweighted_rms_v1(const void* input,uint64_t input_offset,uint64_t rows,uint64_t features,float epsilon,void* output,uint64_t output_offset);
+int32_t atlas_hip_tail_rotary_v1(const void* input,uint64_t input_offset,uint64_t rows,uint64_t width,uint64_t dims,const float* inverse_frequencies,uint64_t pairs,uint64_t position,uint32_t inverse,void* output,uint64_t output_offset);
+int32_t atlas_hip_sink_attention_v1(const void* query,uint64_t query_offset,const void* keys,uint64_t key_offset,const void* sinks,uint64_t sink_offset,uint32_t sink_dtype,uint64_t heads,uint64_t head_dim,uint64_t key_count,float scale,void* output,uint64_t output_offset);
+
 #define ATLAS_HIP_DEVICE_INFO_ABI_V1 1u
 #define ATLAS_HIP_TEXT_CAPACITY 256u
 

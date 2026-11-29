@@ -17,6 +17,7 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_expert.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_block_scaled_fp8.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_hyper_connection.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_latent_attention.hip".to_owned(),
         format!(
             "cargo:rustc-link-search=native={}",
             rocm_path.join("lib").display()
@@ -34,6 +35,11 @@ fn main() {
         .cpp(true)
         .std("c++17")
         .define("__HIP_PLATFORM_AMD__", None)
+        // HIP defaults to -ffp-contract=fast, which lets inlined header helpers
+        // such as __fmul_rn/__fadd_rn fuse into FMA at -O3 despite per-file
+        // pragmas. Atlas kernels must round every multiply and add separately
+        // to match the CPU reference.
+        .flag("-ffp-contract=off")
         .include(rocm_path.join("include"))
         .file("native/atlas_hip_bridge.cpp")
         .file("native/atlas_embedding.hip")
@@ -42,6 +48,7 @@ fn main() {
         .file("native/atlas_expert.hip")
         .file("native/atlas_block_scaled_fp8.hip")
         .file("native/atlas_hyper_connection.hip")
+        .file("native/atlas_latent_attention.hip")
         .try_compile("atlas_hip_bridge");
     match compile_result {
         Ok(()) => {}

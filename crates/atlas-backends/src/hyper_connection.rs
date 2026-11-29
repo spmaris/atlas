@@ -391,7 +391,7 @@ pub trait HyperConnectionExecutionBackend: DeviceMemoryBackend {
 }
 
 /// `rsqrt` as `1 / sqrt`, matching the independent oracle exactly.
-fn rsqrt(x: f32) -> f32 {
+pub(crate) fn rsqrt(x: f32) -> f32 {
     1.0 / x.sqrt()
 }
 
@@ -401,7 +401,7 @@ fn sigmoid(x: f32) -> f32 {
 
 /// Sequential partial sums inside each `DOT_BLOCK`-element block, then the
 /// block partials added in ascending order. Plain multiply then add.
-fn dot_blocked(a: &[f32], b: &[f32]) -> f32 {
+pub(crate) fn dot_blocked(a: &[f32], b: &[f32]) -> f32 {
     let mut total = 0.0_f32;
     for (chunk_a, chunk_b) in a.chunks(DOT_BLOCK).zip(b.chunks(DOT_BLOCK)) {
         let mut partial = 0.0_f32;
