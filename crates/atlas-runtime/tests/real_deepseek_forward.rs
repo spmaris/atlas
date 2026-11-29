@@ -1,10 +1,35 @@
-use std::collections::{BTreeMap, HashSet};
-use std::fmt;
+#![allow(
+    clippy::question_mark,
+    reason = "Atlas requires explicit match-based Result propagation at subsystem boundaries"
+)]
 
-use atlas_checkpoint::CheckpointIndex;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use atlas_backends::{
+    BackendError, BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend, DeviceMemoryBackend,
+    EmbeddingExecutionBackend, HyperConnectionExecutionBackend, LinearExecutionBackend,
+    MultiplyExecutionBackend, PackedF4ExecutionBackend, ReferenceDeviceMemory,
+    ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
+    RouterScoreReadbackBackend, ScaleExecutionBackend, SiluExecutionBackend,
+    SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
+    TailRotaryExecutionBackend, UnweightedRmsNormalizationExecutionBackend,
+};
+use atlas_checkpoint::{CheckpointError, CheckpointIndex, CheckpointSource};
 use atlas_core::{
-    AttentionPlan, ModelPlan, NormalizationPlan, Operation, OperationKind, QuantizedInputPolicy,
-    RoutingPlan, TensorRole, WeightGroupKind,
+    AttentionPlan, ExecutionContext, ExecutionTraceId, ModelPlan, NormalizationPlan, Operation,
+    OperationKind, QuantizedInputPolicy, RoutingPlan, TensorRole, TensorSpec, TokenId,
+    TokenPosition, WeightGroupId, WeightGroupKind,
+};
+use atlas_models::{
+    ModelAdapter,
+    deepseek_v4::{DeepSeekV4FlashAdapter, DeepSeekV4FlashConfig},
+};
+use atlas_runtime::{
+    ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, Runtime,
+    RuntimeDeviceCapacity, RuntimeError, TokenSummary,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -293,31 +318,22 @@ fn audit_contracts(plan: &ModelPlan, checkpoint: &CheckpointIndex) -> ContractRe
 
 #[derive(Debug)]
 enum HarnessError {
-    CheckpointUnavailable {
-        reason: &'static str,
-    },
-    ConfigUnreadable {
-        kind: std::io::ErrorKind,
-    },
-    ConfigInvalid {
-        source: serde_json::Error,
-    },
-    IndexUnavailable {
-        reason: &'static str,
-    },
-    PlanRejected {
-        source: atlas_models::ModelError,
-    },
+    CheckpointUnavailable { reason: &'static str },
+    ConfigUnreadable { kind: std::io::ErrorKind },
+    ConfigInvalid { source: serde_json::Error },
+    IndexUnavailable { reason: &'static str },
+    PlanRejected { source: atlas_models::ModelError },
     ContractGap(ContractGap),
-    DeviceUnavailable {
-        source: atlas_backends::BackendError,
-    },
-    RuntimeSetup {
-        reason: &'static str,
-    },
-    Forward {
-        reason: &'static str,
-    },
+    DeviceUnavailable { source: BackendError },
+    RuntimeSetup { reason: &'static str },
+    Forward { reason: &'static str },
+    PlanGeometry { reason: &'static str },
+    CapacityOverflow,
+    SystemMemoryUnreadable { reason: &'static str },
+    InsufficientSystemMemory { required: u64, available: u64 },
+    InsufficientDeviceMemory { required: u64, total: u64 },
+    Oracle { source: oracle::error::OracleError },
+    OracleDisagreesWithPlan { reason: &'static str },
 }
 
 impl fmt::Display for HarnessError {
@@ -342,66 +358,1112 @@ impl fmt::Display for HarnessError {
                 )
             }
             Self::DeviceUnavailable { source } => {
-                write!(formatter, "ROCm device unavailable: {source}")
+                write!(formatter, "device unavailable: {source}")
             }
             Self::RuntimeSetup { reason } => write!(formatter, "runtime setup failed: {reason}"),
             Self::Forward { reason } => write!(formatter, "forward pass failed: {reason}"),
+            Self::PlanGeometry { reason } => {
+                write!(formatter, "capacity derivation failed: {reason}")
+            }
+            Self::CapacityOverflow => {
+                write!(formatter, "capacity derivation overflowed 64-bit bytes")
+            }
+            Self::SystemMemoryUnreadable { reason } => {
+                write!(formatter, "system memory unreadable: {reason}")
+            }
+            Self::InsufficientSystemMemory {
+                required,
+                available,
+            } => write!(
+                formatter,
+                "system memory insufficient: {required} bytes required, {available} available"
+            ),
+            Self::InsufficientDeviceMemory { required, total } => write!(
+                formatter,
+                "device memory insufficient: {required} bytes required, {total} total"
+            ),
+            Self::Oracle { source } => write!(formatter, "oracle failed: {source}"),
+            Self::OracleDisagreesWithPlan { reason } => {
+                write!(formatter, "oracle disagrees with the plan: {reason}")
+            }
         }
     }
 }
 
+const HOST_CAPACITY_REASON: &str = "host weight store capacity exhausted";
+const DEVICE_CAPACITY_REASON: &str = "device weight store capacity exhausted";
+const ACTIVATION_CAPACITY_REASON: &str = "activation capacity exhausted";
+
+fn index_failure_reason(error: &CheckpointError) -> &'static str {
+    match error {
+        CheckpointError::Io { .. } => "checkpoint read failed",
+        CheckpointError::MalformedJson { .. } => "malformed JSON metadata",
+        CheckpointError::MissingWeightMap { .. } => "manifest has no weight_map",
+        CheckpointError::ShardPathEscape { .. } => "manifest shard path escapes root",
+        _ => "checkpoint index rejected the checkpoint",
+    }
+}
+
+fn runtime_failure_reason(error: &RuntimeError) -> &'static str {
+    match error {
+        RuntimeError::Checkpoint { .. } => "checkpoint payload staging failed",
+        RuntimeError::InsufficientHostCapacity { .. } => HOST_CAPACITY_REASON,
+        RuntimeError::InsufficientDeviceCapacity { .. } => DEVICE_CAPACITY_REASON,
+        RuntimeError::InsufficientActivationCapacity { .. } => ACTIVATION_CAPACITY_REASON,
+        _ => "runtime reported an error (details withheld; may embed paths)",
+    }
+}
+
+const F32_BYTES: u64 = 4;
+/// Headroom rule: `required + required / 50 + 1 MiB` (2 percent plus a fixed
+/// MiB). The stores account exactly, so the headroom is slack and never
+/// replaces the derivation; the exactness test runs with no headroom.
+const HEADROOM_DIVISOR: u64 = 50;
+const HEADROOM_FIXED_BYTES: u64 = 1 << 20;
+
+fn checked_add(left: u64, right: u64) -> Result<u64, HarnessError> {
+    match left.checked_add(right) {
+        Some(value) => Ok(value),
+        None => Err(HarnessError::CapacityOverflow),
+    }
+}
+
+fn checked_mul(left: u64, right: u64) -> Result<u64, HarnessError> {
+    match left.checked_mul(right) {
+        Some(value) => Ok(value),
+        None => Err(HarnessError::CapacityOverflow),
+    }
+}
+
+fn checked_sum(terms: &[u64]) -> Result<u64, HarnessError> {
+    let mut total = 0_u64;
+    for term in terms {
+        total = match checked_add(total, *term) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+    }
+    Ok(total)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Capacities {
+    host_bytes: u64,
+    device_weight_bytes: u64,
+    activation_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CapacityRequirement {
+    non_routed_weight_bytes: u64,
+    routed_selection_bytes: u64,
+    uniform_candidates: bool,
+    activation_bytes: u64,
+    peak_activation_operation: usize,
+}
+
+impl CapacityRequirement {
+    fn weight_bytes(self) -> Result<u64, HarnessError> {
+        checked_add(self.non_routed_weight_bytes, self.routed_selection_bytes)
+    }
+
+    fn exact(self) -> Result<Capacities, HarnessError> {
+        let weights = match self.weight_bytes() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        Ok(Capacities {
+            host_bytes: weights,
+            device_weight_bytes: weights,
+            activation_bytes: self.activation_bytes,
+        })
+    }
+
+    fn with_headroom(self) -> Result<Capacities, HarnessError> {
+        let exact = match self.exact() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let add_headroom = |required: u64| -> Result<u64, HarnessError> {
+            checked_sum(&[required, required / HEADROOM_DIVISOR, HEADROOM_FIXED_BYTES])
+        };
+        Ok(Capacities {
+            host_bytes: match add_headroom(exact.host_bytes) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            },
+            device_weight_bytes: match add_headroom(exact.device_weight_bytes) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            },
+            activation_bytes: match add_headroom(exact.activation_bytes) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            },
+        })
+    }
+}
+
+fn tensor_stored_bytes(spec: &TensorSpec) -> Result<u64, HarnessError> {
+    let mut elements = 1_u64;
+    for dimension in spec.shape() {
+        elements = match checked_mul(elements, *dimension) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+    }
+    let bits = match checked_mul(elements, u64::from(spec.stored_dtype().bits_per_element())) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    checked_add(bits / 8, u64::from(bits % 8 != 0))
+}
+
+fn group_stored_bytes(plan: &ModelPlan, id: WeightGroupId) -> Result<u64, HarnessError> {
+    let group = match plan.weight_group(id) {
+        Some(value) => value,
+        None => {
+            return Err(HarnessError::PlanGeometry {
+                reason: "an operation references a weight group the plan lacks",
+            });
+        }
+    };
+    let mut total = 0_u64;
+    for member in group.members() {
+        let spec = match plan.tensor(member.tensor()) {
+            Some(value) => value,
+            None => {
+                return Err(HarnessError::PlanGeometry {
+                    reason: "a weight group member references a tensor the plan lacks",
+                });
+            }
+        };
+        let bytes = match tensor_stored_bytes(spec) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        total = match checked_add(total, bytes) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+    }
+    Ok(total)
+}
+
+fn routed_selection_bytes(
+    mut sizes: Vec<u64>,
+    max_active: usize,
+) -> Result<(u64, bool), HarnessError> {
+    sizes.sort_unstable_by(|left, right| right.cmp(left));
+    let uniform = sizes.windows(2).all(|pair| pair[0] == pair[1]);
+    let mut total = 0_u64;
+    for size in sizes.iter().take(max_active) {
+        total = match checked_add(total, *size) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+    }
+    Ok((total, uniform))
+}
+
+fn weight_matrix_shape(plan: &ModelPlan, entry: &Operation) -> Result<(u64, u64), HarnessError> {
+    let group = match entry
+        .required_weight_groups()
+        .next()
+        .and_then(|id| plan.weight_group(id))
+    {
+        Some(value) => value,
+        None => {
+            return Err(HarnessError::PlanGeometry {
+                reason: "operation has no weight group",
+            });
+        }
+    };
+    for member in group.members() {
+        if member.role() != TensorRole::Weight {
+            continue;
+        }
+        if let Some(spec) = plan.tensor(member.tensor())
+            && let [rows, columns] = spec.shape()
+        {
+            return Ok((*rows, *columns));
+        }
+    }
+    Err(HarnessError::PlanGeometry {
+        reason: "operation has no two-dimensional weight tensor",
+    })
+}
+
+/// The largest live activation bytes over the forward, and the operation that
+/// reaches it. Every activation is F32 and accounted by its exact bytes; a
+/// reservation is admitted when `resident + bytes <= capacity`, so the peak is
+/// the maximum over reservations of (live set + the new activation). Live sets
+/// follow the coordinator's slot model (`forward.rs`): streams `S*D`,
+/// coefficients `C`, mixed row `D`, retired at last use.
+///
+/// * `Embedding`: `S*D`.
+/// * `StreamMix`: streams, coefficients, the temporary `y` and the staged mixed
+///   row: `S*D + C + 2D`.
+/// * `Attention` (latent sink, live set on top of streams, coefficients and the
+///   mixed row): the eleven-slot sequence of `latent_attention_execution.rs`,
+///   `max(R, 2R, R+Q, 2Q, 2Q, Q+K, Q+2K, Q+2K, 2Q+K, 2Q, Q+L, L+D)`.
+/// * `Routing`: the base plus the router row, `E` (released before the experts).
+/// * `SparseExperts`: the base plus `max(h + 3n, 2h + n, 3h)` for hidden `h`
+///   and expert intermediate `n` (accumulator live; see the arm below).
+/// * `StreamCombine`: streams, coefficients, sublayer output and new streams:
+///   `2*S*D + C + D`.
+/// * `StreamCollapse`: `S*D + D`. `FinalNormalization`: `2D`.
+/// * `LanguageModelHead`: the input row plus the logits, `D + vocabulary`.
+fn activation_requirement(plan: &ModelPlan) -> Result<(u64, usize), HarnessError> {
+    let mut geometry = None;
+    for entry in plan.operations() {
+        if let Some(connection) = entry.hyper_connection() {
+            geometry = Some((
+                u64::from(connection.streams()),
+                connection.hidden(),
+                connection.coefficient_features(),
+            ));
+            break;
+        }
+    }
+    let (streams, hidden, coefficients) = match geometry {
+        Some(value) => value,
+        None => {
+            return Err(HarnessError::PlanGeometry {
+                reason: "plan has no hyper-connection operation",
+            });
+        }
+    };
+    let stream_floats = match checked_mul(streams, hidden) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let base = match checked_sum(&[stream_floats, coefficients, hidden]) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let mut peak_floats = 0_u64;
+    let mut peak_operation = 0_usize;
+    for (index, entry) in plan.operations().iter().enumerate() {
+        let floats = match *entry.kind() {
+            OperationKind::Embedding => stream_floats,
+            OperationKind::StreamMix { .. } => {
+                match checked_sum(&[stream_floats, coefficients, hidden, hidden]) {
+                    Ok(value) => value,
+                    Err(error) => return Err(error),
+                }
+            }
+            OperationKind::Attention { .. } => match entry.attention() {
+                Some(AttentionPlan::LatentSink(latent)) => {
+                    if latent.hidden_size() != hidden {
+                        return Err(HarnessError::PlanGeometry {
+                            reason: "attention hidden size differs from the stream hidden size",
+                        });
+                    }
+                    let rank = latent.query_rank();
+                    let query = latent.query_width();
+                    let key = latent.head_dimension();
+                    let latent_width = latent.latent_width();
+                    let steps = [
+                        rank,
+                        2 * rank,
+                        rank + query,
+                        2 * query,
+                        2 * query,
+                        query + key,
+                        query + 2 * key,
+                        query + 2 * key,
+                        2 * query + key,
+                        2 * query,
+                        query + latent_width,
+                        latent_width + hidden,
+                    ];
+                    let widest = steps.iter().copied().max().unwrap_or(0);
+                    match checked_add(base, widest) {
+                        Ok(value) => value,
+                        Err(error) => return Err(error),
+                    }
+                }
+                _ => {
+                    return Err(HarnessError::PlanGeometry {
+                        reason: "attention plan has no activation model",
+                    });
+                }
+            },
+            OperationKind::Routing { .. } => {
+                let experts = match plan
+                    .operations()
+                    .get(index + 1)
+                    .and_then(|next| next.routed_weight_groups())
+                {
+                    Some(routed) => routed.candidates().len() as u64,
+                    None => {
+                        return Err(HarnessError::PlanGeometry {
+                            reason: "routing operation is not followed by routed experts",
+                        });
+                    }
+                };
+                match checked_add(base, experts) {
+                    Ok(value) => value,
+                    Err(error) => return Err(error),
+                }
+            }
+            OperationKind::SparseExperts { .. } => {
+                let intermediate = match entry.expert_execution() {
+                    Some(expert) => expert.intermediate_size(),
+                    None => {
+                        return Err(HarnessError::PlanGeometry {
+                            reason: "sparse experts operation has no expert plan",
+                        });
+                    }
+                };
+                // With `h` hidden, `n` intermediate and the accumulator `h` live:
+                // gate, up, silu and product `3n` (`h + 3n`); the shared down
+                // projection `n + h` (`2h + n`); one accumulator addition
+                // `acc + contribution + sum` (`3h`).
+                let widest = [
+                    3 * intermediate + hidden,
+                    intermediate + 2 * hidden,
+                    3 * hidden,
+                ]
+                .into_iter()
+                .max()
+                .unwrap_or(0);
+                match checked_add(base, widest) {
+                    Ok(value) => value,
+                    Err(error) => return Err(error),
+                }
+            }
+            OperationKind::StreamCombine { .. } => {
+                match checked_sum(&[stream_floats, stream_floats, coefficients, hidden]) {
+                    Ok(value) => value,
+                    Err(error) => return Err(error),
+                }
+            }
+            OperationKind::StreamCollapse => match checked_add(stream_floats, hidden) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            },
+            OperationKind::FinalNormalization => 2 * hidden,
+            OperationKind::LanguageModelHead => {
+                let (vocabulary, columns) = match weight_matrix_shape(plan, entry) {
+                    Ok(value) => value,
+                    Err(error) => return Err(error),
+                };
+                if columns != hidden {
+                    return Err(HarnessError::PlanGeometry {
+                        reason: "language model head width differs from the stream hidden size",
+                    });
+                }
+                match checked_add(hidden, vocabulary) {
+                    Ok(value) => value,
+                    Err(error) => return Err(error),
+                }
+            }
+            OperationKind::Residual { .. } => {
+                return Err(HarnessError::PlanGeometry {
+                    reason: "residual operations have no activation model",
+                });
+            }
+        };
+        if floats > peak_floats {
+            peak_floats = floats;
+            peak_operation = index;
+        }
+    }
+    match checked_mul(peak_floats, F32_BYTES) {
+        Ok(bytes) => Ok((bytes, peak_operation)),
+        Err(error) => Err(error),
+    }
+}
+
+fn capacity_requirement(plan: &ModelPlan) -> Result<CapacityRequirement, HarnessError> {
+    let mut required_groups = BTreeSet::new();
+    let mut routed_total = 0_u64;
+    let mut uniform_candidates = true;
+    for entry in plan.operations() {
+        for group in entry.required_weight_groups() {
+            required_groups.insert(group);
+        }
+        if let Some(routed) = entry.routed_weight_groups() {
+            let mut sizes = Vec::with_capacity(routed.candidates().len());
+            for candidate in routed.candidates() {
+                match group_stored_bytes(plan, candidate) {
+                    Ok(value) => sizes.push(value),
+                    Err(error) => return Err(error),
+                }
+            }
+            let (selected, uniform) = match routed_selection_bytes(sizes, routed.max_active()) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
+            uniform_candidates &= uniform;
+            routed_total = match checked_add(routed_total, selected) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
+        }
+    }
+    let mut non_routed = 0_u64;
+    for group in required_groups {
+        let bytes = match group_stored_bytes(plan, group) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        non_routed = match checked_add(non_routed, bytes) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+    }
+    let (activation_bytes, peak_activation_operation) = match activation_requirement(plan) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    Ok(CapacityRequirement {
+        non_routed_weight_bytes: non_routed,
+        routed_selection_bytes: routed_total,
+        uniform_candidates,
+        activation_bytes,
+        peak_activation_operation,
+    })
+}
+
+fn parse_mem_available(text: &str) -> Option<u64> {
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            let mut fields = rest.split_whitespace();
+            let kibibytes: u64 = fields.next()?.parse().ok()?;
+            return match fields.next() {
+                Some("kB") => kibibytes.checked_mul(1024),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+fn available_system_bytes() -> Result<u64, HarnessError> {
+    let text = match std::fs::read_to_string("/proc/meminfo") {
+        Ok(value) => value,
+        Err(_) => {
+            return Err(HarnessError::SystemMemoryUnreadable {
+                reason: "meminfo could not be read",
+            });
+        }
+    };
+    match parse_mem_available(&text) {
+        Some(value) => Ok(value),
+        None => Err(HarnessError::SystemMemoryUnreadable {
+            reason: "meminfo has no MemAvailable in kB",
+        }),
+    }
+}
+
+fn check_physical_limits(
+    capacities: Capacities,
+    device_total: u64,
+    system_bytes: u64,
+    system_available: u64,
+) -> Result<(), HarnessError> {
+    let device_required =
+        match checked_add(capacities.device_weight_bytes, capacities.activation_bytes) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+    if device_required > device_total {
+        return Err(HarnessError::InsufficientDeviceMemory {
+            required: device_required,
+            total: device_total,
+        });
+    }
+    if system_bytes > system_available {
+        return Err(HarnessError::InsufficientSystemMemory {
+            required: system_bytes,
+            available: system_available,
+        });
+    }
+    Ok(())
+}
+
+fn print_capacities(
+    requirement: &CapacityRequirement,
+    capacities: &Capacities,
+    plan: &ModelPlan,
+) -> Result<(), HarnessError> {
+    let weights = match requirement.weight_bytes() {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    println!(
+        "capacity: operations={} non_routed_weight_bytes={} routed_selection_bytes={} uniform_candidates={}",
+        plan.operations().len(),
+        requirement.non_routed_weight_bytes,
+        requirement.routed_selection_bytes,
+        requirement.uniform_candidates
+    );
+    println!(
+        "capacity: required host_bytes={weights} device_weight_bytes={weights} activation_bytes={} (peak operation {})",
+        requirement.activation_bytes, requirement.peak_activation_operation
+    );
+    println!(
+        "capacity: set host_bytes={} device_weight_bytes={} activation_bytes={} (headroom = required + required/{HEADROOM_DIVISOR} + {HEADROOM_FIXED_BYTES})",
+        capacities.host_bytes, capacities.device_weight_bytes, capacities.activation_bytes
+    );
+    Ok(())
+}
+
+const INPUT_TOKEN: u64 = 0;
+const TRACE_ID: u64 = 6001;
+const LOGIT_BYTES_PER_ELEMENT: usize = 4;
+
+fn checkpoint_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../models/DeepSeek-V4-Flash")
+}
+
+fn load_plan() -> Result<(CheckpointIndex, ModelPlan), HarnessError> {
+    let root = checkpoint_root();
+    if !root.is_dir() {
+        return Err(HarnessError::CheckpointUnavailable {
+            reason: "checkpoint root is not a directory",
+        });
+    }
+    let config_bytes = match std::fs::read(root.join("config.json")) {
+        Ok(bytes) => bytes,
+        Err(error) => return Err(HarnessError::ConfigUnreadable { kind: error.kind() }),
+    };
+    let config: DeepSeekV4FlashConfig = match serde_json::from_slice(&config_bytes) {
+        Ok(value) => value,
+        Err(source) => return Err(HarnessError::ConfigInvalid { source }),
+    };
+    let checkpoint = match CheckpointIndex::open(CheckpointSource::Manifest(
+        root.join("model.safetensors.index.json"),
+    )) {
+        Ok(value) => value,
+        Err(error) => {
+            return Err(HarnessError::IndexUnavailable {
+                reason: index_failure_reason(&error),
+            });
+        }
+    };
+    let plan = match DeepSeekV4FlashAdapter.build_plan(&config, &checkpoint) {
+        Ok(value) => value,
+        Err(source) => return Err(HarnessError::PlanRejected { source }),
+    };
+    Ok((checkpoint, plan))
+}
+
+fn load_audited_plan() -> Result<(CheckpointIndex, ModelPlan), HarnessError> {
+    let (checkpoint, plan) = match load_plan() {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let report = audit_contracts(&plan, &checkpoint);
+    println!("{}", report.summary());
+    if let Some(gap) = report.first() {
+        return Err(HarnessError::ContractGap(gap.clone()));
+    }
+    Ok((checkpoint, plan))
+}
+
+trait Readable: DeviceMemoryBackend {
+    fn read(&self, a: &Self::Allocation, offset: u64, length: u64)
+    -> Result<Vec<u8>, BackendError>;
+}
+
+impl Readable for ReferenceDeviceMemory {
+    fn read(
+        &self,
+        a: &Self::Allocation,
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, BackendError> {
+        self.read_allocation_bytes(a, offset, length)
+    }
+}
+
+trait ForwardBackend:
+    Readable
+    + EmbeddingExecutionBackend
+    + LinearExecutionBackend
+    + RmsNormalizationExecutionBackend
+    + RotaryExecutionBackend
+    + SingleTokenAttentionExecutionBackend
+    + ResidualExecutionBackend
+    + RouterScoreReadbackBackend
+    + SiluExecutionBackend
+    + MultiplyExecutionBackend
+    + ScaleExecutionBackend
+    + PackedF4ExecutionBackend
+    + HyperConnectionExecutionBackend
+    + BlockScaledFp8LinearBackend
+    + UnweightedRmsNormalizationExecutionBackend
+    + TailRotaryExecutionBackend
+    + SinkAttentionExecutionBackend
+    + BoundedF32ReadbackBackend
+{
+}
+
+impl<T> ForwardBackend for T where
+    T: Readable
+        + EmbeddingExecutionBackend
+        + LinearExecutionBackend
+        + RmsNormalizationExecutionBackend
+        + RotaryExecutionBackend
+        + SingleTokenAttentionExecutionBackend
+        + ResidualExecutionBackend
+        + RouterScoreReadbackBackend
+        + SiluExecutionBackend
+        + MultiplyExecutionBackend
+        + ScaleExecutionBackend
+        + PackedF4ExecutionBackend
+        + HyperConnectionExecutionBackend
+        + BlockScaledFp8LinearBackend
+        + UnweightedRmsNormalizationExecutionBackend
+        + TailRotaryExecutionBackend
+        + SinkAttentionExecutionBackend
+        + BoundedF32ReadbackBackend
+{
+}
+
+struct ForwardEvidence {
+    selected_token: u64,
+    logits: Vec<f32>,
+    summary: TokenSummary,
+    host_resident_bytes: u64,
+    device_resident_bytes: u64,
+    activation_resident_bytes: u64,
+    /// Expert ids that ended host resident, per layer, ascending. The stores
+    /// never evict and only the selected routed groups are staged, so this is
+    /// exactly the routing selection (the summary carries counts only).
+    routed_experts: BTreeMap<u32, Vec<u32>>,
+    runtime_new: std::time::Duration,
+    forward: std::time::Duration,
+    logits_read: std::time::Duration,
+}
+
+fn read_logits<B: Readable>(
+    runtime: &Runtime<B>,
+    id: atlas_core::ActivationId,
+) -> Result<Vec<f32>, HarnessError> {
+    let activation = match runtime.activation_store().activation(id) {
+        Some(value) => value,
+        None => {
+            return Err(HarnessError::Forward {
+                reason: "logits activation is absent from the activation store",
+            });
+        }
+    };
+    let span = activation.span();
+    let allocation = match activation.allocations().get(span.allocation_index()) {
+        Some(value) => value.allocation(),
+        None => {
+            return Err(HarnessError::Forward {
+                reason: "logits allocation is absent",
+            });
+        }
+    };
+    let bytes = match runtime
+        .device_memory()
+        .read(allocation, span.offset(), span.length())
+    {
+        Ok(value) => value,
+        Err(source) => return Err(HarnessError::DeviceUnavailable { source }),
+    };
+    Ok(bytes
+        .chunks_exact(LOGIT_BYTES_PER_ELEMENT)
+        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        .collect())
+}
+
+fn resident_routed_experts<B: DeviceMemoryBackend>(
+    runtime: &Runtime<B>,
+) -> BTreeMap<u32, Vec<u32>> {
+    let mut by_layer: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for group in runtime.plan().weight_groups() {
+        if let WeightGroupKind::Expert { layer, expert } = group.kind()
+            && runtime.host_store().group(group.id()).is_some()
+        {
+            by_layer.entry(*layer).or_default().push(*expert);
+        }
+    }
+    for experts in by_layer.values_mut() {
+        experts.sort_unstable();
+    }
+    by_layer
+}
+
+fn run_forward<B: ForwardBackend>(
+    plan: ModelPlan,
+    checkpoint: CheckpointIndex,
+    capacities: Capacities,
+    memory: B,
+) -> Result<ForwardEvidence, HarnessError> {
+    let device_capacity = match RuntimeDeviceCapacity::new(
+        DeviceStoreCapacity::new(capacities.device_weight_bytes),
+        ActivationStoreCapacity::new(capacities.activation_bytes),
+    ) {
+        Ok(value) => value,
+        Err(_) => {
+            return Err(HarnessError::RuntimeSetup {
+                reason: "runtime device capacity partitions overflow",
+            });
+        }
+    };
+    let started = Instant::now();
+    let mut runtime = match Runtime::new(
+        plan,
+        checkpoint,
+        HostStoreCapacity::new(capacities.host_bytes),
+        device_capacity,
+        memory,
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            return Err(HarnessError::RuntimeSetup {
+                reason: runtime_failure_reason(&error),
+            });
+        }
+    };
+    let runtime_new = started.elapsed();
+    let execution = ExecutionContext::new(
+        ExecutionTraceId::new(TRACE_ID),
+        TokenId::new(INPUT_TOKEN),
+        TokenPosition::new(0),
+    );
+    let started = Instant::now();
+    let outcome = match runtime.execute_single_token_forward(execution) {
+        Ok(value) => value,
+        Err(error) => {
+            return Err(HarnessError::Forward {
+                reason: runtime_failure_reason(&error),
+            });
+        }
+    };
+    let forward = started.elapsed();
+    let started = Instant::now();
+    let logits = match read_logits(&runtime, outcome.logits()) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let logits_read = started.elapsed();
+    if logits.is_empty() || logits.iter().any(|value| !value.is_finite()) {
+        return Err(HarnessError::Forward {
+            reason: "logits are empty or contain a non-finite value",
+        });
+    }
+    Ok(ForwardEvidence {
+        selected_token: outcome.selected_token().value(),
+        logits,
+        summary: outcome.summary().clone(),
+        host_resident_bytes: runtime.host_store().resident_bytes(),
+        device_resident_bytes: runtime.device_store().resident_bytes(),
+        activation_resident_bytes: runtime.activation_store().resident_bytes(),
+        routed_experts: resident_routed_experts(&runtime),
+        runtime_new,
+        forward,
+        logits_read,
+    })
+}
+
+/// The `count` largest logits, ties toward the lower token id.
+fn top_logits(logits: &[f32], count: usize) -> Vec<(usize, f32)> {
+    let mut order: Vec<usize> = (0..logits.len()).collect();
+    order.sort_by(|left, right| {
+        logits[*right]
+            .total_cmp(&logits[*left])
+            .then_with(|| left.cmp(right))
+    });
+    order.truncate(count);
+    order.into_iter().map(|id| (id, logits[id])).collect()
+}
+
+fn print_evidence(label: &str, evidence: &ForwardEvidence) {
+    let summary = &evidence.summary;
+    let minimum = evidence
+        .logits
+        .iter()
+        .copied()
+        .fold(f32::INFINITY, f32::min);
+    let maximum = evidence
+        .logits
+        .iter()
+        .copied()
+        .fold(f32::NEG_INFINITY, f32::max);
+    println!(
+        "{label}: input_token={INPUT_TOKEN} selected_token={} logits={} logits_min={minimum:e} logits_max={maximum:e} logits_fnv1a64={:016x}",
+        evidence.selected_token,
+        evidence.logits.len(),
+        oracle::summary::fnv1a64(&evidence.logits)
+    );
+    println!(
+        "{label}: top5={:?}",
+        top_logits(&evidence.logits, 5)
+            .into_iter()
+            .map(|(token, logit)| (token, format!("{logit:e}")))
+            .collect::<Vec<_>>()
+    );
+    println!(
+        "{label}: selected_experts={} executed_experts={} storage_hits={} ram_hits={} vram_hits={} checkpoint_bytes={} h2d_bytes={}",
+        summary.selected_expert_count,
+        summary.executed_expert_count,
+        summary.storage_hits,
+        summary.ram_hits,
+        summary.vram_hits,
+        summary.checkpoint_bytes,
+        summary.h2d_bytes
+    );
+    println!(
+        "{label}: resident host_bytes={} device_weight_bytes={} activation_bytes={} quarantined_bytes={}",
+        evidence.host_resident_bytes,
+        evidence.device_resident_bytes,
+        evidence.activation_resident_bytes,
+        summary.quarantined_bytes
+    );
+    println!(
+        "{label}: times_ms runtime_new={} forward={} logits_read={} preparation={} execution={} synchronization={} score_readback={} logits_readback={} (not performance claims)",
+        evidence.runtime_new.as_millis(),
+        evidence.forward.as_millis(),
+        evidence.logits_read.as_millis(),
+        summary.preparation_nanoseconds / 1_000_000,
+        summary.execution_nanoseconds / 1_000_000,
+        summary.synchronization_nanoseconds / 1_000_000,
+        summary.score_readback_nanoseconds / 1_000_000,
+        summary.logits_readback_nanoseconds / 1_000_000,
+    );
+}
+
+fn assert_run_is_consistent(
+    requirement: &CapacityRequirement,
+    plan_layers: usize,
+    evidence: &ForwardEvidence,
+) {
+    let weights = match requirement.weight_bytes() {
+        Ok(value) => value,
+        Err(error) => panic!("{error}"),
+    };
+    assert_eq!(
+        evidence.host_resident_bytes, weights,
+        "host bytes resident at the end"
+    );
+    assert_eq!(
+        evidence.device_resident_bytes, weights,
+        "device weight bytes resident at the end"
+    );
+    assert_eq!(
+        evidence.activation_resident_bytes,
+        evidence.logits.len() as u64 * F32_BYTES,
+        "only the logits remain resident"
+    );
+    assert_eq!(evidence.summary.quarantined_bytes, 0);
+    assert!(!evidence.summary.failed);
+    match atlas_runtime::select_next_token(&evidence.logits) {
+        Ok(token) => assert_eq!(token.value(), evidence.selected_token),
+        Err(error) => panic!("selection failed: {error:?}"),
+    }
+    assert_eq!(evidence.routed_experts.len(), plan_layers);
+    let staged: u64 = evidence
+        .routed_experts
+        .values()
+        .map(|experts| experts.len() as u64)
+        .sum();
+    assert_eq!(staged, evidence.summary.selected_expert_count);
+    assert_eq!(staged, evidence.summary.executed_expert_count);
+}
+
+fn attention_layer_count(plan: &ModelPlan) -> usize {
+    plan.operations()
+        .iter()
+        .filter(|entry| matches!(entry.kind(), OperationKind::Attention { .. }))
+        .count()
+}
+
+struct OracleReference {
+    selected_token: u32,
+    logits: Vec<f32>,
+    routed_experts: BTreeMap<u32, Vec<u32>>,
+    elapsed: std::time::Duration,
+}
+
+fn run_oracle(layers: usize) -> Result<OracleReference, HarnessError> {
+    use oracle::config::NumericsMode;
+    use oracle::model::{ForwardOptions, forward, load_model_args};
+    use oracle::safetensors::Checkpoint;
+
+    let started = Instant::now();
+    let checkpoint = match Checkpoint::open(&checkpoint_root()) {
+        Ok(value) => value,
+        Err(source) => return Err(HarnessError::Oracle { source }),
+    };
+    let args = match load_model_args(&checkpoint) {
+        Ok(value) => value,
+        Err(source) => return Err(HarnessError::Oracle { source }),
+    };
+    if args.n_layers != layers {
+        return Err(HarnessError::OracleDisagreesWithPlan {
+            reason: "layer count differs from the plan",
+        });
+    }
+    let output = match forward(
+        &checkpoint,
+        &args,
+        &ForwardOptions {
+            token: INPUT_TOKEN as u32,
+            position: 0,
+            layers,
+            numerics: NumericsMode::F32,
+            pin_routing: BTreeMap::new(),
+        },
+    ) {
+        Ok(value) => value,
+        Err(source) => return Err(HarnessError::Oracle { source }),
+    };
+    let mut routed_experts = BTreeMap::new();
+    for layer in 0..layers {
+        let ids = match output.routing_ids(layer) {
+            Some(value) => value,
+            None => {
+                return Err(HarnessError::OracleDisagreesWithPlan {
+                    reason: "the oracle produced no routing stage for a layer",
+                });
+            }
+        };
+        let mut sorted: Vec<u32> = ids.iter().map(|id| *id as u32).collect();
+        sorted.sort_unstable();
+        routed_experts.insert(layer as u32, sorted);
+    }
+    Ok(OracleReference {
+        selected_token: output.selected_token,
+        logits: output.logits,
+        routed_experts,
+        elapsed: started.elapsed(),
+    })
+}
+
+#[derive(Debug)]
+struct LogitComparison {
+    values: usize,
+    bit_mismatches: usize,
+    max_abs: f64,
+    max_rel: f64,
+    max_ulp: u64,
+    max_scaled: f64,
+    top5_overlap: usize,
+    top5_same_order: bool,
+}
+
+fn compare_logits(actual: &[f32], reference: &[f32]) -> LogitComparison {
+    assert_eq!(actual.len(), reference.len(), "logit count");
+    let mut comparison = LogitComparison {
+        values: actual.len(),
+        bit_mismatches: 0,
+        max_abs: 0.0,
+        max_rel: 0.0,
+        max_ulp: 0,
+        max_scaled: 0.0,
+        top5_overlap: 0,
+        top5_same_order: false,
+    };
+    for (a, r) in actual.iter().zip(reference) {
+        if a.to_bits() != r.to_bits() {
+            comparison.bit_mismatches += 1;
+        }
+        let difference = (f64::from(*a) - f64::from(*r)).abs();
+        comparison.max_abs = comparison.max_abs.max(difference);
+        if *r != 0.0 {
+            comparison.max_rel = comparison.max_rel.max(difference / f64::from(r.abs()));
+        }
+        comparison.max_scaled = comparison
+            .max_scaled
+            .max(difference / (1.0 + f64::from(r.abs())));
+        comparison.max_ulp = comparison.max_ulp.max(fixture::ulp_distance(*a, *r));
+    }
+    let actual_top: Vec<usize> = top_logits(actual, 5).into_iter().map(|(t, _)| t).collect();
+    let reference_top: Vec<usize> = top_logits(reference, 5)
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect();
+    comparison.top5_overlap = actual_top
+        .iter()
+        .filter(|token| reference_top.contains(token))
+        .count();
+    comparison.top5_same_order = actual_top == reference_top;
+    comparison
+}
+
+fn routing_differences(
+    actual: &BTreeMap<u32, Vec<u32>>,
+    reference: &BTreeMap<u32, Vec<u32>>,
+) -> (Option<u32>, usize) {
+    let layers: BTreeSet<u32> = actual.keys().chain(reference.keys()).copied().collect();
+    let mut first = None;
+    let mut count = 0_usize;
+    for layer in layers {
+        if actual.get(&layer) != reference.get(&layer) {
+            count += 1;
+            if first.is_none() {
+                first = Some(layer);
+            }
+        }
+    }
+    (first, count)
+}
+
+fn report_against_oracle(
+    label: &str,
+    evidence: &ForwardEvidence,
+    reference: &OracleReference,
+) -> (LogitComparison, Option<u32>) {
+    let comparison = compare_logits(&evidence.logits, &reference.logits);
+    let (first_flip, differing_layers) =
+        routing_differences(&evidence.routed_experts, &reference.routed_experts);
+    println!(
+        "{label}: oracle_selected_token={} atlas_selected_token={} oracle_ms={}",
+        reference.selected_token,
+        evidence.selected_token,
+        reference.elapsed.as_millis()
+    );
+    println!(
+        "{label}: logits={} bit_mismatches={} max_abs={:e} max_rel={:e} max_ulp={} max_scaled(|d|/(1+|ref|))={:e} top5_overlap={}/5 top5_same_order={}",
+        comparison.values,
+        comparison.bit_mismatches,
+        comparison.max_abs,
+        comparison.max_rel,
+        comparison.max_ulp,
+        comparison.max_scaled,
+        comparison.top5_overlap,
+        comparison.top5_same_order
+    );
+    println!(
+        "{label}: routing layers_compared={} layers_with_different_selection={differing_layers} first_differing_layer={first_flip:?}",
+        reference.routed_experts.len()
+    );
+    (comparison, first_flip)
+}
+
 #[cfg(feature = "rocm")]
 mod real {
-    use std::fs;
-    use std::path::PathBuf;
-
     use atlas_backends::{
-        BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, RocmBackend, RocmDeviceMemory,
-        select_device,
-    };
-    use atlas_checkpoint::{CheckpointError, CheckpointSource};
-    use atlas_core::{ExecutionContext, ExecutionTraceId, TokenId, TokenPosition};
-    use atlas_models::{
-        ModelAdapter,
-        deepseek_v4::{DeepSeekV4FlashAdapter, DeepSeekV4FlashConfig},
-    };
-    use atlas_runtime::{
-        ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, Runtime,
-        RuntimeDeviceCapacity, RuntimeError,
+        BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceSelection, RocmBackend,
+        RocmDeviceMemory, select_device,
     };
 
     use super::*;
 
-    const INPUT_TOKEN: u64 = 0;
-    const TRACE_ID: u64 = 6001;
-    const LOGIT_BYTES_PER_ELEMENT: usize = 4;
-    const PLACEHOLDER_HOST_BYTES: u64 = 8 << 30;
-    const PLACEHOLDER_DEVICE_WEIGHT_BYTES: u64 = 16 << 30;
-    const PLACEHOLDER_ACTIVATION_BYTES: u64 = 64 << 20;
+    /// Documented ROCm tolerance against the oracle logits, in the repository's
+    /// scaled form `|actual - reference| <= TOLERANCE * (1 + |reference|)`, the
+    /// same `1e-5` the single-layer ROCm checks use. The CPU primitives are
+    /// bit-exact; ROCm differs through the GPU `expf` (SiLU, sink attention). The
+    /// first full run measured a worst scaled difference of 3.7e-6 (2.7x margin).
+    const LOGIT_TOLERANCE: f64 = 1e-5;
 
-    fn index_failure_reason(error: &CheckpointError) -> &'static str {
-        match error {
-            CheckpointError::Io { .. } => "checkpoint read failed",
-            CheckpointError::MalformedJson { .. } => "malformed JSON metadata",
-            CheckpointError::MissingWeightMap { .. } => "manifest has no weight_map",
-            CheckpointError::ShardPathEscape { .. } => "manifest shard path escapes root",
-            _ => "checkpoint index rejected the checkpoint",
-        }
-    }
-
-    fn runtime_failure_reason(error: &RuntimeError) -> &'static str {
-        match error {
-            RuntimeError::Checkpoint { .. } => "checkpoint payload staging failed",
-            RuntimeError::InsufficientHostCapacity { .. } => {
-                "host weight store capacity exhausted (placeholder capacity; sized by Task 6.2.9)"
-            }
-            RuntimeError::InsufficientDeviceCapacity { .. } => {
-                "device weight store capacity exhausted (placeholder capacity; sized by Task 6.2.9)"
-            }
-            RuntimeError::InsufficientActivationCapacity { .. } => {
-                "activation capacity exhausted (placeholder capacity; sized by Task 6.2.9)"
-            }
-            _ => "runtime reported an error (details withheld; may embed paths)",
+    impl Readable for RocmDeviceMemory {
+        fn read(
+            &self,
+            a: &Self::Allocation,
+            offset: u64,
+            length: u64,
+        ) -> Result<Vec<u8>, BackendError> {
+            self.read_allocation_bytes(a, offset, length)
         }
     }
 
@@ -417,162 +1479,290 @@ mod real {
         }
     }
 
-    fn load_plan() -> Result<(CheckpointIndex, ModelPlan), HarnessError> {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../models/DeepSeek-V4-Flash");
-        if !root.is_dir() {
-            return Err(HarnessError::CheckpointUnavailable {
-                reason: "checkpoint root is not a directory",
-            });
-        }
-        let config_bytes = match fs::read(root.join("config.json")) {
-            Ok(bytes) => bytes,
-            Err(error) => return Err(HarnessError::ConfigUnreadable { kind: error.kind() }),
-        };
-        let config: DeepSeekV4FlashConfig = match serde_json::from_slice(&config_bytes) {
+    fn selected_device() -> Result<(DeviceInfo, u32), HarnessError> {
+        let ordinal = match intended_ordinal() {
             Ok(value) => value,
-            Err(source) => return Err(HarnessError::ConfigInvalid { source }),
+            Err(error) => return Err(error),
         };
-        let checkpoint = match CheckpointIndex::open(CheckpointSource::Manifest(
-            root.join("model.safetensors.index.json"),
-        )) {
-            Ok(value) => value,
-            Err(error) => {
-                return Err(HarnessError::IndexUnavailable {
-                    reason: index_failure_reason(&error),
-                });
-            }
-        };
-        let plan = match DeepSeekV4FlashAdapter.build_plan(&config, &checkpoint) {
-            Ok(value) => value,
-            Err(source) => return Err(HarnessError::PlanRejected { source }),
-        };
-        Ok((checkpoint, plan))
-    }
-
-    fn read_logits(
-        runtime: &Runtime<RocmDeviceMemory>,
-        id: atlas_core::ActivationId,
-    ) -> Result<Vec<f32>, HarnessError> {
-        let activation = match runtime.activation_store().activation(id) {
-            Some(value) => value,
-            None => {
-                return Err(HarnessError::Forward {
-                    reason: "logits activation is absent from the activation store",
-                });
-            }
-        };
-        let span = activation.span();
-        let allocation = match activation.allocations().get(span.allocation_index()) {
-            Some(value) => value.allocation(),
-            None => {
-                return Err(HarnessError::Forward {
-                    reason: "logits allocation is absent",
-                });
-            }
-        };
-        let bytes = match runtime.device_memory().read_allocation_bytes(
-            allocation,
-            span.offset(),
-            span.length(),
-        ) {
-            Ok(value) => value,
-            Err(source) => return Err(HarnessError::DeviceUnavailable { source }),
-        };
-        Ok(bytes
-            .chunks_exact(LOGIT_BYTES_PER_ELEMENT)
-            .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-            .collect())
-    }
-
-    fn run() -> Result<(), HarnessError> {
-        let (checkpoint, plan) = load_plan()?;
-        let report = audit_contracts(&plan, &checkpoint);
-        println!("{}", report.summary());
-        if let Some(gap) = report.first() {
-            return Err(HarnessError::ContractGap(gap.clone()));
-        }
-
-        let ordinal = intended_ordinal()?;
         let devices = match RocmBackend::new().enumerate_devices() {
             Ok(value) => value,
             Err(source) => return Err(HarnessError::DeviceUnavailable { source }),
         };
-        let device = match select_device(
+        match select_device(
             &devices,
             DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
         ) {
-            Ok(value) => value,
-            Err(source) => return Err(HarnessError::DeviceUnavailable { source }),
-        };
-        let device_name = device.name().to_owned();
-        let device_architecture = device.architecture().unwrap_or("unknown").to_owned();
-        let memory = match RocmDeviceMemory::open(device) {
-            Ok(value) => value,
-            Err(source) => return Err(HarnessError::DeviceUnavailable { source }),
-        };
-        let capacity = match RuntimeDeviceCapacity::new(
-            DeviceStoreCapacity::new(PLACEHOLDER_DEVICE_WEIGHT_BYTES),
-            ActivationStoreCapacity::new(PLACEHOLDER_ACTIVATION_BYTES),
-        ) {
-            Ok(value) => value,
-            Err(_) => {
-                return Err(HarnessError::RuntimeSetup {
-                    reason: "runtime device capacity partitions overflow",
-                });
-            }
-        };
-        let mut runtime = match Runtime::new(
-            plan,
-            checkpoint,
-            HostStoreCapacity::new(PLACEHOLDER_HOST_BYTES),
-            capacity,
-            memory,
-        ) {
-            Ok(value) => value,
-            Err(error) => {
-                return Err(HarnessError::RuntimeSetup {
-                    reason: runtime_failure_reason(&error),
-                });
-            }
-        };
-        let execution = ExecutionContext::new(
-            ExecutionTraceId::new(TRACE_ID),
-            TokenId::new(INPUT_TOKEN),
-            TokenPosition::new(0),
-        );
-        let outcome = match runtime.execute_single_token_forward(execution) {
-            Ok(value) => value,
-            Err(error) => {
-                return Err(HarnessError::Forward {
-                    reason: runtime_failure_reason(&error),
-                });
-            }
-        };
-        let logits = read_logits(&runtime, outcome.logits())?;
-        if logits.is_empty() || logits.iter().any(|value| !value.is_finite()) {
-            return Err(HarnessError::Forward {
-                reason: "logits are empty or contain a non-finite value",
-            });
+            Ok(device) => Ok((device.clone(), ordinal)),
+            Err(source) => Err(HarnessError::DeviceUnavailable { source }),
         }
-        let summary = outcome.summary();
-        println!(
-            "real DeepSeek forward: device={device_name} ordinal={ordinal} architecture={device_architecture} input_token={INPUT_TOKEN} selected_token={} logits={} selected_experts={} executed_experts={} storage_hits={} ram_hits={} vram_hits={} checkpoint_bytes={} h2d_bytes={}",
-            outcome.selected_token().value(),
-            logits.len(),
-            summary.selected_expert_count,
-            summary.executed_expert_count,
-            summary.storage_hits,
-            summary.ram_hits,
-            summary.vram_hits,
-            summary.checkpoint_bytes,
-            summary.h2d_bytes,
+    }
+
+    fn rocm_forward(
+        device: &DeviceInfo,
+        capacities: Capacities,
+    ) -> Result<ForwardEvidence, HarnessError> {
+        let (checkpoint, plan) = match load_audited_plan() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let memory = match RocmDeviceMemory::open(device.clone()) {
+            Ok(value) => value,
+            Err(source) => return Err(HarnessError::DeviceUnavailable { source }),
+        };
+        run_forward(plan, checkpoint, capacities, memory)
+    }
+
+    fn run() -> Result<(), HarnessError> {
+        let started = Instant::now();
+        let (checkpoint, plan) = match load_audited_plan() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let load_elapsed = started.elapsed();
+        let requirement = match capacity_requirement(&plan) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        assert!(
+            requirement.uniform_candidates,
+            "candidate expert groups differ in size; the top max_active sizes were summed"
         );
+        let capacities = match requirement.with_headroom() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        if let Err(error) = print_capacities(&requirement, &capacities, &plan) {
+            return Err(error);
+        }
+        let (device, ordinal) = match selected_device() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let available = match available_system_bytes() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        if let Err(error) = check_physical_limits(
+            capacities,
+            device.total_memory(),
+            capacities.host_bytes,
+            available,
+        ) {
+            return Err(error);
+        }
+        println!(
+            "real DeepSeek forward: device={} ordinal={ordinal} architecture={} device_total_memory={} system_available={available} index_and_plan_ms={}",
+            device.name(),
+            device.architecture().unwrap_or("unknown"),
+            device.total_memory(),
+            load_elapsed.as_millis()
+        );
+        let layers = attention_layer_count(&plan);
+        drop(plan);
+        drop(checkpoint);
+
+        let first = match rocm_forward(&device, capacities) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        print_evidence("run 1", &first);
+        assert_run_is_consistent(&requirement, layers, &first);
+        let second = match rocm_forward(&device, capacities) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        print_evidence("run 2", &second);
+        assert_run_is_consistent(&requirement, layers, &second);
+        assert_eq!(first.selected_token, second.selected_token);
+        assert_eq!(first.routed_experts, second.routed_experts);
+        let identical = first.logits.len() == second.logits.len()
+            && first
+                .logits
+                .iter()
+                .zip(&second.logits)
+                .all(|(left, right)| left.to_bits() == right.to_bits());
+        println!("determinism: two runs, logits bit-identical={identical}");
+        assert!(identical, "two ROCm runs produced different logit bits");
+
+        let reference = match run_oracle(layers) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let (comparison, first_flip) = report_against_oracle("rocm_vs_oracle", &first, &reference);
+        match first_flip {
+            None => {
+                assert_eq!(
+                    first.selected_token,
+                    u64::from(reference.selected_token),
+                    "selected token differs although the routing is identical in every layer"
+                );
+                assert!(
+                    comparison.max_scaled <= LOGIT_TOLERANCE,
+                    "logits exceed the documented tolerance {LOGIT_TOLERANCE}"
+                );
+                println!(
+                    "rocm_vs_oracle: ROUTING IDENTICAL in all {layers} layers; token equal; logits within {LOGIT_TOLERANCE:e} * (1 + |ref|)"
+                );
+            }
+            Some(layer) => {
+                // A routing flip changes which experts run from `layer` on, so
+                // neither token equality nor a logit tolerance is justified.
+                println!(
+                    "rocm_vs_oracle: ROUTING FLIP first at layer {layer}; token equality and logit tolerance are reported, not asserted"
+                );
+            }
+        }
         Ok(())
     }
 
     #[test]
     #[ignore = "requires the local 149 GiB DeepSeek-V4-Flash checkpoint and ROCm ordinal 0"]
     fn real_deepseek_single_token_forward() {
+        if let Err(error) = run() {
+            panic!("{error}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the local 149 GiB DeepSeek-V4-Flash checkpoint and ROCm ordinal 0"]
+    fn real_deepseek_capacity_requirement_is_exact() {
+        let (device, _ordinal) = match selected_device() {
+            Ok(value) => value,
+            Err(error) => panic!("{error}"),
+        };
+        let requirement = {
+            let (_checkpoint, plan) = match load_audited_plan() {
+                Ok(value) => value,
+                Err(error) => panic!("{error}"),
+            };
+            match capacity_requirement(&plan) {
+                Ok(value) => value,
+                Err(error) => panic!("{error}"),
+            }
+        };
+        let exact = match requirement.exact() {
+            Ok(value) => value,
+            Err(error) => panic!("{error}"),
+        };
+        println!("exact capacities: {exact:?}");
+        match rocm_forward(&device, exact) {
+            Ok(evidence) => {
+                println!("exact capacities: forward completed");
+                assert_eq!(evidence.host_resident_bytes, exact.host_bytes);
+                assert_eq!(evidence.device_resident_bytes, exact.device_weight_bytes);
+            }
+            Err(error) => panic!("the exact requirement did not fit: {error}"),
+        }
+        let controls = [
+            (
+                "activation",
+                Capacities {
+                    activation_bytes: exact.activation_bytes - F32_BYTES,
+                    ..exact
+                },
+                ACTIVATION_CAPACITY_REASON,
+            ),
+            (
+                "host",
+                Capacities {
+                    host_bytes: exact.host_bytes - 1,
+                    ..exact
+                },
+                HOST_CAPACITY_REASON,
+            ),
+            (
+                "device",
+                Capacities {
+                    device_weight_bytes: exact.device_weight_bytes - 1,
+                    ..exact
+                },
+                DEVICE_CAPACITY_REASON,
+            ),
+        ];
+        for (name, capacities, expected_reason) in controls {
+            match rocm_forward(&device, capacities) {
+                Ok(_) => panic!("{name} requirement minus one unit still fit: the bound is loose"),
+                Err(HarnessError::Forward { reason }) => {
+                    assert_eq!(reason, expected_reason, "{name} negative control");
+                    println!("negative control {name}: refused with `{reason}`");
+                }
+                Err(other) => panic!("{name} negative control failed differently: {other}"),
+            }
+        }
+    }
+}
+
+mod cpu_reference {
+    use super::*;
+
+    fn run() -> Result<(), HarnessError> {
+        let (checkpoint, plan) = match load_audited_plan() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let requirement = match capacity_requirement(&plan) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        assert!(requirement.uniform_candidates);
+        let capacities = match requirement.with_headroom() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        if let Err(error) = print_capacities(&requirement, &capacities, &plan) {
+            return Err(error);
+        }
+        let available = match available_system_bytes() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let reported_device_bytes =
+            match checked_add(capacities.device_weight_bytes, capacities.activation_bytes) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
+        let system_bytes = match checked_add(capacities.host_bytes, reported_device_bytes) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        if let Err(error) =
+            check_physical_limits(capacities, reported_device_bytes, system_bytes, available)
+        {
+            return Err(error);
+        }
+        let layers = attention_layer_count(&plan);
+        let evidence = match run_forward(
+            plan,
+            checkpoint,
+            capacities,
+            ReferenceDeviceMemory::with_reported_capacity(reported_device_bytes),
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        print_evidence("cpu run", &evidence);
+        assert_run_is_consistent(&requirement, layers, &evidence);
+        let reference = match run_oracle(layers) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let (comparison, first_flip) =
+            report_against_oracle("cpu_vs_oracle", &evidence, &reference);
+        assert_eq!(first_flip, None, "CPU routing differs from the oracle");
+        assert_eq!(evidence.selected_token, u64::from(reference.selected_token));
+        assert_eq!(
+            comparison.bit_mismatches, 0,
+            "CPU logits must be bit-identical to the oracle"
+        );
+        println!(
+            "cpu_vs_oracle: logits bit-identical, token equal, routing identical in all {layers} layers"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the local 149 GiB DeepSeek-V4-Flash checkpoint; a long CPU run (see the runbook)"]
+    fn real_deepseek_cpu_reference_forward_matches_the_oracle() {
         if let Err(error) = run() {
             panic!("{error}");
         }
@@ -1046,6 +2236,27 @@ mod tests {
             HarnessError::DeviceUnavailable {
                 source: atlas_backends::BackendError::PackedF4Geometry,
             },
+            HarnessError::PlanGeometry {
+                reason: "plan has no hyper-connection operation",
+            },
+            HarnessError::CapacityOverflow,
+            HarnessError::SystemMemoryUnreadable {
+                reason: "meminfo could not be read",
+            },
+            HarnessError::InsufficientSystemMemory {
+                required: 2,
+                available: 1,
+            },
+            HarnessError::InsufficientDeviceMemory {
+                required: 2,
+                total: 1,
+            },
+            HarnessError::Oracle {
+                source: oracle::error::OracleError::Json { context: "index" },
+            },
+            HarnessError::OracleDisagreesWithPlan {
+                reason: "layer count differs from the plan",
+            },
         ];
         for error in &errors {
             let display = error.to_string();
@@ -1054,6 +2265,128 @@ mod tests {
             assert!(!display.contains(sentinel));
             assert!(!debug.contains(sentinel));
         }
+    }
+
+    #[test]
+    fn mem_available_is_read_in_bytes_from_kilobytes() {
+        let text = "MemTotal:       64904724 kB\nMemFree:         8000000 kB\nMemAvailable:   49132924 kB\nBuffers: 1 kB\n";
+        assert_eq!(parse_mem_available(text), Some(49_132_924 * 1024));
+        assert_eq!(parse_mem_available("MemTotal: 1 kB\n"), None);
+        assert_eq!(parse_mem_available("MemAvailable: 12\n"), None);
+        assert_eq!(parse_mem_available("MemAvailable: x kB\n"), None);
+        assert_eq!(parse_mem_available(""), None);
+    }
+
+    #[test]
+    fn physical_limits_refuse_device_and_system_overcommit_with_typed_errors() {
+        let capacities = Capacities {
+            host_bytes: 100,
+            device_weight_bytes: 60,
+            activation_bytes: 40,
+        };
+        assert!(check_physical_limits(capacities, 100, 100, 100).is_ok());
+        assert!(matches!(
+            check_physical_limits(capacities, 99, 100, 100),
+            Err(HarnessError::InsufficientDeviceMemory {
+                required: 100,
+                total: 99
+            })
+        ));
+        assert!(matches!(
+            check_physical_limits(capacities, 100, 101, 100),
+            Err(HarnessError::InsufficientSystemMemory {
+                required: 101,
+                available: 100
+            })
+        ));
+        let overflowing = Capacities {
+            device_weight_bytes: u64::MAX,
+            activation_bytes: 1,
+            ..capacities
+        };
+        assert!(matches!(
+            check_physical_limits(overflowing, u64::MAX, 0, 0),
+            Err(HarnessError::CapacityOverflow)
+        ));
+    }
+
+    #[test]
+    fn routed_selection_sums_the_largest_candidates_and_reports_uniformity() {
+        assert_eq!(
+            routed_selection_bytes(vec![7, 7, 7, 7], 3).ok(),
+            Some((21, true))
+        );
+        assert_eq!(
+            routed_selection_bytes(vec![5, 9, 7, 9], 3).ok(),
+            Some((25, false))
+        );
+        assert_eq!(routed_selection_bytes(vec![4], 6).ok(), Some((4, true)));
+        assert_eq!(routed_selection_bytes(Vec::new(), 6).ok(), Some((0, true)));
+        assert!(matches!(
+            routed_selection_bytes(vec![u64::MAX, 1], 2),
+            Err(HarnessError::CapacityOverflow)
+        ));
+    }
+
+    #[test]
+    fn the_headroom_rule_is_two_percent_plus_one_mebibyte() {
+        let requirement = CapacityRequirement {
+            non_routed_weight_bytes: 6_000,
+            routed_selection_bytes: 4_000,
+            uniform_candidates: true,
+            activation_bytes: 500,
+            peak_activation_operation: 0,
+        };
+        assert_eq!(
+            requirement.exact().ok(),
+            Some(Capacities {
+                host_bytes: 10_000,
+                device_weight_bytes: 10_000,
+                activation_bytes: 500,
+            })
+        );
+        assert_eq!(
+            requirement.with_headroom().ok(),
+            Some(Capacities {
+                host_bytes: 10_000 + 200 + (1 << 20),
+                device_weight_bytes: 10_000 + 200 + (1 << 20),
+                activation_bytes: 500 + 10 + (1 << 20),
+            })
+        );
+    }
+
+    #[test]
+    fn a_plan_without_hyper_connection_streams_has_no_activation_model() {
+        let plan = sparse_experts_plan(Vec::new());
+        assert!(matches!(
+            capacity_requirement(&plan),
+            Err(HarnessError::PlanGeometry { .. })
+        ));
+    }
+
+    #[test]
+    fn comparison_statistics_count_bits_ulps_and_top_five_overlap() {
+        let reference = [1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0, 0.0];
+        let exact = compare_logits(&reference, &reference);
+        assert_eq!(exact.bit_mismatches, 0);
+        assert_eq!(exact.max_ulp, 0);
+        assert_eq!(exact.top5_overlap, 5);
+        assert!(exact.top5_same_order);
+        let mut moved = reference;
+        moved[0] = f32::from_bits(1.0_f32.to_bits() + 1);
+        moved[5] = 0.5;
+        let comparison = compare_logits(&moved, &reference);
+        assert_eq!(comparison.bit_mismatches, 2);
+        assert_eq!(comparison.top5_overlap, 4);
+        assert!(!comparison.top5_same_order);
+        assert!(comparison.max_abs >= 5.5);
+        let routing = |layers: &[(u32, &[u32])]| -> BTreeMap<u32, Vec<u32>> {
+            layers.iter().map(|(l, e)| (*l, e.to_vec())).collect()
+        };
+        let left = routing(&[(0, &[1, 2]), (1, &[3, 4]), (2, &[5, 6])]);
+        let right = routing(&[(0, &[1, 2]), (1, &[3, 9]), (2, &[5, 7])]);
+        assert_eq!(routing_differences(&left, &left), (None, 0));
+        assert_eq!(routing_differences(&left, &right), (Some(1), 2));
     }
 }
 
@@ -1153,5 +2486,81 @@ mod adapter_plan_audit {
                 },
             ]
         );
+    }
+
+    fn tiny_forward(capacities: Capacities) -> Result<ForwardEvidence, HarnessError> {
+        let t = adapter_fixture::adapter_tiny(SEED);
+        let index = t.index();
+        let plan = t.plan(&index);
+        run_forward(
+            plan,
+            index,
+            capacities,
+            ReferenceDeviceMemory::with_reported_capacity(1 << 30),
+        )
+    }
+
+    #[test]
+    fn the_derived_requirement_fits_exactly_on_the_tiny_real_layout_checkpoint() {
+        let t = adapter_fixture::adapter_tiny(SEED);
+        let index = t.index();
+        let plan = t.plan(&index);
+        let requirement = match capacity_requirement(&plan) {
+            Ok(value) => value,
+            Err(error) => panic!("{error}"),
+        };
+        assert!(requirement.uniform_candidates);
+        let layers = attention_layer_count(&plan);
+        let exact = match requirement.exact() {
+            Ok(value) => value,
+            Err(error) => panic!("{error}"),
+        };
+        let evidence = match tiny_forward(exact) {
+            Ok(value) => value,
+            Err(error) => panic!("the exact requirement did not fit: {error}"),
+        };
+        assert_run_is_consistent(&requirement, layers, &evidence);
+        let weights = match requirement.weight_bytes() {
+            Ok(value) => value,
+            Err(error) => panic!("{error}"),
+        };
+        for (name, capacities, expected) in [
+            (
+                "host",
+                Capacities {
+                    host_bytes: weights - 1,
+                    ..exact
+                },
+                HOST_CAPACITY_REASON,
+            ),
+            (
+                "device",
+                Capacities {
+                    device_weight_bytes: weights - 1,
+                    ..exact
+                },
+                DEVICE_CAPACITY_REASON,
+            ),
+            (
+                "activation",
+                Capacities {
+                    activation_bytes: exact.activation_bytes - F32_BYTES,
+                    ..exact
+                },
+                ACTIVATION_CAPACITY_REASON,
+            ),
+        ] {
+            match tiny_forward(capacities) {
+                Ok(_) => panic!("{name}: one unit less still fit, the bound is loose"),
+                Err(HarnessError::Forward { reason }) => assert_eq!(reason, expected, "{name}"),
+                Err(other) => panic!("{name}: failed differently: {other}"),
+            }
+        }
+        let roomy = match requirement.with_headroom() {
+            Ok(value) => value,
+            Err(error) => panic!("{error}"),
+        };
+        assert!(roomy.host_bytes > exact.host_bytes);
+        assert!(tiny_forward(roomy).is_ok());
     }
 }
