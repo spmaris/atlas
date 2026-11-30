@@ -42,6 +42,19 @@ use oracle::summary::StageValue;
 
 const INPUT: &str = "test.attn_input";
 
+fn qat_policy() -> atlas_core::QuantizedInputPolicy {
+    atlas_core::QuantizedInputPolicy::DynamicBlockFp8Ue8m0(ok(
+        atlas_core::DynamicBlockFp8Ue8m0Policy::new(128, 64, atlas_core::OutputRounding::Bf16),
+    ))
+}
+
+/// Relative tolerance of the ROCm stages that follow the GPU `expf` under QAT (the measured
+/// difference on layers 0, 2 and 3 is zero: the BF16 rounding absorbs the last-bit `expf`
+/// difference; a BF16 flip would be 2^-8 relative and, reaching the next activation
+/// quantization, up to an E4M3 step of 2^-3). Kept at the F32 bound so any such flip is reported: one BF16 flip
+/// (2^-8) can reach the next activation quantization (an E4M3 step is 2^-3 relative).
+const QAT_ROCM_TOLERANCE: f64 = 1e-5;
+
 trait Readable: DeviceMemoryBackend {
     fn read(&self, a: &Self::Allocation, length: u64) -> Result<Vec<u8>, BackendError>;
 }
@@ -77,6 +90,9 @@ trait Backend:
     + UnweightedRmsNormalizationExecutionBackend
     + TailRotaryExecutionBackend
     + SinkAttentionExecutionBackend
+    + atlas_backends::ActivationQuantizationExecutionBackend
+    + atlas_backends::KvFakeQuantizationExecutionBackend
+    + atlas_backends::Bf16RoundingExecutionBackend
     + BoundedF32ReadbackBackend
 {
 }
@@ -99,6 +115,9 @@ impl<T> Backend for T where
         + UnweightedRmsNormalizationExecutionBackend
         + TailRotaryExecutionBackend
         + SinkAttentionExecutionBackend
+        + atlas_backends::ActivationQuantizationExecutionBackend
+        + atlas_backends::KvFakeQuantizationExecutionBackend
+        + atlas_backends::Bf16RoundingExecutionBackend
         + BoundedF32ReadbackBackend
 {
 }
@@ -187,9 +206,13 @@ fn run_runtime<B: Backend>(
     layer: usize,
     hidden: u64,
     memory: B,
+    qat: bool,
 ) -> RuntimeRun {
     let input_spec = spec_of(&scratch.index, INPUT, None);
-    let plan = fixture::attention_model_from(attention.clone(), input_spec, layer);
+    let mut plan = fixture::attention_model_from(attention.clone(), input_spec, layer);
+    if qat {
+        plan = plan.with_quantized_input_policy(qat_policy());
+    }
     let group_bytes: u64 = attention
         .0
         .iter()
@@ -295,6 +318,7 @@ fn run_chain<B: Backend>(
     plan: LatentSinkAttentionPlan,
     layer: usize,
     x: &[f32],
+    qat: bool,
 ) -> Chain {
     let prefix = format!("layers.{layer}.attn");
     let read = |name: &str| -> Vec<u8> {
@@ -320,6 +344,15 @@ fn run_chain<B: Backend>(
         plan.head_dimension(),
     );
     let input = upload(backend, &fixture::f32_bytes(x));
+    // Under the QAT policy every projection output, norm and rotation is rounded to BF16 in
+    // place, exactly where the reference returns BF16.
+    let round = |backend: &mut B, a: &mut B::Allocation, elements: u64| {
+        if qat {
+            let g = ok(atlas_backends::Bf16RoundingGeometry::new(elements));
+            ok(backend.execute_bf16_rounding(ok(DeviceAllocationViewMut::new(a, 0, g.bytes())), g));
+            ok(backend.synchronize_bf16_rounding());
+        }
+    };
     let fp8 = |backend: &mut B,
                name: &str,
                source: &B::Allocation,
@@ -331,6 +364,45 @@ fn run_chain<B: Backend>(
         let scale = upload(backend, &read(&format!("{prefix}.{name}.scale")));
         let mut out = ok(backend.allocate_device_bytes(geometry.output_bytes()));
         ok(backend.synchronize_device_transfers());
+        if qat {
+            let q = ok(atlas_backends::ActivationQuantizationGeometry::new(
+                in_features,
+                128,
+            ));
+            let mut quantized = ok(backend.allocate_device_bytes(q.output_bytes()));
+            ok(backend.execute_activation_quantization(
+                ok(DeviceAllocationView::new(source, 0, q.input_bytes())),
+                q,
+                ok(DeviceAllocationViewMut::new(
+                    &mut quantized,
+                    0,
+                    q.output_bytes(),
+                )),
+            ));
+            ok(backend.synchronize_activation_quantization());
+            ok(
+                backend.execute_block_scaled_fp8_linear_with_activation_scales_to_f32(
+                    ok(DeviceAllocationView::new(&quantized, 0, q.values_bytes())),
+                    ok(DeviceAllocationView::new(
+                        &quantized,
+                        q.values_bytes(),
+                        q.scales_bytes(),
+                    )),
+                    full(&weight),
+                    full(&scale),
+                    geometry,
+                    ok(DeviceAllocationViewMut::new(
+                        &mut out,
+                        0,
+                        geometry.output_bytes(),
+                    )),
+                ),
+            );
+            ok(backend.synchronize_block_scaled_fp8_linear());
+            ok(backend.release_device_allocation(&mut quantized));
+            round(backend, &mut out, out_features);
+            return out;
+        }
         ok(backend.execute_block_scaled_fp8_linear_to_f32(
             ok(DeviceAllocationView::new(source, 0, geometry.input_bytes())),
             full(&weight),
@@ -360,6 +432,7 @@ fn run_chain<B: Backend>(
             ok(DeviceAllocationViewMut::new(&mut out, 0, features * 4)),
         ));
         ok(backend.synchronize_rms_normalization());
+        round(backend, &mut out, features);
         out
     };
     let rotary = |backend: &mut B, source: &B::Allocation, rows: u64, inverse: bool| {
@@ -387,16 +460,20 @@ fn run_chain<B: Backend>(
             ok(DeviceAllocationViewMut::new(&mut out, 0, geometry.bytes())),
         ));
         ok(backend.synchronize_tail_rotary());
+        round(backend, &mut out, geometry.bytes() / 4);
         out
     };
     let qa = fp8(backend, "wq_a", &input, hidden, rank);
     let qr = weighted_rms(backend, "q_norm", &qa, rank);
     let q0 = fp8(backend, "wq_b", &qr, rank, query);
-    let head = ok(UnweightedRmsGeometry::new(
+    let mut head = ok(UnweightedRmsGeometry::new(
         plan.heads(),
         head_dim,
         plan.epsilon(),
     ));
+    if qat {
+        head = head.with_bf16_rounding();
+    }
     let mut q1 = ok(backend.allocate_device_bytes(head.bytes()));
     ok(backend.execute_unweighted_rms_normalization(
         ok(DeviceAllocationView::new(&q0, 0, head.bytes())),
@@ -407,15 +484,30 @@ fn run_chain<B: Backend>(
     let q2 = rotary(backend, &q1, plan.heads(), false);
     let kva = fp8(backend, "wkv", &input, hidden, head_dim);
     let kv0 = weighted_rms(backend, "kv_norm", &kva, head_dim);
-    let kv1 = rotary(backend, &kv0, 1, false);
+    let mut kv1 = rotary(backend, &kv0, 1, false);
+    if qat {
+        // `kv[..., :-rope_dim]` is fake-quantized in blocks of 64.
+        let g = ok(atlas_backends::KvFakeQuantizationGeometry::new(
+            head_dim - plan.rotary_dimensions(),
+            64,
+        ));
+        ok(backend.execute_kv_fake_quantization(
+            ok(DeviceAllocationViewMut::new(&mut kv1, 0, g.bytes())),
+            g,
+        ));
+        ok(backend.synchronize_kv_fake_quantization());
+    }
     let sink_name = format!("{prefix}.attn_sink");
     let sinks = upload(backend, &read(&sink_name));
-    let attention = ok(SinkAttentionGeometry::new(
+    let mut attention = ok(SinkAttentionGeometry::new(
         plan.heads(),
         head_dim,
         1,
         dtype_of(&sink_name),
     ));
+    if qat {
+        attention = attention.with_bf16_rounding();
+    }
     let mut o0 = ok(backend.allocate_device_bytes(attention.query_bytes()));
     ok(backend.synchronize_device_transfers());
     ok(backend.execute_sink_attention(
@@ -465,6 +557,7 @@ fn run_chain<B: Backend>(
         ));
     }
     ok(backend.synchronize_block_scaled_fp8_linear());
+    round(backend, &mut latent, plan.latent_width());
     let attn_out = fp8(backend, "wo_b", &latent, plan.latent_width(), hidden);
     let stage = |backend: &mut B, a: &B::Allocation, count: u64| {
         f32_values(&ok(backend.read(a, count * 4)))
@@ -521,6 +614,16 @@ struct Diff {
 }
 
 fn compare(name: &str, actual: &[f32], reference: &[f32], bit_exact: bool) -> Diff {
+    compare_within(name, actual, reference, bit_exact, 1e-5)
+}
+
+fn compare_within(
+    name: &str,
+    actual: &[f32],
+    reference: &[f32],
+    bit_exact: bool,
+    tolerance: f64,
+) -> Diff {
     assert_eq!(actual.len(), reference.len(), "{name} length");
     let mut diff = Diff::default();
     for (index, (a, e)) in actual.iter().zip(reference).enumerate() {
@@ -539,7 +642,7 @@ fn compare(name: &str, actual: &[f32], reference: &[f32], bit_exact: bool) -> Di
             assert_eq!(a.to_bits(), e.to_bits(), "{name}[{index}]: {a} vs {e}");
         } else {
             assert!(
-                abs <= 1e-5 * (1.0 + f64::from(e.abs())),
+                abs <= tolerance * (1.0 + f64::from(e.abs())),
                 "{name}[{index}]: {a} vs {e}"
             );
         }
@@ -558,9 +661,12 @@ fn layer_names(attention: &(Vec<TensorSpec>, WeightGroup, LatentSinkAttentionPla
     attention.0.iter().map(|t| t.name().to_owned()).collect()
 }
 
-#[test]
-#[ignore = "requires ATLAS_DEEPSEEK_V4_ROOT (local DeepSeek-V4-Flash checkpoint); ROCm part also needs the rocm feature and a device"]
-fn real_layers_0_2_3_attention_matches_oracle_on_cpu_and_rocm() {
+fn check_real_layers(qat: bool) {
+    let numerics = if qat {
+        NumericsMode::UpstreamQat
+    } else {
+        NumericsMode::F32
+    };
     let settings = match OracleSettings::from_lookup(&|key| std::env::var(key).ok()) {
         Ok(value) => value,
         Err(error) => panic!("oracle configuration error: {error}"),
@@ -577,7 +683,7 @@ fn real_layers_0_2_3_attention_matches_oracle_on_cpu_and_rocm() {
             token: settings.token,
             position: 0,
             layers: 4,
-            numerics: NumericsMode::F32,
+            numerics,
             pin_routing: BTreeMap::new(),
         },
     ));
@@ -652,6 +758,7 @@ fn real_layers_0_2_3_attention_matches_oracle_on_cpu_and_rocm() {
             layer,
             args.dim as u64,
             ReferenceDeviceMemory::with_reported_capacity(1 << 31),
+            qat,
         );
         let cpu_total_us = cpu_started.elapsed().as_micros();
         let chain_started = Instant::now();
@@ -661,6 +768,7 @@ fn real_layers_0_2_3_attention_matches_oracle_on_cpu_and_rocm() {
             attention.2,
             layer,
             &x,
+            qat,
         );
         let chain_us = chain_started.elapsed().as_micros();
         println!(
@@ -690,6 +798,7 @@ fn real_layers_0_2_3_attention_matches_oracle_on_cpu_and_rocm() {
         #[cfg(feature = "rocm")]
         {
             use atlas_backends::RocmDeviceMemory;
+            let tolerance = if qat { QAT_ROCM_TOLERANCE } else { 1e-5 };
             let gpu_started = Instant::now();
             let gpu = run_runtime(
                 &scratch,
@@ -697,6 +806,7 @@ fn real_layers_0_2_3_attention_matches_oracle_on_cpu_and_rocm() {
                 layer,
                 args.dim as u64,
                 ok(RocmDeviceMemory::open(device.clone())),
+                qat,
             );
             let gpu_total_us = gpu_started.elapsed().as_micros();
             let gpu_chain = run_chain(
@@ -705,6 +815,7 @@ fn real_layers_0_2_3_attention_matches_oracle_on_cpu_and_rocm() {
                 attention.2,
                 layer,
                 &x,
+                qat,
             );
             println!(
                 "layer {layer}: rocm_runtime_attention_us={} rocm_runtime_total_us={gpu_total_us} (includes staging and transfers; not a kernel benchmark)",
@@ -741,7 +852,13 @@ fn real_layers_0_2_3_attention_matches_oracle_on_cpu_and_rocm() {
                 report(
                     &format!("layer {layer} rocm_vs_cpu"),
                     name,
-                    &compare(&format!("layer {layer} rocm vs cpu {name}"), g, c, false),
+                    &compare_within(
+                        &format!("layer {layer} rocm vs cpu {name}"),
+                        g,
+                        c,
+                        false,
+                        tolerance,
+                    ),
                 );
             }
             for (name, actual, reference, exact) in [
@@ -752,26 +869,40 @@ fn real_layers_0_2_3_attention_matches_oracle_on_cpu_and_rocm() {
                 report(
                     &format!("layer {layer} rocm_vs_oracle"),
                     name,
-                    &compare(
+                    &compare_within(
                         &format!("layer {layer} rocm {name}"),
                         actual,
                         reference,
                         exact,
+                        tolerance,
                     ),
                 );
             }
             report(
                 &format!("layer {layer} rocm_vs_cpu"),
                 "attn_out",
-                &compare(
+                &compare_within(
                     &format!("layer {layer} rocm vs cpu attn_out"),
                     &gpu.output,
                     &cpu.output,
                     false,
+                    tolerance,
                 ),
             );
         }
     }
     #[cfg(not(feature = "rocm"))]
     println!("rocm feature disabled: CPU-vs-oracle check only");
+}
+
+#[test]
+#[ignore = "requires ATLAS_DEEPSEEK_V4_ROOT (local DeepSeek-V4-Flash checkpoint); ROCm part also needs the rocm feature and a device"]
+fn real_layers_0_2_3_attention_matches_oracle_on_cpu_and_rocm() {
+    check_real_layers(false);
+}
+
+#[test]
+#[ignore = "requires ATLAS_DEEPSEEK_V4_ROOT (local DeepSeek-V4-Flash checkpoint); ROCm part also needs the rocm feature and a device"]
+fn real_layers_0_2_3_attention_matches_the_upstream_qat_oracle_on_cpu_and_rocm() {
+    check_real_layers(true);
 }

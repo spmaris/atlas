@@ -516,7 +516,9 @@ impl crate::TokenExecution {
             + SiluExecutionBackend
             + MultiplyExecutionBackend
             + ScaleExecutionBackend
-            + ResidualExecutionBackend,
+            + ResidualExecutionBackend
+            + ActivationQuantizationExecutionBackend
+            + Bf16RoundingExecutionBackend,
         B: atlas_backends::PackedF4ExecutionBackend,
     {
         let decision =
@@ -564,16 +566,23 @@ impl crate::TokenExecution {
         }
     }
 }
+use super::quantization_execution::{Timing, quantize_activation, round_bf16_in_place};
 use atlas_backends::DeviceId;
 use atlas_backends::{
-    BlockScaledFp8Geometry, BlockScaledFp8LinearBackend, LinearExecutionBackend,
-    MultiplyExecutionBackend, NumericalExecutionOperation as Phase, ResidualExecutionBackend,
-    ScaleExecutionBackend, SiluExecutionBackend,
+    ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend, BlockScaledFp8Geometry,
+    BlockScaledFp8LinearBackend, LinearExecutionBackend, MultiplyExecutionBackend,
+    NumericalExecutionOperation as Phase, ResidualExecutionBackend, ScaleExecutionBackend,
+    SiluExecutionBackend,
 };
 use atlas_core::{
     ExecutionContext, ExpertPlan, ExpertSelection, RoutingDecision, RoutingWeightPlacement,
     RoutingWeightSource,
 };
+
+/// Ownership slots of one expert contribution: gate, up, SiLU, product, weighted product,
+/// the accumulator, and the quantized input of a quantized-input policy.
+const EXPERT_SLOTS: usize = 7;
+const QUANTIZED_SLOT: usize = 6;
 
 struct Pending<A: DeviceAllocation> {
     id: ActivationId,
@@ -581,12 +590,14 @@ struct Pending<A: DeviceAllocation> {
 }
 #[derive(Clone, Copy)]
 enum Work {
+    Quantize(ActivationId, u64, u64),
     Project {
         group: WeightGroupId,
         role: TensorRole,
         input: ActivationId,
         columns: u64,
         rows: u64,
+        quantized: bool,
     },
     Silu(ActivationId, u64, f32),
     Multiply(ActivationId, ActivationId, u64, f32),
@@ -596,6 +607,7 @@ enum Work {
 impl Work {
     fn width(self) -> u64 {
         match self {
+            Self::Quantize(_, columns, block) => columns + columns / block,
             Self::Project { rows, .. } => rows,
             Self::Silu(_, n, _)
             | Self::Multiply(_, _, n, _)
@@ -656,6 +668,60 @@ fn view<A: DeviceAllocation>(
         Ok(_) => Err(contract(operation)),
         Err(e) => Err(backend(operation, Phase::Execute, e)),
     }
+}
+fn quantized_views<A: DeviceAllocation>(
+    store: &DeviceActivationStore<A>,
+    id: ActivationId,
+    columns: u64,
+    block: u64,
+    device: DeviceId,
+    operation: usize,
+) -> Result<(DeviceAllocationView<'_, A>, DeviceAllocationView<'_, A>), RuntimeError> {
+    if block == 0 || columns == 0 || !columns.is_multiple_of(block) {
+        return Err(contract(operation));
+    }
+    let blocks = columns / block;
+    let width = columns + blocks;
+    let a = match store.activation(id) {
+        Some(v) => v,
+        None => return Err(contract(operation)),
+    };
+    let bytes = match width.checked_mul(4) {
+        Some(v) => v,
+        None => return Err(contract(operation)),
+    };
+    if a.logical_dtype() != StoredDType::F32
+        || a.shape() != [1, width]
+        || a.device_id() != device
+        || a.byte_len() != bytes
+        || a.span().length() != bytes
+    {
+        return Err(contract(operation));
+    }
+    let s = a.span();
+    let allocation = match a.allocations().get(s.allocation_index()) {
+        Some(v) => v,
+        None => return Err(contract(operation)),
+    };
+    if allocation.byte_len() != allocation.allocation().byte_len() || !s.offset().is_multiple_of(4)
+    {
+        return Err(contract(operation));
+    }
+    let values = match DeviceAllocationView::new(allocation.allocation(), s.offset(), columns * 4) {
+        Ok(v) if v.device_id() == device => v,
+        Ok(_) => return Err(contract(operation)),
+        Err(e) => return Err(backend(operation, Phase::Execute, e)),
+    };
+    let scales = match DeviceAllocationView::new(
+        allocation.allocation(),
+        s.offset() + columns * 4,
+        blocks * 4,
+    ) {
+        Ok(v) if v.device_id() == device => v,
+        Ok(_) => return Err(contract(operation)),
+        Err(e) => return Err(backend(operation, Phase::Execute, e)),
+    };
+    Ok((values, scales))
 }
 fn weight<A: DeviceAllocation>(
     store: &DeviceStore<A>,
@@ -898,7 +964,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     }
     fn drain_experts(
         &mut self,
-        slots: &mut [Option<ActivationId>; 6],
+        slots: &mut [Option<ActivationId>; EXPERT_SLOTS],
         mut primary: Option<RuntimeError>,
     ) -> Option<RuntimeError> {
         for slot in slots {
@@ -921,7 +987,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     }
     fn retire_expert(
         &mut self,
-        slots: &mut [Option<ActivationId>; 6],
+        slots: &mut [Option<ActivationId>; EXPERT_SLOTS],
         index: usize,
     ) -> Result<(), RuntimeError> {
         match slots[index].take() {
@@ -955,7 +1021,9 @@ where
         + SiluExecutionBackend
         + MultiplyExecutionBackend
         + ScaleExecutionBackend
-        + ResidualExecutionBackend,
+        + ResidualExecutionBackend
+        + ActivationQuantizationExecutionBackend
+        + Bf16RoundingExecutionBackend,
     B: atlas_backends::PackedF4ExecutionBackend,
 {
     /// Executes the selected expert contributions in ascending candidate order and
@@ -974,7 +1042,7 @@ where
                 decision,
             } => {
                 let before = self.activation_store.quarantined_bytes();
-                let mut slots = [None; 6];
+                let mut slots = [None; EXPERT_SLOTS];
                 let execution = input.execution();
                 let checked = self.validate_expert_input(operation_index, input, &decision);
                 let (p, layer, activation) = match checked {
@@ -1059,7 +1127,7 @@ where
         layer: u32,
         input: ActivationId,
         decision: &RoutingDecision,
-        slots: &mut [Option<ActivationId>; 6],
+        slots: &mut [Option<ActivationId>; EXPERT_SLOTS],
         m: &mut ExpertMeasurements,
     ) -> Result<Pending<B::Allocation>, RuntimeError> {
         // The reference sums the selected experts into an F32 row in ascending
@@ -1174,7 +1242,9 @@ where
         };
         // One explicit final staging copy avoids exposing the final output if a
         // later temporary release fails. No activation pooling is involved.
-        self.stage_expert(op, e, Work::Scale(acc, p.hidden_size(), 1.), m)
+        // Under a quantized-input policy the reference casts the summed row to BF16.
+        let round = self.rounds_to_bf16();
+        self.stage_expert(op, e, Work::Scale(acc, p.hidden_size(), 1.), round, m)
     }
     fn accumulate_contribution(
         &mut self,
@@ -1182,7 +1252,7 @@ where
         e: ExecutionContext,
         p: ExpertPlan,
         contribution: ActivationId,
-        slots: &mut [Option<ActivationId>; 6],
+        slots: &mut [Option<ActivationId>; EXPERT_SLOTS],
         m: &mut ExpertMeasurements,
     ) -> Result<(), RuntimeError> {
         match slots[5] {
@@ -1196,6 +1266,7 @@ where
                     op,
                     e,
                     Work::Add(acc, contribution, p.hidden_size()),
+                    false,
                     slots,
                     1,
                     m,
@@ -1227,33 +1298,65 @@ where
         input: ActivationId,
         group: WeightGroupId,
         scale: Option<f32>,
-        slots: &mut [Option<ActivationId>; 6],
+        slots: &mut [Option<ActivationId>; EXPERT_SLOTS],
         m: &mut ExpertMeasurements,
     ) -> Result<ActivationId, RuntimeError> {
         let h = p.hidden_size();
         let n = p.intermediate_size();
-        let work = [
-            Work::Project {
+        // Under a quantized-input policy every projection reads a quantized copy of its
+        // input and returns BF16, and the routing-weighted (or, for the shared expert,
+        // plain) product is rounded to BF16 before the down projection quantizes it.
+        let qat = self.qat_mode();
+        let quantized = qat.is_some();
+        let rounds = qat.is_some_and(|mode| mode.bf16);
+        if quantized
+            && scale.is_some()
+            && p.weight_placement() != RoutingWeightPlacement::BeforeDown
+        {
+            // The reference weights the activation before the down projection only.
+            return Err(contract(op));
+        }
+        macro_rules! quantize {
+            ($source:expr, $columns:expr) => {
+                match qat {
+                    Some(mode) => match self.expert_intermediate(
+                        op,
+                        e,
+                        Work::Quantize($source, $columns, mode.activation_block),
+                        false,
+                        slots,
+                        QUANTIZED_SLOT,
+                        m,
+                    ) {
+                        Ok(v) => v,
+                        Err(e) => return Err(e),
+                    },
+                    None => $source,
+                }
+            };
+        }
+        let projection_input = quantize!(input, h);
+        for (i, role) in [TensorRole::ExpertGateWeight, TensorRole::ExpertUpWeight]
+            .into_iter()
+            .enumerate()
+        {
+            let w = Work::Project {
                 group,
-                role: TensorRole::ExpertGateWeight,
-                input,
+                role,
+                input: projection_input,
                 columns: h,
                 rows: n,
-            },
-            Work::Project {
-                group,
-                role: TensorRole::ExpertUpWeight,
-                input,
-                columns: h,
-                rows: n,
-            },
-        ];
-        for (i, w) in work.into_iter().enumerate() {
-            match self.expert_intermediate(op, e, w, slots, i, m) {
+                quantized,
+            };
+            match self.expert_intermediate(op, e, w, rounds, slots, i, m) {
                 Ok(_) => {}
                 Err(e) => return Err(e),
             }
         }
+        match self.retire_expert(slots, QUANTIZED_SLOT) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        };
         let gate = match slots[0] {
             Some(v) => v,
             None => return Err(contract(op)),
@@ -1266,6 +1369,7 @@ where
             op,
             e,
             Work::Silu(gate, n, p.clamp_limit()),
+            false,
             slots,
             2,
             m,
@@ -1281,6 +1385,7 @@ where
             op,
             e,
             Work::Multiply(silu, up, n, p.clamp_limit()),
+            rounds && scale.is_none(),
             slots,
             3,
             m,
@@ -1294,43 +1399,37 @@ where
                 Err(e) => return Err(e),
             }
         }
+        let down = |source: ActivationId| Work::Project {
+            group,
+            role: TensorRole::ExpertDownWeight,
+            input: source,
+            columns: n,
+            rows: h,
+            quantized,
+        };
         let scale = match scale {
             Some(v) => v,
             None => {
-                let result = match self.expert_intermediate(
-                    op,
-                    e,
-                    Work::Project {
-                        group,
-                        role: TensorRole::ExpertDownWeight,
-                        input: product,
-                        columns: n,
-                        rows: h,
-                    },
-                    slots,
-                    0,
-                    m,
-                ) {
-                    Ok(v) => v,
-                    Err(e) => return Err(e),
-                };
-                return match self.retire_expert(slots, 3) {
-                    Ok(()) => Ok(result),
-                    Err(e) => Err(e),
-                };
+                let down_input = quantize!(product, n);
+                let result =
+                    match self.expert_intermediate(op, e, down(down_input), rounds, slots, 0, m) {
+                        Ok(v) => v,
+                        Err(e) => return Err(e),
+                    };
+                for i in [3, QUANTIZED_SLOT] {
+                    match self.retire_expert(slots, i) {
+                        Ok(()) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                return Ok(result);
             }
         };
         let first = match p.weight_placement() {
             RoutingWeightPlacement::BeforeDown => Work::Scale(product, n, scale),
-            RoutingWeightPlacement::AfterDown => Work::Project {
-                group,
-                role: TensorRole::ExpertDownWeight,
-                input: product,
-                columns: n,
-                rows: h,
-            },
+            RoutingWeightPlacement::AfterDown => down(product),
         };
-        let mid = match self.expert_intermediate(op, e, first, slots, 4, m) {
+        let mid = match self.expert_intermediate(op, e, first, rounds, slots, 4, m) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
@@ -1338,35 +1437,40 @@ where
             Ok(()) => {}
             Err(e) => return Err(e),
         };
-        let last = match p.weight_placement() {
-            RoutingWeightPlacement::BeforeDown => Work::Project {
-                group,
-                role: TensorRole::ExpertDownWeight,
-                input: mid,
-                columns: n,
-                rows: h,
-            },
-            RoutingWeightPlacement::AfterDown => Work::Scale(mid, h, scale),
+        let (last, last_rounds) = match p.weight_placement() {
+            RoutingWeightPlacement::BeforeDown => {
+                let down_input = quantize!(mid, n);
+                (down(down_input), rounds)
+            }
+            RoutingWeightPlacement::AfterDown => (Work::Scale(mid, h, scale), false),
         };
-        let result = match self.expert_intermediate(op, e, last, slots, 0, m) {
+        let result = match self.expert_intermediate(op, e, last, last_rounds, slots, 0, m) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
-        match self.retire_expert(slots, 4) {
-            Ok(()) => Ok(result),
-            Err(e) => Err(e),
+        for i in [4, QUANTIZED_SLOT] {
+            match self.retire_expert(slots, i) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
         }
+        Ok(result)
     }
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "explicit execution context, work, rounding, temporary ownership and measurements"
+    )]
     fn expert_intermediate(
         &mut self,
         op: usize,
         e: ExecutionContext,
         work: Work,
-        slots: &mut [Option<ActivationId>; 6],
+        round: bool,
+        slots: &mut [Option<ActivationId>; EXPERT_SLOTS],
         index: usize,
         m: &mut ExpertMeasurements,
     ) -> Result<ActivationId, RuntimeError> {
-        let pending = match self.stage_expert(op, e, work, m) {
+        let pending = match self.stage_expert(op, e, work, round, m) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
@@ -1408,6 +1512,7 @@ where
         op: usize,
         e: ExecutionContext,
         work: Work,
+        round: bool,
         m: &mut ExpertMeasurements,
     ) -> Result<Pending<B::Allocation>, RuntimeError> {
         let width = work.width();
@@ -1453,7 +1558,7 @@ where
         );
         crate::observability::add(&mut m.allocated_outputs, 1, &mut m.measurement_saturated);
         staged.push_allocation(allocation, bytes);
-        match self.execute_expert_work(op, work, &mut staged, m) {
+        match self.execute_expert_work(op, work, round, &mut staged, m) {
             Ok(()) => Ok(Pending { id, staged }),
             Err(primary) => Err(cleanup_staged_activation(
                 &mut self.activation_store,
@@ -1466,32 +1571,76 @@ where
             )),
         }
     }
+    fn execute_expert_quantize(
+        &mut self,
+        op: usize,
+        input: ActivationId,
+        columns: u64,
+        block: u64,
+        staged: &mut StagedDeviceActivation<B::Allocation>,
+        m: &mut ExpertMeasurements,
+    ) -> Result<(), RuntimeError> {
+        let device = self.device_memory.device().id();
+        let x = match view(&self.activation_store, input, columns, device, op) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let allocation = match staged.allocation_mut(0) {
+            Some(v) => v,
+            None => return Err(contract(op)),
+        };
+        let mut timing = Timing {
+            execution: &mut m.execution_nanoseconds,
+            synchronization: &mut m.synchronization_nanoseconds,
+            saturated: &mut m.measurement_saturated,
+        };
+        match quantize_activation(
+            &mut self.device_memory,
+            x,
+            columns,
+            block,
+            allocation,
+            &mut timing,
+        ) {
+            Ok(()) => Ok(()),
+            Err(failure) => {
+                let (phase, source) = failure.into_parts();
+                Err(backend(op, phase, source))
+            }
+        }
+    }
     fn execute_expert_work(
         &mut self,
         op: usize,
         work: Work,
+        round: bool,
         staged: &mut StagedDeviceActivation<B::Allocation>,
         m: &mut ExpertMeasurements,
     ) -> Result<(), RuntimeError> {
+        if let Work::Quantize(input, columns, block) = work {
+            return self.execute_expert_quantize(op, input, columns, block, staged, m);
+        }
         let device = self.device_memory.device().id();
         let av = |id, n| view(&self.activation_store, id, n, device, op);
         let allocation = match staged.allocation_mut(0) {
             Some(v) => v,
             None => return Err(contract(op)),
         };
-        let output = match DeviceAllocationViewMut::new(allocation, 0, work.width() * 4) {
+        let output = match DeviceAllocationViewMut::new(&mut *allocation, 0, work.width() * 4) {
             Ok(v) => v,
             Err(err) => return Err(backend(op, Phase::Execute, err)),
         };
         let start = Instant::now();
         let mut projection = ProjectionKind::Dense;
         let result = match work {
+            Work::Quantize(..) => return Err(contract(op)),
             Work::Project {
                 group,
                 role,
                 input,
                 columns,
                 rows,
+                quantized,
             } => {
                 let g = match self.plan.weight_group(group) {
                     Some(v) => v,
@@ -1505,9 +1654,21 @@ where
                     Some(v) => v,
                     None => return Err(contract(op)),
                 };
-                let x = match av(input, columns) {
-                    Ok(v) => v,
-                    Err(e) => return Err(e),
+                let (x, activation_scales, block) = if quantized {
+                    let block = match self.qat_mode() {
+                        Some(mode) => mode.activation_block,
+                        None => return Err(contract(op)),
+                    };
+                    match quantized_views(&self.activation_store, input, columns, block, device, op)
+                    {
+                        Ok((values, scales)) => (values, Some(scales), block),
+                        Err(e) => return Err(e),
+                    }
+                } else {
+                    match av(input, columns) {
+                        Ok(v) => (v, None, 0),
+                        Err(e) => return Err(e),
+                    }
                 };
                 let w = match weight(&self.device_store, group, id, op) {
                     Ok(v) => v,
@@ -1527,8 +1688,16 @@ where
                         Ok(v) => v,
                         Err(e) => return Err(backend(op, Phase::Execute, e)),
                     };
-                    self.device_memory
-                        .execute_packed_f4_to_f32(x, w, scales, geometry, output)
+                    match activation_scales {
+                        Some(a) => self
+                            .device_memory
+                            .execute_packed_f4_with_activation_scales_to_f32(
+                                x, a, block, w, scales, geometry, output,
+                            ),
+                        None => self
+                            .device_memory
+                            .execute_packed_f4_to_f32(x, w, scales, geometry, output),
+                    }
                 } else if spec.stored_dtype() == StoredDType::F8E4M3 {
                     projection = ProjectionKind::BlockScaledFp8;
                     let scale_id = match spec.quantization().and_then(|q| q.scale()) {
@@ -1543,8 +1712,19 @@ where
                         Ok(v) => v,
                         Err(e) => return Err(backend(op, Phase::Execute, e)),
                     };
-                    self.device_memory
-                        .execute_block_scaled_fp8_linear_to_f32(x, w, scales, geometry, output)
+                    match activation_scales {
+                        Some(a) => self
+                            .device_memory
+                            .execute_block_scaled_fp8_linear_with_activation_scales_to_f32(
+                                x, a, w, scales, geometry, output,
+                            ),
+                        None => self
+                            .device_memory
+                            .execute_block_scaled_fp8_linear_to_f32(x, w, scales, geometry, output),
+                    }
+                } else if quantized {
+                    // The reference defines no quantized arithmetic for dense projections.
+                    return Err(contract(op));
                 } else {
                     self.device_memory.execute_linear_to_f32(
                         x,
@@ -1604,6 +1784,7 @@ where
         };
         let start = Instant::now();
         let sync = match work {
+            Work::Quantize(..) => self.device_memory.synchronize_activation_quantization(),
             Work::Project { .. } => match projection {
                 ProjectionKind::PackedF4 => self.device_memory.synchronize_packed_f4(),
                 ProjectionKind::BlockScaledFp8 => {
@@ -1622,8 +1803,29 @@ where
             &mut m.measurement_saturated,
         );
         match sync {
+            Ok(()) => {}
+            Err(err) => return Err(backend(op, Phase::Synchronize, err)),
+        }
+        if !round {
+            return Ok(());
+        }
+        let mut timing = Timing {
+            execution: &mut m.execution_nanoseconds,
+            synchronization: &mut m.synchronization_nanoseconds,
+            saturated: &mut m.measurement_saturated,
+        };
+        match round_bf16_in_place(
+            &mut self.device_memory,
+            allocation,
+            0,
+            work.width(),
+            &mut timing,
+        ) {
             Ok(()) => Ok(()),
-            Err(err) => Err(backend(op, Phase::Synchronize, err)),
+            Err(failure) => {
+                let (phase, source) = failure.into_parts();
+                Err(backend(op, phase, source))
+            }
         }
     }
 }

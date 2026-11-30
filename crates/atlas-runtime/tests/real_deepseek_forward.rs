@@ -19,9 +19,9 @@ use atlas_backends::{
 };
 use atlas_checkpoint::{CheckpointError, CheckpointIndex, CheckpointSource};
 use atlas_core::{
-    AttentionPlan, ExecutionContext, ExecutionTraceId, ModelPlan, NormalizationPlan, Operation,
-    OperationKind, QuantizedInputPolicy, RoutingPlan, TensorRole, TensorSpec, TokenId,
-    TokenPosition, WeightGroupId, WeightGroupKind,
+    AttentionPlan, DynamicBlockFp8Ue8m0Policy, ExecutionContext, ExecutionTraceId, ModelPlan,
+    NormalizationPlan, Operation, OperationKind, OutputRounding, QuantizedInputPolicy, RoutingPlan,
+    TensorRole, TensorSpec, TokenId, TokenPosition, WeightGroupId, WeightGroupKind,
 };
 use atlas_models::{
     ModelAdapter,
@@ -191,8 +191,18 @@ fn tensor_family(name: &str) -> String {
 fn audit_plan_policy(plan: &ModelPlan, gaps: &mut Vec<ContractGap>) {
     match plan.quantized_input_policy() {
         QuantizedInputPolicy::NoneF32 => {}
-        QuantizedInputPolicy::DynamicBlockFp8Ue8m0(_) => {
-            gaps.push(ContractGap::UnsupportedNumericsPolicy);
+        QuantizedInputPolicy::DynamicBlockFp8Ue8m0(policy) => {
+            let undefined_operation = plan.operations().iter().any(|entry| match entry.kind() {
+                OperationKind::Residual { .. } => true,
+                OperationKind::Attention { .. } => !matches!(
+                    entry.attention(),
+                    Some(atlas_core::AttentionPlan::LatentSink(_))
+                ),
+                _ => false,
+            });
+            if policy.activation_block() != 128 || undefined_operation {
+                gaps.push(ContractGap::UnsupportedNumericsPolicy);
+            }
         }
     }
 }
@@ -594,6 +604,15 @@ fn weight_matrix_shape(plan: &ModelPlan, entry: &Operation) -> Result<(u64, u64)
     })
 }
 
+fn quantization_block(plan: &ModelPlan) -> Option<u64> {
+    match plan.quantized_input_policy() {
+        QuantizedInputPolicy::NoneF32 => None,
+        QuantizedInputPolicy::DynamicBlockFp8Ue8m0(policy) => {
+            Some(u64::from(policy.activation_block()))
+        }
+    }
+}
+
 /// The largest live activation bytes over the forward, and the operation that
 /// reaches it. Every activation is F32 and accounted by its exact bytes; a
 /// reservation is admitted when `resident + bytes <= capacity`, so the peak is
@@ -678,7 +697,19 @@ fn activation_requirement(plan: &ModelPlan) -> Result<(u64, usize), HarnessError
                         query + latent_width,
                         latent_width + hidden,
                     ];
-                    let widest = steps.iter().copied().max().unwrap_or(0);
+                    let mut widest = steps.iter().copied().max().unwrap_or(0);
+                    // Under the quantizing policy a projection input is published as a
+                    // quantized row `n + n / block` (values, then scales) next to its source.
+                    if let Some(block) = quantization_block(plan) {
+                        let quantized = |n: u64| n + n / block;
+                        let steps = [
+                            quantized(hidden) + rank,
+                            rank + quantized(rank) + query,
+                            query + quantized(hidden) + key,
+                            latent_width + quantized(latent_width) + hidden,
+                        ];
+                        widest = widest.max(steps.iter().copied().max().unwrap_or(0));
+                    }
                     match checked_add(base, widest) {
                         Ok(value) => value,
                         Err(error) => return Err(error),
@@ -721,7 +752,7 @@ fn activation_requirement(plan: &ModelPlan) -> Result<(u64, usize), HarnessError
                 // gate, up, silu and product `3n` (`h + 3n`); the shared down
                 // projection `n + h` (`2h + n`); one accumulator addition
                 // `acc + contribution + sum` (`3h`).
-                let widest = [
+                let mut widest = [
                     3 * intermediate + hidden,
                     intermediate + 2 * hidden,
                     3 * hidden,
@@ -729,6 +760,16 @@ fn activation_requirement(plan: &ModelPlan) -> Result<(u64, usize), HarnessError
                 .into_iter()
                 .max()
                 .unwrap_or(0);
+                // Quantizing policy: the quantized input row of the gate and up projections
+                // (`h + h / block`) beside gate, up and the accumulator, and the quantized
+                // weighted product (`n + n / block`) beside it, the down output and the
+                // accumulator.
+                if let Some(block) = quantization_block(plan) {
+                    let quantized = |n: u64| n + n / block;
+                    widest = widest
+                        .max(quantized(hidden) + 2 * intermediate + hidden)
+                        .max(intermediate + quantized(intermediate) + 2 * hidden);
+                }
                 match checked_add(base, widest) {
                     Ok(value) => value,
                     Err(error) => return Err(error),
@@ -952,11 +993,22 @@ fn load_plan() -> Result<(CheckpointIndex, ModelPlan), HarnessError> {
     Ok((checkpoint, plan))
 }
 
-fn load_audited_plan() -> Result<(CheckpointIndex, ModelPlan), HarnessError> {
-    let (checkpoint, plan) = match load_plan() {
+/// Upstream QAT: 1x128 activation blocks, 1x64 KV non-RoPE blocks, BF16 sublayer outputs.
+fn qat_policy() -> QuantizedInputPolicy {
+    match DynamicBlockFp8Ue8m0Policy::new(128, 64, OutputRounding::Bf16) {
+        Ok(policy) => QuantizedInputPolicy::DynamicBlockFp8Ue8m0(policy),
+        Err(error) => panic!("the upstream QAT policy is valid: {error:?}"),
+    }
+}
+
+fn load_audited_plan(qat: bool) -> Result<(CheckpointIndex, ModelPlan), HarnessError> {
+    let (checkpoint, mut plan) = match load_plan() {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
+    if qat {
+        plan = plan.with_quantized_input_policy(qat_policy());
+    }
     let report = audit_contracts(&plan, &checkpoint);
     println!("{}", report.summary());
     if let Some(gap) = report.first() {
@@ -999,6 +1051,9 @@ trait ForwardBackend:
     + UnweightedRmsNormalizationExecutionBackend
     + TailRotaryExecutionBackend
     + SinkAttentionExecutionBackend
+    + atlas_backends::ActivationQuantizationExecutionBackend
+    + atlas_backends::KvFakeQuantizationExecutionBackend
+    + atlas_backends::Bf16RoundingExecutionBackend
     + BoundedF32ReadbackBackend
 {
 }
@@ -1021,6 +1076,9 @@ impl<T> ForwardBackend for T where
         + UnweightedRmsNormalizationExecutionBackend
         + TailRotaryExecutionBackend
         + SinkAttentionExecutionBackend
+        + atlas_backends::ActivationQuantizationExecutionBackend
+        + atlas_backends::KvFakeQuantizationExecutionBackend
+        + atlas_backends::Bf16RoundingExecutionBackend
         + BoundedF32ReadbackBackend
 {
 }
@@ -1284,8 +1342,10 @@ struct OracleReference {
     elapsed: std::time::Duration,
 }
 
-fn run_oracle(layers: usize) -> Result<OracleReference, HarnessError> {
-    use oracle::config::NumericsMode;
+fn run_oracle(
+    layers: usize,
+    numerics: oracle::config::NumericsMode,
+) -> Result<OracleReference, HarnessError> {
     use oracle::model::{ForwardOptions, forward, load_model_args};
     use oracle::safetensors::Checkpoint;
 
@@ -1310,7 +1370,7 @@ fn run_oracle(layers: usize) -> Result<OracleReference, HarnessError> {
             token: INPUT_TOKEN as u32,
             position: 0,
             layers,
-            numerics: NumericsMode::F32,
+            numerics,
             pin_routing: BTreeMap::new(),
         },
     ) {
@@ -1440,6 +1500,34 @@ fn report_against_oracle(
     (comparison, first_flip)
 }
 
+fn numerics_of(qat: bool) -> oracle::config::NumericsMode {
+    if qat {
+        oracle::config::NumericsMode::UpstreamQat
+    } else {
+        oracle::config::NumericsMode::F32
+    }
+}
+
+const QAT_LOGIT_TOLERANCE: f64 = 1e-5;
+
+fn report_mode_difference(
+    layers: usize,
+    qat_reference: &OracleReference,
+    qat_token: u64,
+) -> Result<(), HarnessError> {
+    let f32_reference = match run_oracle(layers, oracle::config::NumericsMode::F32) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let (first, count) =
+        routing_differences(&qat_reference.routed_experts, &f32_reference.routed_experts);
+    println!(
+        "f32_vs_qat (oracle modes): f32_token={} qat_token={} run_under_test_token={qat_token} layers_with_different_selection={count} first_differing_layer={first:?}",
+        f32_reference.selected_token, qat_reference.selected_token
+    );
+    Ok(())
+}
+
 #[cfg(feature = "rocm")]
 mod real {
     use atlas_backends::{
@@ -1500,8 +1588,9 @@ mod real {
     fn rocm_forward(
         device: &DeviceInfo,
         capacities: Capacities,
+        qat: bool,
     ) -> Result<ForwardEvidence, HarnessError> {
-        let (checkpoint, plan) = match load_audited_plan() {
+        let (checkpoint, plan) = match load_audited_plan(qat) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
@@ -1512,9 +1601,10 @@ mod real {
         run_forward(plan, checkpoint, capacities, memory)
     }
 
-    fn run() -> Result<(), HarnessError> {
+    fn run(qat: bool) -> Result<(), HarnessError> {
+        let numerics = numerics_of(qat);
         let started = Instant::now();
-        let (checkpoint, plan) = match load_audited_plan() {
+        let (checkpoint, plan) = match load_audited_plan(qat) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
@@ -1561,13 +1651,13 @@ mod real {
         drop(plan);
         drop(checkpoint);
 
-        let first = match rocm_forward(&device, capacities) {
+        let first = match rocm_forward(&device, capacities, qat) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
         print_evidence("run 1", &first);
         assert_run_is_consistent(&requirement, layers, &first);
-        let second = match rocm_forward(&device, capacities) {
+        let second = match rocm_forward(&device, capacities, qat) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
@@ -1584,10 +1674,14 @@ mod real {
         println!("determinism: two runs, logits bit-identical={identical}");
         assert!(identical, "two ROCm runs produced different logit bits");
 
-        let reference = match run_oracle(layers) {
+        let reference = match run_oracle(layers, numerics) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
+        if qat && let Err(error) = report_mode_difference(layers, &reference, first.selected_token)
+        {
+            return Err(error);
+        }
         let (comparison, first_flip) = report_against_oracle("rocm_vs_oracle", &first, &reference);
         match first_flip {
             None => {
@@ -1596,12 +1690,17 @@ mod real {
                     u64::from(reference.selected_token),
                     "selected token differs although the routing is identical in every layer"
                 );
+                let tolerance = if qat {
+                    QAT_LOGIT_TOLERANCE
+                } else {
+                    LOGIT_TOLERANCE
+                };
                 assert!(
-                    comparison.max_scaled <= LOGIT_TOLERANCE,
-                    "logits exceed the documented tolerance {LOGIT_TOLERANCE}"
+                    comparison.max_scaled <= tolerance,
+                    "logits exceed the documented tolerance {tolerance}"
                 );
                 println!(
-                    "rocm_vs_oracle: ROUTING IDENTICAL in all {layers} layers; token equal; logits within {LOGIT_TOLERANCE:e} * (1 + |ref|)"
+                    "rocm_vs_oracle: ROUTING IDENTICAL in all {layers} layers; token equal; logits within {tolerance:e} * (1 + |ref|)"
                 );
             }
             Some(layer) => {
@@ -1618,20 +1717,26 @@ mod real {
     #[test]
     #[ignore = "requires the local 149 GiB DeepSeek-V4-Flash checkpoint and ROCm ordinal 0"]
     fn real_deepseek_single_token_forward() {
-        if let Err(error) = run() {
+        if let Err(error) = run(false) {
             panic!("{error}");
         }
     }
 
     #[test]
     #[ignore = "requires the local 149 GiB DeepSeek-V4-Flash checkpoint and ROCm ordinal 0"]
-    fn real_deepseek_capacity_requirement_is_exact() {
+    fn real_deepseek_qat_single_token_forward() {
+        if let Err(error) = run(true) {
+            panic!("{error}");
+        }
+    }
+
+    fn check_capacity_requirement_is_exact(qat: bool) {
         let (device, _ordinal) = match selected_device() {
             Ok(value) => value,
             Err(error) => panic!("{error}"),
         };
         let requirement = {
-            let (_checkpoint, plan) = match load_audited_plan() {
+            let (_checkpoint, plan) = match load_audited_plan(qat) {
                 Ok(value) => value,
                 Err(error) => panic!("{error}"),
             };
@@ -1645,7 +1750,7 @@ mod real {
             Err(error) => panic!("{error}"),
         };
         println!("exact capacities: {exact:?}");
-        match rocm_forward(&device, exact) {
+        match rocm_forward(&device, exact, qat) {
             Ok(evidence) => {
                 println!("exact capacities: forward completed");
                 assert_eq!(evidence.host_resident_bytes, exact.host_bytes);
@@ -1680,7 +1785,7 @@ mod real {
             ),
         ];
         for (name, capacities, expected_reason) in controls {
-            match rocm_forward(&device, capacities) {
+            match rocm_forward(&device, capacities, qat) {
                 Ok(_) => panic!("{name} requirement minus one unit still fit: the bound is loose"),
                 Err(HarnessError::Forward { reason }) => {
                     assert_eq!(reason, expected_reason, "{name} negative control");
@@ -1690,13 +1795,26 @@ mod real {
             }
         }
     }
+
+    #[test]
+    #[ignore = "requires the local 149 GiB DeepSeek-V4-Flash checkpoint and ROCm ordinal 0"]
+    fn real_deepseek_capacity_requirement_is_exact() {
+        check_capacity_requirement_is_exact(false);
+    }
+
+    #[test]
+    #[ignore = "requires the local 149 GiB DeepSeek-V4-Flash checkpoint and ROCm ordinal 0"]
+    fn real_deepseek_qat_capacity_requirement_is_exact() {
+        check_capacity_requirement_is_exact(true);
+    }
 }
 
 mod cpu_reference {
     use super::*;
 
-    fn run() -> Result<(), HarnessError> {
-        let (checkpoint, plan) = match load_audited_plan() {
+    fn run(qat: bool) -> Result<(), HarnessError> {
+        let numerics = numerics_of(qat);
+        let (checkpoint, plan) = match load_audited_plan(qat) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
@@ -1742,10 +1860,15 @@ mod cpu_reference {
         };
         print_evidence("cpu run", &evidence);
         assert_run_is_consistent(&requirement, layers, &evidence);
-        let reference = match run_oracle(layers) {
+        let reference = match run_oracle(layers, numerics) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
+        if qat
+            && let Err(error) = report_mode_difference(layers, &reference, evidence.selected_token)
+        {
+            return Err(error);
+        }
         let (comparison, first_flip) =
             report_against_oracle("cpu_vs_oracle", &evidence, &reference);
         assert_eq!(first_flip, None, "CPU routing differs from the oracle");
@@ -1763,7 +1886,15 @@ mod cpu_reference {
     #[test]
     #[ignore = "requires the local 149 GiB DeepSeek-V4-Flash checkpoint; a long CPU run (see the runbook)"]
     fn real_deepseek_cpu_reference_forward_matches_the_oracle() {
-        if let Err(error) = run() {
+        if let Err(error) = run(false) {
+            panic!("{error}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the local 149 GiB DeepSeek-V4-Flash checkpoint; a long CPU run (see the runbook)"]
+    fn real_deepseek_qat_cpu_reference_forward_matches_the_upstream_qat_oracle() {
+        if let Err(error) = run(true) {
             panic!("{error}");
         }
     }
@@ -2058,7 +2189,7 @@ mod tests {
     }
 
     #[test]
-    fn a_non_f32_quantized_input_policy_is_a_plan_level_gap_reported_first() {
+    fn a_quantized_input_policy_the_runtime_cannot_execute_is_a_plan_level_gap_reported_first() {
         let plan = single_group_plan(
             OperationKind::LanguageModelHead,
             WeightGroupKind::LanguageModelHead,
@@ -2072,7 +2203,22 @@ mod tests {
                 .contains(&ContractGap::UnsupportedNumericsPolicy)
         );
 
-        let policy = match DynamicBlockFp8Ue8m0Policy::new(128, 64, OutputRounding::Bf16) {
+        let qat = match DynamicBlockFp8Ue8m0Policy::new(128, 64, OutputRounding::Bf16) {
+            Ok(value) => value,
+            Err(error) => panic!("policy rejected: {error:?}"),
+        };
+        let executable = single_group_plan(
+            OperationKind::LanguageModelHead,
+            WeightGroupKind::LanguageModelHead,
+            &[TensorRole::Weight, TensorRole::Auxiliary],
+        )
+        .with_quantized_input_policy(QuantizedInputPolicy::DynamicBlockFp8Ue8m0(qat));
+        assert!(
+            !audit_contracts(&executable, &checkpoint)
+                .gaps
+                .contains(&ContractGap::UnsupportedNumericsPolicy)
+        );
+        let policy = match DynamicBlockFp8Ue8m0Policy::new(64, 64, OutputRounding::Bf16) {
             Ok(value) => value,
             Err(error) => panic!("policy rejected: {error:?}"),
         };
@@ -2488,10 +2634,13 @@ mod adapter_plan_audit {
         );
     }
 
-    fn tiny_forward(capacities: Capacities) -> Result<ForwardEvidence, HarnessError> {
+    fn tiny_forward(capacities: Capacities, qat: bool) -> Result<ForwardEvidence, HarnessError> {
         let t = adapter_fixture::adapter_tiny(SEED);
         let index = t.index();
-        let plan = t.plan(&index);
+        let mut plan = t.plan(&index);
+        if qat {
+            plan = plan.with_quantized_input_policy(qat_policy());
+        }
         run_forward(
             plan,
             index,
@@ -2500,22 +2649,35 @@ mod adapter_plan_audit {
         )
     }
 
-    #[test]
-    fn the_derived_requirement_fits_exactly_on_the_tiny_real_layout_checkpoint() {
+    fn check_tiny_requirement(qat: bool) {
         let t = adapter_fixture::adapter_tiny(SEED);
         let index = t.index();
-        let plan = t.plan(&index);
+        let mut plan = t.plan(&index);
+        if qat {
+            plan = plan.with_quantized_input_policy(qat_policy());
+        }
         let requirement = match capacity_requirement(&plan) {
             Ok(value) => value,
             Err(error) => panic!("{error}"),
         };
         assert!(requirement.uniform_candidates);
+        if qat {
+            let plain_index = t.index();
+            let plain = match capacity_requirement(&t.plan(&plain_index)) {
+                Ok(value) => value,
+                Err(error) => panic!("{error}"),
+            };
+            assert!(
+                requirement.activation_bytes > plain.activation_bytes,
+                "the quantized-row temporaries raise the activation peak on the tiny model"
+            );
+        }
         let layers = attention_layer_count(&plan);
         let exact = match requirement.exact() {
             Ok(value) => value,
             Err(error) => panic!("{error}"),
         };
-        let evidence = match tiny_forward(exact) {
+        let evidence = match tiny_forward(exact, qat) {
             Ok(value) => value,
             Err(error) => panic!("the exact requirement did not fit: {error}"),
         };
@@ -2550,7 +2712,7 @@ mod adapter_plan_audit {
                 ACTIVATION_CAPACITY_REASON,
             ),
         ] {
-            match tiny_forward(capacities) {
+            match tiny_forward(capacities, qat) {
                 Ok(_) => panic!("{name}: one unit less still fit, the bound is loose"),
                 Err(HarnessError::Forward { reason }) => assert_eq!(reason, expected, "{name}"),
                 Err(other) => panic!("{name}: failed differently: {other}"),
@@ -2561,6 +2723,16 @@ mod adapter_plan_audit {
             Err(error) => panic!("{error}"),
         };
         assert!(roomy.host_bytes > exact.host_bytes);
-        assert!(tiny_forward(roomy).is_ok());
+        assert!(tiny_forward(roomy, qat).is_ok());
+    }
+
+    #[test]
+    fn the_derived_requirement_fits_exactly_on_the_tiny_real_layout_checkpoint() {
+        check_tiny_requirement(false);
+    }
+
+    #[test]
+    fn the_derived_requirement_fits_exactly_on_the_tiny_real_layout_checkpoint_under_qat() {
+        check_tiny_requirement(true);
     }
 }

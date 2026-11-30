@@ -473,9 +473,7 @@ fn check_decision(label: &str, run: &RouteRun, reference: &Reference) {
     );
 }
 
-#[test]
-#[ignore = "requires ATLAS_DEEPSEEK_V4_ROOT (local DeepSeek-V4-Flash checkpoint); ROCm part also needs the rocm feature and a device"]
-fn real_layers_0_3_42_routing_matches_oracle_on_cpu_and_rocm() {
+fn check_real_routing(numerics: NumericsMode) {
     let settings = match OracleSettings::from_lookup(&|key| std::env::var(key).ok()) {
         Ok(value) => value,
         Err(error) => panic!("oracle configuration error: {error}"),
@@ -493,7 +491,7 @@ fn real_layers_0_3_42_routing_matches_oracle_on_cpu_and_rocm() {
             token: settings.token,
             position: 0,
             layers: layers[2] + 1,
-            numerics: NumericsMode::F32,
+            numerics,
             pin_routing: BTreeMap::new(),
         },
     ));
@@ -667,4 +665,16 @@ fn real_layers_0_3_42_routing_matches_oracle_on_cpu_and_rocm() {
     }
     #[cfg(not(feature = "rocm"))]
     println!("rocm feature disabled: CPU-vs-oracle check only");
+}
+
+#[test]
+#[ignore = "requires ATLAS_DEEPSEEK_V4_ROOT (local DeepSeek-V4-Flash checkpoint); ROCm part also needs the rocm feature and a device"]
+fn real_layers_0_3_42_routing_matches_oracle_on_cpu_and_rocm() {
+    check_real_routing(NumericsMode::F32);
+}
+
+#[test]
+#[ignore = "requires ATLAS_DEEPSEEK_V4_ROOT (local DeepSeek-V4-Flash checkpoint); ROCm part also needs the rocm feature and a device"]
+fn real_layers_0_3_42_routing_matches_the_upstream_qat_oracle_on_cpu_and_rocm() {
+    check_real_routing(NumericsMode::UpstreamQat);
 }

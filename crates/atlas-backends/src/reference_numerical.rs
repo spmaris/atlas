@@ -1,28 +1,37 @@
 use super::*;
-impl crate::PackedF4ExecutionBackend for ReferenceDeviceMemory {
-    fn execute_packed_f4_to_f32(
+type ActivationScaleSpan<'a, 'b> = (&'a DeviceAllocationView<'b, ReferenceAllocation>, u64);
+
+impl ReferenceDeviceMemory {
+    /// Shared body of both packed-FP4 entry points. With activation scales the
+    /// block partial is multiplied by the activation scale and then by the
+    /// weight scale, left to right.
+    fn packed_f4_to_f32(
         &mut self,
-        input: DeviceAllocationView<'_, Self::Allocation>,
-        weights: DeviceAllocationView<'_, Self::Allocation>,
-        scales: DeviceAllocationView<'_, Self::Allocation>,
+        input: &DeviceAllocationView<'_, ReferenceAllocation>,
+        activation: Option<ActivationScaleSpan<'_, '_>>,
+        weights: &DeviceAllocationView<'_, ReferenceAllocation>,
+        scales: &DeviceAllocationView<'_, ReferenceAllocation>,
         g: crate::PackedF4Geometry,
-        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+        output: &mut DeviceAllocationViewMut<'_, ReferenceAllocation>,
     ) -> Result<(), BackendError> {
-        match g.validate(self.device.id(), &input, &weights, &scales, &output) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        };
-        let x = match source(&input) {
+        let x = match source(input) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
-        let w = match source(&weights) {
+        let w = match source(weights) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
-        let s = match source(&scales) {
+        let s = match source(scales) {
             Ok(v) => v,
             Err(e) => return Err(e),
+        };
+        let activation_scales = match activation {
+            Some((view, block)) => match source(view) {
+                Ok(v) => Some((v, block as usize)),
+                Err(e) => return Err(e),
+            },
+            None => None,
         };
         let columns = match device_length_to_usize(g.columns()) {
             Ok(v) => v,
@@ -45,7 +54,7 @@ impl crate::PackedF4ExecutionBackend for ReferenceDeviceMemory {
             Ok(()) => {}
             Err(e) => return Err(e),
         };
-        let y = match destination(&mut output) {
+        let y = match destination(output) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
@@ -61,7 +70,14 @@ impl crate::PackedF4ExecutionBackend for ReferenceDeviceMemory {
                     let nibble = if c % 2 == 0 { byte & 15 } else { byte >> 4 };
                     partial += f32_at(x, c) * crate::packed_f4::decode_e2m1(nibble);
                 }
-                accumulator += partial * crate::packed_f4::decode_ue8m0(s[row * blocks + block]);
+                let weight_scale = crate::packed_f4::decode_ue8m0(s[row * blocks + block]);
+                accumulator += match activation_scales {
+                    Some((scales, activation_block)) => {
+                        let activation_scale = f32_at(scales, block * 32 / activation_block);
+                        partial * activation_scale * weight_scale
+                    }
+                    None => partial * weight_scale,
+                };
             }
             put(y, row, accumulator);
         }
@@ -73,35 +89,36 @@ impl crate::PackedF4ExecutionBackend for ReferenceDeviceMemory {
             g.rows() * 4,
         )
     }
-    fn synchronize_packed_f4(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::PackedF4)
-    }
-}
 
-impl crate::BlockScaledFp8LinearBackend for ReferenceDeviceMemory {
-    fn execute_block_scaled_fp8_linear_to_f32(
+    /// Shared body of both block-scaled FP8 entry points. With activation scales
+    /// the block partial is multiplied by `activation_scale * weight_scale`.
+    fn block_scaled_fp8_to_f32(
         &mut self,
-        input: DeviceAllocationView<'_, Self::Allocation>,
-        weights: DeviceAllocationView<'_, Self::Allocation>,
-        scales: DeviceAllocationView<'_, Self::Allocation>,
+        input: &DeviceAllocationView<'_, ReferenceAllocation>,
+        activation_scales: Option<&DeviceAllocationView<'_, ReferenceAllocation>>,
+        weights: &DeviceAllocationView<'_, ReferenceAllocation>,
+        scales: &DeviceAllocationView<'_, ReferenceAllocation>,
         g: crate::BlockScaledFp8Geometry,
-        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+        output: &mut DeviceAllocationViewMut<'_, ReferenceAllocation>,
     ) -> Result<(), BackendError> {
-        match g.validate(self.device.id(), &input, &weights, &scales, &output) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        };
-        let x = match source(&input) {
+        let x = match source(input) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
-        let w = match source(&weights) {
+        let w = match source(weights) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
-        let s = match source(&scales) {
+        let s = match source(scales) {
             Ok(v) => v,
             Err(e) => return Err(e),
+        };
+        let activation = match activation_scales {
+            Some(view) => match source(view) {
+                Ok(v) => Some(v),
+                Err(e) => return Err(e),
+            },
+            None => None,
         };
         let columns = match device_length_to_usize(g.in_features()) {
             Ok(v) => v,
@@ -127,7 +144,7 @@ impl crate::BlockScaledFp8LinearBackend for ReferenceDeviceMemory {
             Ok(()) => {}
             Err(e) => return Err(e),
         };
-        let y = match destination(&mut output) {
+        let y = match destination(output) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
@@ -142,7 +159,10 @@ impl crate::BlockScaledFp8LinearBackend for ReferenceDeviceMemory {
                         f32_at(x, k) * crate::block_scaled_fp8::decode_e4m3(w[row * columns + k]);
                 }
                 let scale = crate::packed_f4::decode_ue8m0(s[(row / 128) * scale_columns + block]);
-                accumulator += partial * scale;
+                accumulator += match activation {
+                    Some(activation) => partial * (f32_at(activation, block) * scale),
+                    None => partial * scale,
+                };
             }
             put(y, row, accumulator);
         }
@@ -152,6 +172,103 @@ impl crate::BlockScaledFp8LinearBackend for ReferenceDeviceMemory {
             Some(serial),
             offset,
             g.output_bytes(),
+        )
+    }
+}
+
+impl crate::PackedF4ExecutionBackend for ReferenceDeviceMemory {
+    fn execute_packed_f4_to_f32(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        scales: DeviceAllocationView<'_, Self::Allocation>,
+        g: crate::PackedF4Geometry,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match g.validate(self.device.id(), &input, &weights, &scales, &output) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        };
+        self.packed_f4_to_f32(&input, None, &weights, &scales, g, &mut output)
+    }
+    fn execute_packed_f4_with_activation_scales_to_f32(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        activation_scales: DeviceAllocationView<'_, Self::Allocation>,
+        activation_block: u64,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        scales: DeviceAllocationView<'_, Self::Allocation>,
+        g: crate::PackedF4Geometry,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match g.validate_with_activation_scales(
+            self.device.id(),
+            &input,
+            &activation_scales,
+            activation_block,
+            &weights,
+            &scales,
+            &output,
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        };
+        self.packed_f4_to_f32(
+            &input,
+            Some((&activation_scales, activation_block)),
+            &weights,
+            &scales,
+            g,
+            &mut output,
+        )
+    }
+    fn synchronize_packed_f4(&mut self) -> Result<(), BackendError> {
+        self.numerical_sync(Primitive::PackedF4)
+    }
+}
+
+impl crate::BlockScaledFp8LinearBackend for ReferenceDeviceMemory {
+    fn execute_block_scaled_fp8_linear_to_f32(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        scales: DeviceAllocationView<'_, Self::Allocation>,
+        g: crate::BlockScaledFp8Geometry,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match g.validate(self.device.id(), &input, &weights, &scales, &output) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        };
+        self.block_scaled_fp8_to_f32(&input, None, &weights, &scales, g, &mut output)
+    }
+    fn execute_block_scaled_fp8_linear_with_activation_scales_to_f32(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        activation_scales: DeviceAllocationView<'_, Self::Allocation>,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        scales: DeviceAllocationView<'_, Self::Allocation>,
+        g: crate::BlockScaledFp8Geometry,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match g.validate_with_activation_scales(
+            self.device.id(),
+            &input,
+            &activation_scales,
+            &weights,
+            &scales,
+            &output,
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        };
+        self.block_scaled_fp8_to_f32(
+            &input,
+            Some(&activation_scales),
+            &weights,
+            &scales,
+            g,
+            &mut output,
         )
     }
     fn synchronize_block_scaled_fp8_linear(&mut self) -> Result<(), BackendError> {
@@ -1192,5 +1309,144 @@ impl crate::SinkAttentionExecutionBackend for ReferenceDeviceMemory {
     }
     fn synchronize_sink_attention(&mut self) -> Result<(), BackendError> {
         self.numerical_sync(Primitive::SinkAttention)
+    }
+}
+
+impl crate::ActivationQuantizationExecutionBackend for ReferenceDeviceMemory {
+    fn execute_activation_quantization(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        g: crate::ActivationQuantizationGeometry,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match g.validate(self.device.id(), &input, &output) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let x = match source(&input) {
+            Ok(v) => f32_vec(v),
+            Err(e) => return Err(e),
+        };
+        let block = match device_length_to_usize(g.block()) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let serial = output.allocation_mut().serial;
+        let offset = output.offset();
+        match self.numerical_begin(
+            Primitive::ActivationQuantization,
+            Stage::Execute,
+            Some(serial),
+            offset,
+            g.output_bytes(),
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let y = crate::quantization::reference_activation_quantization(&x, block);
+        match destination(&mut output) {
+            Ok(bytes) => put_all(bytes, &y),
+            Err(e) => return Err(e),
+        }
+        self.numerical_finish(
+            Primitive::ActivationQuantization,
+            Stage::Execute,
+            Some(serial),
+            offset,
+            g.output_bytes(),
+        )
+    }
+    fn synchronize_activation_quantization(&mut self) -> Result<(), BackendError> {
+        self.numerical_sync(Primitive::ActivationQuantization)
+    }
+}
+
+impl crate::KvFakeQuantizationExecutionBackend for ReferenceDeviceMemory {
+    fn execute_kv_fake_quantization(
+        &mut self,
+        mut span: DeviceAllocationViewMut<'_, Self::Allocation>,
+        g: crate::KvFakeQuantizationGeometry,
+    ) -> Result<(), BackendError> {
+        match g.validate(self.device.id(), &span) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let block = match device_length_to_usize(g.block()) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let serial = span.allocation_mut().serial;
+        let offset = span.offset();
+        match self.numerical_begin(
+            Primitive::KvFakeQuantization,
+            Stage::Execute,
+            Some(serial),
+            offset,
+            g.bytes(),
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        match destination(&mut span) {
+            Ok(bytes) => {
+                let y = crate::quantization::reference_fake_quantization(&f32_vec(bytes), block);
+                put_all(bytes, &y);
+            }
+            Err(e) => return Err(e),
+        }
+        self.numerical_finish(
+            Primitive::KvFakeQuantization,
+            Stage::Execute,
+            Some(serial),
+            offset,
+            g.bytes(),
+        )
+    }
+    fn synchronize_kv_fake_quantization(&mut self) -> Result<(), BackendError> {
+        self.numerical_sync(Primitive::KvFakeQuantization)
+    }
+}
+
+impl crate::Bf16RoundingExecutionBackend for ReferenceDeviceMemory {
+    fn execute_bf16_rounding(
+        &mut self,
+        mut span: DeviceAllocationViewMut<'_, Self::Allocation>,
+        g: crate::Bf16RoundingGeometry,
+    ) -> Result<(), BackendError> {
+        match g.validate(self.device.id(), &span) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let serial = span.allocation_mut().serial;
+        let offset = span.offset();
+        match self.numerical_begin(
+            Primitive::Bf16Rounding,
+            Stage::Execute,
+            Some(serial),
+            offset,
+            g.bytes(),
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        match destination(&mut span) {
+            Ok(bytes) => {
+                for index in 0..bytes.len() / 4 {
+                    let rounded = crate::quantization::bf16_round(f32_at(bytes, index));
+                    put(bytes, index, rounded);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        self.numerical_finish(
+            Primitive::Bf16Rounding,
+            Stage::Execute,
+            Some(serial),
+            offset,
+            g.bytes(),
+        )
+    }
+    fn synchronize_bf16_rounding(&mut self) -> Result<(), BackendError> {
+        self.numerical_sync(Primitive::Bf16Rounding)
     }
 }

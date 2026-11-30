@@ -76,11 +76,73 @@ impl PackedF4Geometry {
         }
         check_write(device, y, self.rows * 4)
     }
+
+    pub fn activation_scale_bytes(self, activation_block: u64) -> Result<u64, BackendError> {
+        if activation_block == 0
+            || !activation_block.is_multiple_of(32)
+            || !self.columns.is_multiple_of(activation_block)
+        {
+            return Err(BackendError::PackedF4Geometry);
+        }
+        Ok(self.columns / activation_block * 4)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "every operand span is validated explicitly before backend work"
+    )]
+    pub(crate) fn validate_with_activation_scales<A: DeviceAllocation>(
+        self,
+        device: DeviceId,
+        x: &DeviceAllocationView<'_, A>,
+        activation_scales: &DeviceAllocationView<'_, A>,
+        activation_block: u64,
+        w: &DeviceAllocationView<'_, A>,
+        s: &DeviceAllocationView<'_, A>,
+        y: &DeviceAllocationViewMut<'_, A>,
+    ) -> Result<(), BackendError> {
+        let bytes = match self.activation_scale_bytes(activation_block) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        match check_read(
+            device,
+            activation_scales,
+            bytes,
+            4,
+            NumericalOperand::ActivationScales,
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        self.validate(device, x, w, s, y)
+    }
 }
 pub trait PackedF4ExecutionBackend: DeviceMemoryBackend {
     fn execute_packed_f4_to_f32(
         &mut self,
         input: DeviceAllocationView<'_, Self::Allocation>,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        scales: DeviceAllocationView<'_, Self::Allocation>,
+        geometry: PackedF4Geometry,
+        output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError>;
+    /// The same product for a quantized activation: `input` holds E4M3-decoded
+    /// values and `activation_scales` one F32 scale per `activation_block`
+    /// columns (a multiple of 32 that divides the columns). Each 32-column
+    /// partial is multiplied by its activation scale and then by its weight
+    /// scale, left to right, before it joins the row accumulator; the
+    /// activation scale of block `k` is `activation_scales[k * 32 /
+    /// activation_block]`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the quantized activation adds a scale span and its block to the operand list"
+    )]
+    fn execute_packed_f4_with_activation_scales_to_f32(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        activation_scales: DeviceAllocationView<'_, Self::Allocation>,
+        activation_block: u64,
         weights: DeviceAllocationView<'_, Self::Allocation>,
         scales: DeviceAllocationView<'_, Self::Allocation>,
         geometry: PackedF4Geometry,

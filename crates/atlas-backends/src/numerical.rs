@@ -50,7 +50,11 @@ pub enum NumericalPrimitive {
     UnweightedRmsNormalization,
     TailRotary,
     SinkAttention,
+    ActivationQuantization,
+    KvFakeQuantization,
+    Bf16Rounding,
 }
+pub(crate) const NUMERICAL_PRIMITIVE_COUNT: usize = 19;
 impl NumericalPrimitive {
     pub(crate) const fn index(self) -> usize {
         match self {
@@ -70,6 +74,9 @@ impl NumericalPrimitive {
             Self::UnweightedRmsNormalization => 13,
             Self::TailRotary => 14,
             Self::SinkAttention => 15,
+            Self::ActivationQuantization => 16,
+            Self::KvFakeQuantization => 17,
+            Self::Bf16Rounding => 18,
         }
     }
 }
@@ -97,6 +104,7 @@ pub enum NumericalGeometryFailure {
     Iterations,
     RotaryYarn,
     KeyCount,
+    Block,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NumericalOperand {
@@ -115,6 +123,7 @@ pub enum NumericalOperand {
     Base,
     Scale,
     Sink,
+    ActivationScales,
 }
 
 pub(crate) fn invalid(

@@ -42,6 +42,12 @@ use oracle::safetensors::{Checkpoint, TensorSpec as OracleTensor, write_safetens
 use oracle::summary::StageValue;
 
 const INPUT: &str = "test.moe_input";
+fn qat_policy() -> atlas_core::QuantizedInputPolicy {
+    atlas_core::QuantizedInputPolicy::DynamicBlockFp8Ue8m0(ok(
+        atlas_core::DynamicBlockFp8Ue8m0Policy::new(128, 64, atlas_core::OutputRounding::Bf16),
+    ))
+}
+
 const STAND_IN_BASE: u64 = 1000;
 
 trait Backend:
@@ -54,6 +60,8 @@ trait Backend:
     + MultiplyExecutionBackend
     + ScaleExecutionBackend
     + ResidualExecutionBackend
+    + atlas_backends::ActivationQuantizationExecutionBackend
+    + atlas_backends::Bf16RoundingExecutionBackend
 {
     fn read(&self, a: &Self::Allocation, offset: u64, length: u64)
     -> Result<Vec<u8>, BackendError>;
@@ -388,10 +396,14 @@ struct MoeRun {
     total_us: u128,
 }
 
-fn run_moe<B: Backend>(moe: &Moe, token: u32, picks: &[Picked], memory: B) -> MoeRun {
+fn run_moe<B: Backend>(moe: &Moe, token: u32, picks: &[Picked], memory: B, qat: bool) -> MoeRun {
     let started = Instant::now();
+    let mut plan = moe.plan();
+    if qat {
+        plan = plan.with_quantized_input_policy(qat_policy());
+    }
     let mut runtime = ok(Runtime::new(
-        moe.plan(),
+        plan,
         ok(CheckpointIndex::open(CheckpointSource::SingleFile(
             moe.path.clone(),
         ))),
@@ -516,6 +528,7 @@ fn run_shared<B: Backend>(
     x: &[f32],
     limit: f32,
     projections: &[SharedProjection; 3],
+    qat: bool,
 ) -> Vec<f32> {
     let upload = |backend: &mut B, bytes: &[u8]| {
         let mut a = ok(backend.allocate_device_bytes(bytes.len() as u64));
@@ -535,28 +548,79 @@ fn run_shared<B: Backend>(
     let mut silu = ok(backend.allocate_device_bytes(n * 4));
     let mut product = ok(backend.allocate_device_bytes(n * 4));
     let mut down = ok(backend.allocate_device_bytes(h * 4));
-    for (index, (source_bytes, output)) in [(h * 4, &mut gate), (h * 4, &mut up)]
-        .into_iter()
-        .enumerate()
-    {
-        let p = &projections[index];
-        ok(backend.execute_block_scaled_fp8_linear_to_f32(
-            ok(DeviceAllocationView::new(&input, 0, source_bytes)),
-            ok(DeviceAllocationView::new(
-                &weights[index].0,
-                0,
-                p.weights.len() as u64,
-            )),
-            ok(DeviceAllocationView::new(
-                &weights[index].1,
-                0,
-                p.scales.len() as u64,
-            )),
-            ok(BlockScaledFp8Geometry::new(p.columns, p.rows)),
-            ok(DeviceAllocationViewMut::new(output, 0, n * 4)),
+    // Under the QAT policy the reference quantizes every projection input (`act_quant`),
+    // returns BF16 from every projection and casts the weighted activation to BF16.
+    let round = |backend: &mut B, a: &mut B::Allocation, elements: u64| {
+        if qat {
+            let g = ok(atlas_backends::Bf16RoundingGeometry::new(elements));
+            ok(backend.execute_bf16_rounding(ok(DeviceAllocationViewMut::new(a, 0, g.bytes())), g));
+            ok(backend.synchronize_bf16_rounding());
+        }
+    };
+    let quantize = |backend: &mut B, source: &B::Allocation, columns: u64| -> B::Allocation {
+        let g = ok(atlas_backends::ActivationQuantizationGeometry::new(
+            columns, 128,
         ));
-        ok(backend.synchronize_block_scaled_fp8_linear());
-    }
+        let mut quantized = ok(backend.allocate_device_bytes(g.output_bytes()));
+        ok(backend.execute_activation_quantization(
+            ok(DeviceAllocationView::new(source, 0, g.input_bytes())),
+            g,
+            ok(DeviceAllocationViewMut::new(
+                &mut quantized,
+                0,
+                g.output_bytes(),
+            )),
+        ));
+        ok(backend.synchronize_activation_quantization());
+        quantized
+    };
+    let project = |backend: &mut B,
+                   source: &B::Allocation,
+                   index: usize,
+                   weights: &[(B::Allocation, B::Allocation)],
+                   output: &mut B::Allocation| {
+        let p = &projections[index];
+        let geometry = ok(BlockScaledFp8Geometry::new(p.columns, p.rows));
+        let w = ok(DeviceAllocationView::new(
+            &weights[index].0,
+            0,
+            p.weights.len() as u64,
+        ));
+        let s = ok(DeviceAllocationView::new(
+            &weights[index].1,
+            0,
+            p.scales.len() as u64,
+        ));
+        if qat {
+            let mut quantized = quantize(backend, source, p.columns);
+            let values = p.columns * 4;
+            let scales = p.columns / 128 * 4;
+            ok(
+                backend.execute_block_scaled_fp8_linear_with_activation_scales_to_f32(
+                    ok(DeviceAllocationView::new(&quantized, 0, values)),
+                    ok(DeviceAllocationView::new(&quantized, values, scales)),
+                    w,
+                    s,
+                    geometry,
+                    ok(DeviceAllocationViewMut::new(output, 0, p.rows * 4)),
+                ),
+            );
+            ok(backend.synchronize_block_scaled_fp8_linear());
+            ok(backend.release_device_allocation(&mut quantized));
+            round(backend, output, p.rows);
+        } else {
+            ok(backend.execute_block_scaled_fp8_linear_to_f32(
+                ok(DeviceAllocationView::new(source, 0, p.columns * 4)),
+                w,
+                s,
+                geometry,
+                ok(DeviceAllocationViewMut::new(output, 0, p.rows * 4)),
+            ));
+            ok(backend.synchronize_block_scaled_fp8_linear());
+        }
+    };
+    project(backend, &input, 0, &weights, &mut gate);
+    project(backend, &input, 1, &weights, &mut up);
     ok(backend.execute_silu(
         ok(DeviceAllocationView::new(&gate, 0, n * 4)),
         n,
@@ -572,23 +636,8 @@ fn run_shared<B: Backend>(
         ok(DeviceAllocationViewMut::new(&mut product, 0, n * 4)),
     ));
     ok(backend.synchronize_multiply());
-    let p = &projections[2];
-    ok(backend.execute_block_scaled_fp8_linear_to_f32(
-        ok(DeviceAllocationView::new(&product, 0, n * 4)),
-        ok(DeviceAllocationView::new(
-            &weights[2].0,
-            0,
-            p.weights.len() as u64,
-        )),
-        ok(DeviceAllocationView::new(
-            &weights[2].1,
-            0,
-            p.scales.len() as u64,
-        )),
-        ok(BlockScaledFp8Geometry::new(p.columns, p.rows)),
-        ok(DeviceAllocationViewMut::new(&mut down, 0, h * 4)),
-    ));
-    ok(backend.synchronize_block_scaled_fp8_linear());
+    round(backend, &mut product, n);
+    project(backend, &product, 2, &weights, &mut down);
     let out = ok(backend.read(&down, 0, h * 4));
     for a in [
         &mut gate,
@@ -643,9 +692,12 @@ fn check(label: &str, name: &str, actual: &[f32], expected: &[f32], exact: bool)
     }
 }
 
-#[test]
-#[ignore = "requires ATLAS_DEEPSEEK_V4_ROOT (local DeepSeek-V4-Flash checkpoint); ROCm part also needs the rocm feature and a device"]
-fn real_layers_0_and_3_moe_with_shared_expert_match_the_oracle_on_cpu_and_rocm() {
+fn check_real_moe(qat: bool) {
+    let numerics = if qat {
+        NumericsMode::UpstreamQat
+    } else {
+        NumericsMode::F32
+    };
     let settings = match OracleSettings::from_lookup(&|key| std::env::var(key).ok()) {
         Ok(value) => value,
         Err(error) => panic!("oracle configuration error: {error}"),
@@ -662,7 +714,7 @@ fn real_layers_0_and_3_moe_with_shared_expert_match_the_oracle_on_cpu_and_rocm()
             token: settings.token,
             position: 0,
             layers: layers[1] + 1,
-            numerics: NumericsMode::F32,
+            numerics,
             pin_routing: BTreeMap::new(),
         },
     ));
@@ -782,13 +834,14 @@ fn real_layers_0_and_3_moe_with_shared_expert_match_the_oracle_on_cpu_and_rocm()
         }
         assert!(picks.iter().enumerate().all(|(rank, p)| p.rank == rank));
         let label = format!("layer {layer} cpu_vs_oracle");
-        let shared = run_shared(&mut cpu, &x, limit, &shared_projections);
+        let shared = run_shared(&mut cpu, &x, limit, &shared_projections, qat);
         check(&label, "shared_expert", &shared, &oracle_shared, true);
         let run = run_moe(
             &moe,
             settings.token,
             &picks,
             ReferenceDeviceMemory::with_reported_capacity(1 << 31),
+            qat,
         );
         assert_eq!(run.experts, args.n_activated_experts as u64);
         println!(
@@ -811,7 +864,7 @@ fn real_layers_0_and_3_moe_with_shared_expert_match_the_oracle_on_cpu_and_rocm()
                 assert_eq!(pick.weight.to_bits(), oracle_weights[pick.rank].to_bits());
             }
             let label = format!("layer {layer} rocm_vs_oracle");
-            let gpu_shared = run_shared(&mut gpu, &x, limit, &shared_projections);
+            let gpu_shared = run_shared(&mut gpu, &x, limit, &shared_projections, qat);
             check(&label, "shared_expert", &gpu_shared, &oracle_shared, false);
             diff_report(
                 &format!("layer {layer} rocm_vs_cpu"),
@@ -824,6 +877,7 @@ fn real_layers_0_and_3_moe_with_shared_expert_match_the_oracle_on_cpu_and_rocm()
                 settings.token,
                 &gpu_picks,
                 ok(RocmDeviceMemory::open(device.clone())),
+                qat,
             );
             println!(
                 "layer {layer}: rocm_execution_us={} rocm_total_us={} (includes staging and transfers; not a kernel benchmark)",
@@ -840,4 +894,16 @@ fn real_layers_0_and_3_moe_with_shared_expert_match_the_oracle_on_cpu_and_rocm()
     }
     #[cfg(not(feature = "rocm"))]
     println!("rocm feature disabled: CPU-vs-oracle check only");
+}
+
+#[test]
+#[ignore = "requires ATLAS_DEEPSEEK_V4_ROOT (local DeepSeek-V4-Flash checkpoint); ROCm part also needs the rocm feature and a device"]
+fn real_layers_0_and_3_moe_with_shared_expert_match_the_oracle_on_cpu_and_rocm() {
+    check_real_moe(false);
+}
+
+#[test]
+#[ignore = "requires ATLAS_DEEPSEEK_V4_ROOT (local DeepSeek-V4-Flash checkpoint); ROCm part also needs the rocm feature and a device"]
+fn real_layers_0_and_3_moe_with_shared_expert_match_the_upstream_qat_oracle_on_cpu_and_rocm() {
+    check_real_moe(true);
 }

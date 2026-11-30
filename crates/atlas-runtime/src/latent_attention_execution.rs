@@ -20,11 +20,13 @@
 //! drains every live intermediate, quarantines uncertain releases through the
 //! shared cleanup, and never replaces the primary error.
 use super::attention_execution::{Pending, backend, contract};
+use super::quantization_execution::{QatMode, Timing, quantize_activation, round_bf16_in_place};
 use super::*;
 use atlas_backends::{
-    BlockScaledFp8Geometry, BlockScaledFp8LinearBackend, NumericalExecutionOperation,
-    RmsNormalizationExecutionBackend, SinkAttentionExecutionBackend, SinkAttentionGeometry,
-    TailRotaryExecutionBackend, TailRotaryGeometry, UnweightedRmsGeometry,
+    ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend, BlockScaledFp8Geometry,
+    BlockScaledFp8LinearBackend, KvFakeQuantizationExecutionBackend, KvFakeQuantizationGeometry,
+    NumericalExecutionOperation, RmsNormalizationExecutionBackend, SinkAttentionExecutionBackend,
+    SinkAttentionGeometry, TailRotaryExecutionBackend, TailRotaryGeometry, UnweightedRmsGeometry,
     UnweightedRmsNormalizationExecutionBackend, YarnParameters,
 };
 use atlas_core::{AttentionPlan, ExecutionContext, LatentSinkAttentionPlan};
@@ -33,7 +35,14 @@ use atlas_core::{AttentionPlan, ExecutionContext, LatentSinkAttentionPlan};
 #[path = "latent_attention_tests.rs"]
 mod tests;
 
-const SLOTS: usize = 11;
+/// One ownership slot per intermediate. A slot is filled right after the
+/// activation is published and emptied when the activation is retired. The
+/// last slot holds the quantized activation of a quantized-input policy: only
+/// one exists at a time, so one slot serves every quantized projection.
+const SLOTS: usize = 12;
+const QUANTIZED_SLOT: usize = 11;
+
+type ProjectionSpans<'a, A> = ((&'a A, u64), Option<(&'a A, u64)>);
 
 struct Located {
     id: TensorId,
@@ -67,10 +76,13 @@ struct CheckedLatentAttention {
     key_value_rotary: TailRotaryGeometry,
     output_rotary: TailRotaryGeometry,
     attention: SinkAttentionGeometry,
+    qat: Option<QatMode>,
+    kv_fake: Option<KvFakeQuantizationGeometry>,
 }
 
 #[derive(Clone, Copy)]
 enum LatentWork {
+    Quantize(ActivationId, u64),
     QueryDown(ActivationId),
     QueryNorm(ActivationId),
     QueryUp(ActivationId),
@@ -89,6 +101,10 @@ impl CheckedLatentAttention {
     fn output_width(&self, work: LatentWork) -> u64 {
         let plan = self.plan;
         match work {
+            LatentWork::Quantize(_, width) => match self.qat {
+                Some(qat) => width + width / qat.activation_block,
+                None => width,
+            },
             LatentWork::QueryDown(_) | LatentWork::QueryNorm(_) => plan.query_rank(),
             LatentWork::QueryUp(_)
             | LatentWork::HeadNorm(_)
@@ -208,6 +224,7 @@ fn fp8_calls<B: BlockScaledFp8LinearBackend>(
     device: atlas_backends::DeviceId,
     linear: &Fp8Linear,
     input: (&B::Allocation, u64),
+    activation_scales: Option<(&B::Allocation, u64)>,
     output: &mut B::Allocation,
     operation: usize,
     measurements: &mut crate::observability::ExecutionMeasurements,
@@ -257,7 +274,23 @@ fn fp8_calls<B: BlockScaledFp8LinearBackend>(
             Err(e) => return Err(backend(operation, NumericalExecutionOperation::Execute, e)),
         };
         let started = Instant::now();
-        let result = memory.execute_block_scaled_fp8_linear_to_f32(x, w, s, g, out);
+        let result = match activation_scales {
+            Some(scales) => {
+                let a = match view(
+                    scales,
+                    call * g.activation_scale_bytes(),
+                    g.activation_scale_bytes(),
+                    operation,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                memory.execute_block_scaled_fp8_linear_with_activation_scales_to_f32(
+                    x, a, w, s, g, out,
+                )
+            }
+            None => memory.execute_block_scaled_fp8_linear_to_f32(x, w, s, g, out),
+        };
         add_execution(measurements, started);
         match result {
             Ok(()) => {}
@@ -477,8 +510,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
+        let qat = QatMode::from_plan(&self.plan);
+        let rounds = qat.is_some_and(|mode| mode.bf16);
         let head_norm =
             match UnweightedRmsGeometry::new(plan.heads(), plan.head_dimension(), plan.epsilon()) {
+                Ok(v) if rounds => v.with_bf16_rounding(),
                 Ok(v) => v,
                 Err(e) => return Err(geometry_error(e)),
             };
@@ -522,9 +558,21 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         };
         let attention =
             match SinkAttentionGeometry::new(plan.heads(), plan.head_dimension(), 1, sink.dtype) {
+                Ok(v) if rounds => v.with_bf16_rounding(),
                 Ok(v) => v,
                 Err(e) => return Err(geometry_error(e)),
             };
+        // The reference fake-quantizes the non-RoPE features of the key/value row.
+        let kv_fake = match qat {
+            Some(mode) => match KvFakeQuantizationGeometry::new(
+                plan.head_dimension() - plan.rotary_dimensions(),
+                mode.kv_block,
+            ) {
+                Ok(v) => Some(v),
+                Err(e) => return Err(geometry_error(e)),
+            },
+            None => None,
+        };
         match row_span(
             &self.activation_store,
             activation,
@@ -552,6 +600,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             key_value_rotary,
             output_rotary,
             attention,
+            qat,
+            kv_fake,
         })
     }
 }
@@ -562,7 +612,10 @@ where
         + RmsNormalizationExecutionBackend
         + UnweightedRmsNormalizationExecutionBackend
         + TailRotaryExecutionBackend
-        + SinkAttentionExecutionBackend,
+        + SinkAttentionExecutionBackend
+        + ActivationQuantizationExecutionBackend
+        + KvFakeQuantizationExecutionBackend
+        + Bf16RoundingExecutionBackend,
 {
     #[allow(
         clippy::too_many_arguments,
@@ -680,16 +733,40 @@ where
                 })+
             };
         }
-        let qa = step!(LatentWork::QueryDown(c.input), 0);
+        // A quantized-input policy quantizes the input of a projection into the one
+        // quantized slot, which retires right after the projection that reads it.
+        let hidden = c.plan.hidden_size();
+        let quantized = c.qat.is_some();
+        let qa_input = if quantized {
+            step!(LatentWork::Quantize(c.input, hidden), QUANTIZED_SLOT)
+        } else {
+            c.input
+        };
+        let qa = step!(LatentWork::QueryDown(qa_input), 0);
+        retire!(QUANTIZED_SLOT);
         let qr = step!(LatentWork::QueryNorm(qa), 1);
         retire!(0);
-        let q0 = step!(LatentWork::QueryUp(qr), 2);
-        retire!(1);
+        let q0_input = if quantized {
+            step!(
+                LatentWork::Quantize(qr, c.plan.query_rank()),
+                QUANTIZED_SLOT
+            )
+        } else {
+            qr
+        };
+        let q0 = step!(LatentWork::QueryUp(q0_input), 2);
+        retire!(QUANTIZED_SLOT, 1);
         let q1 = step!(LatentWork::HeadNorm(q0), 3);
         retire!(2);
         let q2 = step!(LatentWork::QueryRotary(q1), 4);
         retire!(3);
-        let kva = step!(LatentWork::KeyValueDown(c.input), 5);
+        let kva_input = if quantized {
+            step!(LatentWork::Quantize(c.input, hidden), QUANTIZED_SLOT)
+        } else {
+            c.input
+        };
+        let kva = step!(LatentWork::KeyValueDown(kva_input), 5);
+        retire!(QUANTIZED_SLOT);
         let kv0 = step!(LatentWork::KeyValueNorm(kva), 6);
         retire!(5);
         let kv1 = step!(LatentWork::KeyValueRotary(kv0), 7);
@@ -700,11 +777,21 @@ where
         retire!(8);
         let latent = step!(LatentWork::OutputDown(o1), 10);
         retire!(9);
+        // The output projection quantizes the latent. Both the latent and its quantized
+        // copy stay owned by their slots until the staged output is published.
+        let up_input = if quantized {
+            step!(
+                LatentWork::Quantize(latent, c.plan.latent_width()),
+                QUANTIZED_SLOT
+            )
+        } else {
+            latent
+        };
         self.stage_latent(
             operation,
             execution,
             c,
-            LatentWork::OutputUp(latent),
+            LatentWork::OutputUp(up_input),
             measurements,
         )
     }
@@ -738,6 +825,27 @@ where
                 Err(e) => Err(e),
             }
         };
+        // The input of a quantized projection: under a quantized-input policy the
+        // activation is the `[width + width / block]` quantized row, whose scales follow
+        // the values; otherwise it is the plain `[width]` row.
+        let projection_input =
+            |id: ActivationId,
+             width: u64|
+             -> Result<ProjectionSpans<'_, B::Allocation>, RuntimeError> {
+                match c.qat {
+                    Some(qat) => {
+                        let s = match span(id, width + width / qat.activation_block) {
+                            Ok(v) => v,
+                            Err(e) => return Err(e),
+                        };
+                        Ok((s, Some((s.0, s.1 + width * 4))))
+                    }
+                    None => match span(id, width) {
+                        Ok(s) => Ok((s, None)),
+                        Err(e) => Err(e),
+                    },
+                }
+            };
         let float_weight =
             |tensor: &Located,
              features: u64|
@@ -756,12 +864,42 @@ where
         let execution_error =
             |e: BackendError| backend(operation, NumericalExecutionOperation::Execute, e);
         let result = match work {
+            LatentWork::Quantize(id, width) => {
+                let block = match c.qat {
+                    Some(qat) => qat.activation_block,
+                    None => return Err(contract(operation)),
+                };
+                let x = match row(id, width) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                // Quantization synchronizes for itself: nothing else runs for this step.
+                let mut timing = Timing {
+                    execution: &mut measurements.execution_nanoseconds,
+                    synchronization: &mut measurements.synchronization_nanoseconds,
+                    saturated: &mut measurements.measurement_saturated,
+                };
+                return match quantize_activation(
+                    backend_memory,
+                    x,
+                    width,
+                    block,
+                    output,
+                    &mut timing,
+                ) {
+                    Ok(()) => Ok(()),
+                    Err(failure) => {
+                        let (phase, source) = failure.into_parts();
+                        Err(backend(operation, phase, source))
+                    }
+                };
+            }
             LatentWork::QueryDown(id) | LatentWork::KeyValueDown(id) => {
                 let linear = match work {
                     LatentWork::QueryDown(_) => &c.query_down,
                     _ => &c.key_value,
                 };
-                let input = match span(id, plan.hidden_size()) {
+                let (input, scales) = match projection_input(id, plan.hidden_size()) {
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
@@ -772,13 +910,14 @@ where
                     device,
                     linear,
                     input,
+                    scales,
                     output,
                     operation,
                     measurements,
                 )
             }
             LatentWork::QueryUp(id) => {
-                let input = match span(id, plan.query_rank()) {
+                let (input, scales) = match projection_input(id, plan.query_rank()) {
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
@@ -789,12 +928,14 @@ where
                     device,
                     &c.query_up,
                     input,
+                    scales,
                     output,
                     operation,
                     measurements,
                 )
             }
             LatentWork::OutputDown(id) => {
+                // The reference einsum has no activation quantization, in either mode.
                 let input = match span(id, plan.query_width()) {
                     Ok(v) => v,
                     Err(e) => return Err(e),
@@ -806,13 +947,14 @@ where
                     device,
                     &c.output_down,
                     input,
+                    None,
                     output,
                     operation,
                     measurements,
                 )
             }
             LatentWork::OutputUp(id) => {
-                let input = match span(id, plan.latent_width()) {
+                let (input, scales) = match projection_input(id, plan.latent_width()) {
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
@@ -823,6 +965,7 @@ where
                     device,
                     &c.output_up,
                     input,
+                    scales,
                     output,
                     operation,
                     measurements,
@@ -841,7 +984,7 @@ where
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                let out = match DeviceAllocationViewMut::new(output, 0, features * 4) {
+                let out = match DeviceAllocationViewMut::new(&mut *output, 0, features * 4) {
                     Ok(v) => v,
                     Err(e) => return Err(execution_error(e)),
                 };
@@ -862,10 +1005,11 @@ where
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                let out = match DeviceAllocationViewMut::new(output, 0, plan.query_width() * 4) {
-                    Ok(v) => v,
-                    Err(e) => return Err(execution_error(e)),
-                };
+                let out =
+                    match DeviceAllocationViewMut::new(&mut *output, 0, plan.query_width() * 4) {
+                        Ok(v) => v,
+                        Err(e) => return Err(execution_error(e)),
+                    };
                 let started = Instant::now();
                 let r = backend_memory.execute_unweighted_rms_normalization(x, c.head_norm, out);
                 add_execution(measurements, started);
@@ -883,7 +1027,7 @@ where
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                let out = match DeviceAllocationViewMut::new(output, 0, width * 4) {
+                let out = match DeviceAllocationViewMut::new(&mut *output, 0, width * 4) {
                     Ok(v) => v,
                     Err(e) => return Err(execution_error(e)),
                 };
@@ -905,10 +1049,11 @@ where
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                let out = match DeviceAllocationViewMut::new(output, 0, plan.query_width() * 4) {
-                    Ok(v) => v,
-                    Err(e) => return Err(execution_error(e)),
-                };
+                let out =
+                    match DeviceAllocationViewMut::new(&mut *output, 0, plan.query_width() * 4) {
+                        Ok(v) => v,
+                        Err(e) => return Err(execution_error(e)),
+                    };
                 let started = Instant::now();
                 let r = backend_memory.execute_sink_attention(query, keys, sinks, c.attention, out);
                 add_execution(measurements, started);
@@ -921,6 +1066,7 @@ where
         }
         let started = Instant::now();
         let sync = match work {
+            LatentWork::Quantize(..) => backend_memory.synchronize_activation_quantization(),
             LatentWork::QueryDown(_)
             | LatentWork::QueryUp(_)
             | LatentWork::KeyValueDown(_)
@@ -941,13 +1087,73 @@ where
             &mut measurements.measurement_saturated,
         );
         match sync {
-            Ok(()) => Ok(()),
-            Err(e) => Err(backend(
-                operation,
-                NumericalExecutionOperation::Synchronize,
-                e,
-            )),
+            Ok(()) => {}
+            Err(e) => {
+                return Err(backend(
+                    operation,
+                    NumericalExecutionOperation::Synchronize,
+                    e,
+                ));
+            }
         }
+        let qat = match c.qat {
+            Some(qat) => qat,
+            None => return Ok(()),
+        };
+        // The reference returns BF16 from every projection, norm and rotation here; the
+        // weightless head RMS and the sink attention round inside their own kernels.
+        let rounds = qat.bf16
+            && !matches!(
+                work,
+                LatentWork::Quantize(..) | LatentWork::HeadNorm(_) | LatentWork::Attend(..)
+            );
+        if rounds {
+            let mut timing = Timing {
+                execution: &mut measurements.execution_nanoseconds,
+                synchronization: &mut measurements.synchronization_nanoseconds,
+                saturated: &mut measurements.measurement_saturated,
+            };
+            match round_bf16_in_place(backend_memory, output, 0, c.output_width(work), &mut timing)
+            {
+                Ok(()) => {}
+                Err(failure) => {
+                    let (phase, source) = failure.into_parts();
+                    return Err(backend(operation, phase, source));
+                }
+            }
+        }
+        // `kv[..., :-rope_dim]` is fake-quantized after the rotation and its rounding.
+        if let (LatentWork::KeyValueRotary(_), Some(geometry)) = (work, c.kv_fake) {
+            let span = match DeviceAllocationViewMut::new(output, 0, geometry.bytes()) {
+                Ok(v) => v,
+                Err(e) => return Err(execution_error(e)),
+            };
+            let started = Instant::now();
+            let executed = backend_memory.execute_kv_fake_quantization(span, geometry);
+            add_execution(measurements, started);
+            match executed {
+                Ok(()) => {}
+                Err(e) => return Err(execution_error(e)),
+            }
+            let started = Instant::now();
+            let synchronized = backend_memory.synchronize_kv_fake_quantization();
+            crate::observability::add_time(
+                &mut measurements.synchronization_nanoseconds,
+                started.elapsed().as_nanos(),
+                &mut measurements.measurement_saturated,
+            );
+            match synchronized {
+                Ok(()) => {}
+                Err(e) => {
+                    return Err(backend(
+                        operation,
+                        NumericalExecutionOperation::Synchronize,
+                        e,
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn execute_latent_attention(

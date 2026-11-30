@@ -9,6 +9,7 @@ mod expert;
 mod hyper_connection;
 mod latent_attention;
 mod packed_f4;
+mod quantization;
 pub use block_scaled_fp8::{BlockScaledFp8Geometry, BlockScaledFp8LinearBackend};
 pub use expert::{MultiplyExecutionBackend, ScaleExecutionBackend, SiluExecutionBackend};
 pub use hyper_connection::{
@@ -20,6 +21,11 @@ pub use latent_attention::{
     UnweightedRmsNormalizationExecutionBackend, YarnParameters,
 };
 pub use packed_f4::{PackedF4ExecutionBackend, PackedF4Geometry};
+pub use quantization::{
+    ActivationQuantizationExecutionBackend, ActivationQuantizationGeometry,
+    Bf16RoundingExecutionBackend, Bf16RoundingGeometry, KvFakeQuantizationExecutionBackend,
+    KvFakeQuantizationGeometry,
+};
 mod backend;
 mod elementwise;
 mod normalization;

@@ -107,6 +107,9 @@ where
         + atlas_backends::UnweightedRmsNormalizationExecutionBackend
         + atlas_backends::TailRotaryExecutionBackend
         + atlas_backends::SinkAttentionExecutionBackend
+        + atlas_backends::ActivationQuantizationExecutionBackend
+        + atlas_backends::KvFakeQuantizationExecutionBackend
+        + atlas_backends::Bf16RoundingExecutionBackend
         + RouterScoreReadbackBackend
         + SiluExecutionBackend
         + MultiplyExecutionBackend

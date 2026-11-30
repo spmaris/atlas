@@ -79,6 +79,9 @@ trait Backend:
     + UnweightedRmsNormalizationExecutionBackend
     + TailRotaryExecutionBackend
     + SinkAttentionExecutionBackend
+    + atlas_backends::ActivationQuantizationExecutionBackend
+    + atlas_backends::KvFakeQuantizationExecutionBackend
+    + atlas_backends::Bf16RoundingExecutionBackend
     + BoundedF32ReadbackBackend
 {
 }
@@ -101,6 +104,9 @@ impl<T> Backend for T where
         + UnweightedRmsNormalizationExecutionBackend
         + TailRotaryExecutionBackend
         + SinkAttentionExecutionBackend
+        + atlas_backends::ActivationQuantizationExecutionBackend
+        + atlas_backends::KvFakeQuantizationExecutionBackend
+        + atlas_backends::Bf16RoundingExecutionBackend
         + BoundedF32ReadbackBackend
 {
 }

@@ -106,6 +106,33 @@ impl BlockScaledFp8Geometry {
         }
         check_write(device, output, self.output_bytes)
     }
+
+    #[must_use]
+    pub const fn activation_scale_bytes(self) -> u64 {
+        self.scale_columns * 4
+    }
+
+    pub(crate) fn validate_with_activation_scales<A: DeviceAllocation>(
+        self,
+        device: DeviceId,
+        input: &DeviceAllocationView<'_, A>,
+        activation_scales: &DeviceAllocationView<'_, A>,
+        weights: &DeviceAllocationView<'_, A>,
+        scales: &DeviceAllocationView<'_, A>,
+        output: &DeviceAllocationViewMut<'_, A>,
+    ) -> Result<(), BackendError> {
+        match check_read(
+            device,
+            activation_scales,
+            self.activation_scale_bytes(),
+            4,
+            NumericalOperand::ActivationScales,
+        ) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        self.validate(device, input, weights, scales, output)
+    }
 }
 
 /// Bias-free single-token block-scaled FP8 matrix-vector product with F32
@@ -118,6 +145,20 @@ pub trait BlockScaledFp8LinearBackend: DeviceMemoryBackend {
     fn execute_block_scaled_fp8_linear_to_f32(
         &mut self,
         input: DeviceAllocationView<'_, Self::Allocation>,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        scales: DeviceAllocationView<'_, Self::Allocation>,
+        geometry: BlockScaledFp8Geometry,
+        output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError>;
+    /// The same product for a quantized activation: `input` holds E4M3-decoded
+    /// values and `activation_scales` one F32 scale per 128-wide K block. Each
+    /// block partial is multiplied by `activation_scale * weight_scale` (that
+    /// product first, as the reference kernel's `Scale_C`) and added to the row
+    /// accumulator.
+    fn execute_block_scaled_fp8_linear_with_activation_scales_to_f32(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        activation_scales: DeviceAllocationView<'_, Self::Allocation>,
         weights: DeviceAllocationView<'_, Self::Allocation>,
         scales: DeviceAllocationView<'_, Self::Allocation>,
         geometry: BlockScaledFp8Geometry,

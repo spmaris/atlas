@@ -11,6 +11,7 @@ fn main() {
     for directive in [
         "cargo:rerun-if-changed=native/atlas_hip_bridge.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_hip_bridge.cpp".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_hip_bf16.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_embedding.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_linear.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_attention_prefix.hip".to_owned(),
@@ -18,6 +19,7 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_block_scaled_fp8.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_hyper_connection.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_latent_attention.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_quantization.hip".to_owned(),
         format!(
             "cargo:rustc-link-search=native={}",
             rocm_path.join("lib").display()
@@ -49,6 +51,7 @@ fn main() {
         .file("native/atlas_block_scaled_fp8.hip")
         .file("native/atlas_hyper_connection.hip")
         .file("native/atlas_latent_attention.hip")
+        .file("native/atlas_quantization.hip")
         .try_compile("atlas_hip_bridge");
     match compile_result {
         Ok(()) => {}

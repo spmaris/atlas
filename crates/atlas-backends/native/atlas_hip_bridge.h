@@ -12,6 +12,17 @@ int32_t atlas_hip_packed_f4_v1(const void* input,uint64_t input_offset,const voi
 /* FP8 E4M3 weights [rows, columns] with UE8M0 128x128 block scales; F32 in/out. Checked by safe Rust. */
 int32_t atlas_hip_block_scaled_fp8_linear_v1(const void* input,uint64_t input_offset,const void* weights,uint64_t weight_offset,const void* scales,uint64_t scale_offset,uint64_t columns,uint64_t rows,void* output,uint64_t output_offset);
 
+/* QAT activation numerics. F32 spans checked by safe Rust and re-checked here.
+ * `activation_quant` writes `elements` decoded E4M3 values followed by
+ * `elements / block` F32 scales; `kv_fake_quant` and `bf16_round` work in place. */
+int32_t atlas_hip_activation_quant_v1(const void* input,uint64_t input_offset,uint64_t elements,uint64_t block,void* output,uint64_t output_offset);
+int32_t atlas_hip_kv_fake_quant_v1(void* span,uint64_t offset,uint64_t elements,uint64_t block);
+int32_t atlas_hip_bf16_round_v1(void* span,uint64_t offset,uint64_t elements);
+/* The same FP8 and FP4 products over a quantized activation: `activation_scales` holds one F32 scale
+ * per 128-column K block (FP8) or per `activation_block` columns (FP4). */
+int32_t atlas_hip_block_scaled_fp8_linear_scaled_v1(const void* input,uint64_t input_offset,const void* activation_scales,uint64_t activation_scale_offset,const void* weights,uint64_t weight_offset,const void* scales,uint64_t scale_offset,uint64_t columns,uint64_t rows,void* output,uint64_t output_offset);
+int32_t atlas_hip_packed_f4_scaled_v1(const void* input,uint64_t input_offset,const void* activation_scales,uint64_t activation_scale_offset,uint64_t activation_block,const void* weights,uint64_t weight_offset,const void* scales,uint64_t scale_offset,uint64_t columns,uint64_t rows,void* output,uint64_t output_offset);
+
 /* mHC data-plane kernels. F32 only; every span, offset, geometry product and
  * epsilon is checked by safe Rust and re-checked here. Coefficients are
  * `pre[streams]`, `post[streams]`, then row-major `comb[j][k]`. */
@@ -24,9 +35,9 @@ int32_t atlas_hip_hyper_connection_head_v1(const void* streams,uint64_t streams_
  * scalar is checked by safe Rust and re-checked here. `inverse_frequencies` is a host
  * array of `pairs` floats copied by value into the kernel argument during the call.
  * `sink_dtype` is 1 for F32 and 2 for BF16. */
-int32_t atlas_hip_unweighted_rms_v1(const void* input,uint64_t input_offset,uint64_t rows,uint64_t features,float epsilon,void* output,uint64_t output_offset);
+int32_t atlas_hip_unweighted_rms_v1(const void* input,uint64_t input_offset,uint64_t rows,uint64_t features,float epsilon,uint32_t bf16_rounding,void* output,uint64_t output_offset);
 int32_t atlas_hip_tail_rotary_v1(const void* input,uint64_t input_offset,uint64_t rows,uint64_t width,uint64_t dims,const float* inverse_frequencies,uint64_t pairs,uint64_t position,uint32_t inverse,void* output,uint64_t output_offset);
-int32_t atlas_hip_sink_attention_v1(const void* query,uint64_t query_offset,const void* keys,uint64_t key_offset,const void* sinks,uint64_t sink_offset,uint32_t sink_dtype,uint64_t heads,uint64_t head_dim,uint64_t key_count,float scale,void* output,uint64_t output_offset);
+int32_t atlas_hip_sink_attention_v1(const void* query,uint64_t query_offset,const void* keys,uint64_t key_offset,const void* sinks,uint64_t sink_offset,uint32_t sink_dtype,uint64_t heads,uint64_t head_dim,uint64_t key_count,float scale,uint32_t bf16_rounding,void* output,uint64_t output_offset);
 
 #define ATLAS_HIP_DEVICE_INFO_ABI_V1 1u
 #define ATLAS_HIP_TEXT_CAPACITY 256u

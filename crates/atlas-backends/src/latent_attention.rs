@@ -5,6 +5,7 @@
 
 use crate::hyper_connection::{dot_blocked, rsqrt};
 use crate::numerical::{check_read, check_write, invalid};
+use crate::quantization::bf16_round;
 use crate::{
     BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
     DeviceMemoryBackend, NumericalGeometryFailure, NumericalOperand, NumericalPrimitive,
@@ -41,6 +42,7 @@ pub struct UnweightedRmsGeometry {
     rows: u64,
     features: u64,
     epsilon: f32,
+    bf16_rounding: bool,
 }
 
 impl UnweightedRmsGeometry {
@@ -64,7 +66,20 @@ impl UnweightedRmsGeometry {
             rows,
             features,
             epsilon,
+            bf16_rounding: false,
         })
+    }
+    /// Rounds every intermediate to BF16 the way the reference does when the
+    /// rows are BF16 tensors (`q.square().mean(-1) + eps` then `rsqrt` then the
+    /// product: each torch operation rounds its own output).
+    #[must_use]
+    pub const fn with_bf16_rounding(mut self) -> Self {
+        self.bf16_rounding = true;
+        self
+    }
+    #[must_use]
+    pub const fn bf16_rounding(self) -> bool {
+        self.bf16_rounding
     }
     #[must_use]
     pub const fn rows(self) -> u64 {
@@ -296,6 +311,7 @@ pub struct SinkAttentionGeometry {
     keys: u64,
     sink_dtype: StoredDType,
     scale: f32,
+    bf16_rounding: bool,
 }
 
 impl SinkAttentionGeometry {
@@ -331,7 +347,20 @@ impl SinkAttentionGeometry {
             keys,
             sink_dtype,
             scale: (head_dimension as f64).powf(-0.5) as f32,
+            bf16_rounding: false,
         })
+    }
+    /// Rounds the probabilities fed to the value product and the output to BF16
+    /// (the reference kernel casts `acc_s` and the result to BF16). The softmax
+    /// denominator keeps the unrounded probabilities.
+    #[must_use]
+    pub const fn with_bf16_rounding(mut self) -> Self {
+        self.bf16_rounding = true;
+        self
+    }
+    #[must_use]
+    pub const fn bf16_rounding(self) -> bool {
+        self.bf16_rounding
     }
     #[must_use]
     pub const fn heads(self) -> u64 {
@@ -444,9 +473,20 @@ pub(crate) fn reference_unweighted_rms(g: UnweightedRmsGeometry, x: &[f32]) -> V
     let features = g.features as usize;
     let mut out = Vec::with_capacity(x.len());
     for row in x.chunks(features) {
-        let mean = dot_blocked(row, row) / features as f32;
-        let scale = rsqrt(mean + g.epsilon);
-        out.extend(row.iter().map(|value| value * scale));
+        if g.bf16_rounding {
+            // Each torch operation rounds its output to BF16: square, mean (F32
+            // accumulation in 128-blocks), `+ eps`, rsqrt, product.
+            let squares: Vec<f32> = row.iter().map(|v| bf16_round(v * v)).collect();
+            let ones = vec![1.0_f32; features];
+            let mean = bf16_round(dot_blocked(&squares, &ones) / features as f32);
+            let shifted = bf16_round(mean + g.epsilon);
+            let scale = bf16_round(rsqrt(shifted));
+            out.extend(row.iter().map(|value| bf16_round(value * scale)));
+        } else {
+            let mean = dot_blocked(row, row) / features as f32;
+            let scale = rsqrt(mean + g.epsilon);
+            out.extend(row.iter().map(|value| value * scale));
+        }
     }
     out
 }
@@ -492,12 +532,20 @@ pub(crate) fn reference_sink_attention(
         }
         let mut accumulator = vec![0.0_f32; head_dim];
         for (p, key) in probabilities.iter().zip(rows.iter()) {
+            let p = if g.bf16_rounding { bf16_round(*p) } else { *p };
             for (slot, value) in accumulator.iter_mut().zip(key.iter()) {
                 *slot += p * value;
             }
         }
         denominator += (sinks[head] - max).exp();
-        out.extend(accumulator.into_iter().map(|value| value / denominator));
+        out.extend(accumulator.into_iter().map(|value| {
+            let result = value / denominator;
+            if g.bf16_rounding {
+                bf16_round(result)
+            } else {
+                result
+            }
+        }));
     }
     out
 }

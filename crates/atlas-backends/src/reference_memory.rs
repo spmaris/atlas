@@ -136,7 +136,7 @@ impl DeviceMemoryEvent {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ReferenceFaultPlan {
     router_readback: [Option<u64>; 2],
-    numerical: [[Option<u64>; 2]; 16],
+    numerical: [[Option<u64>; 2]; crate::numerical::NUMERICAL_PRIMITIVE_COUNT],
     allocate: Option<u64>,
     populate: Option<u64>,
     synchronize: Option<u64>,
@@ -181,7 +181,7 @@ impl ReferenceFaultPlan {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            numerical: [[None; 2]; 16],
+            numerical: [[None; 2]; crate::numerical::NUMERICAL_PRIMITIVE_COUNT],
             router_readback: [None; 2],
             allocate: None,
             populate: None,
@@ -364,7 +364,7 @@ impl Drop for ReferenceAllocation {
 
 pub struct ReferenceDeviceMemory {
     router_readback_calls: [u64; 2],
-    numerical_calls: [[u64; 2]; 16],
+    numerical_calls: [[u64; 2]; crate::numerical::NUMERICAL_PRIMITIVE_COUNT],
     device: DeviceInfo,
     faults: ReferenceFaultPlan,
     journal: Rc<RefCell<ReferenceJournal>>,
@@ -402,7 +402,7 @@ impl ReferenceDeviceMemory {
     ) -> Self {
         Self {
             device: reference_device(0, total_memory),
-            numerical_calls: [[0; 2]; 16],
+            numerical_calls: [[0; 2]; crate::numerical::NUMERICAL_PRIMITIVE_COUNT],
             router_readback_calls: [0; 2],
             faults,
             journal: Rc::new(RefCell::new(ReferenceJournal {

@@ -27,7 +27,10 @@ use atlas_backends::{
     SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
     TailRotaryExecutionBackend, UnweightedRmsNormalizationExecutionBackend, select_device,
 };
-use atlas_core::{ExecutionContext, ExecutionTraceId, TokenId, TokenPosition};
+use atlas_core::{
+    DynamicBlockFp8Ue8m0Policy, ExecutionContext, ExecutionTraceId, OutputRounding,
+    QuantizedInputPolicy, TokenId, TokenPosition,
+};
 use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, Runtime, RuntimeDeviceCapacity,
 };
@@ -78,6 +81,9 @@ trait Backend:
     + UnweightedRmsNormalizationExecutionBackend
     + TailRotaryExecutionBackend
     + SinkAttentionExecutionBackend
+    + atlas_backends::ActivationQuantizationExecutionBackend
+    + atlas_backends::KvFakeQuantizationExecutionBackend
+    + atlas_backends::Bf16RoundingExecutionBackend
     + BoundedF32ReadbackBackend
 {
 }
@@ -100,6 +106,9 @@ impl<T> Backend for T where
         + UnweightedRmsNormalizationExecutionBackend
         + TailRotaryExecutionBackend
         + SinkAttentionExecutionBackend
+        + atlas_backends::ActivationQuantizationExecutionBackend
+        + atlas_backends::KvFakeQuantizationExecutionBackend
+        + atlas_backends::Bf16RoundingExecutionBackend
         + BoundedF32ReadbackBackend
 {
 }
@@ -110,9 +119,13 @@ fn forward<B: Backend>(
     t: &adapter_fixture::AdapterTiny,
     token: u64,
     memory: B,
+    policy: Option<QuantizedInputPolicy>,
 ) -> (Vec<f32>, u64, u128) {
     let index = t.index();
-    let plan = t.plan(&index);
+    let mut plan = t.plan(&index);
+    if let Some(policy) = policy {
+        plan = plan.with_quantized_input_policy(policy);
+    }
     let mut runtime = ok(Runtime::new(
         plan,
         index,
@@ -166,9 +179,10 @@ fn rocm_adapter_forward_matches_the_cpu_reference() {
             &t,
             token,
             ReferenceDeviceMemory::with_reported_capacity(1 << 28),
+            None,
         );
         let (gpu, gpu_token, gpu_us) =
-            forward(&t, token, ok(RocmDeviceMemory::open(device.clone())));
+            forward(&t, token, ok(RocmDeviceMemory::open(device.clone())), None);
         assert_eq!(gpu.len(), cpu.len());
         let mut mismatches = 0_usize;
         let mut max_ulp = 0_u64;
@@ -197,6 +211,80 @@ fn rocm_adapter_forward_matches_the_cpu_reference() {
     }
     println!(
         "selected token equal on {tokens_equal} of {} tokens",
+        t.args.vocab_size
+    );
+}
+
+/// Upstream QAT parity of the whole tiny forward on ROCm against the CPU
+/// reference. Quantization, BF16 rounding and every other op but the
+/// transcendentals are exact on the GPU; the GPU `expf` (SiLU, sink attention,
+/// sigmoid, softmax) can differ from the CPU libm by an ulp, and under this
+/// policy an ulp flipping one BF16 rounding or E4M3 encode changes a value by
+/// 2^-8 or 2^-4 relative, which later layers carry forward. The token must be
+/// equal on every input and the logits must stay within the bound below.
+const QAT_LOGIT_TOLERANCE: f64 = 5e-2;
+
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_qat_adapter_forward_matches_the_cpu_reference() {
+    let ordinal = std::env::var("ATLAS_ROCM_TEST_ORDINAL")
+        .map(|s| ok(s.parse()))
+        .unwrap_or(0);
+    let device = ok(select_device(
+        &ok(RocmBackend::new().enumerate_devices()),
+        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+    ));
+    let policy = QuantizedInputPolicy::DynamicBlockFp8Ue8m0(ok(DynamicBlockFp8Ue8m0Policy::new(
+        128,
+        64,
+        OutputRounding::Bf16,
+    )));
+    let t = adapter_fixture::adapter_tiny(SEED);
+    let mut tokens_equal = 0;
+    let mut worst_scaled = 0.0_f64;
+    for token in 0..t.args.vocab_size as u64 {
+        let (cpu, cpu_token, _) = forward(
+            &t,
+            token,
+            ReferenceDeviceMemory::with_reported_capacity(1 << 28),
+            Some(policy),
+        );
+        let (gpu, gpu_token, _) = forward(
+            &t,
+            token,
+            ok(RocmDeviceMemory::open(device.clone())),
+            Some(policy),
+        );
+        assert_eq!(gpu.len(), cpu.len());
+        let mut mismatches = 0_usize;
+        let mut max_ulp = 0_u64;
+        let mut max_abs = 0.0_f64;
+        for (index, (g, c)) in gpu.iter().zip(&cpu).enumerate() {
+            if g.to_bits() != c.to_bits() {
+                mismatches += 1;
+            }
+            let abs = (f64::from(*g) - f64::from(*c)).abs();
+            let scaled = abs / (1.0 + f64::from(c.abs()));
+            assert!(
+                scaled <= QAT_LOGIT_TOLERANCE,
+                "token {token} logit {index}: rocm {g} vs cpu {c}"
+            );
+            worst_scaled = worst_scaled.max(scaled);
+            max_abs = max_abs.max(abs);
+            max_ulp = max_ulp.max(ulp_distance(*g, *c));
+        }
+        assert_eq!(
+            gpu_token, cpu_token,
+            "token {token}: selected token differs"
+        );
+        tokens_equal += 1;
+        println!(
+            "QAT token {token}: selected={gpu_token} bit_mismatches={mismatches}/{} max_ulp={max_ulp} max_abs={max_abs:e}",
+            gpu.len()
+        );
+    }
+    println!(
+        "QAT selected token equal on {tokens_equal} of {} tokens; worst |d|/(1+|ref|) = {worst_scaled:e}",
         t.args.vocab_size
     );
 }

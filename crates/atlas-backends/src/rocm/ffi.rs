@@ -39,6 +39,7 @@ unsafe extern "C" {
         rows: u64,
         features: u64,
         epsilon: f32,
+        bf16_rounding: u32,
         output: *mut c_void,
         output_offset: u64,
     ) -> i32;
@@ -67,6 +68,7 @@ unsafe extern "C" {
         head_dim: u64,
         key_count: u64,
         scale: f32,
+        bf16_rounding: u32,
         output: *mut c_void,
         output_offset: u64,
     ) -> i32;
@@ -137,6 +139,50 @@ unsafe extern "C" {
         output: *mut c_void,
         output_offset: u64,
     ) -> i32;
+    pub(crate) fn atlas_hip_block_scaled_fp8_linear_scaled_v1(
+        input: *const c_void,
+        input_offset: u64,
+        activation_scales: *const c_void,
+        activation_scale_offset: u64,
+        weights: *const c_void,
+        weight_offset: u64,
+        scales: *const c_void,
+        scale_offset: u64,
+        columns: u64,
+        rows: u64,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_packed_f4_scaled_v1(
+        input: *const c_void,
+        input_offset: u64,
+        activation_scales: *const c_void,
+        activation_scale_offset: u64,
+        activation_block: u64,
+        weights: *const c_void,
+        weight_offset: u64,
+        scales: *const c_void,
+        scale_offset: u64,
+        columns: u64,
+        rows: u64,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_activation_quant_v1(
+        input: *const c_void,
+        input_offset: u64,
+        elements: u64,
+        block: u64,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_kv_fake_quant_v1(
+        span: *mut c_void,
+        offset: u64,
+        elements: u64,
+        block: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_bf16_round_v1(span: *mut c_void, offset: u64, elements: u64) -> i32;
     pub(crate) fn atlas_hip_packed_f4_v1(
         input: *const c_void,
         input_offset: u64,

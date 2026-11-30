@@ -93,12 +93,23 @@ fn run_atlas<B>(
     iterations: u32,
     norm_eps: f32,
     hc_eps: f32,
+    qat: bool,
 ) -> Atlas
 where
     B: HyperConnectionExecutionBackend
         + RmsNormalizationExecutionBackend
+        + atlas_backends::Bf16RoundingExecutionBackend
         + BoundedF32ReadbackBackend,
 {
+    // Under the QAT policy the reference returns BF16 from `hc_pre`, the site norm, `hc_post`
+    // and `hc_head`; the coefficients stay F32.
+    let round = |backend: &mut B, a: &mut B::Allocation, elements: u64| {
+        if qat {
+            let g = ok(atlas_backends::Bf16RoundingGeometry::new(elements));
+            ok(backend.execute_bf16_rounding(ok(DeviceAllocationViewMut::new(a, 0, g.bytes())), g));
+            ok(backend.synchronize_bf16_rounding());
+        }
+    };
     let g = ok(HyperConnectionGeometry::new(
         hc_mult, dim, iterations, norm_eps, hc_eps,
     ));
@@ -139,6 +150,7 @@ where
         ok(DeviceAllocationViewMut::new(&mut y, 0, g.hidden_bytes())),
     ));
     ok(backend.synchronize_hyper_connection_mix());
+    round(backend, &mut y, dim);
     ok(backend.execute_rms_normalization(
         view(&y, g.hidden_bytes()),
         view(&norm, dim * 2),
@@ -152,6 +164,7 @@ where
         )),
     ));
     ok(backend.synchronize_rms_normalization());
+    round(backend, &mut normed, dim);
     ok(backend.execute_hyper_connection_post(
         view(&attn, g.hidden_bytes()),
         view(&x, g.stream_bytes()),
@@ -160,6 +173,7 @@ where
         ok(DeviceAllocationViewMut::new(&mut post, 0, g.stream_bytes())),
     ));
     ok(backend.synchronize_hyper_connection_post());
+    round(backend, &mut post, hc_mult * dim);
     ok(backend.execute_hyper_connection_head(
         view(&x, collapse.stream_bytes()),
         view(&head_fn, collapse.weight_bytes()),
@@ -173,6 +187,7 @@ where
         )),
     ));
     ok(backend.synchronize_hyper_connection_head());
+    round(backend, &mut head, dim);
     let result = Atlas {
         hc_pre: read_back(backend, &y, dim as usize),
         attn_norm: read_back(backend, &normed, dim as usize),
@@ -281,9 +296,7 @@ fn check(
     }
 }
 
-#[test]
-#[ignore = "requires ATLAS_DEEPSEEK_V4_ROOT (local DeepSeek-V4-Flash checkpoint); ROCm part also needs the rocm feature and a device"]
-fn real_layer0_hyper_connection_matches_oracle_on_cpu_and_rocm() {
+fn check_hyper_connection(qat: bool) {
     let settings = match OracleSettings::from_lookup(&|key| std::env::var(key).ok()) {
         Ok(value) => value,
         Err(error) => panic!("oracle configuration error: {error}"),
@@ -291,7 +304,11 @@ fn real_layer0_hyper_connection_matches_oracle_on_cpu_and_rocm() {
     let oracle_started = Instant::now();
     let oracle_checkpoint = ok(Checkpoint::open(&settings.root));
     let args = ok(model::load_model_args(&oracle_checkpoint));
-    let mode = NumericsMode::F32;
+    let mode = if qat {
+        NumericsMode::UpstreamQat
+    } else {
+        NumericsMode::F32
+    };
     let site = ok(model::layer0_attention_site(
         &oracle_checkpoint,
         &args,
@@ -346,6 +363,7 @@ fn real_layer0_hyper_connection_matches_oracle_on_cpu_and_rocm() {
         args.hc_sinkhorn_iters as u32,
         args.norm_eps,
         args.hc_eps,
+        qat,
     );
     let cpu_us = cpu_started.elapsed().as_micros();
     println!(
@@ -390,6 +408,7 @@ fn real_layer0_hyper_connection_matches_oracle_on_cpu_and_rocm() {
             args.hc_sinkhorn_iters as u32,
             args.norm_eps,
             args.hc_eps,
+            qat,
         );
         let gpu_us = gpu_started.elapsed().as_micros();
         println!(
@@ -411,4 +430,16 @@ fn real_layer0_hyper_connection_matches_oracle_on_cpu_and_rocm() {
     }
     #[cfg(not(feature = "rocm"))]
     println!("rocm feature disabled: CPU-vs-oracle check only");
+}
+
+#[test]
+#[ignore = "requires ATLAS_DEEPSEEK_V4_ROOT (local DeepSeek-V4-Flash checkpoint); ROCm part also needs the rocm feature and a device"]
+fn real_layer0_hyper_connection_matches_oracle_on_cpu_and_rocm() {
+    check_hyper_connection(false);
+}
+
+#[test]
+#[ignore = "requires ATLAS_DEEPSEEK_V4_ROOT (local DeepSeek-V4-Flash checkpoint); ROCm part also needs the rocm feature and a device"]
+fn real_layer0_hyper_connection_matches_the_upstream_qat_oracle_on_cpu_and_rocm() {
+    check_hyper_connection(true);
 }

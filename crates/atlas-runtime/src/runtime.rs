@@ -37,6 +37,8 @@ pub use routing_execution::RouterActionOutcome;
 mod hyper_connection_execution;
 #[path = "linear_execution.rs"]
 mod linear_execution;
+#[path = "quantization_execution.rs"]
+mod quantization_execution;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RuntimeDeviceCapacity {
@@ -215,8 +217,12 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     ) -> Result<Self, RuntimeError> {
         match plan.quantized_input_policy() {
             atlas_core::QuantizedInputPolicy::NoneF32 => {}
-            policy @ atlas_core::QuantizedInputPolicy::DynamicBlockFp8Ue8m0(_) => {
-                return Err(RuntimeError::UnsupportedQuantizedInputPolicy { policy });
+            policy @ atlas_core::QuantizedInputPolicy::DynamicBlockFp8Ue8m0(declared) => {
+                // The policy is data on the plan; the runtime executes it only where the
+                // whole plan has defined quantized arithmetic.
+                if !quantization_execution::policy_is_executable(&plan, declared) {
+                    return Err(RuntimeError::UnsupportedQuantizedInputPolicy { policy });
+                }
             }
         }
         match plan.validate_stream_topology() {

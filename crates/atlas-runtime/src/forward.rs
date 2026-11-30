@@ -11,6 +11,10 @@ mod hyper_connection_tests;
 mod latent_attention_tests;
 
 #[cfg(test)]
+#[path = "forward_qat_tests.rs"]
+mod qat_tests;
+
+#[cfg(test)]
 #[allow(
     dead_code,
     reason = "the shared forward oracle is included whole; this module uses a subset"
@@ -21,9 +25,10 @@ mod shared_expert_tests;
 use std::time::Instant;
 
 use atlas_backends::{
-    BackendError, BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend, DeviceAllocation,
-    DeviceAllocationView, DeviceAllocationViewMut, DeviceId, DeviceMemoryBackend,
-    EmbeddingExecutionBackend, HyperConnectionExecutionBackend, LinearExecutionBackend,
+    ActivationQuantizationExecutionBackend, BackendError, Bf16RoundingExecutionBackend,
+    BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend, DeviceAllocation, DeviceAllocationView,
+    DeviceAllocationViewMut, DeviceId, DeviceMemoryBackend, EmbeddingExecutionBackend,
+    HyperConnectionExecutionBackend, KvFakeQuantizationExecutionBackend, LinearExecutionBackend,
     MultiplyExecutionBackend, NumericalExecutionOperation, PackedF4ExecutionBackend,
     ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
     RouterScoreReadbackBackend, ScaleExecutionBackend, SiluExecutionBackend,
@@ -36,6 +41,7 @@ use atlas_core::{
     WeightGroupKind,
 };
 
+use super::quantization_execution::{Timing, round_bf16_in_place};
 use crate::{
     ActivationStoreError, CleanupStatus, DeviceActivationSpan, DeviceActivationStore, DeviceStore,
     OperationInput, PreparationMeasurements, Runtime, RuntimeError, SchedulerAction,
@@ -626,7 +632,7 @@ impl<B: ResidualExecutionBackend> Runtime<B> {
     }
 }
 
-impl<B: RmsNormalizationExecutionBackend> Runtime<B> {
+impl<B: RmsNormalizationExecutionBackend + Bf16RoundingExecutionBackend> Runtime<B> {
     pub fn execute_final_normalization_scheduler_action(
         &mut self,
         action: SchedulerAction,
@@ -828,12 +834,44 @@ impl<B: RmsNormalizationExecutionBackend> Runtime<B> {
             measurement_saturated,
         );
         match sync {
+            Ok(()) => {}
+            Err(source) => {
+                return Err(RuntimeError::NormalizationBackend {
+                    operation,
+                    phase: NumericalExecutionOperation::Synchronize,
+                    source,
+                });
+            }
+        }
+        // The reference returns BF16 from the final RMS norm.
+        if !self.rounds_to_bf16() {
+            return Ok(());
+        }
+        let allocation = match staged.allocation_mut(0) {
+            Some(value) => value,
+            None => return Err(RuntimeError::NormalizationContract { operation }),
+        };
+        let mut timing = Timing {
+            execution: execution_nanoseconds,
+            synchronization: synchronization_nanoseconds,
+            saturated: measurement_saturated,
+        };
+        match round_bf16_in_place(
+            &mut self.device_memory,
+            allocation,
+            0,
+            checked.plan.hidden_size(),
+            &mut timing,
+        ) {
             Ok(()) => Ok(()),
-            Err(source) => Err(RuntimeError::NormalizationBackend {
-                operation,
-                phase: NumericalExecutionOperation::Synchronize,
-                source,
-            }),
+            Err(failure) => {
+                let (phase, source) = failure.into_parts();
+                Err(RuntimeError::NormalizationBackend {
+                    operation,
+                    phase,
+                    source,
+                })
+            }
         }
     }
 }
@@ -856,6 +894,9 @@ where
         + UnweightedRmsNormalizationExecutionBackend
         + TailRotaryExecutionBackend
         + SinkAttentionExecutionBackend
+        + ActivationQuantizationExecutionBackend
+        + KvFakeQuantizationExecutionBackend
+        + Bf16RoundingExecutionBackend
         + BoundedF32ReadbackBackend,
 {
     pub fn execute_single_token_forward(

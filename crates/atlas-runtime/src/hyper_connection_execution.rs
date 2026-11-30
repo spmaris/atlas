@@ -9,9 +9,10 @@
 use std::time::Instant;
 
 use atlas_backends::{
-    BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
-    DeviceMemoryBackend, HyperConnectionExecutionBackend, HyperConnectionGeometry,
-    NumericalExecutionOperation, RmsNormalizationExecutionBackend, StreamCollapseGeometry,
+    BackendError, Bf16RoundingExecutionBackend, DeviceAllocation, DeviceAllocationView,
+    DeviceAllocationViewMut, DeviceId, DeviceMemoryBackend, HyperConnectionExecutionBackend,
+    HyperConnectionGeometry, NumericalExecutionOperation, RmsNormalizationExecutionBackend,
+    StreamCollapseGeometry,
 };
 use atlas_core::{
     ActivationId, ExecutionContext, HyperConnectionPlan, OperationKind, StoredDType,
@@ -19,6 +20,7 @@ use atlas_core::{
 };
 
 use super::forward::activation_view_1d;
+use super::quantization_execution::{Timing, round_bf16_in_place};
 use super::{cancel_activation_reservation, cleanup_staged_activation};
 use crate::{
     ActivationStoreError, DeviceActivationSpan, DeviceActivationStore, DeviceStore, OperationInput,
@@ -326,7 +328,12 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     }
 }
 
-impl<B: HyperConnectionExecutionBackend + RmsNormalizationExecutionBackend> Runtime<B> {
+impl<B> Runtime<B>
+where
+    B: HyperConnectionExecutionBackend
+        + RmsNormalizationExecutionBackend
+        + Bf16RoundingExecutionBackend,
+{
     pub fn execute_stream_scheduler_action(
         &mut self,
         action: SchedulerAction,
@@ -619,6 +626,45 @@ impl<B: HyperConnectionExecutionBackend + RmsNormalizationExecutionBackend> Runt
         error
     }
 
+    /// Under a BF16 output-rounding policy, rounds `elements` F32 values of the
+    /// staged output in place; a no-op otherwise. The reference returns BF16
+    /// from `hc_pre`, the site norm, `hc_post` and `hc_head`.
+    fn round_stream_output(
+        &mut self,
+        operation: usize,
+        staged: &mut StagedDeviceActivation<B::Allocation>,
+        elements: u64,
+        exec_ns: &mut u128,
+        sync_ns: &mut u128,
+        saturated: &mut bool,
+    ) -> Result<(), RuntimeError> {
+        if !self.rounds_to_bf16() {
+            return Ok(());
+        }
+        let allocation = match staged.allocation_mut(0) {
+            Some(value) => value,
+            None => return Err(RuntimeError::StreamContract { operation }),
+        };
+        let mut timing = Timing {
+            execution: exec_ns,
+            synchronization: sync_ns,
+            saturated,
+        };
+        match round_bf16_in_place(
+            &mut self.device_memory,
+            allocation,
+            0,
+            elements,
+            &mut timing,
+        ) {
+            Ok(()) => Ok(()),
+            Err(failure) => {
+                let (phase, source) = failure.into_parts();
+                Err(Self::stream_failure(operation, phase, source))
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments, reason = "explicit operation context")]
     fn run_hyper_connection_coefficients(
         &mut self,
@@ -842,7 +888,14 @@ impl<B: HyperConnectionExecutionBackend + RmsNormalizationExecutionBackend> Runt
         let result = self.device_memory.synchronize_hyper_connection_mix();
         timed(sync_ns, saturated, started);
         match result {
-            Ok(()) => Ok(()),
+            Ok(()) => self.round_stream_output(
+                operation,
+                staged,
+                geometry.hidden(),
+                exec_ns,
+                sync_ns,
+                saturated,
+            ),
             Err(source) => Err(Self::stream_failure(
                 operation,
                 NumericalExecutionOperation::Synchronize,
@@ -959,6 +1012,17 @@ impl<B: HyperConnectionExecutionBackend + RmsNormalizationExecutionBackend> Runt
                 },
                 None => Err(RuntimeError::StreamContract { operation }),
             }
+        };
+        let step = match step {
+            Ok(()) => self.round_stream_output(
+                operation,
+                &mut staged,
+                hidden,
+                exec_ns,
+                sync_ns,
+                saturated,
+            ),
+            Err(error) => Err(error),
         };
         match step {
             Ok(()) => Ok((mixed, staged)),
@@ -1172,7 +1236,14 @@ impl<B: HyperConnectionExecutionBackend + RmsNormalizationExecutionBackend> Runt
         let result = self.device_memory.synchronize_hyper_connection_post();
         timed(sync_ns, saturated, started);
         match result {
-            Ok(()) => Ok(()),
+            Ok(()) => self.round_stream_output(
+                operation,
+                staged,
+                geometry.stream_bytes() / 4,
+                exec_ns,
+                sync_ns,
+                saturated,
+            ),
             Err(source) => Err(Self::stream_failure(
                 operation,
                 NumericalExecutionOperation::Synchronize,
@@ -1409,7 +1480,14 @@ impl<B: HyperConnectionExecutionBackend + RmsNormalizationExecutionBackend> Runt
         let result = self.device_memory.synchronize_hyper_connection_head();
         timed(sync_ns, saturated, started);
         match result {
-            Ok(()) => Ok(()),
+            Ok(()) => self.round_stream_output(
+                operation,
+                staged,
+                geometry.hidden(),
+                exec_ns,
+                sync_ns,
+                saturated,
+            ),
             Err(source) => Err(Self::stream_failure(
                 operation,
                 NumericalExecutionOperation::Synchronize,

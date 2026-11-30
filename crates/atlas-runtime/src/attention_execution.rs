@@ -1,9 +1,11 @@
 use super::*;
 use atlas_backends::{
-    BlockScaledFp8LinearBackend, LinearExecutionBackend, NumericalExecutionOperation,
-    ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
-    RotaryParameters, SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
-    TailRotaryExecutionBackend, UnweightedRmsNormalizationExecutionBackend,
+    ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend,
+    BlockScaledFp8LinearBackend, KvFakeQuantizationExecutionBackend, LinearExecutionBackend,
+    NumericalExecutionOperation, ResidualExecutionBackend, RmsNormalizationExecutionBackend,
+    RotaryExecutionBackend, RotaryParameters, SingleTokenAttentionExecutionBackend,
+    SinkAttentionExecutionBackend, TailRotaryExecutionBackend,
+    UnweightedRmsNormalizationExecutionBackend,
 };
 use atlas_core::{AttentionPlan, DENSE_ATTENTION_ROLES, DenseAttentionPlan, ExecutionContext};
 
@@ -502,7 +504,10 @@ where
         + BlockScaledFp8LinearBackend
         + UnweightedRmsNormalizationExecutionBackend
         + TailRotaryExecutionBackend
-        + SinkAttentionExecutionBackend,
+        + SinkAttentionExecutionBackend
+        + ActivationQuantizationExecutionBackend
+        + KvFakeQuantizationExecutionBackend
+        + Bf16RoundingExecutionBackend,
 {
     pub fn execute_attention_scheduler_action(
         &mut self,

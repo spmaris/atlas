@@ -4,6 +4,13 @@
 )]
 
 mod activation_store;
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "the shared adapter fixture is included whole; unit tests use a subset"
+)]
+#[path = "../tests/support/deepseek_adapter_fixture.rs"]
+mod adapter_fixture;
 mod device_store;
 mod error;
 #[cfg(test)]

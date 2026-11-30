@@ -72,7 +72,10 @@ fn evaluate<B: TestMemory>(
         | NumericalPrimitive::HyperConnectionHead
         | NumericalPrimitive::UnweightedRmsNormalization
         | NumericalPrimitive::TailRotary
-        | NumericalPrimitive::SinkAttention => {
+        | NumericalPrimitive::SinkAttention
+        | NumericalPrimitive::ActivationQuantization
+        | NumericalPrimitive::KvFakeQuantization
+        | NumericalPrimitive::Bf16Rounding => {
             panic!(
                 "packed, block-scaled and hyper-connection primitives have their own comparison target"
             )
