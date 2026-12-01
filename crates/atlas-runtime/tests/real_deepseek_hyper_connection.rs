@@ -10,11 +10,12 @@ use atlas_oracle as oracle;
 
 use std::time::Instant;
 
-use atlas_backends::{
+use atlas_backend::{
     BoundedF32ReadbackBackend, DeviceAllocationView, DeviceAllocationViewMut, DeviceMemoryBackend,
-    HyperConnectionExecutionBackend, HyperConnectionGeometry, ReferenceDeviceMemory,
-    RmsNormalizationExecutionBackend, StreamCollapseGeometry,
+    HyperConnectionExecutionBackend, HyperConnectionGeometry, RmsNormalizationExecutionBackend,
+    StreamCollapseGeometry,
 };
+use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::StoredDType;
 use oracle::config::{NumericsMode, OracleSettings};
@@ -72,7 +73,7 @@ fn read_back<B: BoundedF32ReadbackBackend>(
     out
 }
 
-fn view<A: atlas_backends::DeviceAllocation>(a: &A, bytes: u64) -> DeviceAllocationView<'_, A> {
+fn view<A: atlas_backend::DeviceAllocation>(a: &A, bytes: u64) -> DeviceAllocationView<'_, A> {
     ok(DeviceAllocationView::new(a, 0, bytes))
 }
 
@@ -92,14 +93,14 @@ fn run_atlas<B>(
 where
     B: HyperConnectionExecutionBackend
         + RmsNormalizationExecutionBackend
-        + atlas_backends::Bf16RoundingExecutionBackend
+        + atlas_backend::Bf16RoundingExecutionBackend
         + BoundedF32ReadbackBackend,
 {
     // Under the QAT policy the reference returns BF16 from `hc_pre`, the site norm, `hc_post`
     // and `hc_head`; the coefficients stay F32.
     let round = |backend: &mut B, a: &mut B::Allocation, elements: u64| {
         if qat {
-            let g = ok(atlas_backends::Bf16RoundingGeometry::new(elements));
+            let g = ok(atlas_backend::Bf16RoundingGeometry::new(elements));
             ok(backend.execute_bf16_rounding(ok(DeviceAllocationViewMut::new(a, 0, g.bytes())), g));
             ok(backend.synchronize_bf16_rounding());
         }
@@ -372,10 +373,10 @@ fn check_hyper_connection(qat: bool) {
 
     #[cfg(feature = "rocm")]
     {
-        use atlas_backends::{
-            BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, RocmBackend, RocmDeviceMemory,
-            select_device,
+        use atlas_backend::{
+            BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, select_device,
         };
+        use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
         let ordinal = match std::env::var("ATLAS_ROCM_TEST_ORDINAL") {
             Ok(value) => ok(value.parse::<u32>()),
             Err(_) => 0,

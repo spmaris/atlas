@@ -1,4 +1,4 @@
-use atlas_backends::{BackendKind, DeviceAllocation, DeviceId};
+use atlas_backend::{BackendKind, DeviceAllocation, DeviceId};
 use atlas_core::{ActivationId, StoredDType};
 use atlas_runtime::{
     ActivationStoreCapacity, ActivationStoreError, DeviceActivationSpan, DeviceActivationStore,

@@ -1,5 +1,9 @@
 //! This crate is dev-only: other crates may list it solely under
 //! `[dev-dependencies]`.
+//!
+//! It must NEVER depend on `atlas-runtime` or any `atlas-backend*` crate. The unit tests
+//! of `atlas-runtime` link this crate, and a dependency path back to
+//! `atlas-runtime` would give those tests two distinct copies of its types.
 
 pub mod deepseek_adapter_fixture;
 pub mod latent_fixture;

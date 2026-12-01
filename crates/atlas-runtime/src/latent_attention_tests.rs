@@ -2,9 +2,9 @@ use super::*;
 use crate::{
     ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, RuntimeDeviceCapacity,
 };
-use atlas_backends::{
-    DeviceMemoryOperation, DeviceMemoryOutcome, NumericalPrimitive as Primitive,
-    ReferenceDeviceMemory, ReferenceFaultPlan, ReleaseKind,
+use atlas_backend::{DeviceMemoryOperation, NumericalPrimitive as Primitive};
+use atlas_backend_cpu::{
+    DeviceMemoryOutcome, ReferenceDeviceMemory, ReferenceFaultPlan, ReleaseKind,
 };
 use atlas_core::{ExecutionTraceId, ModelPlan, Operation, TokenId, TokenPosition};
 use std::collections::BTreeSet;
@@ -411,7 +411,7 @@ fn every_publication_commit_failure_cleans_up_without_publishing() {
 fn release_failures(error: &RuntimeError, found: &mut Vec<u64>) {
     match error {
         RuntimeError::ActivationRelease {
-            source: atlas_backends::BackendError::ReferenceMemoryFault { call, .. },
+            source: atlas_backend::BackendError::ReferenceMemoryFault { call, .. },
             ..
         } => found.push(*call),
         RuntimeError::AttentionCleanup { primary, secondary } => {
@@ -422,7 +422,7 @@ fn release_failures(error: &RuntimeError, found: &mut Vec<u64>) {
             primary, release, ..
         } => {
             release_failures(primary, found);
-            if let Some(atlas_backends::BackendError::ReferenceMemoryFault { call, .. }) =
+            if let Some(atlas_backend::BackendError::ReferenceMemoryFault { call, .. }) =
                 release.as_deref()
             {
                 found.push(*call);
@@ -538,7 +538,7 @@ const CALLS: [(Primitive, u64, u64); 5] = [
 
 #[test]
 fn every_backend_execute_and_synchronize_failure_leaves_nothing_behind() {
-    use atlas_backends::NumericalExecutionOperation as Stage;
+    use atlas_backend::NumericalExecutionOperation as Stage;
     for (primitive, executes, synchronizes) in CALLS {
         for (phase, count) in [
             (Stage::Execute, executes),
@@ -562,7 +562,7 @@ fn every_backend_execute_and_synchronize_failure_leaves_nothing_behind() {
                         RuntimeError::AttentionBackend {
                             operation: 1,
                             phase: actual,
-                            source: atlas_backends::BackendError::ReferenceNumericalFault {
+                            source: atlas_backend::BackendError::ReferenceNumericalFault {
                                 primitive: p,
                                 call: c,
                                 ..
@@ -591,7 +591,7 @@ fn every_backend_execute_and_synchronize_failure_leaves_nothing_behind() {
 
 #[test]
 fn a_primary_backend_failure_and_a_cleanup_failure_stay_typed_and_quarantine() {
-    use atlas_backends::NumericalExecutionOperation as Stage;
+    use atlas_backend::NumericalExecutionOperation as Stage;
     let (t, mut r) = setup(
         1,
         ReferenceFaultPlan::new()
@@ -612,7 +612,7 @@ fn a_primary_backend_failure_and_a_cleanup_failure_stay_typed_and_quarantine() {
     while let Some(current) = stack.pop() {
         match current {
             RuntimeError::AttentionBackend {
-                source: atlas_backends::BackendError::ReferenceNumericalFault { primitive, .. },
+                source: atlas_backend::BackendError::ReferenceNumericalFault { primitive, .. },
                 ..
             } => primary_seen |= *primitive == Primitive::SinkAttention,
             RuntimeError::AttentionCleanup { primary, secondary } => {

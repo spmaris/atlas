@@ -1,8 +1,7 @@
 use std::fs;
 
-use atlas_backends::{
-    BackendError, DeviceInfo, DeviceMemoryBackend, ReferenceAllocation, ReferenceDeviceMemory,
-};
+use atlas_backend::{BackendError, DeviceInfo, DeviceMemoryBackend};
+use atlas_backend_cpu::{ReferenceAllocation, ReferenceDeviceMemory};
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{
     ModelPlan, Operation, OperationKind, StoredDType, TensorId, TensorRole, TensorSpec, TokenId,

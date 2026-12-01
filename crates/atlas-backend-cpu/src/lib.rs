@@ -1,0 +1,19 @@
+#![allow(
+    clippy::question_mark,
+    reason = "Atlas requires explicit match-based Result propagation at subsystem boundaries"
+)]
+
+mod block_scaled_fp8;
+mod cpu;
+mod hyper_connection;
+mod latent_attention;
+mod memory;
+mod packed_f4;
+mod quantization;
+
+pub use cpu::CpuBackend;
+pub use memory::{
+    AllocationSerial, DeviceMemoryEvent, DeviceMemoryOutcome, ReferenceAllocation,
+    ReferenceDeviceMemory, ReferenceEvent, ReferenceFaultPlan, ReferenceMemoryProbe,
+    ReferenceOperation, ReleaseKind,
+};

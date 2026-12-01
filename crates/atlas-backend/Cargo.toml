@@ -1,0 +1,14 @@
+[package]
+name = "atlas-backend"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+atlas-core = { path = "../atlas-core" }
+thiserror.workspace = true
+tracing = { workspace = true }
+
+[lints]
+workspace = true

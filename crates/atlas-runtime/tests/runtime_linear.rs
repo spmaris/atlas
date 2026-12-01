@@ -1,6 +1,6 @@
-use atlas_backends::{
-    DeviceMemoryOperation, ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation,
-    ReleaseKind,
+use atlas_backend::DeviceMemoryOperation;
+use atlas_backend_cpu::{
+    ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation, ReleaseKind,
 };
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::*;

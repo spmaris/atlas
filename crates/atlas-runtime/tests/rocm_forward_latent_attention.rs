@@ -13,16 +13,17 @@ use atlas_testkit::latent_fixture as fixture;
 
 use std::time::Instant;
 
-use atlas_backends::{
+use atlas_backend::{
     BackendError, BackendKind, BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend,
     DeviceDiscovery, DeviceId, DeviceMemoryBackend, DeviceSelection, EmbeddingExecutionBackend,
     HyperConnectionExecutionBackend, LinearExecutionBackend, MultiplyExecutionBackend,
-    PackedF4ExecutionBackend, ReferenceDeviceMemory, ResidualExecutionBackend,
-    RmsNormalizationExecutionBackend, RocmBackend, RocmDeviceMemory, RotaryExecutionBackend,
-    RouterScoreReadbackBackend, ScaleExecutionBackend, SiluExecutionBackend,
-    SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
+    PackedF4ExecutionBackend, ResidualExecutionBackend, RmsNormalizationExecutionBackend,
+    RotaryExecutionBackend, RouterScoreReadbackBackend, ScaleExecutionBackend,
+    SiluExecutionBackend, SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
     TailRotaryExecutionBackend, UnweightedRmsNormalizationExecutionBackend, select_device,
 };
+use atlas_backend_cpu::ReferenceDeviceMemory;
+use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
 use atlas_core::{ActivationId, ExecutionContext, ExecutionTraceId, TokenId, TokenPosition};
 use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, OperationInput, Runtime,
@@ -77,9 +78,9 @@ trait Backend:
     + UnweightedRmsNormalizationExecutionBackend
     + TailRotaryExecutionBackend
     + SinkAttentionExecutionBackend
-    + atlas_backends::ActivationQuantizationExecutionBackend
-    + atlas_backends::KvFakeQuantizationExecutionBackend
-    + atlas_backends::Bf16RoundingExecutionBackend
+    + atlas_backend::ActivationQuantizationExecutionBackend
+    + atlas_backend::KvFakeQuantizationExecutionBackend
+    + atlas_backend::Bf16RoundingExecutionBackend
     + BoundedF32ReadbackBackend
 {
 }
@@ -102,9 +103,9 @@ impl<T> Backend for T where
         + UnweightedRmsNormalizationExecutionBackend
         + TailRotaryExecutionBackend
         + SinkAttentionExecutionBackend
-        + atlas_backends::ActivationQuantizationExecutionBackend
-        + atlas_backends::KvFakeQuantizationExecutionBackend
-        + atlas_backends::Bf16RoundingExecutionBackend
+        + atlas_backend::ActivationQuantizationExecutionBackend
+        + atlas_backend::KvFakeQuantizationExecutionBackend
+        + atlas_backend::Bf16RoundingExecutionBackend
         + BoundedF32ReadbackBackend
 {
 }

@@ -6,10 +6,11 @@ use atlas_oracle as oracle;
 
 use std::time::Instant;
 
-use atlas_backends::{
+use atlas_backend::{
     BlockScaledFp8Geometry, BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend,
-    DeviceAllocationView, DeviceAllocationViewMut, ReferenceDeviceMemory,
+    DeviceAllocationView, DeviceAllocationViewMut,
 };
+use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{BlockScaledFp8Pair, TensorId};
 use atlas_models::{
@@ -214,10 +215,10 @@ fn real_layer0_wq_a_matches_oracle_on_cpu_and_rocm() {
 
     #[cfg(feature = "rocm")]
     {
-        use atlas_backends::{
-            BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, RocmBackend, RocmDeviceMemory,
-            select_device,
+        use atlas_backend::{
+            BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, select_device,
         };
+        use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
         let ordinal = match std::env::var("ATLAS_ROCM_TEST_ORDINAL") {
             Ok(value) => ok(value.parse::<u32>()),
             Err(_) => 0,

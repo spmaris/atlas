@@ -7,16 +7,18 @@ rust-version.workspace = true
 
 [features]
 default = []
-rocm = ["atlas-backends/rocm"]
+rocm = ["dep:atlas-backend-rocm", "atlas-backend-rocm/rocm"]
 
 [dependencies]
 atlas-checkpoint = { path = "../atlas-checkpoint" }
-atlas-backends = { path = "../atlas-backends", default-features = false }
+atlas-backend = { path = "../atlas-backend" }
+atlas-backend-rocm = { path = "../atlas-backend-rocm", optional = true }
 atlas-core = { path = "../atlas-core" }
 thiserror.workspace = true
 tracing = { workspace = true }
 
 [dev-dependencies]
+atlas-backend-cpu = { path = "../atlas-backend-cpu" }
 atlas-oracle = { path = "../atlas-oracle" }
 atlas-testkit = { path = "../atlas-testkit" }
 tracing-subscriber.workspace = true

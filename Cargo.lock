@@ -62,13 +62,33 @@ dependencies = [
 ]
 
 [[package]]
-name = "atlas-backends"
+name = "atlas-backend"
 version = "0.1.0"
 dependencies = [
  "atlas-core",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "atlas-backend-cpu"
+version = "0.1.0"
+dependencies = [
+ "atlas-backend",
+ "atlas-core",
+ "atlas-testkit",
+ "tracing",
+]
+
+[[package]]
+name = "atlas-backend-rocm"
+version = "0.1.0"
+dependencies = [
+ "atlas-backend",
+ "atlas-backend-cpu",
+ "atlas-core",
  "atlas-testkit",
  "cc",
- "thiserror",
  "tracing",
 ]
 
@@ -90,7 +110,9 @@ dependencies = [
 name = "atlas-cli"
 version = "0.1.0"
 dependencies = [
- "atlas-backends",
+ "atlas-backend",
+ "atlas-backend-cpu",
+ "atlas-backend-rocm",
  "atlas-checkpoint",
  "atlas-core",
  "atlas-models",
@@ -138,7 +160,9 @@ dependencies = [
 name = "atlas-runtime"
 version = "0.1.0"
 dependencies = [
- "atlas-backends",
+ "atlas-backend",
+ "atlas-backend-cpu",
+ "atlas-backend-rocm",
  "atlas-checkpoint",
  "atlas-core",
  "atlas-models",

@@ -3,7 +3,7 @@ use std::{
     time::Instant,
 };
 
-use atlas_backends::{
+use atlas_backend::{
     BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut,
     DeviceMemoryBackend, EmbeddingExecutionBackend,
 };
@@ -2525,9 +2525,9 @@ fn stored_byte_len(
 mod tests {
     use std::fs;
 
-    use atlas_backends::{
-        DeviceMemoryOperation, ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation,
-        ReleaseKind,
+    use atlas_backend::DeviceMemoryOperation;
+    use atlas_backend_cpu::{
+        ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation, ReleaseKind,
     };
     use atlas_checkpoint::CheckpointSource;
     use atlas_core::{TensorSpec, WeightGroup, WeightGroupKind, WeightGroupMember};
@@ -2677,7 +2677,7 @@ mod tests {
             let timeline = require_ok(probe.timeline());
             let operations: Vec<ReferenceOperation> = timeline
                 .iter()
-                .map(atlas_backends::ReferenceEvent::operation)
+                .map(atlas_backend_cpu::ReferenceEvent::operation)
                 .collect();
             assert!(operations.windows(3).any(|window| {
                 window
@@ -2740,7 +2740,7 @@ mod tests {
 
     #[test]
     fn embedding_cleanup_multiple_allocations_continues_and_preserves_store_failures() {
-        let device = atlas_backends::DeviceId::new(atlas_backends::BackendKind::Cpu, 0);
+        let device = atlas_backend::DeviceId::new(atlas_backend::BackendKind::Cpu, 0);
         let mut store = DeviceActivationStore::new(ActivationStoreCapacity::new(8), device);
         let activation = require_ok(store.reserve(8));
         let mut backend = ReferenceDeviceMemory::with_reported_capacity_and_fault_plan(
@@ -3217,17 +3217,17 @@ mod tests {
 
 #[cfg(test)]
 mod device_invariant_tests {
-    use std::fs;
-
-    use atlas_backends::{
-        DeviceMemoryOperation, DeviceMemoryOutcome, ReferenceDeviceMemory, ReferenceFaultPlan,
-        ReferenceMemoryProbe, ReleaseKind,
+    use atlas_backend::DeviceMemoryOperation;
+    use atlas_backend_cpu::{
+        DeviceMemoryOutcome, ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceMemoryProbe,
+        ReleaseKind,
     };
     use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
     use atlas_core::{
         ModelPlan, StoredDType, TensorId, TensorRole, TensorSpec, WeightGroup, WeightGroupId,
         WeightGroupKind, WeightGroupMember,
     };
+    use std::fs;
 
     use super::*;
     use crate::{DeviceStoreCapacity, HostStoreCapacity, SchedulerAction};
@@ -3254,7 +3254,7 @@ mod device_invariant_tests {
                 event.operation() == DeviceMemoryOperation::Release
                     && event.outcome() == DeviceMemoryOutcome::Completed
             })
-            .filter_map(atlas_backends::DeviceMemoryEvent::release_kind)
+            .filter_map(atlas_backend_cpu::DeviceMemoryEvent::release_kind)
             .collect()
     }
 
@@ -3597,7 +3597,7 @@ mod device_invariant_tests {
                 assert!(matches!(detail.primary(), RuntimeError::Residency(_)));
                 assert!(matches!(
                     detail.release(),
-                    Some(atlas_backends::BackendError::ReferenceMemoryFault {
+                    Some(atlas_backend::BackendError::ReferenceMemoryFault {
                         operation: DeviceMemoryOperation::Release,
                         call: 1,
                     })

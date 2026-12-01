@@ -22,7 +22,7 @@
 use super::attention_execution::{Pending, backend, contract};
 use super::quantization_execution::{QatMode, Timing, quantize_activation, round_bf16_in_place};
 use super::*;
-use atlas_backends::{
+use atlas_backend::{
     ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend, BlockScaledFp8Geometry,
     BlockScaledFp8LinearBackend, KvFakeQuantizationExecutionBackend, KvFakeQuantizationGeometry,
     NumericalExecutionOperation, RmsNormalizationExecutionBackend, SinkAttentionExecutionBackend,
@@ -124,7 +124,7 @@ fn row_span<A: DeviceAllocation>(
     store: &DeviceActivationStore<A>,
     id: ActivationId,
     width: u64,
-    device: atlas_backends::DeviceId,
+    device: atlas_backend::DeviceId,
     operation: usize,
 ) -> Result<(&A, u64), RuntimeError> {
     let a = match store.activation(id) {
@@ -157,7 +157,7 @@ fn weight_span<A: DeviceAllocation>(
     group: WeightGroupId,
     tensor: TensorId,
     byte_len: u64,
-    device: atlas_backends::DeviceId,
+    device: atlas_backend::DeviceId,
     operation: usize,
 ) -> Result<(&A, u64), RuntimeError> {
     let stored_group = match store.group(group) {
@@ -221,7 +221,7 @@ fn fp8_calls<B: BlockScaledFp8LinearBackend>(
     memory: &mut B,
     weights: &DeviceStore<B::Allocation>,
     group: WeightGroupId,
-    device: atlas_backends::DeviceId,
+    device: atlas_backend::DeviceId,
     linear: &Fp8Linear,
     input: (&B::Allocation, u64),
     activation_scales: Option<(&B::Allocation, u64)>,

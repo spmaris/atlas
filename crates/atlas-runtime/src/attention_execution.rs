@@ -1,5 +1,5 @@
 use super::*;
-use atlas_backends::{
+use atlas_backend::{
     ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend,
     BlockScaledFp8LinearBackend, KvFakeQuantizationExecutionBackend, LinearExecutionBackend,
     NumericalExecutionOperation, ResidualExecutionBackend, RmsNormalizationExecutionBackend,
@@ -21,9 +21,9 @@ struct CheckedAttention {
 mod tests {
     use super::*;
     use crate::*;
-    use atlas_backends::*;
     use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
     use atlas_core::*;
+    use {atlas_backend::*, atlas_backend_cpu::*};
     mod fixtures {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -234,7 +234,7 @@ fn activation_view<A: DeviceAllocation>(
     store: &DeviceActivationStore<A>,
     id: ActivationId,
     width: u64,
-    device: atlas_backends::DeviceId,
+    device: atlas_backend::DeviceId,
     operation: usize,
 ) -> Result<DeviceAllocationView<'_, A>, RuntimeError> {
     let a = match store.activation(id) {

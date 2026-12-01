@@ -8,12 +8,13 @@ use atlas_testkit::latent_fixture as fixture;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use atlas_backends::{
+use atlas_backend::{
     BackendError, BlockScaledFp8Geometry, BlockScaledFp8LinearBackend, DeviceAllocation,
     DeviceAllocationView, DeviceAllocationViewMut, DeviceMemoryBackend, EmbeddingExecutionBackend,
     LinearExecutionBackend, MultiplyExecutionBackend, PackedF4ExecutionBackend,
-    ReferenceDeviceMemory, ResidualExecutionBackend, ScaleExecutionBackend, SiluExecutionBackend,
+    ResidualExecutionBackend, ScaleExecutionBackend, SiluExecutionBackend,
 };
+use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{
     ActivationId, ExecutionContext, ExecutionTraceId, ExpertPlan, ExpertSelection,
@@ -54,8 +55,8 @@ trait Backend:
     + MultiplyExecutionBackend
     + ScaleExecutionBackend
     + ResidualExecutionBackend
-    + atlas_backends::ActivationQuantizationExecutionBackend
-    + atlas_backends::Bf16RoundingExecutionBackend
+    + atlas_backend::ActivationQuantizationExecutionBackend
+    + atlas_backend::Bf16RoundingExecutionBackend
 {
     fn read(&self, a: &Self::Allocation, offset: u64, length: u64)
     -> Result<Vec<u8>, BackendError>;
@@ -73,7 +74,7 @@ impl Backend for ReferenceDeviceMemory {
 }
 
 #[cfg(feature = "rocm")]
-impl Backend for atlas_backends::RocmDeviceMemory {
+impl Backend for atlas_backend_rocm::RocmDeviceMemory {
     fn read(
         &self,
         a: &Self::Allocation,
@@ -546,13 +547,13 @@ fn run_shared<B: Backend>(
     // returns BF16 from every projection and casts the weighted activation to BF16.
     let round = |backend: &mut B, a: &mut B::Allocation, elements: u64| {
         if qat {
-            let g = ok(atlas_backends::Bf16RoundingGeometry::new(elements));
+            let g = ok(atlas_backend::Bf16RoundingGeometry::new(elements));
             ok(backend.execute_bf16_rounding(ok(DeviceAllocationViewMut::new(a, 0, g.bytes())), g));
             ok(backend.synchronize_bf16_rounding());
         }
     };
     let quantize = |backend: &mut B, source: &B::Allocation, columns: u64| -> B::Allocation {
-        let g = ok(atlas_backends::ActivationQuantizationGeometry::new(
+        let g = ok(atlas_backend::ActivationQuantizationGeometry::new(
             columns, 128,
         ));
         let mut quantized = ok(backend.allocate_device_bytes(g.output_bytes()));
@@ -732,9 +733,10 @@ fn check_real_moe(qat: bool) {
     let production = ok(DeepSeekV4FlashAdapter.build_plan(&config, &real_index));
     #[cfg(feature = "rocm")]
     let device = {
-        use atlas_backends::{
-            BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, RocmBackend, select_device,
+        use atlas_backend::{
+            BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, select_device,
         };
+        use atlas_backend_rocm::RocmBackend;
         let ordinal = match std::env::var("ATLAS_ROCM_TEST_ORDINAL") {
             Ok(value) => ok(value.parse::<u32>()),
             Err(_) => 0,
@@ -846,7 +848,7 @@ fn check_real_moe(qat: bool) {
 
         #[cfg(feature = "rocm")]
         {
-            use atlas_backends::RocmDeviceMemory;
+            use atlas_backend_rocm::RocmDeviceMemory;
             let mut gpu = ok(RocmDeviceMemory::open(device.clone()));
             let gpu_picks = route(&mut gpu, &real_index, &args, layer, settings.token, &x);
             assert_eq!(

@@ -5,10 +5,8 @@
 
 use std::fs;
 
-use atlas_backends::{
-    DeviceMemoryOperation, NumericalExecutionOperation, NumericalPrimitive, ReferenceDeviceMemory,
-    ReferenceFaultPlan,
-};
+use atlas_backend::{DeviceMemoryOperation, NumericalExecutionOperation, NumericalPrimitive};
+use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceFaultPlan};
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{
     ActivationId, ExecutionContext, ExecutionTraceId, ExpertPlan, HashedRoutingPlan, ModelPlan,

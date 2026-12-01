@@ -1,0 +1,26 @@
+[package]
+name = "atlas-backend-rocm"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[features]
+default = []
+rocm = []
+
+[dependencies]
+atlas-backend = { path = "../atlas-backend" }
+atlas-core = { path = "../atlas-core" }
+tracing = { workspace = true }
+
+[build-dependencies]
+cc.workspace = true
+
+[dev-dependencies]
+atlas-backend-cpu = { path = "../atlas-backend-cpu" }
+atlas-testkit = { path = "../atlas-testkit" }
+
+[lints]
+workspace = true

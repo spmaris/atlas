@@ -24,7 +24,7 @@ mod shared_expert_tests;
 
 use std::time::Instant;
 
-use atlas_backends::{
+use atlas_backend::{
     ActivationQuantizationExecutionBackend, BackendError, Bf16RoundingExecutionBackend,
     BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend, DeviceAllocation, DeviceAllocationView,
     DeviceAllocationViewMut, DeviceId, DeviceMemoryBackend, EmbeddingExecutionBackend,

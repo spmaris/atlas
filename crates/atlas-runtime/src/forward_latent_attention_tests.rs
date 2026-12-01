@@ -2,9 +2,9 @@ use super::*;
 use crate::{
     ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, RuntimeDeviceCapacity,
 };
-use atlas_backends::{
-    DeviceMemoryOperation, DeviceMemoryOutcome, NumericalPrimitive as Primitive,
-    ReferenceDeviceMemory, ReferenceFaultPlan, ReleaseKind,
+use atlas_backend::{DeviceMemoryOperation, NumericalPrimitive as Primitive};
+use atlas_backend_cpu::{
+    DeviceMemoryOutcome, ReferenceDeviceMemory, ReferenceFaultPlan, ReleaseKind,
 };
 use atlas_core::{ExecutionTraceId, TokenPosition};
 use std::collections::BTreeSet;
@@ -202,7 +202,7 @@ fn every_publication_commit_failure_leaves_no_output_or_leak() {
 fn release_failures(error: &RuntimeError, found: &mut Vec<u64>) {
     match error {
         RuntimeError::ActivationRelease {
-            source: atlas_backends::BackendError::ReferenceMemoryFault { call, .. },
+            source: atlas_backend::BackendError::ReferenceMemoryFault { call, .. },
             ..
         } => found.push(*call),
         RuntimeError::ForwardCleanup { primary, secondary }
@@ -214,7 +214,7 @@ fn release_failures(error: &RuntimeError, found: &mut Vec<u64>) {
             primary, release, ..
         } => {
             release_failures(primary, found);
-            if let Some(atlas_backends::BackendError::ReferenceMemoryFault { call, .. }) =
+            if let Some(atlas_backend::BackendError::ReferenceMemoryFault { call, .. }) =
                 release.as_deref()
             {
                 found.push(*call);
@@ -274,7 +274,7 @@ fn every_release_failure_is_reported_once_and_quarantines_exactly_those_bytes() 
 
 #[test]
 fn every_new_backend_call_failure_inside_the_forward_leaves_nothing_behind() {
-    use atlas_backends::NumericalExecutionOperation as Stage;
+    use atlas_backend::NumericalExecutionOperation as Stage;
     for (primitive, executes, synchronizes) in [
         (Primitive::BlockScaledFp8Linear, 6, 5),
         (Primitive::UnweightedRmsNormalization, 1, 1),
@@ -300,7 +300,7 @@ fn every_new_backend_call_failure_inside_the_forward_leaves_nothing_behind() {
                         &error,
                         RuntimeError::AttentionBackend {
                             phase: actual,
-                            source: atlas_backends::BackendError::ReferenceNumericalFault {
+                            source: atlas_backend::BackendError::ReferenceNumericalFault {
                                 primitive: p,
                                 call: c,
                                 ..

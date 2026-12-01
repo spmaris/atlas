@@ -8,17 +8,18 @@ use atlas_testkit::latent_fixture as fixture;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use atlas_backends::{
+use atlas_backend::{
     BackendError, BlockScaledFp8Geometry, BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend,
     DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceMemoryBackend,
     EmbeddingExecutionBackend, HyperConnectionExecutionBackend, LinearExecutionBackend,
-    MultiplyExecutionBackend, PackedF4ExecutionBackend, ReferenceDeviceMemory,
-    ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
-    RouterScoreReadbackBackend, ScaleExecutionBackend, SiluExecutionBackend,
-    SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend, SinkAttentionGeometry,
-    TailRotaryExecutionBackend, TailRotaryGeometry, UnweightedRmsGeometry,
-    UnweightedRmsNormalizationExecutionBackend, YarnParameters,
+    MultiplyExecutionBackend, PackedF4ExecutionBackend, ResidualExecutionBackend,
+    RmsNormalizationExecutionBackend, RotaryExecutionBackend, RouterScoreReadbackBackend,
+    ScaleExecutionBackend, SiluExecutionBackend, SingleTokenAttentionExecutionBackend,
+    SinkAttentionExecutionBackend, SinkAttentionGeometry, TailRotaryExecutionBackend,
+    TailRotaryGeometry, UnweightedRmsGeometry, UnweightedRmsNormalizationExecutionBackend,
+    YarnParameters,
 };
+use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{
     ActivationId, ExecutionContext, ExecutionTraceId, LatentSinkAttentionPlan, StoredDType,
@@ -61,7 +62,7 @@ impl Readable for ReferenceDeviceMemory {
 }
 
 #[cfg(feature = "rocm")]
-impl Readable for atlas_backends::RocmDeviceMemory {
+impl Readable for atlas_backend_rocm::RocmDeviceMemory {
     fn read(&self, a: &Self::Allocation, length: u64) -> Result<Vec<u8>, BackendError> {
         self.read_allocation_bytes(a, 0, length)
     }
@@ -85,9 +86,9 @@ trait Backend:
     + UnweightedRmsNormalizationExecutionBackend
     + TailRotaryExecutionBackend
     + SinkAttentionExecutionBackend
-    + atlas_backends::ActivationQuantizationExecutionBackend
-    + atlas_backends::KvFakeQuantizationExecutionBackend
-    + atlas_backends::Bf16RoundingExecutionBackend
+    + atlas_backend::ActivationQuantizationExecutionBackend
+    + atlas_backend::KvFakeQuantizationExecutionBackend
+    + atlas_backend::Bf16RoundingExecutionBackend
     + BoundedF32ReadbackBackend
 {
 }
@@ -110,9 +111,9 @@ impl<T> Backend for T where
         + UnweightedRmsNormalizationExecutionBackend
         + TailRotaryExecutionBackend
         + SinkAttentionExecutionBackend
-        + atlas_backends::ActivationQuantizationExecutionBackend
-        + atlas_backends::KvFakeQuantizationExecutionBackend
-        + atlas_backends::Bf16RoundingExecutionBackend
+        + atlas_backend::ActivationQuantizationExecutionBackend
+        + atlas_backend::KvFakeQuantizationExecutionBackend
+        + atlas_backend::Bf16RoundingExecutionBackend
         + BoundedF32ReadbackBackend
 {
 }
@@ -345,7 +346,7 @@ fn run_chain<B: Backend>(
     // place, exactly where the reference returns BF16.
     let round = |backend: &mut B, a: &mut B::Allocation, elements: u64| {
         if qat {
-            let g = ok(atlas_backends::Bf16RoundingGeometry::new(elements));
+            let g = ok(atlas_backend::Bf16RoundingGeometry::new(elements));
             ok(backend.execute_bf16_rounding(ok(DeviceAllocationViewMut::new(a, 0, g.bytes())), g));
             ok(backend.synchronize_bf16_rounding());
         }
@@ -362,7 +363,7 @@ fn run_chain<B: Backend>(
         let mut out = ok(backend.allocate_device_bytes(geometry.output_bytes()));
         ok(backend.synchronize_device_transfers());
         if qat {
-            let q = ok(atlas_backends::ActivationQuantizationGeometry::new(
+            let q = ok(atlas_backend::ActivationQuantizationGeometry::new(
                 in_features,
                 128,
             ));
@@ -484,7 +485,7 @@ fn run_chain<B: Backend>(
     let mut kv1 = rotary(backend, &kv0, 1, false);
     if qat {
         // `kv[..., :-rope_dim]` is fake-quantized in blocks of 64.
-        let g = ok(atlas_backends::KvFakeQuantizationGeometry::new(
+        let g = ok(atlas_backend::KvFakeQuantizationGeometry::new(
             head_dim - plan.rotary_dimensions(),
             64,
         ));
@@ -707,9 +708,10 @@ fn check_real_layers(qat: bool) {
     )));
     #[cfg(feature = "rocm")]
     let device = {
-        use atlas_backends::{
-            BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, RocmBackend, select_device,
+        use atlas_backend::{
+            BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, select_device,
         };
+        use atlas_backend_rocm::RocmBackend;
         let ordinal = match std::env::var("ATLAS_ROCM_TEST_ORDINAL") {
             Ok(value) => ok(value.parse::<u32>()),
             Err(_) => 0,
@@ -799,7 +801,7 @@ fn check_real_layers(qat: bool) {
 
         #[cfg(feature = "rocm")]
         {
-            use atlas_backends::RocmDeviceMemory;
+            use atlas_backend_rocm::RocmDeviceMemory;
             let tolerance = if qat { QAT_ROCM_TOLERANCE } else { 1e-5 };
             let gpu_started = Instant::now();
             let gpu = run_runtime(

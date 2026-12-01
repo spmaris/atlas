@@ -4,9 +4,9 @@ use crate::ExpertMeasurements;
 mod tests {
     use super::*;
     use crate::*;
-    use atlas_backends::*;
     use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
     use atlas_core::*;
+    use {atlas_backend::*, atlas_backend_cpu::*};
     mod fixtures {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -511,15 +511,15 @@ impl crate::TokenExecution {
     ) -> Result<(RoutingDecision, SchedulerActionOutcome), RuntimeError>
     where
         B: LinearExecutionBackend
-            + atlas_backends::BlockScaledFp8LinearBackend
-            + atlas_backends::RouterScoreReadbackBackend
+            + atlas_backend::BlockScaledFp8LinearBackend
+            + atlas_backend::RouterScoreReadbackBackend
             + SiluExecutionBackend
             + MultiplyExecutionBackend
             + ScaleExecutionBackend
             + ResidualExecutionBackend
             + ActivationQuantizationExecutionBackend
             + Bf16RoundingExecutionBackend,
-        B: atlas_backends::PackedF4ExecutionBackend,
+        B: atlas_backend::PackedF4ExecutionBackend,
     {
         let decision =
             match self.route_and_prepare(runtime, router_operation, routed_operation, input) {
@@ -567,8 +567,8 @@ impl crate::TokenExecution {
     }
 }
 use super::quantization_execution::{Timing, quantize_activation, round_bf16_in_place};
-use atlas_backends::DeviceId;
-use atlas_backends::{
+use atlas_backend::DeviceId;
+use atlas_backend::{
     ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend, BlockScaledFp8Geometry,
     BlockScaledFp8LinearBackend, LinearExecutionBackend, MultiplyExecutionBackend,
     NumericalExecutionOperation as Phase, ResidualExecutionBackend, ScaleExecutionBackend,
@@ -1024,7 +1024,7 @@ where
         + ResidualExecutionBackend
         + ActivationQuantizationExecutionBackend
         + Bf16RoundingExecutionBackend,
-    B: atlas_backends::PackedF4ExecutionBackend,
+    B: atlas_backend::PackedF4ExecutionBackend,
 {
     /// Executes the selected expert contributions in ascending candidate order and
     /// then the declared shared expert, summing them into one F32 row. No
@@ -1684,7 +1684,7 @@ where
                         Ok(v) => v,
                         Err(e) => return Err(e),
                     };
-                    let geometry = match atlas_backends::PackedF4Geometry::new(columns, rows) {
+                    let geometry = match atlas_backend::PackedF4Geometry::new(columns, rows) {
                         Ok(v) => v,
                         Err(e) => return Err(backend(op, Phase::Execute, e)),
                     };

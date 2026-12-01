@@ -3,14 +3,15 @@
 use std::fs;
 use std::time::Instant;
 
-use atlas_backends::{
+use atlas_backend::{
     BackendKind, DeviceDiscovery, DeviceId, DeviceMemoryBackend, DeviceSelection,
     EmbeddingExecutionBackend, LinearExecutionBackend, MultiplyExecutionBackend,
-    PackedF4ExecutionBackend, ReferenceDeviceMemory, ResidualExecutionBackend,
-    RmsNormalizationExecutionBackend, RocmBackend, RocmDeviceMemory, RotaryExecutionBackend,
-    RouterScoreReadbackBackend, ScaleExecutionBackend, SiluExecutionBackend,
-    SingleTokenAttentionExecutionBackend, select_device,
+    PackedF4ExecutionBackend, ResidualExecutionBackend, RmsNormalizationExecutionBackend,
+    RotaryExecutionBackend, RouterScoreReadbackBackend, ScaleExecutionBackend,
+    SiluExecutionBackend, SingleTokenAttentionExecutionBackend, select_device,
 };
+use atlas_backend_cpu::ReferenceDeviceMemory;
+use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{
     ActivationId, ExecutionContext, ExecutionTraceId, OperationKind, RoutingDecision, TokenId,
@@ -98,13 +99,13 @@ where
         + RotaryExecutionBackend
         + SingleTokenAttentionExecutionBackend
         + ResidualExecutionBackend
-        + atlas_backends::BlockScaledFp8LinearBackend
-        + atlas_backends::UnweightedRmsNormalizationExecutionBackend
-        + atlas_backends::TailRotaryExecutionBackend
-        + atlas_backends::SinkAttentionExecutionBackend
-        + atlas_backends::ActivationQuantizationExecutionBackend
-        + atlas_backends::KvFakeQuantizationExecutionBackend
-        + atlas_backends::Bf16RoundingExecutionBackend
+        + atlas_backend::BlockScaledFp8LinearBackend
+        + atlas_backend::UnweightedRmsNormalizationExecutionBackend
+        + atlas_backend::TailRotaryExecutionBackend
+        + atlas_backend::SinkAttentionExecutionBackend
+        + atlas_backend::ActivationQuantizationExecutionBackend
+        + atlas_backend::KvFakeQuantizationExecutionBackend
+        + atlas_backend::Bf16RoundingExecutionBackend
         + RouterScoreReadbackBackend
         + SiluExecutionBackend
         + MultiplyExecutionBackend

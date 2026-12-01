@@ -1,4 +1,4 @@
-use atlas_backends::{BackendError, DeviceId};
+use atlas_backend::{BackendError, DeviceId};
 use atlas_core::{ActivationId, OperationKind, StoredDType, TensorId, WeightGroupId};
 use thiserror::Error;
 
@@ -464,7 +464,7 @@ pub enum RuntimeError {
     #[error("stream operation {operation} backend failed during {phase:?}")]
     StreamBackend {
         operation: usize,
-        phase: atlas_backends::NumericalExecutionOperation,
+        phase: atlas_backend::NumericalExecutionOperation,
         #[source]
         source: BackendError,
     },
@@ -479,7 +479,7 @@ pub enum RuntimeError {
     #[error("residual operation {operation} backend failed during {phase:?}")]
     ResidualBackend {
         operation: usize,
-        phase: atlas_backends::NumericalExecutionOperation,
+        phase: atlas_backend::NumericalExecutionOperation,
         #[source]
         source: BackendError,
     },
@@ -492,7 +492,7 @@ pub enum RuntimeError {
     #[error("final normalization operation {operation} backend failed during {phase:?}")]
     NormalizationBackend {
         operation: usize,
-        phase: atlas_backends::NumericalExecutionOperation,
+        phase: atlas_backend::NumericalExecutionOperation,
         #[source]
         source: BackendError,
     },
@@ -526,7 +526,7 @@ pub enum RuntimeError {
     #[error("expert operation {operation} backend failed during {phase:?}")]
     ExpertBackend {
         operation: usize,
-        phase: atlas_backends::NumericalExecutionOperation,
+        phase: atlas_backend::NumericalExecutionOperation,
         #[source]
         source: BackendError,
     },
@@ -607,7 +607,7 @@ pub enum RuntimeError {
     #[error("attention operation {operation} failed during {phase:?}")]
     AttentionBackend {
         operation: usize,
-        phase: atlas_backends::NumericalExecutionOperation,
+        phase: atlas_backend::NumericalExecutionOperation,
         #[source]
         source: BackendError,
     },
@@ -631,7 +631,7 @@ pub enum RuntimeError {
     #[error("linear operation {operation} failed during {phase:?}")]
     LinearBackend {
         operation: usize,
-        phase: atlas_backends::LinearExecutionOperation,
+        phase: atlas_backend::LinearExecutionOperation,
         #[source]
         source: BackendError,
     },
@@ -1001,7 +1001,7 @@ impl DeviceCleanupFailure {
 mod tests {
     use std::error::Error;
 
-    use atlas_backends::BackendError;
+    use atlas_backend::BackendError;
     use atlas_core::ActivationId;
 
     use super::{ActivationStoreError, RuntimeError, SchedulerError};

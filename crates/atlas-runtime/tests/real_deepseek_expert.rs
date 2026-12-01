@@ -1,7 +1,9 @@
 #![cfg(feature = "rocm")]
 //! Stored-weight/F32 activation oracle, NOT the upstream activation-quantized
 //! full-model path. The selected expert and input are explicit, not router output.
-use atlas_backends::*;
+use atlas_backend::*;
+use atlas_backend_cpu::*;
+use atlas_backend_rocm::*;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::*;
 use atlas_models::{

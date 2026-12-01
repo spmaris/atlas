@@ -4,12 +4,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(feature = "rocm")]
-use atlas_backends::RocmBackend;
-use atlas_backends::{
-    BackendKind, CpuBackend, DeviceDiscovery, DeviceId, DeviceInfo, DeviceKind,
-    DeviceMemoryBackend, DeviceSelection, ReferenceDeviceMemory,
+use atlas_backend::{
+    BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceKind, DeviceMemoryBackend,
+    DeviceSelection,
 };
+use atlas_backend_cpu::{CpuBackend, ReferenceDeviceMemory};
+#[cfg(feature = "rocm")]
+use atlas_backend_rocm::RocmBackend;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_models::{
     ModelAdapter,
@@ -139,7 +140,7 @@ fn run_devices(choice: Option<BackendChoice>, selection: Option<String>) -> Resu
         }
     }
     if let Some(policy) = policy {
-        let selected = match atlas_backends::select_device(&devices, policy) {
+        let selected = match atlas_backend::select_device(&devices, policy) {
             Ok(value) => value,
             Err(source) => return Err(CliError::Backend(source)),
         };

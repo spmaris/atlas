@@ -134,13 +134,13 @@ pub(super) trait PrefixBackend:
     + RotaryExecutionBackend
     + SingleTokenAttentionExecutionBackend
     + ResidualExecutionBackend
-    + atlas_backends::BlockScaledFp8LinearBackend
-    + atlas_backends::UnweightedRmsNormalizationExecutionBackend
-    + atlas_backends::TailRotaryExecutionBackend
-    + atlas_backends::SinkAttentionExecutionBackend
-    + atlas_backends::ActivationQuantizationExecutionBackend
-    + atlas_backends::KvFakeQuantizationExecutionBackend
-    + atlas_backends::Bf16RoundingExecutionBackend
+    + atlas_backend::BlockScaledFp8LinearBackend
+    + atlas_backend::UnweightedRmsNormalizationExecutionBackend
+    + atlas_backend::TailRotaryExecutionBackend
+    + atlas_backend::SinkAttentionExecutionBackend
+    + atlas_backend::ActivationQuantizationExecutionBackend
+    + atlas_backend::KvFakeQuantizationExecutionBackend
+    + atlas_backend::Bf16RoundingExecutionBackend
 {
 }
 impl<
@@ -150,13 +150,13 @@ impl<
         + RotaryExecutionBackend
         + SingleTokenAttentionExecutionBackend
         + ResidualExecutionBackend
-        + atlas_backends::BlockScaledFp8LinearBackend
-        + atlas_backends::UnweightedRmsNormalizationExecutionBackend
-        + atlas_backends::TailRotaryExecutionBackend
-        + atlas_backends::SinkAttentionExecutionBackend
-        + atlas_backends::ActivationQuantizationExecutionBackend
-        + atlas_backends::KvFakeQuantizationExecutionBackend
-        + atlas_backends::Bf16RoundingExecutionBackend,
+        + atlas_backend::BlockScaledFp8LinearBackend
+        + atlas_backend::UnweightedRmsNormalizationExecutionBackend
+        + atlas_backend::TailRotaryExecutionBackend
+        + atlas_backend::SinkAttentionExecutionBackend
+        + atlas_backend::ActivationQuantizationExecutionBackend
+        + atlas_backend::KvFakeQuantizationExecutionBackend
+        + atlas_backend::Bf16RoundingExecutionBackend,
 > PrefixBackend for T
 {
 }

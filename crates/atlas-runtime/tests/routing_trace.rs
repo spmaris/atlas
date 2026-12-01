@@ -1,4 +1,5 @@
-use atlas_backends::*;
+use atlas_backend::*;
+use atlas_backend_cpu::*;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::*;
 use atlas_runtime::*;

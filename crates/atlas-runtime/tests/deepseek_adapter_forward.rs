@@ -13,7 +13,7 @@ use atlas_testkit::latent_fixture as fixture;
 
 use std::collections::BTreeMap;
 
-use atlas_backends::ReferenceDeviceMemory;
+use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_core::{
     DynamicBlockFp8Ue8m0Policy, ExecutionContext, ExecutionTraceId, OperationKind, OutputRounding,
     QuantizedInputPolicy, TokenId, TokenPosition,

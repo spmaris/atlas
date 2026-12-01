@@ -1,6 +1,6 @@
 use super::*;
 use crate::LinearContract;
-use atlas_backends::{LinearExecutionBackend, LinearExecutionOperation, LinearGeometry};
+use atlas_backend::{LinearExecutionBackend, LinearExecutionOperation, LinearGeometry};
 
 pub(super) struct CheckedLinear {
     pub(super) input: ActivationId,
@@ -505,9 +505,9 @@ impl<B: LinearExecutionBackend> Runtime<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atlas_backends::{
-        DeviceMemoryOperation, ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation,
-        ReleaseKind,
+    use atlas_backend::DeviceMemoryOperation;
+    use atlas_backend_cpu::{
+        ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation, ReleaseKind,
     };
     use atlas_core::{
         ExecutionContext, ExecutionTraceId, Operation, TensorSpec, TokenId, TokenPosition,

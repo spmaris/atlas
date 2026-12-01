@@ -7,10 +7,11 @@
 use std::fs;
 use std::time::Instant;
 
-use atlas_backends::{
-    BackendKind, DeviceDiscovery, DeviceId, DeviceMemoryBackend, DeviceSelection,
-    ReferenceDeviceMemory, RocmBackend, RocmDeviceMemory, select_device,
+use atlas_backend::{
+    BackendKind, DeviceDiscovery, DeviceId, DeviceMemoryBackend, DeviceSelection, select_device,
 };
+use atlas_backend_cpu::ReferenceDeviceMemory;
+use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{ActivationId, ExecutionContext, ExecutionTraceId, TokenId, TokenPosition};
 use atlas_models::synthetic::SyntheticMoeConfig;
@@ -49,7 +50,7 @@ trait DeviceMemoryBackendReader: DeviceMemoryBackend {
         allocation: &Self::Allocation,
         offset: u64,
         length: u64,
-    ) -> Result<Vec<u8>, atlas_backends::BackendError>;
+    ) -> Result<Vec<u8>, atlas_backend::BackendError>;
 }
 
 impl DeviceMemoryBackendReader for ReferenceDeviceMemory {
@@ -58,7 +59,7 @@ impl DeviceMemoryBackendReader for ReferenceDeviceMemory {
         allocation: &Self::Allocation,
         offset: u64,
         length: u64,
-    ) -> Result<Vec<u8>, atlas_backends::BackendError> {
+    ) -> Result<Vec<u8>, atlas_backend::BackendError> {
         self.read_allocation_bytes(allocation, offset, length)
     }
 }
@@ -69,7 +70,7 @@ impl DeviceMemoryBackendReader for RocmDeviceMemory {
         allocation: &Self::Allocation,
         offset: u64,
         length: u64,
-    ) -> Result<Vec<u8>, atlas_backends::BackendError> {
+    ) -> Result<Vec<u8>, atlas_backend::BackendError> {
         self.read_allocation_bytes(allocation, offset, length)
     }
 }

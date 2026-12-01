@@ -1,6 +1,6 @@
 use std::fs;
 
-use atlas_backends::ReferenceDeviceMemory;
+use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::ModelPlan;
 use atlas_runtime::{

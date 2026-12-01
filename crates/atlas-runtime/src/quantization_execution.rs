@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use atlas_backends::{
+use atlas_backend::{
     ActivationQuantizationExecutionBackend, ActivationQuantizationGeometry, BackendError,
     Bf16RoundingExecutionBackend, Bf16RoundingGeometry, DeviceAllocationView,
     DeviceAllocationViewMut, DeviceMemoryBackend, NumericalExecutionOperation,

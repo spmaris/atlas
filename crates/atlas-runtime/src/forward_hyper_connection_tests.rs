@@ -2,9 +2,9 @@ use super::*;
 use crate::{
     ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, RuntimeDeviceCapacity,
 };
-use atlas_backends::{
-    AllocationSerial, DeviceMemoryOperation, DeviceMemoryOutcome, ReferenceDeviceMemory,
-    ReferenceFaultPlan, ReleaseKind,
+use atlas_backend::DeviceMemoryOperation;
+use atlas_backend_cpu::{
+    AllocationSerial, DeviceMemoryOutcome, ReferenceDeviceMemory, ReferenceFaultPlan, ReleaseKind,
 };
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{ExecutionTraceId, TokenPosition};
@@ -77,7 +77,7 @@ fn allocations_per_publication() -> Vec<u64> {
     counts
 }
 
-fn activation_serials(events: &[atlas_backends::DeviceMemoryEvent]) -> Vec<AllocationSerial> {
+fn activation_serials(events: &[atlas_backend_cpu::DeviceMemoryEvent]) -> Vec<AllocationSerial> {
     let populated: BTreeSet<_> = events
         .iter()
         .filter(|event| event.operation() == DeviceMemoryOperation::PopulateFromHost)
@@ -92,7 +92,7 @@ fn activation_serials(events: &[atlas_backends::DeviceMemoryEvent]) -> Vec<Alloc
 }
 
 fn owners(
-    events: &[atlas_backends::DeviceMemoryEvent],
+    events: &[atlas_backend_cpu::DeviceMemoryEvent],
     counts: &[u64],
 ) -> BTreeMap<AllocationSerial, u64> {
     let serials = activation_serials(events);
@@ -182,7 +182,7 @@ fn release_failures(error: &RuntimeError, found: &mut Vec<(u64, u64, u64)>) {
         RuntimeError::ActivationRelease {
             activation,
             additional_failures,
-            source: atlas_backends::BackendError::ReferenceMemoryFault { call, .. },
+            source: atlas_backend::BackendError::ReferenceMemoryFault { call, .. },
         } => found.push((activation.value(), *additional_failures as u64, *call)),
         RuntimeError::ForwardCleanup { primary, secondary } => {
             release_failures(primary, found);
@@ -195,7 +195,7 @@ fn release_failures(error: &RuntimeError, found: &mut Vec<(u64, u64, u64)>) {
             ..
         } => {
             release_failures(primary, found);
-            if let Some(atlas_backends::BackendError::ReferenceMemoryFault { call, .. }) =
+            if let Some(atlas_backend::BackendError::ReferenceMemoryFault { call, .. }) =
                 release.as_deref()
             {
                 found.push((0, *additional_release_failures as u64, *call));
@@ -316,7 +316,7 @@ fn a_commit_failure_with_a_failing_cleanup_release_preserves_both_errors() {
 
 #[test]
 fn hyper_connection_backend_execute_and_synchronize_faults_leave_nothing_behind() {
-    use atlas_backends::{NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive};
+    use atlas_backend::{NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive};
     for primitive in [
         Primitive::HyperConnectionCoefficients,
         Primitive::HyperConnectionMix,
@@ -337,7 +337,7 @@ fn hyper_connection_backend_execute_and_synchronize_faults_leave_nothing_behind(
                 assert!(
                     matches!(&error, RuntimeError::StreamBackend {
                         phase,
-                        source: atlas_backends::BackendError::ReferenceNumericalFault {
+                        source: atlas_backend::BackendError::ReferenceNumericalFault {
                             primitive: failed, call: failed_call, ..
                         },
                         ..
@@ -357,7 +357,7 @@ const ROW_BYTES: u64 = 32;
 
 struct MixCase {
     runtime: Runtime<ReferenceDeviceMemory>,
-    probe: atlas_backends::ReferenceMemoryProbe,
+    probe: atlas_backend_cpu::ReferenceMemoryProbe,
     streams: ActivationId,
     result: Result<SchedulerActionOutcome, RuntimeError>,
     _directory: tempfile::TempDir,
@@ -493,7 +493,7 @@ fn a_successful_stream_mix_publishes_coefficients_and_the_normalized_row_only() 
 
 #[test]
 fn step_two_failures_roll_back_the_coefficients() {
-    use atlas_backends::{NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive};
+    use atlas_backend::{NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive};
     for stage in [Stage::Execute, Stage::Synchronize] {
         let faults = ReferenceFaultPlan::new().fail_numerical_on_call(
             Primitive::HyperConnectionMix,
@@ -525,7 +525,7 @@ fn step_two_failures_roll_back_the_coefficients() {
 
 #[test]
 fn step_three_failures_roll_back_the_temporary_row_and_the_coefficients() {
-    use atlas_backends::{NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive};
+    use atlas_backend::{NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive};
     for stage in [Stage::Execute, Stage::Synchronize] {
         let faults =
             ReferenceFaultPlan::new().fail_numerical_on_call(Primitive::RmsNormalization, stage, 1);
@@ -548,7 +548,7 @@ fn a_failed_temporary_row_retirement_quarantines_it_and_rolls_back_the_rest() {
         Err(RuntimeError::ActivationRelease {
             activation,
             additional_failures: 0,
-            source: atlas_backends::BackendError::ReferenceMemoryFault { call: 1, .. },
+            source: atlas_backend::BackendError::ReferenceMemoryFault { call: 1, .. },
         }) => assert_eq!(activation.value(), temporary),
         other => panic!("{other:?}"),
     }
@@ -591,7 +591,7 @@ fn rollback_preserves_primary_and_secondary_errors_and_quarantines_uncertain_rel
             ));
             assert!(matches!(
                 **release,
-                atlas_backends::BackendError::ReferenceMemoryFault { call: 2, .. }
+                atlas_backend::BackendError::ReferenceMemoryFault { call: 2, .. }
             ));
         }
         other => panic!("{other:?}"),
@@ -612,7 +612,7 @@ fn rollback_preserves_primary_and_secondary_errors_and_quarantines_uncertain_rel
             ));
             assert!(matches!(
                 &**secondary,
-                RuntimeError::ActivationRelease { activation, source: atlas_backends::BackendError::ReferenceMemoryFault { call: 3, .. }, .. }
+                RuntimeError::ActivationRelease { activation, source: atlas_backend::BackendError::ReferenceMemoryFault { call: 3, .. }, .. }
                     if activation.value() == coefficients
             ));
         }
@@ -621,7 +621,7 @@ fn rollback_preserves_primary_and_secondary_errors_and_quarantines_uncertain_rel
     assert_eq!(release_counts(&case), (2, 1));
     assert_only_streams_remain(&mut case, ROW_BYTES);
 
-    use atlas_backends::{NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive};
+    use atlas_backend::{NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive};
     let faults = ReferenceFaultPlan::new()
         .fail_numerical_on_call(Primitive::HyperConnectionMix, Stage::Execute, 1)
         .fail_release_on_call(2);

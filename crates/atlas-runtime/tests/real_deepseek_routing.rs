@@ -11,11 +11,12 @@ use atlas_testkit::latent_fixture as fixture;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use atlas_backends::{
+use atlas_backend::{
     BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut,
-    DeviceMemoryBackend, EmbeddingExecutionBackend, LinearExecutionBackend, ReferenceDeviceMemory,
+    DeviceMemoryBackend, EmbeddingExecutionBackend, LinearExecutionBackend,
     RouterScoreReadbackBackend,
 };
+use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{
     ActivationId, ExecutionContext, ExecutionTraceId, HashedRoutingPlan, ModelPlan, Operation,
@@ -48,7 +49,7 @@ impl Readable for ReferenceDeviceMemory {
 }
 
 #[cfg(feature = "rocm")]
-impl Readable for atlas_backends::RocmDeviceMemory {
+impl Readable for atlas_backend_rocm::RocmDeviceMemory {
     fn read(&self, a: &Self::Allocation, length: u64) -> Result<Vec<u8>, BackendError> {
         self.read_allocation_bytes(a, 0, length)
     }
@@ -506,9 +507,10 @@ fn check_real_routing(numerics: NumericsMode) {
     )));
     #[cfg(feature = "rocm")]
     let device = {
-        use atlas_backends::{
-            BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, RocmBackend, select_device,
+        use atlas_backend::{
+            BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, select_device,
         };
+        use atlas_backend_rocm::RocmBackend;
         let ordinal = match std::env::var("ATLAS_ROCM_TEST_ORDINAL") {
             Ok(value) => ok(value.parse::<u32>()),
             Err(_) => 0,
@@ -620,7 +622,7 @@ fn check_real_routing(numerics: NumericsMode) {
 
         #[cfg(feature = "rocm")]
         {
-            use atlas_backends::RocmDeviceMemory;
+            use atlas_backend_rocm::RocmDeviceMemory;
             let gpu_logits = run_logits(
                 &mut ok(RocmDeviceMemory::open(device.clone())),
                 &weight_payload,

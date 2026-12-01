@@ -2,10 +2,11 @@ use super::*;
 use crate::{
     ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, RuntimeDeviceCapacity,
 };
-use atlas_backends::{
-    DeviceMemoryOperation, DeviceMemoryOutcome, NumericalExecutionOperation as Stage,
-    NumericalPrimitive as Primitive, ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation,
-    ReleaseKind,
+use atlas_backend::{
+    DeviceMemoryOperation, NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive,
+};
+use atlas_backend_cpu::{
+    DeviceMemoryOutcome, ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation, ReleaseKind,
 };
 use atlas_core::{
     DynamicBlockFp8Ue8m0Policy, ExecutionTraceId, OutputRounding, QuantizedInputPolicy,
@@ -88,7 +89,7 @@ fn numerical_fault(error: &RuntimeError) -> Option<(Primitive, Stage, u64)> {
         RuntimeError::AttentionBackend {
             phase,
             source:
-                atlas_backends::BackendError::ReferenceNumericalFault {
+                atlas_backend::BackendError::ReferenceNumericalFault {
                     primitive, call, ..
                 },
             ..
@@ -96,7 +97,7 @@ fn numerical_fault(error: &RuntimeError) -> Option<(Primitive, Stage, u64)> {
         | RuntimeError::StreamBackend {
             phase,
             source:
-                atlas_backends::BackendError::ReferenceNumericalFault {
+                atlas_backend::BackendError::ReferenceNumericalFault {
                     primitive, call, ..
                 },
             ..
@@ -104,7 +105,7 @@ fn numerical_fault(error: &RuntimeError) -> Option<(Primitive, Stage, u64)> {
         | RuntimeError::ExpertBackend {
             phase,
             source:
-                atlas_backends::BackendError::ReferenceNumericalFault {
+                atlas_backend::BackendError::ReferenceNumericalFault {
                     primitive, call, ..
                 },
             ..
@@ -112,7 +113,7 @@ fn numerical_fault(error: &RuntimeError) -> Option<(Primitive, Stage, u64)> {
         | RuntimeError::NormalizationBackend {
             phase,
             source:
-                atlas_backends::BackendError::ReferenceNumericalFault {
+                atlas_backend::BackendError::ReferenceNumericalFault {
                     primitive, call, ..
                 },
             ..
@@ -257,7 +258,7 @@ fn every_qat_publication_commit_failure_leaves_no_output_or_leak() {
 fn release_failures(error: &RuntimeError, found: &mut Vec<u64>) {
     match error {
         RuntimeError::ActivationRelease {
-            source: atlas_backends::BackendError::ReferenceMemoryFault { call, .. },
+            source: atlas_backend::BackendError::ReferenceMemoryFault { call, .. },
             ..
         } => found.push(*call),
         RuntimeError::ForwardCleanup { primary, secondary }
@@ -270,7 +271,7 @@ fn release_failures(error: &RuntimeError, found: &mut Vec<u64>) {
             primary, release, ..
         } => {
             release_failures(primary, found);
-            if let Some(atlas_backends::BackendError::ReferenceMemoryFault { call, .. }) =
+            if let Some(atlas_backend::BackendError::ReferenceMemoryFault { call, .. }) =
                 release.as_deref()
             {
                 found.push(*call);

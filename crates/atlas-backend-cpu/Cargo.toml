@@ -1,0 +1,17 @@
+[package]
+name = "atlas-backend-cpu"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+atlas-backend = { path = "../atlas-backend" }
+atlas-core = { path = "../atlas-core" }
+tracing = { workspace = true }
+
+[dev-dependencies]
+atlas-testkit = { path = "../atlas-testkit" }
+
+[lints]
+workspace = true

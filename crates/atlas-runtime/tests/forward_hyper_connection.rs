@@ -5,13 +5,14 @@
 
 use std::fs;
 
-use atlas_backends::{
+use atlas_backend::{
     DeviceMemoryBackend, EmbeddingExecutionBackend, HyperConnectionExecutionBackend,
     LinearExecutionBackend, MultiplyExecutionBackend, PackedF4ExecutionBackend,
-    ReferenceDeviceMemory, ResidualExecutionBackend, RmsNormalizationExecutionBackend,
-    RotaryExecutionBackend, RouterScoreReadbackBackend, ScaleExecutionBackend,
-    SiluExecutionBackend, SingleTokenAttentionExecutionBackend,
+    ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
+    RouterScoreReadbackBackend, ScaleExecutionBackend, SiluExecutionBackend,
+    SingleTokenAttentionExecutionBackend,
 };
+use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{
     ActivationId, ExecutionContext, ExecutionTraceId, ModelPlan, OperationKind, TokenId,
@@ -123,13 +124,13 @@ where
         + RotaryExecutionBackend
         + SingleTokenAttentionExecutionBackend
         + ResidualExecutionBackend
-        + atlas_backends::BlockScaledFp8LinearBackend
-        + atlas_backends::UnweightedRmsNormalizationExecutionBackend
-        + atlas_backends::TailRotaryExecutionBackend
-        + atlas_backends::SinkAttentionExecutionBackend
-        + atlas_backends::ActivationQuantizationExecutionBackend
-        + atlas_backends::KvFakeQuantizationExecutionBackend
-        + atlas_backends::Bf16RoundingExecutionBackend
+        + atlas_backend::BlockScaledFp8LinearBackend
+        + atlas_backend::UnweightedRmsNormalizationExecutionBackend
+        + atlas_backend::TailRotaryExecutionBackend
+        + atlas_backend::SinkAttentionExecutionBackend
+        + atlas_backend::ActivationQuantizationExecutionBackend
+        + atlas_backend::KvFakeQuantizationExecutionBackend
+        + atlas_backend::Bf16RoundingExecutionBackend
         + RouterScoreReadbackBackend
         + SiluExecutionBackend
         + MultiplyExecutionBackend

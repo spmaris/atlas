@@ -3,9 +3,11 @@ use crate::{
     ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, RuntimeDeviceCapacity,
     TokenExecution,
 };
-use atlas_backends::{
-    DeviceMemoryEvent, DeviceMemoryOperation, NumericalExecutionOperation as Stage,
-    NumericalPrimitive, ReferenceDeviceMemory, ReferenceFaultPlan, ReleaseKind,
+use atlas_backend::{
+    DeviceMemoryOperation, NumericalExecutionOperation as Stage, NumericalPrimitive,
+};
+use atlas_backend_cpu::{
+    DeviceMemoryEvent, ReferenceDeviceMemory, ReferenceFaultPlan, ReleaseKind,
 };
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{
@@ -586,7 +588,7 @@ fn forward_pass_with_top_three_routing_and_shared_experts_matches_the_scalar_ora
 fn release_failures(error: &RuntimeError, found: &mut Vec<u64>) {
     match error {
         RuntimeError::ActivationRelease {
-            source: atlas_backends::BackendError::ReferenceMemoryFault { call, .. },
+            source: atlas_backend::BackendError::ReferenceMemoryFault { call, .. },
             ..
         } => found.push(*call),
         RuntimeError::ForwardCleanup { primary, secondary }
@@ -598,7 +600,7 @@ fn release_failures(error: &RuntimeError, found: &mut Vec<u64>) {
             primary, release, ..
         } => {
             release_failures(primary, found);
-            if let Some(atlas_backends::BackendError::ReferenceMemoryFault { call, .. }) =
+            if let Some(atlas_backend::BackendError::ReferenceMemoryFault { call, .. }) =
                 release.as_deref()
             {
                 found.push(*call);

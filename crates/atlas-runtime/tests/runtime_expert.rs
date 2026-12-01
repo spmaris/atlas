@@ -1,4 +1,7 @@
-use atlas_backends::*;
+use atlas_backend::*;
+use atlas_backend_cpu::*;
+#[cfg(feature = "rocm")]
+use atlas_backend_rocm::*;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::*;
 use atlas_runtime::*;

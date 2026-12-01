@@ -8,15 +8,16 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use atlas_backends::{
+use atlas_backend::{
     BackendError, BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend, DeviceMemoryBackend,
     EmbeddingExecutionBackend, HyperConnectionExecutionBackend, LinearExecutionBackend,
-    MultiplyExecutionBackend, PackedF4ExecutionBackend, ReferenceDeviceMemory,
-    ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
-    RouterScoreReadbackBackend, ScaleExecutionBackend, SiluExecutionBackend,
-    SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
-    TailRotaryExecutionBackend, UnweightedRmsNormalizationExecutionBackend,
+    MultiplyExecutionBackend, PackedF4ExecutionBackend, ResidualExecutionBackend,
+    RmsNormalizationExecutionBackend, RotaryExecutionBackend, RouterScoreReadbackBackend,
+    ScaleExecutionBackend, SiluExecutionBackend, SingleTokenAttentionExecutionBackend,
+    SinkAttentionExecutionBackend, TailRotaryExecutionBackend,
+    UnweightedRmsNormalizationExecutionBackend,
 };
+use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_checkpoint::{CheckpointError, CheckpointIndex, CheckpointSource};
 use atlas_core::{
     AttentionPlan, DynamicBlockFp8Ue8m0Policy, ExecutionContext, ExecutionTraceId, ModelPlan,
@@ -1051,9 +1052,9 @@ trait ForwardBackend:
     + UnweightedRmsNormalizationExecutionBackend
     + TailRotaryExecutionBackend
     + SinkAttentionExecutionBackend
-    + atlas_backends::ActivationQuantizationExecutionBackend
-    + atlas_backends::KvFakeQuantizationExecutionBackend
-    + atlas_backends::Bf16RoundingExecutionBackend
+    + atlas_backend::ActivationQuantizationExecutionBackend
+    + atlas_backend::KvFakeQuantizationExecutionBackend
+    + atlas_backend::Bf16RoundingExecutionBackend
     + BoundedF32ReadbackBackend
 {
 }
@@ -1076,9 +1077,9 @@ impl<T> ForwardBackend for T where
         + UnweightedRmsNormalizationExecutionBackend
         + TailRotaryExecutionBackend
         + SinkAttentionExecutionBackend
-        + atlas_backends::ActivationQuantizationExecutionBackend
-        + atlas_backends::KvFakeQuantizationExecutionBackend
-        + atlas_backends::Bf16RoundingExecutionBackend
+        + atlas_backend::ActivationQuantizationExecutionBackend
+        + atlas_backend::KvFakeQuantizationExecutionBackend
+        + atlas_backend::Bf16RoundingExecutionBackend
         + BoundedF32ReadbackBackend
 {
 }
@@ -1531,10 +1532,10 @@ fn report_mode_difference(
 
 #[cfg(feature = "rocm")]
 mod real {
-    use atlas_backends::{
-        BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceSelection, RocmBackend,
-        RocmDeviceMemory, select_device,
+    use atlas_backend::{
+        BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceSelection, select_device,
     };
+    use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
 
     use super::*;
 
@@ -2376,7 +2377,7 @@ mod tests {
                 },
             },
             HarnessError::DeviceUnavailable {
-                source: atlas_backends::BackendError::PackedF4Geometry,
+                source: atlas_backend::BackendError::PackedF4Geometry,
             },
             HarnessError::PlanGeometry {
                 reason: "plan has no hyper-connection operation",

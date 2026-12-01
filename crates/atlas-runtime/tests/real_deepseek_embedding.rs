@@ -2,10 +2,8 @@
 
 use std::{fs, path::PathBuf, time::Instant};
 
-use atlas_backends::{
-    BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, RocmBackend, RocmDeviceMemory,
-    select_device,
-};
+use atlas_backend::{BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, select_device};
+use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{StoredDType, TokenId};
 use atlas_models::{

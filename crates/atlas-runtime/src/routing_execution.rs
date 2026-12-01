@@ -3,7 +3,7 @@ use crate::{
     CleanupStatus, PreparationMeasurements, ResolutionResult, RoutingMeasurements,
     WeightResolution, WeightResolutionOutcome,
 };
-use atlas_backends::{LinearExecutionBackend, RouterScoreReadbackBackend};
+use atlas_backend::{LinearExecutionBackend, RouterScoreReadbackBackend};
 use atlas_core::{
     ExecutionContext, ExpertSelection, RoutingDecision, RoutingPlan, StoredDType, TensorRole,
     WeightGroupId,
@@ -843,9 +843,9 @@ impl crate::TokenExecution {
 mod tests {
     use super::*;
     use crate::*;
-    use atlas_backends::*;
     use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
     use atlas_core::*;
+    use {atlas_backend::*, atlas_backend_cpu::*};
     mod fixtures {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),

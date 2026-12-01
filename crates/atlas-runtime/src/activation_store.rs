@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use atlas_backends::{DeviceAllocation, DeviceAllocationView, DeviceId};
+use atlas_backend::{DeviceAllocation, DeviceAllocationView, DeviceId};
 use atlas_core::{ActivationId, StoredDType};
 
 use crate::{ActivationRowsViewError, ActivationStoreError};
@@ -659,7 +659,7 @@ impl<A: DeviceAllocation> DeviceActivationStore<A> {
 
 #[cfg(test)]
 mod tests {
-    use atlas_backends::{BackendKind, DeviceAllocation, DeviceId};
+    use atlas_backend::{BackendKind, DeviceAllocation, DeviceId};
     use atlas_core::StoredDType;
 
     use super::{

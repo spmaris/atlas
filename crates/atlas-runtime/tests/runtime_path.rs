@@ -5,9 +5,10 @@ use std::fs;
 // with a scoped subscriber's process-wide interest-cache rebuild.
 static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-use atlas_backends::{
-    DeviceMemoryBackend, DeviceMemoryOperation, DeviceMemoryOutcome, ReferenceDeviceMemory,
-    ReferenceFaultPlan, ReferenceMemoryProbe, ReleaseKind,
+use atlas_backend::{DeviceMemoryBackend, DeviceMemoryOperation};
+use atlas_backend_cpu::{
+    DeviceMemoryOutcome, ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceMemoryProbe,
+    ReleaseKind,
 };
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{
@@ -1906,7 +1907,7 @@ fn first_allocation_failure_preserves_host_and_fails_device() {
         result,
         Err(RuntimeError::DeviceAllocation {
             group: failed,
-            source: atlas_backends::BackendError::ReferenceMemoryFault {
+            source: atlas_backend::BackendError::ReferenceMemoryFault {
                 operation: DeviceMemoryOperation::Allocate,
                 call: 1,
             },
@@ -1937,7 +1938,7 @@ fn later_allocation_failure_releases_all_earlier_allocations_once() {
     assert!(matches!(
         result,
         Err(RuntimeError::DeviceAllocation {
-            source: atlas_backends::BackendError::ReferenceMemoryFault {
+            source: atlas_backend::BackendError::ReferenceMemoryFault {
                 operation: DeviceMemoryOperation::Allocate,
                 call: 2,
             },
@@ -1971,7 +1972,7 @@ fn first_copy_failure_releases_its_allocation_once() {
     assert!(matches!(
         result,
         Err(RuntimeError::DeviceTransfer {
-            source: atlas_backends::BackendError::ReferenceMemoryFault {
+            source: atlas_backend::BackendError::ReferenceMemoryFault {
                 operation: DeviceMemoryOperation::PopulateFromHost,
                 call: 1,
             },
@@ -2002,7 +2003,7 @@ fn later_copy_failure_releases_all_partial_allocations_once() {
     assert!(matches!(
         result,
         Err(RuntimeError::DeviceTransfer {
-            source: atlas_backends::BackendError::ReferenceMemoryFault {
+            source: atlas_backend::BackendError::ReferenceMemoryFault {
                 operation: DeviceMemoryOperation::PopulateFromHost,
                 call: 2,
             },
@@ -2078,7 +2079,7 @@ fn copy_failure_with_release_failure_preserves_both_and_uses_one_fallback() {
     assert!(matches!(
         detail.primary(),
         RuntimeError::DeviceTransfer {
-            source: atlas_backends::BackendError::ReferenceMemoryFault {
+            source: atlas_backend::BackendError::ReferenceMemoryFault {
                 operation: DeviceMemoryOperation::PopulateFromHost,
                 call: 2,
             },
@@ -2087,7 +2088,7 @@ fn copy_failure_with_release_failure_preserves_both_and_uses_one_fallback() {
     ));
     assert!(matches!(
         detail.release(),
-        Some(atlas_backends::BackendError::ReferenceMemoryFault {
+        Some(atlas_backend::BackendError::ReferenceMemoryFault {
             operation: DeviceMemoryOperation::Release,
             call: 1,
         })
@@ -2235,7 +2236,7 @@ fn device_eviction_release_failure_preserves_primary_and_uses_drop_fallback() {
         Err(RuntimeError::DeviceRelease {
             group: failed,
             additional_failures: 0,
-            source: atlas_backends::BackendError::ReferenceMemoryFault {
+            source: atlas_backend::BackendError::ReferenceMemoryFault {
                 operation: DeviceMemoryOperation::Release,
                 call: 1,
             },

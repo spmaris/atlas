@@ -3,10 +3,8 @@ use std::sync::{Arc, Mutex};
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
-use atlas_backends::{
-    DeviceMemoryOperation, NumericalExecutionOperation, NumericalPrimitive, ReferenceDeviceMemory,
-    ReferenceFaultPlan, ReleaseKind,
-};
+use atlas_backend::{DeviceMemoryOperation, NumericalExecutionOperation, NumericalPrimitive};
+use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceFaultPlan, ReleaseKind};
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{
     ActivationId, DynamicBlockFp8Ue8m0Policy, ExecutionContext, ExecutionTraceId, ModelPlan,

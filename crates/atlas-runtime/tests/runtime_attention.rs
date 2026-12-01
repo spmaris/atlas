@@ -1,11 +1,11 @@
-use atlas_backends::{
+use atlas_backend::{
     DeviceMemoryBackend, EmbeddingExecutionBackend, LinearExecutionBackend,
     ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
     SingleTokenAttentionExecutionBackend,
 };
-use atlas_backends::{
-    DeviceMemoryOperation, NumericalExecutionOperation, NumericalPrimitive, ReferenceDeviceMemory,
-    ReferenceFaultPlan, ReferenceOperation, ReleaseKind,
+use atlas_backend::{DeviceMemoryOperation, NumericalExecutionOperation, NumericalPrimitive};
+use atlas_backend_cpu::{
+    ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation, ReleaseKind,
 };
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::*;
@@ -341,7 +341,7 @@ fn shutdown_failure_uses_one_fallback_and_continues_releasing_other_owners() {
     assert_eq!(
         releases
             .iter()
-            .filter(|e| e.outcome() == atlas_backends::DeviceMemoryOutcome::Failed)
+            .filter(|e| e.outcome() == atlas_backend_cpu::DeviceMemoryOutcome::Failed)
             .count(),
         1
     );
@@ -352,10 +352,8 @@ fn shutdown_failure_uses_one_fallback_and_continues_releasing_other_owners() {
 #[ignore = "requires accessible ROCm hardware and /dev/kfd"]
 fn rocm_whole_prefix_matches_cpu_and_retains_only_input_and_final_output() {
     let _guard = ok(TEST_LOCK.lock());
-    use atlas_backends::{
-        BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, RocmBackend, RocmDeviceMemory,
-        select_device,
-    };
+    use atlas_backend::{BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, select_device};
+    use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
     let ordinal = std::env::var("ATLAS_ROCM_TEST_ORDINAL")
         .map(|s| ok(s.parse()))
         .unwrap_or(0);

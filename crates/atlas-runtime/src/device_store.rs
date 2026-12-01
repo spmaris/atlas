@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use atlas_backends::{DeviceAllocation, DeviceId};
+use atlas_backend::{DeviceAllocation, DeviceId};
 use atlas_core::{StoredDType, TensorId, TensorRole, WeightGroupId};
 
 use crate::DeviceStoreError;
@@ -709,7 +709,7 @@ struct CommittedTotals {
 mod tests {
     use std::collections::BTreeSet;
 
-    use atlas_backends::{BackendKind, DeviceAllocation, DeviceId};
+    use atlas_backend::{BackendKind, DeviceAllocation, DeviceId};
     use atlas_core::{StoredDType, TensorId, TensorRole, WeightGroupId};
 
     use crate::{

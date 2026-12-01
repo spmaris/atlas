@@ -1,8 +1,8 @@
 use std::fs;
 
-use atlas_backends::{
-    BackendError, DeviceMemoryOperation, ReferenceDeviceMemory, ReferenceFaultPlan,
-    ReferenceOperation, ReleaseKind,
+use atlas_backend::{BackendError, DeviceMemoryOperation};
+use atlas_backend_cpu::{
+    ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation, ReleaseKind,
 };
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{

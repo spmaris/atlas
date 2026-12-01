@@ -8,7 +8,7 @@
 
 use std::time::Instant;
 
-use atlas_backends::{
+use atlas_backend::{
     BackendError, Bf16RoundingExecutionBackend, DeviceAllocation, DeviceAllocationView,
     DeviceAllocationViewMut, DeviceId, DeviceMemoryBackend, HyperConnectionExecutionBackend,
     HyperConnectionGeometry, NumericalExecutionOperation, RmsNormalizationExecutionBackend,

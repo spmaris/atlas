@@ -1,8 +1,8 @@
 use std::fs;
 
-use atlas_backends::{
-    BackendError, DeviceMemoryOperation, ReferenceDeviceMemory, ReferenceFaultPlan,
-    ReferenceOperation, ReleaseKind,
+use atlas_backend::{BackendError, DeviceMemoryOperation};
+use atlas_backend_cpu::{
+    ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation, ReleaseKind,
 };
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{
@@ -649,7 +649,7 @@ fn embedding_failure_output_allocation_cancels_prior_reservation_without_release
     let events = require_ok(probe.timeline());
     assert!(events.iter().any(|event| {
         event.operation() == ReferenceOperation::Memory(DeviceMemoryOperation::Allocate)
-            && event.outcome() == atlas_backends::DeviceMemoryOutcome::Failed
+            && event.outcome() == atlas_backend_cpu::DeviceMemoryOutcome::Failed
             && event.byte_len() == 8
     }));
     assert_eq!(

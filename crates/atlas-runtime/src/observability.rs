@@ -1,5 +1,5 @@
 use crate::RuntimeError;
-use atlas_backends::DeviceId;
+use atlas_backend::DeviceId;
 use atlas_core::{ExecutionContext, ExpertSelection};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WeightSource {

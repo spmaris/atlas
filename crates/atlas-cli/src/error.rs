@@ -13,7 +13,7 @@ pub enum CliError {
     #[error("runtime composition failed")]
     Runtime(#[source] atlas_runtime::RuntimeError),
     #[error("backend operation failed")]
-    Backend(#[source] atlas_backends::BackendError),
+    Backend(#[source] atlas_backend::BackendError),
     #[cfg(not(feature = "rocm"))]
     #[error("ROCm support was not compiled into this binary")]
     RocmFeatureDisabled,

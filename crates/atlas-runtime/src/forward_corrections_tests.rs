@@ -2,9 +2,8 @@ use super::*;
 use crate::{
     ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, RuntimeDeviceCapacity,
 };
-use atlas_backends::{
-    DeviceMemoryOperation, ReferenceDeviceMemory, ReferenceFaultPlan, ReleaseKind,
-};
+use atlas_backend::DeviceMemoryOperation;
+use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceFaultPlan, ReleaseKind};
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{ExecutionTraceId, TokenPosition};
 use atlas_models::{
@@ -230,7 +229,7 @@ fn residual_and_normalization_commit_failures_preserve_inputs_weights_and_cleanu
 #[test]
 fn embedding_attention_and_linear_measure_sync_failures_separately_from_execution() {
     use crate::observability::ExecutionMeasurements;
-    use atlas_backends::{NumericalExecutionOperation, NumericalPrimitive};
+    use atlas_backend::{NumericalExecutionOperation, NumericalPrimitive};
     for operation in [0, 1, 10] {
         let faults = match operation {
             0 => ReferenceFaultPlan::new().fail_synchronize_embedding_on_call(1),
@@ -272,7 +271,7 @@ fn embedding_attention_and_linear_measure_sync_failures_separately_from_executio
             _ => matches!(
                 error,
                 RuntimeError::LinearBackend {
-                    phase: atlas_backends::LinearExecutionOperation::Synchronize,
+                    phase: atlas_backend::LinearExecutionOperation::Synchronize,
                     ..
                 }
             ),
@@ -388,7 +387,7 @@ fn commit_rows(
 
 #[test]
 fn one_dimensional_view_accepts_one_row_and_rejects_every_other_row_count() {
-    let device = DeviceId::new(atlas_backends::BackendKind::Cpu, 0);
+    let device = DeviceId::new(atlas_backend::BackendKind::Cpu, 0);
     let mut store = DeviceActivationStore::new(ActivationStoreCapacity::new(1024), device);
     let single = commit_rows(&mut store, device, 1, 4);
     let double = commit_rows(&mut store, device, 2, 4);

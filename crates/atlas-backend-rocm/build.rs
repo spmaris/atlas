@@ -1,0 +1,80 @@
+use std::io::Write;
+
+fn main() {
+    if std::env::var_os("CARGO_FEATURE_ROCM").is_none() {
+        return;
+    }
+    let rocm_path = match std::env::var_os("ROCM_PATH") {
+        Some(value) => std::path::PathBuf::from(value),
+        None => std::path::PathBuf::from("/opt/rocm"),
+    };
+    for directive in [
+        "cargo:rerun-if-changed=native/atlas_hip_bridge.h".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_hip_bridge.cpp".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_hip_bf16.h".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_embedding.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_linear.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_attention_prefix.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_expert.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_block_scaled_fp8.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_hyper_connection.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_latent_attention.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_quantization.hip".to_owned(),
+        format!(
+            "cargo:rustc-link-search=native={}",
+            rocm_path.join("lib").display()
+        ),
+        "cargo:rustc-link-lib=dylib=amdhip64".to_owned(),
+    ] {
+        match emit_directive(&directive) {
+            Ok(()) => {}
+            Err(source) => report_failure_and_exit("failed to emit Cargo build directive", &source),
+        }
+    }
+    let hipcc = rocm_path.join("bin/hipcc");
+    let compile_result = cc::Build::new()
+        .compiler(hipcc)
+        .cpp(true)
+        .std("c++17")
+        .define("__HIP_PLATFORM_AMD__", None)
+        // HIP defaults to -ffp-contract=fast, which lets inlined header helpers
+        // such as __fmul_rn/__fadd_rn fuse into FMA at -O3 despite per-file
+        // pragmas. Atlas kernels must round every multiply and add separately
+        // to match the CPU reference.
+        .flag("-ffp-contract=off")
+        .include(rocm_path.join("include"))
+        .file("native/atlas_hip_bridge.cpp")
+        .file("native/atlas_embedding.hip")
+        .file("native/atlas_linear.hip")
+        .file("native/atlas_attention_prefix.hip")
+        .file("native/atlas_expert.hip")
+        .file("native/atlas_block_scaled_fp8.hip")
+        .file("native/atlas_hyper_connection.hip")
+        .file("native/atlas_latent_attention.hip")
+        .file("native/atlas_quantization.hip")
+        .try_compile("atlas_hip_bridge");
+    match compile_result {
+        Ok(()) => {}
+        Err(source) => report_failure_and_exit("failed to compile Atlas HIP bridge", &source),
+    }
+}
+
+fn emit_directive(directive: &str) -> Result<(), std::io::Error> {
+    let stdout = std::io::stdout();
+    let mut output = stdout.lock();
+    match output.write_all(directive.as_bytes()) {
+        Ok(()) => match output.write_all(b"\n") {
+            Ok(()) => Ok(()),
+            Err(source) => Err(source),
+        },
+        Err(source) => Err(source),
+    }
+}
+
+fn report_failure_and_exit(context: &str, error: &dyn std::fmt::Display) -> ! {
+    let stderr = std::io::stderr();
+    let mut output = stderr.lock();
+    match writeln!(output, "atlas-backend-rocm build error: {context}: {error}") {
+        Ok(()) | Err(_) => std::process::exit(1),
+    }
+}
