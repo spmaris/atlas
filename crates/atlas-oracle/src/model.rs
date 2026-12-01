@@ -140,7 +140,7 @@ pub fn load_model_args(checkpoint: &Checkpoint) -> Result<ModelArgs, OracleError
     }
 }
 
-fn decode_float_tensor(dtype: &str, bytes: &[u8]) -> Vec<f32> {
+pub(crate) fn decode_float_tensor(dtype: &str, bytes: &[u8]) -> Vec<f32> {
     if dtype == "BF16" {
         bytes
             .chunks_exact(2)
@@ -154,7 +154,7 @@ fn decode_float_tensor(dtype: &str, bytes: &[u8]) -> Vec<f32> {
     }
 }
 
-fn read_floats(
+pub(crate) fn read_floats(
     checkpoint: &Checkpoint,
     name: &str,
     shape: &[usize],
@@ -167,7 +167,7 @@ fn read_floats(
     Ok(decode_float_tensor(&dtype, &bytes))
 }
 
-fn load_fp8(
+pub(crate) fn load_fp8(
     checkpoint: &Checkpoint,
     prefix: &str,
     out: usize,
@@ -207,7 +207,7 @@ fn load_fp4(
     })
 }
 
-fn check_compression_geometry(
+pub(crate) fn check_compression_geometry(
     checkpoint: &Checkpoint,
     args: &ModelArgs,
     layer: usize,
@@ -262,13 +262,13 @@ fn check_compression_geometry(
     Ok(())
 }
 
-struct Run<'a> {
-    checkpoint: &'a Checkpoint,
-    args: &'a ModelArgs,
-    mode: NumericsMode,
-    token: u32,
-    pins: &'a BTreeMap<usize, Vec<usize>>,
-    hc: HcParams,
+pub(crate) struct Run<'a> {
+    pub(crate) checkpoint: &'a Checkpoint,
+    pub(crate) args: &'a ModelArgs,
+    pub(crate) mode: NumericsMode,
+    pub(crate) token: u32,
+    pub(crate) pins: &'a BTreeMap<usize, Vec<usize>>,
+    pub(crate) hc: HcParams,
 }
 
 fn attention_pos0(
@@ -400,7 +400,7 @@ fn expert_forward(
     ops::linear(&hidden, w2, mode)
 }
 
-fn moe_pos0(
+pub(crate) fn moe_pos0(
     run: &Run<'_>,
     layer: usize,
     x: &[f32],

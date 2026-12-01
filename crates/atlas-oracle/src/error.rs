@@ -62,6 +62,13 @@ pub enum OracleError {
         layer: usize,
         keys: usize,
     },
+    EmptySequence,
+    SequenceKeyCount {
+        layer: usize,
+        position: usize,
+        expected: usize,
+        found: usize,
+    },
     DumpDirInsideRepository,
 }
 
@@ -115,6 +122,16 @@ impl fmt::Display for OracleError {
             Self::UnexpectedKeyCount { layer, keys } => write!(
                 f,
                 "layer {layer} produced {keys} attention keys at position 0, expected 1"
+            ),
+            Self::EmptySequence => write!(f, "a sequence forward needs at least one token"),
+            Self::SequenceKeyCount {
+                layer,
+                position,
+                expected,
+                found,
+            } => write!(
+                f,
+                "layer {layer} position {position} selected {found} attention keys, key plan expects {expected}"
             ),
             Self::DumpDirInsideRepository => write!(
                 f,
