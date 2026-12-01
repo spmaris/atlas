@@ -378,6 +378,8 @@ pub enum RuntimeError {
         store: Option<Box<ActivationStoreError>>,
         additional_store_failures: usize,
     },
+    #[error("KV-cache operation failed")]
+    KvCache(#[source] Box<KvCacheFailure>),
     #[error("device store operation failed for weight group {group:?}")]
     DeviceStore {
         group: WeightGroupId,

@@ -9,17 +9,18 @@ use atlas_backend::{
 };
 use atlas_checkpoint::{CheckpointIndex, IndexedTensor};
 use atlas_core::{
-    ActivationId, ModelPlan, OperationKind, StoredDType, TensorId, TensorRole, WeightGroupId,
-    WeightGroupKind,
+    ActivationId, KvCacheId, ModelPlan, OperationKind, StoredDType, TensorId, TensorRole,
+    WeightGroupId, WeightGroupKind,
 };
 
 use crate::{
     ActivationStoreCapacity, ActivationStoreError, DeviceActivationSpan, DeviceActivationStore,
     DeviceAllocationSpan, DeviceCleanupFailure, DeviceStore, DeviceStoreCapacity, DeviceStoreError,
     DeviceTensorBuffer, FailureKind, HostStore, HostStoreCapacity, HostTensorBuffer,
-    OperationInput, OwnedActivationAllocation, OwnedDeviceAllocation, ResidencyManager,
-    ResidencyState, ResidencyTransition, RoutingDecision, RuntimeError, Scheduler, SchedulerAction,
-    StagedDeviceActivation, StagedDeviceWeightGroup, TierState,
+    KvCacheFailure, KvCacheStore, KvCacheStoreCapacity, OperationInput, OwnedActivationAllocation,
+    OwnedDeviceAllocation, OwnedKvCacheAllocation, ResidencyManager, ResidencyState,
+    ResidencyTransition, RoutingDecision, RuntimeError, Scheduler, SchedulerAction,
+    StagedDeviceActivation, StagedDeviceWeightGroup, StagedKvCache, TierState,
 };
 
 mod attention_execution;
@@ -32,6 +33,7 @@ mod capacity;
 mod eviction;
 mod host_residency;
 mod hyper_connection_execution;
+mod kv_cache;
 mod linear_execution;
 mod operation;
 mod quantization_execution;
@@ -43,10 +45,11 @@ mod cleanup;
 pub use self::capacity::RuntimeDeviceCapacity;
 use self::cleanup::{
     DeviceCleanup, ReleaseFailures, quarantine_uncertain_bytes, release_activation_allocations,
-    release_all,
+    release_all, release_kv_cache_allocations,
 };
 pub(crate) use self::cleanup::{cancel_activation_reservation, cleanup_staged_activation};
 pub use self::eviction::{ActivationEvictionOutcome, DeviceEvictionOutcome, HostEvictionOutcome};
+pub use self::kv_cache::KvCacheEvictionOutcome;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SchedulerActionOutcome {
@@ -107,6 +110,7 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     host_store: HostStore,
     device_store: DeviceStore<B::Allocation>,
     activation_store: DeviceActivationStore<B::Allocation>,
+    kv_cache_store: KvCacheStore<B::Allocation>,
     device_memory: B,
     expected_groups: BTreeMap<WeightGroupId, ExpectedWeightGroup>,
 }
@@ -178,6 +182,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             host_store: HostStore::new(host_store_capacity),
             device_store: DeviceStore::new(device_capacity.weights(), device_id),
             activation_store: DeviceActivationStore::new(device_capacity.activations(), device_id),
+            kv_cache_store: KvCacheStore::new(device_capacity.kv_caches(), device_id),
             device_memory,
             expected_groups,
         })
@@ -206,6 +211,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     #[must_use]
     pub const fn activation_store(&self) -> &DeviceActivationStore<B::Allocation> {
         &self.activation_store
+    }
+
+    #[must_use]
+    pub const fn kv_cache_store(&self) -> &KvCacheStore<B::Allocation> {
+        &self.kv_cache_store
     }
 
     pub fn next_actions(

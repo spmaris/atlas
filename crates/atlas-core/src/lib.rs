@@ -29,7 +29,7 @@ pub use hyper_connection::{
     HyperConnectionEpsilon, HyperConnectionPlan, HyperConnectionPlanError, StreamCollapsePlan,
 };
 pub use id::{
-    ActivationId, ExecutionContext, ExecutionTraceId, TensorId, TokenId, TokenPosition,
+    ActivationId, ExecutionContext, ExecutionTraceId, KvCacheId, TensorId, TokenId, TokenPosition,
     WeightGroupId,
 };
 pub use latent_attention::{

@@ -2,6 +2,7 @@ pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 mod expert_failure_trace;
 mod forward_synthetic;
+mod kv_cache_shutdown;
 mod routing_trace;
 mod runtime_attention;
 mod runtime_embedding;

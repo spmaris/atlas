@@ -58,6 +58,9 @@ impl TokenId {
 pub struct ActivationId(u64);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct KvCacheId(u64);
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ExecutionTraceId(u64);
 
 impl ExecutionTraceId {
@@ -120,6 +123,18 @@ impl ExecutionContext {
 }
 
 impl ActivationId {
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    #[must_use]
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+}
+
+impl KvCacheId {
     #[must_use]
     pub const fn new(value: u64) -> Self {
         Self(value)

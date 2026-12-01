@@ -4,6 +4,7 @@ use super::*;
 pub struct RuntimeDeviceCapacity {
     weights: DeviceStoreCapacity,
     activations: ActivationStoreCapacity,
+    kv_caches: KvCacheStoreCapacity,
     total_bytes: u64,
 }
 
@@ -13,6 +14,7 @@ impl RuntimeDeviceCapacity {
         Self {
             weights: DeviceStoreCapacity::new(0),
             activations: ActivationStoreCapacity::new(0),
+            kv_caches: KvCacheStoreCapacity::new(0),
             total_bytes: 0,
         }
     }
@@ -25,12 +27,33 @@ impl RuntimeDeviceCapacity {
             Some(total_bytes) => Ok(Self {
                 weights,
                 activations,
+                kv_caches: KvCacheStoreCapacity::new(0),
                 total_bytes,
             }),
             None => Err(crate::RuntimeDeviceCapacityError::PartitionSumOverflow {
                 weights: weights.bytes(),
                 activations: activations.bytes(),
             }),
+        }
+    }
+
+    pub fn with_kv_caches(
+        self,
+        kv_caches: KvCacheStoreCapacity,
+    ) -> Result<Self, crate::RuntimeDeviceCapacityError> {
+        let partitions = self.total_bytes.saturating_sub(self.kv_caches.bytes());
+        match partitions.checked_add(kv_caches.bytes()) {
+            Some(total_bytes) => Ok(Self {
+                kv_caches,
+                total_bytes,
+                ..self
+            }),
+            None => Err(
+                crate::RuntimeDeviceCapacityError::KvCachePartitionSumOverflow {
+                    partitions,
+                    kv_caches: kv_caches.bytes(),
+                },
+            ),
         }
     }
 
@@ -42,6 +65,11 @@ impl RuntimeDeviceCapacity {
     #[must_use]
     pub const fn activations(self) -> ActivationStoreCapacity {
         self.activations
+    }
+
+    #[must_use]
+    pub const fn kv_caches(self) -> KvCacheStoreCapacity {
+        self.kv_caches
     }
 
     #[must_use]

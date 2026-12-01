@@ -1,13 +1,15 @@
 use atlas_backend::{BackendError, DeviceId};
-use atlas_core::{ActivationId, OperationKind, StoredDType, TensorId, WeightGroupId};
+use atlas_core::{ActivationId, KvCacheId, OperationKind, StoredDType, TensorId, WeightGroupId};
 use thiserror::Error;
 
 use crate::{OperationInput, ResidencyState, ResidencyTier, ResidencyTransition, TierState};
 mod activation_store;
 mod device_store;
+mod kv_cache_store;
 mod runtime;
 pub use self::activation_store::{ActivationRowsViewError, ActivationStoreError};
 pub use self::device_store::DeviceStoreError;
+pub use self::kv_cache_store::{KvCacheFailure, KvCacheStoreError, KvCacheViewError};
 pub use self::runtime::RuntimeError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -175,6 +177,10 @@ pub enum RuntimeDeviceCapacityError {
         "runtime device partitions overflow: {weights} weight bytes + {activations} activation bytes"
     )]
     PartitionSumOverflow { weights: u64, activations: u64 },
+    #[error(
+        "runtime device partitions overflow: {partitions} existing bytes + {kv_caches} KV-cache bytes"
+    )]
+    KvCachePartitionSumOverflow { partitions: u64, kv_caches: u64 },
 }
 
 /// A cleanup failure never replaces the primary failure: both are preserved so

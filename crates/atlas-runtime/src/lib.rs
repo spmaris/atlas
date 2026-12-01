@@ -11,6 +11,7 @@ mod error;
 #[cfg(test)]
 pub(crate) use atlas_testkit::latent_fixture as fixture;
 mod host_store;
+mod kv_cache_store;
 mod observability;
 #[cfg(test)]
 pub(crate) use atlas_oracle as oracle;
@@ -36,10 +37,15 @@ pub use device_store::{
 };
 pub use error::{
     ActivationRowsViewError, ActivationStoreError, DeviceCleanupFailure, DeviceStoreError,
-    HostStoreError, LinearContract, ResidencyError, RuntimeDeviceCapacityError, RuntimeError,
-    SchedulerError,
+    HostStoreError, KvCacheFailure, KvCacheStoreError, KvCacheViewError, LinearContract,
+    ResidencyError, RuntimeDeviceCapacityError, RuntimeError, SchedulerError,
 };
 pub use host_store::{HostStore, HostStoreCapacity, HostTensorBuffer, HostWeightGroup};
+pub use kv_cache_store::{
+    DeviceKvCache, DeviceKvCacheSpan, KvCacheCommitFailure, KvCacheExtension,
+    KvCacheExtensionViewMut, KvCacheGeometry, KvCacheGeometryFactor, KvCacheRole, KvCacheRowsView,
+    KvCacheStore, KvCacheStoreCapacity, OwnedKvCacheAllocation, StagedKvCache,
+};
 pub use residency::{
     BackingState, FailureKind, ResidencyManager, ResidencyState, ResidencyTier,
     ResidencyTransition, TierFailure, TierState,
@@ -47,8 +53,8 @@ pub use residency::{
 pub use runtime::RouterActionOutcome;
 pub use runtime::forward::{ForwardOutcome, select_next_token};
 pub use runtime::{
-    ActivationEvictionOutcome, DeviceEvictionOutcome, HostEvictionOutcome, Runtime,
-    RuntimeDeviceCapacity, SchedulerActionOutcome,
+    ActivationEvictionOutcome, DeviceEvictionOutcome, HostEvictionOutcome, KvCacheEvictionOutcome,
+    Runtime, RuntimeDeviceCapacity, SchedulerActionOutcome,
 };
 pub use scheduler::SelectedWeightWork;
 pub use scheduler::{OperationInput, Scheduler, SchedulerAction};

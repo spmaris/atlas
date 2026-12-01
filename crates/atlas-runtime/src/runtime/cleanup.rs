@@ -98,6 +98,20 @@ pub(super) fn release_activation_allocations<B: DeviceMemoryBackend>(
     }
 }
 
+pub(super) fn release_kv_cache_allocations<B: DeviceMemoryBackend>(
+    device_memory: &mut B,
+    allocations: &mut [OwnedKvCacheAllocation<B::Allocation>],
+    failures: &mut ReleaseFailures,
+) {
+    for owned in allocations.iter_mut() {
+        let byte_len = owned.byte_len();
+        match device_memory.release_device_allocation(owned.allocation_mut()) {
+            Ok(()) => {}
+            Err(error) => failures.record(error, byte_len),
+        }
+    }
+}
+
 pub(crate) fn cancel_activation_reservation<A: DeviceAllocation>(
     store: &mut DeviceActivationStore<A>,
     activation: ActivationId,
@@ -295,6 +309,38 @@ impl<B: DeviceMemoryBackend> Drop for Runtime<B> {
                     activation_id = activation.value(),
                     error = %error,
                     "runtime shutdown could not drain a device activation"
+                ),
+            }
+        }
+        for cache in self.kv_cache_store.resident_ids() {
+            match self.kv_cache_store.remove_unchecked(cache) {
+                Ok(removed) => {
+                    let mut allocations = removed.into_allocations();
+                    let mut failures = ReleaseFailures::none();
+                    release_kv_cache_allocations(
+                        &mut self.device_memory,
+                        &mut allocations,
+                        &mut failures,
+                    );
+                    let uncertain_bytes = failures.uncertain_bytes();
+                    if let Some((error, additional)) = failures.into_primary() {
+                        tracing::error!(
+                            kv_cache_id = cache.value(),
+                            additional_failures = additional,
+                            unconfirmed_bytes = uncertain_bytes,
+                            backend_kind = self.device_memory.device().backend().name(),
+                            device_ordinal = self.device_memory.device().ordinal(),
+                            release = "uncertain",
+                            phase = "shutdown",
+                            error = %error,
+                            "runtime shutdown could not confirm KV-cache release"
+                        );
+                    }
+                }
+                Err(error) => tracing::error!(
+                    kv_cache_id = cache.value(),
+                    error = %error,
+                    "runtime shutdown could not drain a device KV cache"
                 ),
             }
         }
