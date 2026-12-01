@@ -37,8 +37,8 @@ pub use device_store::{
 };
 pub use error::{
     ActivationRowsViewError, ActivationStoreError, DeviceCleanupFailure, DeviceStoreError,
-    HostStoreError, KvCacheFailure, KvCacheStoreError, KvCacheViewError, LinearContract,
-    ResidencyError, RuntimeDeviceCapacityError, RuntimeError, SchedulerError,
+    HostStoreError, KvAttentionError, KvCacheFailure, KvCacheStoreError, KvCacheViewError,
+    LinearContract, ResidencyError, RuntimeDeviceCapacityError, RuntimeError, SchedulerError,
 };
 pub use host_store::{HostStore, HostStoreCapacity, HostTensorBuffer, HostWeightGroup};
 pub use kv_cache_store::{

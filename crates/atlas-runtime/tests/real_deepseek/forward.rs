@@ -1051,6 +1051,7 @@ trait ForwardBackend:
     + RmsNormalizationExecutionBackend
     + RotaryExecutionBackend
     + SingleTokenAttentionExecutionBackend
+    + atlas_backend::PrefixAttentionExecutionBackend
     + ResidualExecutionBackend
     + RouterScoreReadbackBackend
     + SiluExecutionBackend
@@ -1076,6 +1077,7 @@ impl<T> ForwardBackend for T where
         + RmsNormalizationExecutionBackend
         + RotaryExecutionBackend
         + SingleTokenAttentionExecutionBackend
+        + atlas_backend::PrefixAttentionExecutionBackend
         + ResidualExecutionBackend
         + RouterScoreReadbackBackend
         + SiluExecutionBackend

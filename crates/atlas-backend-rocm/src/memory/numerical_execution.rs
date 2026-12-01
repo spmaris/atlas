@@ -433,7 +433,7 @@ impl ScaleExecutionBackend for RocmDeviceMemory {
         self.synchronize_numerical(Primitive::Scale)
     }
 }
-
+mod prefix_attention;
 use super::*;
 use crate::ffi;
 use atlas_backend::{

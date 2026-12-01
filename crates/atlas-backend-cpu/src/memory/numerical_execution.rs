@@ -474,7 +474,7 @@ impl ScaleExecutionBackend for ReferenceDeviceMemory {
         self.numerical_sync(Primitive::Scale)
     }
 }
-
+mod prefix_attention;
 use atlas_backend::{
     NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive, RotaryParameters,
 };

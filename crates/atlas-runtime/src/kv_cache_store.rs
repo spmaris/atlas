@@ -7,7 +7,10 @@ use crate::{KvCacheStoreError, KvCacheViewError};
 mod commit_failure;
 mod extension;
 mod lifecycle;
+mod planes;
 mod validation;
+
+pub(crate) use self::planes::KvPlane;
 
 pub use self::commit_failure::KvCacheCommitFailure;
 
@@ -33,6 +36,7 @@ pub enum KvCacheRole {
     Key,
     Value,
     KeyValue,
+    KeyAndValuePlanes,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -131,17 +135,6 @@ impl KvCacheGeometry {
             .checked_mul(self.head_dim)
             .and_then(|elements| elements.checked_mul(ELEMENT_BYTES))
         {
-            Some(value) => Ok(value),
-            None => Err(KvCacheStoreError::GeometryOverflow),
-        }
-    }
-
-    pub fn total_bytes(self) -> Result<u64, KvCacheStoreError> {
-        let row_bytes = match self.row_bytes() {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        match row_bytes.checked_mul(self.sequence_capacity_rows) {
             Some(value) => Ok(value),
             None => Err(KvCacheStoreError::GeometryOverflow),
         }
@@ -393,6 +386,8 @@ pub struct KvCacheStore<A> {
     extension: Option<KvCacheExtension>,
     next_id: u64,
     caches: BTreeMap<KvCacheId, DeviceKvCache<A>>,
+    #[cfg(test)]
+    fail_next_commit_extension: bool,
 }
 
 impl<A: DeviceAllocation> KvCacheStore<A> {
@@ -407,6 +402,8 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
             extension: None,
             next_id: 0,
             caches: BTreeMap::new(),
+            #[cfg(test)]
+            fail_next_commit_extension: false,
         }
     }
 
@@ -435,11 +432,14 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
 
     #[must_use]
     pub const fn available_bytes(&self) -> u64 {
-        self.capacity.bytes().saturating_sub(
-            self.resident_bytes
-                .saturating_add(self.reserved_bytes())
-                .saturating_add(self.quarantined_bytes),
-        )
+        let used = match self.resident_bytes.checked_add(self.reserved_bytes()) {
+            Some(value) => value.checked_add(self.quarantined_bytes),
+            None => None,
+        };
+        match used {
+            Some(used) if used < self.capacity.bytes() => self.capacity.bytes() - used,
+            _ => 0,
+        }
     }
 
     #[must_use]

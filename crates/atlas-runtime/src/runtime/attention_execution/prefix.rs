@@ -6,6 +6,7 @@ where
         + RmsNormalizationExecutionBackend
         + RotaryExecutionBackend
         + SingleTokenAttentionExecutionBackend
+        + PrefixAttentionExecutionBackend
         + ResidualExecutionBackend
         + BlockScaledFp8LinearBackend
         + UnweightedRmsNormalizationExecutionBackend
@@ -27,7 +28,13 @@ where
             .get(operation)
             .and_then(|o| o.attention())
         {
+            if let OperationInput::ActivationWithKvCache { .. } = input {
+                return Err(kv_error(KvAttentionError::LatentUnsupported { operation }));
+            }
             return self.execute_latent_attention(operation, input, measurements);
+        }
+        if let OperationInput::ActivationWithKvCache { kv_cache, .. } = input {
+            return self.execute_cached_attention(operation, input, kv_cache, measurements);
         }
         let checked = match self.validate_attention(operation, input) {
             Ok(v) => v,

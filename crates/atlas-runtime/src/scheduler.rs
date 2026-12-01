@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use atlas_core::{ActivationId, ExecutionContext, ModelPlan, OperationKind, WeightGroupId};
+use atlas_core::{
+    ActivationId, ExecutionContext, KvCacheId, ModelPlan, OperationKind, WeightGroupId,
+};
 
 use crate::WeightSource;
 use crate::{ResidencyManager, ResidencyTier, SchedulerError, TierState};
@@ -61,6 +63,11 @@ pub enum OperationInput {
         execution: ExecutionContext,
         activation: ActivationId,
     },
+    ActivationWithKvCache {
+        execution: ExecutionContext,
+        activation: ActivationId,
+        kv_cache: KvCacheId,
+    },
     Residual {
         execution: ExecutionContext,
         left: ActivationId,
@@ -80,6 +87,7 @@ impl OperationInput {
         match self {
             Self::Token { execution }
             | Self::Activation { execution, .. }
+            | Self::ActivationWithKvCache { execution, .. }
             | Self::Residual { execution, .. }
             | Self::StreamCombine { execution, .. } => execution,
         }
@@ -190,7 +198,10 @@ impl Scheduler {
         match (operation.kind(), input) {
             (OperationKind::Embedding, OperationInput::Token { .. }) => {}
             (OperationKind::LanguageModelHead, OperationInput::Activation { .. }) => {}
-            (OperationKind::Attention { .. }, OperationInput::Activation { .. }) => {}
+            (
+                OperationKind::Attention { .. },
+                OperationInput::Activation { .. } | OperationInput::ActivationWithKvCache { .. },
+            ) => {}
             (
                 OperationKind::Routing { .. } | OperationKind::SparseExperts { .. },
                 OperationInput::Activation { .. },

@@ -91,6 +91,7 @@ where
         + RmsNormalizationExecutionBackend
         + RotaryExecutionBackend
         + SingleTokenAttentionExecutionBackend
+        + atlas_backend::PrefixAttentionExecutionBackend
         + ResidualExecutionBackend
         + atlas_backend::BlockScaledFp8LinearBackend
         + atlas_backend::UnweightedRmsNormalizationExecutionBackend

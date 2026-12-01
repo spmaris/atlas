@@ -7,6 +7,7 @@ where
         + RmsNormalizationExecutionBackend
         + RotaryExecutionBackend
         + SingleTokenAttentionExecutionBackend
+        + atlas_backend::PrefixAttentionExecutionBackend
         + ResidualExecutionBackend
         + RouterScoreReadbackBackend
         + SiluExecutionBackend

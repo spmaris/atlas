@@ -1,4 +1,5 @@
 use super::*;
+use crate::kv_cache_store::KvPlane;
 
 impl<B> Runtime<B>
 where
@@ -6,6 +7,7 @@ where
         + RmsNormalizationExecutionBackend
         + RotaryExecutionBackend
         + SingleTokenAttentionExecutionBackend
+        + PrefixAttentionExecutionBackend
         + ResidualExecutionBackend
         + BlockScaledFp8LinearBackend
         + UnweightedRmsNormalizationExecutionBackend
@@ -172,6 +174,42 @@ where
                     ),
                 )
             }
+            Work::AttendPrefix(q, kv, rows) => {
+                let q = match view(q) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                let keys = match self
+                    .kv_cache_store
+                    .pending_plane_rows_view(kv, KvPlane::Key)
+                {
+                    Ok(v) => v,
+                    Err(e) => return Err(kv_view_error(operation, kv, e)),
+                };
+                let values = match self
+                    .kv_cache_store
+                    .pending_plane_rows_view(kv, KvPlane::Value)
+                {
+                    Ok(v) => v,
+                    Err(e) => return Err(kv_view_error(operation, kv, e)),
+                };
+                let geometry = match PrefixAttentionGeometry::new(
+                    c.plan.heads(),
+                    c.plan.head_dimension(),
+                    rows,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return Err(backend(operation, NumericalExecutionOperation::Execute, e));
+                    }
+                };
+                let started = Instant::now();
+                (
+                    started,
+                    self.device_memory
+                        .execute_prefix_attention(q, keys, values, geometry, output),
+                )
+            }
             Work::Residual(l, r) => {
                 let l = match view(l) {
                     Ok(v) => v,
@@ -203,6 +241,7 @@ where
             Work::Project(..) => self.device_memory.synchronize_linear_execution(),
             Work::Rotate(_) => self.device_memory.synchronize_rotary(),
             Work::Attend(..) => self.device_memory.synchronize_attention(),
+            Work::AttendPrefix(..) => self.device_memory.synchronize_prefix_attention(),
             Work::Residual(..) => self.device_memory.synchronize_residual(),
         };
         crate::observability::add_time(

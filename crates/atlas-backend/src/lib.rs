@@ -18,6 +18,7 @@ mod linear;
 mod normalization;
 mod numerical;
 mod packed_f4;
+mod prefix_attention;
 mod quantization;
 mod readback;
 mod rotary;
@@ -52,6 +53,7 @@ pub use numerical::{
     NumericalExecutionOperation, NumericalGeometryFailure, NumericalOperand, NumericalPrimitive,
 };
 pub use packed_f4::{PackedF4ExecutionBackend, PackedF4Geometry};
+pub use prefix_attention::{PrefixAttentionExecutionBackend, PrefixAttentionGeometry};
 pub use quantization::{
     ActivationQuantizationExecutionBackend, ActivationQuantizationGeometry,
     Bf16RoundingExecutionBackend, Bf16RoundingGeometry, KvFakeQuantizationExecutionBackend,

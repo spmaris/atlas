@@ -30,6 +30,16 @@ pub(super) fn fixture_with_dtype<B: DeviceMemoryBackend>(
     backend: B,
     weight_dtype: StoredDType,
 ) -> (tempfile::TempDir, Runtime<B>) {
+    fixture_with_kv_bytes(capacity, 0, backend, weight_dtype)
+}
+/// Same runtime with a KV-cache partition of `kv_bytes`; the backend must
+/// report at least `288 + capacity + kv_bytes` bytes.
+pub(super) fn fixture_with_kv_bytes<B: DeviceMemoryBackend>(
+    capacity: u64,
+    kv_bytes: u64,
+    backend: B,
+    weight_dtype: StoredDType,
+) -> (tempfile::TempDir, Runtime<B>) {
     let encode = |values: &[f32]| {
         if weight_dtype == StoredDType::Bf16 {
             values
@@ -119,10 +129,11 @@ pub(super) fn fixture_with_dtype<B: DeviceMemoryBackend>(
         plan,
         ok(CheckpointIndex::open(CheckpointSource::SingleFile(path))),
         HostStoreCapacity::new(288),
-        ok(RuntimeDeviceCapacity::new(
+        ok(ok(RuntimeDeviceCapacity::new(
             DeviceStoreCapacity::new(288),
             ActivationStoreCapacity::new(capacity),
-        )),
+        ))
+        .with_kv_caches(KvCacheStoreCapacity::new(kv_bytes))),
         backend,
     ));
     (dir, runtime)
@@ -133,6 +144,7 @@ pub(super) trait PrefixBackend:
     + RmsNormalizationExecutionBackend
     + RotaryExecutionBackend
     + SingleTokenAttentionExecutionBackend
+    + atlas_backend::PrefixAttentionExecutionBackend
     + ResidualExecutionBackend
     + atlas_backend::BlockScaledFp8LinearBackend
     + atlas_backend::UnweightedRmsNormalizationExecutionBackend
@@ -149,6 +161,7 @@ impl<
         + RmsNormalizationExecutionBackend
         + RotaryExecutionBackend
         + SingleTokenAttentionExecutionBackend
+        + atlas_backend::PrefixAttentionExecutionBackend
         + ResidualExecutionBackend
         + atlas_backend::BlockScaledFp8LinearBackend
         + atlas_backend::UnweightedRmsNormalizationExecutionBackend

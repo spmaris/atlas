@@ -9,6 +9,7 @@ mod hyper_connection;
 mod latent_attention;
 mod memory;
 mod packed_f4;
+mod prefix_attention;
 mod quantization;
 
 pub use cpu::CpuBackend;

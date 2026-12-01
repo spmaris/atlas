@@ -53,8 +53,9 @@ pub enum NumericalPrimitive {
     ActivationQuantization,
     KvFakeQuantization,
     Bf16Rounding,
+    PrefixAttention,
 }
-pub const NUMERICAL_PRIMITIVE_COUNT: usize = 19;
+pub const NUMERICAL_PRIMITIVE_COUNT: usize = 20;
 impl NumericalPrimitive {
     pub const fn index(self) -> usize {
         match self {
@@ -77,6 +78,7 @@ impl NumericalPrimitive {
             Self::ActivationQuantization => 16,
             Self::KvFakeQuantization => 17,
             Self::Bf16Rounding => 18,
+            Self::PrefixAttention => 19,
         }
     }
 }

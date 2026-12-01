@@ -240,6 +240,19 @@ unsafe extern "C" {
         output: *mut c_void,
         output_offset: u64,
     ) -> i32;
+    pub(crate) fn atlas_hip_prefix_attention_v1(
+        query: *const c_void,
+        query_offset: u64,
+        keys: *const c_void,
+        key_offset: u64,
+        values: *const c_void,
+        value_offset: u64,
+        heads: u64,
+        head_dim: u64,
+        key_count: u64,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
     pub(crate) fn atlas_hip_residual_v1(
         left: *const c_void,
         left_offset: u64,

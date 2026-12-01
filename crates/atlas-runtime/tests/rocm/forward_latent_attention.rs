@@ -66,6 +66,7 @@ trait Backend:
     + RmsNormalizationExecutionBackend
     + RotaryExecutionBackend
     + SingleTokenAttentionExecutionBackend
+    + atlas_backend::PrefixAttentionExecutionBackend
     + ResidualExecutionBackend
     + RouterScoreReadbackBackend
     + SiluExecutionBackend
@@ -91,6 +92,7 @@ impl<T> Backend for T where
         + RmsNormalizationExecutionBackend
         + RotaryExecutionBackend
         + SingleTokenAttentionExecutionBackend
+        + atlas_backend::PrefixAttentionExecutionBackend
         + ResidualExecutionBackend
         + RouterScoreReadbackBackend
         + SiluExecutionBackend

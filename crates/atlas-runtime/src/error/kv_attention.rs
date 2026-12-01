@@ -1,0 +1,94 @@
+use super::*;
+use crate::KvCacheRole;
+
+#[derive(Debug, Error)]
+pub enum KvAttentionError {
+    #[error("operation {operation} was given unknown or stale KV cache {cache:?}")]
+    UnknownCache { operation: usize, cache: KvCacheId },
+    #[error(
+        "operation {operation} is layer {operation_layer} but KV cache {cache:?} is layer {cache_layer}"
+    )]
+    LayerMismatch {
+        operation: usize,
+        cache: KvCacheId,
+        operation_layer: u32,
+        cache_layer: u32,
+    },
+    #[error("operation {operation} needs a two-plane KV cache but {cache:?} has role {role:?}")]
+    RoleMismatch {
+        operation: usize,
+        cache: KvCacheId,
+        role: KvCacheRole,
+    },
+    #[error(
+        "operation {operation} has {plan_heads} heads of {plan_head_dim} but KV cache {cache:?} has {cache_heads} of {cache_head_dim}"
+    )]
+    ShapeMismatch {
+        operation: usize,
+        cache: KvCacheId,
+        plan_heads: u64,
+        plan_head_dim: u64,
+        cache_heads: u64,
+        cache_head_dim: u64,
+    },
+    #[error("operation {operation} needs an F32 KV cache but {cache:?} stores {actual:?}")]
+    DTypeMismatch {
+        operation: usize,
+        cache: KvCacheId,
+        actual: StoredDType,
+    },
+    #[error(
+        "operation {operation} runs on {expected:?} but KV cache {cache:?} lives on {actual:?}"
+    )]
+    DeviceMismatch {
+        operation: usize,
+        cache: KvCacheId,
+        expected: DeviceId,
+        actual: DeviceId,
+    },
+    #[error(
+        "operation {operation} is at token position {token_position} but KV cache {cache:?} holds {committed_rows} rows"
+    )]
+    PositionMismatch {
+        operation: usize,
+        cache: KvCacheId,
+        token_position: u64,
+        committed_rows: u64,
+    },
+    #[error("KV cache {cache:?} holds all {capacity} rows; operation {operation} cannot append")]
+    CapacityExhausted {
+        operation: usize,
+        cache: KvCacheId,
+        capacity: u64,
+    },
+    #[error("operation {operation} uses latent-sink attention, which has no KV-cache path")]
+    LatentUnsupported { operation: usize },
+    #[error("KV cache {cache:?} refused the extension for operation {operation}")]
+    Extension {
+        operation: usize,
+        cache: KvCacheId,
+        #[source]
+        source: KvCacheStoreError,
+    },
+    #[error("KV cache {cache:?} refused a view for operation {operation}")]
+    View {
+        operation: usize,
+        cache: KvCacheId,
+        #[source]
+        source: KvCacheViewError,
+    },
+    #[error("committing the KV-cache row of operation {operation} to {cache:?} failed")]
+    Commit {
+        operation: usize,
+        cache: KvCacheId,
+        #[source]
+        source: KvCacheStoreError,
+    },
+    #[error("cancelling the KV-cache extension of operation {operation} on {cache:?} failed")]
+    Cancel {
+        operation: usize,
+        cache: KvCacheId,
+        #[source]
+        source: KvCacheStoreError,
+    },
+}

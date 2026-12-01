@@ -13,6 +13,7 @@ mod linear;
 mod normalization;
 mod numerical_validation;
 mod packed_f4;
+mod prefix_attention;
 mod quantization;
 mod rotary;
 mod routing;

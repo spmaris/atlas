@@ -3,6 +3,7 @@ mod deepseek_adapter_forward;
 mod execution_context;
 mod forward_hyper_connection;
 mod forward_scored_routing;
+mod kv_cache_planes;
 mod kv_cache_store;
 mod memory_only_execution_boundary;
 mod residual_stream_embedding;

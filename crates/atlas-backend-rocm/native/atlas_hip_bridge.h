@@ -99,6 +99,11 @@ int32_t atlas_hip_rotary_v1(const void* input, uint64_t input_offset, uint64_t h
 int32_t atlas_hip_attention_prefix_v1(const void* query, uint64_t query_offset,
     const void* key, uint64_t key_offset, const void* value, uint64_t value_offset,
     uint64_t heads, uint64_t width, void* output, uint64_t output_offset);
+/* Attention of one query row over `key_count` cached key rows and value rows of
+ * `heads * head_dim` F32 values; spans are checked by safe Rust. */
+int32_t atlas_hip_prefix_attention_v1(const void* query, uint64_t query_offset,
+    const void* keys, uint64_t key_offset, const void* values, uint64_t value_offset,
+    uint64_t heads, uint64_t head_dim, uint64_t key_count, void* output, uint64_t output_offset);
 int32_t atlas_hip_residual_v1(const void* left, uint64_t left_offset,
     const void* right, uint64_t right_offset, uint64_t features,
     void* output, uint64_t output_offset);

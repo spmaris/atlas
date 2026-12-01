@@ -21,7 +21,8 @@ fn execute(
         | NumericalPrimitive::SinkAttention
         | NumericalPrimitive::ActivationQuantization
         | NumericalPrimitive::KvFakeQuantization
-        | NumericalPrimitive::Bf16Rounding => {
+        | NumericalPrimitive::Bf16Rounding
+        | NumericalPrimitive::PrefixAttention => {
             panic!("packed, block-scaled and hyper-connection spans have their own geometry probes")
         }
         NumericalPrimitive::RmsNormalization => {
@@ -137,7 +138,8 @@ fn aligned_nonzero_spans_preserve_guards_and_all_input_bytes() {
             | NumericalPrimitive::SinkAttention
             | NumericalPrimitive::ActivationQuantization
             | NumericalPrimitive::KvFakeQuantization
-            | NumericalPrimitive::Bf16Rounding => {
+            | NumericalPrimitive::Bf16Rounding
+            | NumericalPrimitive::PrefixAttention => {
                 panic!(
                     "packed, block-scaled and hyper-connection spans have their own geometry probes"
                 )

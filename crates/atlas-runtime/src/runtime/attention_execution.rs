@@ -1,13 +1,15 @@
 use super::*;
+use crate::KvAttentionError;
 use atlas_backend::{
     ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend,
     BlockScaledFp8LinearBackend, KvFakeQuantizationExecutionBackend, LinearExecutionBackend,
-    NumericalExecutionOperation, ResidualExecutionBackend, RmsNormalizationExecutionBackend,
-    RotaryExecutionBackend, RotaryParameters, SingleTokenAttentionExecutionBackend,
-    SinkAttentionExecutionBackend, TailRotaryExecutionBackend,
-    UnweightedRmsNormalizationExecutionBackend,
+    NumericalExecutionOperation, PrefixAttentionExecutionBackend, PrefixAttentionGeometry,
+    ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
+    RotaryParameters, SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
+    TailRotaryExecutionBackend, UnweightedRmsNormalizationExecutionBackend,
 };
 use atlas_core::{AttentionPlan, DENSE_ATTENTION_ROLES, DenseAttentionPlan, ExecutionContext};
+mod cached;
 mod prefix;
 mod work;
 
@@ -28,6 +30,7 @@ enum Work {
     Rotate(ActivationId),
     Attend(ActivationId, ActivationId, ActivationId),
     Residual(ActivationId, ActivationId),
+    AttendPrefix(ActivationId, KvCacheId, u64),
 }
 pub(super) struct Pending<A: DeviceAllocation> {
     pub(super) id: ActivationId,
@@ -35,6 +38,20 @@ pub(super) struct Pending<A: DeviceAllocation> {
 }
 pub(super) fn contract(operation: usize) -> RuntimeError {
     RuntimeError::AttentionContract { operation }
+}
+pub(super) fn kv_error(error: KvAttentionError) -> RuntimeError {
+    RuntimeError::KvAttention(Box::new(error))
+}
+pub(super) fn kv_view_error(
+    operation: usize,
+    cache: KvCacheId,
+    source: crate::KvCacheViewError,
+) -> RuntimeError {
+    kv_error(KvAttentionError::View {
+        operation,
+        cache,
+        source,
+    })
 }
 pub(super) fn backend(
     operation: usize,
@@ -129,7 +146,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             _ => return Err(contract(operation)),
         };
         let activation = match input {
-            OperationInput::Activation { activation, .. } => activation,
+            OperationInput::Activation { activation, .. }
+            | OperationInput::ActivationWithKvCache { activation, .. } => activation,
             _ => return Err(contract(operation)),
         };
         let rotary = match RotaryParameters::new(
@@ -317,6 +335,7 @@ where
         + RmsNormalizationExecutionBackend
         + RotaryExecutionBackend
         + SingleTokenAttentionExecutionBackend
+        + PrefixAttentionExecutionBackend
         + ResidualExecutionBackend
         + BlockScaledFp8LinearBackend
         + UnweightedRmsNormalizationExecutionBackend

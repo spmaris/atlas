@@ -5,10 +5,12 @@ use thiserror::Error;
 use crate::{OperationInput, ResidencyState, ResidencyTier, ResidencyTransition, TierState};
 mod activation_store;
 mod device_store;
+mod kv_attention;
 mod kv_cache_store;
 mod runtime;
 pub use self::activation_store::{ActivationRowsViewError, ActivationStoreError};
 pub use self::device_store::DeviceStoreError;
+pub use self::kv_attention::KvAttentionError;
 pub use self::kv_cache_store::{KvCacheFailure, KvCacheStoreError, KvCacheViewError};
 pub use self::runtime::RuntimeError;
 

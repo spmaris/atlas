@@ -107,6 +107,12 @@ pub enum KvCacheStoreError {
     EvictionWithExtension { id: KvCacheId },
     #[error("removing KV cache {id:?} underflowed resident accounting")]
     ResidentAccountingUnderflow { id: KvCacheId },
+    #[error("KV cache {id:?} is not a two-plane cache")]
+    TwoPlaneRoleRequired { id: KvCacheId },
+    #[error("KV cache {id:?} is a two-plane cache; use the plane views")]
+    TwoPlaneRoleUnsupported { id: KvCacheId },
+    #[error("KV cache {id:?} extension holds {rows} rows, plane access needs exactly one")]
+    PendingRowCount { id: KvCacheId, rows: u64 },
     #[error("KV-cache quarantine accounting overflowed")]
     QuarantineOverflow,
 }

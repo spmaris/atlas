@@ -1,7 +1,11 @@
 use super::*;
 
 impl<A: DeviceAllocation> DeviceKvCache<A> {
-    fn row_span(&self, first_row: u64, rows: u64) -> Result<(u64, u64), KvCacheStoreError> {
+    pub(super) fn row_span(
+        &self,
+        first_row: u64,
+        rows: u64,
+    ) -> Result<(u64, u64), KvCacheStoreError> {
         let row_bytes = match self.geometry.row_bytes() {
             Ok(value) => value,
             Err(source) => return Err(source),
@@ -85,7 +89,10 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
         Ok(extension)
     }
 
-    fn active_extension(&self, id: KvCacheId) -> Result<KvCacheExtension, KvCacheStoreError> {
+    pub(super) fn active_extension(
+        &self,
+        id: KvCacheId,
+    ) -> Result<KvCacheExtension, KvCacheStoreError> {
         match self.extension {
             Some(active) if active.id == id => Ok(active),
             Some(active) => Err(KvCacheStoreError::ExtensionMismatch {
@@ -101,6 +108,10 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_next_commit_extension) {
+            return Err(KvCacheStoreError::MissingExtension { id });
+        }
         let cache = match self.caches.get_mut(&id) {
             Some(value) => value,
             None => return Err(KvCacheStoreError::UnknownCache { id }),
@@ -148,6 +159,11 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
                 }));
             }
         };
+        if cache.geometry.role == KvCacheRole::KeyAndValuePlanes {
+            return Err(KvCacheViewError::Store(
+                KvCacheStoreError::TwoPlaneRoleUnsupported { id },
+            ));
+        }
         let (offset, length) = match cache.row_span(0, cache.committed_rows) {
             Ok(value) => value,
             Err(error) => return Err(KvCacheViewError::Store(error)),
@@ -187,6 +203,11 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
                 }));
             }
         };
+        if cache.geometry.role == KvCacheRole::KeyAndValuePlanes {
+            return Err(KvCacheViewError::Store(
+                KvCacheStoreError::TwoPlaneRoleUnsupported { id },
+            ));
+        }
         let (offset, length) = match cache.row_span(extension.first_row, extension.rows) {
             Ok(value) => value,
             Err(error) => return Err(KvCacheViewError::Store(error)),
