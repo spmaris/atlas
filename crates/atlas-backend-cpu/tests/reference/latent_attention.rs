@@ -1,4 +1,4 @@
-use crate::support::latent_attention as support;
+use atlas_testkit::backend::latent_attention as support;
 
 use atlas_backend::*;
 use atlas_backend_cpu::*;
@@ -859,7 +859,7 @@ fn fault_probe(primitive: NumericalPrimitive, operation: NumericalExecutionOpera
     );
     if operation == NumericalExecutionOperation::Execute {
         assert_eq!(
-            b.read(&out),
+            ok(b.read_allocation_bytes(&out, 0, out.byte_len())),
             vec![0xaa; 32],
             "a failed execute writes nothing"
         );

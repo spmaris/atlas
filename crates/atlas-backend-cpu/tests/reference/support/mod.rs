@@ -9,5 +9,3 @@ pub fn allocation(b: &mut ReferenceDeviceMemory, v: &[u8]) -> ReferenceAllocatio
     ok(b.populate_device_allocation_from_host(&mut a, 0, v));
     a
 }
-
-pub mod latent_attention;

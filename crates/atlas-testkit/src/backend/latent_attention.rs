@@ -1,9 +1,7 @@
-#![allow(dead_code)]
 use atlas_backend::*;
-use atlas_backend_cpu::*;
 use atlas_core::StoredDType;
 
-pub use atlas_testkit::ok;
+pub use crate::ok;
 
 pub fn bytes(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|v| v.to_le_bytes()).collect()
@@ -55,20 +53,18 @@ pub fn ulp_distance(a: f32, b: f32) -> u64 {
     (key(a) - key(b)).unsigned_abs()
 }
 
-pub trait Readable: DeviceMemoryBackend {
-    fn read(&self, allocation: &Self::Allocation) -> Vec<u8>;
-}
-
-impl Readable for ReferenceDeviceMemory {
-    fn read(&self, allocation: &Self::Allocation) -> Vec<u8> {
-        ok(self.read_allocation_bytes(allocation, 0, allocation.byte_len()))
-    }
-}
-
-pub fn floats(raw: &[u8]) -> Vec<f32> {
-    raw.chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect()
+pub fn read<B: BoundedF32ReadbackBackend>(
+    backend: &mut B,
+    allocation: &B::Allocation,
+    bytes: u64,
+) -> Vec<f32> {
+    let mut out = vec![0.0_f32; (bytes / 4) as usize];
+    ok(backend.read_f32_slice(
+        ok(DeviceAllocationView::new(allocation, 0, bytes)),
+        &mut out,
+    ));
+    ok(backend.synchronize_f32_readback());
+    out
 }
 
 pub fn upload<B: DeviceMemoryBackend>(backend: &mut B, raw: &[u8]) -> B::Allocation {
@@ -251,7 +247,7 @@ pub fn f64_sink_attention(
     out
 }
 
-pub fn run_rms<B: UnweightedRmsNormalizationExecutionBackend + Readable>(
+pub fn run_rms<B: UnweightedRmsNormalizationExecutionBackend + BoundedF32ReadbackBackend>(
     backend: &mut B,
     x: &[f32],
     rows: u64,
@@ -267,13 +263,13 @@ pub fn run_rms<B: UnweightedRmsNormalizationExecutionBackend + Readable>(
         ok(DeviceAllocationViewMut::new(&mut output, 0, g.bytes())),
     ));
     ok(backend.synchronize_unweighted_rms_normalization());
-    let out = floats(&backend.read(&output));
+    let out = read(backend, &output, g.bytes());
     release(backend, vec![input, output]);
     out
 }
 
 #[allow(clippy::too_many_arguments, reason = "explicit test operands")]
-pub fn run_rotary<B: TailRotaryExecutionBackend + Readable>(
+pub fn run_rotary<B: TailRotaryExecutionBackend + BoundedF32ReadbackBackend>(
     backend: &mut B,
     x: &[f32],
     rows: u64,
@@ -295,12 +291,12 @@ pub fn run_rotary<B: TailRotaryExecutionBackend + Readable>(
         ok(DeviceAllocationViewMut::new(&mut output, 0, g.bytes())),
     ));
     ok(backend.synchronize_tail_rotary());
-    let out = floats(&backend.read(&output));
+    let out = read(backend, &output, g.bytes());
     release(backend, vec![input, output]);
     out
 }
 
-pub fn run_sink<B: SinkAttentionExecutionBackend + Readable>(
+pub fn run_sink<B: SinkAttentionExecutionBackend + BoundedF32ReadbackBackend>(
     backend: &mut B,
     q: &[f32],
     keys: &[f32],
@@ -336,7 +332,7 @@ pub fn run_sink<B: SinkAttentionExecutionBackend + Readable>(
         )),
     ));
     ok(backend.synchronize_sink_attention());
-    let out = floats(&backend.read(&output));
+    let out = read(backend, &output, g.query_bytes());
     release(backend, vec![qa, ka, sa, output]);
     out
 }

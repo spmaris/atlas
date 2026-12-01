@@ -1,17 +1,14 @@
-#[path = "../../../atlas-backend-cpu/tests/reference/support/latent_attention.rs"]
-mod support;
-
+//! ROCm parity for the latent-sink attention primitives against the CPU
+//! reference. The weightless RMS has no transcendental and must be bit
+//! identical; the rotary at position 0 (`cos 0 = 1`, `sin 0 = 0` exactly) must
+//! be bit identical including signed zeros; everything else is held to the
+//! repository tolerance `1e-5 * (1 + |reference|)`, where only `expf`, `sinf`
+//! and `cosf` can differ from the CPU in the last bits.
 use atlas_backend::*;
 use atlas_backend_cpu::*;
 use atlas_backend_rocm::*;
 use atlas_core::StoredDType;
-use support::*;
-
-impl Readable for RocmDeviceMemory {
-    fn read(&self, allocation: &Self::Allocation) -> Vec<u8> {
-        ok(self.read_allocation_bytes(allocation, 0, allocation.byte_len()))
-    }
-}
+use atlas_testkit::backend::latent_attention::*;
 
 fn within_tolerance(actual: f32, reference: f32) -> bool {
     (actual - reference).abs() <= 1e-5 * (1.0 + reference.abs())
