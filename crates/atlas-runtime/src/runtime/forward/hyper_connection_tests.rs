@@ -6,27 +6,11 @@ use atlas_backend::DeviceMemoryOperation;
 use atlas_backend_cpu::{
     AllocationSerial, DeviceMemoryOutcome, ReferenceDeviceMemory, ReferenceFaultPlan, ReleaseKind,
 };
-use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{ExecutionTraceId, TokenPosition};
 use atlas_models::synthetic::SyntheticMoeConfig;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[allow(
-    dead_code,
-    reason = "the shared fixture is included whole; this module uses a subset"
-)]
-mod fixtures {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/forward_fixture.rs"
-    ));
-}
-mod hc {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/hc_fixture.rs"
-    ));
-}
+use atlas_testkit::hc_fixture as hc;
 use std::fs;
 
 use atlas_testkit::ok;

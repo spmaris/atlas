@@ -4,20 +4,13 @@ use crate::{
 };
 use atlas_backend::DeviceMemoryOperation;
 use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceFaultPlan, ReleaseKind};
-use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{ExecutionTraceId, TokenPosition};
 use atlas_models::{
     ModelAdapter,
     synthetic::{SyntheticMoeAdapter, SyntheticMoeConfig},
 };
-use std::fs;
 
-mod fixtures {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/forward_fixture.rs"
-    ));
-}
+use atlas_testkit::forward_fixture as fixtures;
 
 use atlas_testkit::ok;
 

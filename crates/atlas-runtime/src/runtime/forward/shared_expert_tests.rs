@@ -22,16 +22,10 @@ use atlas_models::{
 use std::collections::BTreeSet;
 use std::fs;
 
-mod fixtures {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/forward_fixture.rs"
-    ));
-}
-use fixtures::*;
+use atlas_testkit::forward_fixture::*;
 include!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/support/forward_oracle.rs"
+    "/tests/runtime/support/forward_oracle.rs"
 ));
 
 use atlas_testkit::ok;

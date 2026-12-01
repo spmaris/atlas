@@ -5,7 +5,10 @@
 //! of `atlas-runtime` link this crate, and a dependency path back to
 //! `atlas-runtime` would give those tests two distinct copies of its types.
 
+pub mod backend;
 pub mod deepseek_adapter_fixture;
+pub mod forward_fixture;
+pub mod hc_fixture;
 pub mod latent_fixture;
 
 #[track_caller]

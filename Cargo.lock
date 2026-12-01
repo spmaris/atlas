@@ -179,6 +179,7 @@ dependencies = [
 name = "atlas-testkit"
 version = "0.1.0"
 dependencies = [
+ "atlas-backend",
  "atlas-checkpoint",
  "atlas-core",
  "atlas-models",

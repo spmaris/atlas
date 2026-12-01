@@ -6,7 +6,7 @@ use {atlas_backend::*, atlas_backend_cpu::*};
 mod fixtures {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/attention.rs"
+        "/tests/runtime/support/attention.rs"
     ));
 }
 use fixtures::*;

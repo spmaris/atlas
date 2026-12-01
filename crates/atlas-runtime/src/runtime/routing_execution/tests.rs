@@ -6,7 +6,7 @@ use {atlas_backend::*, atlas_backend_cpu::*};
 mod fixtures {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/routing.rs"
+        "/tests/runtime/support/routing.rs"
     ));
 }
 use fixtures::*;
@@ -61,7 +61,7 @@ fn primary_readback_and_secondary_release_errors_survive_permanent_quarantine() 
 mod scored_fixtures {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/scored_routing.rs"
+        "/tests/runtime/support/scored_routing.rs"
     ));
 }
 use scored_fixtures::*;

@@ -6,7 +6,7 @@ use {atlas_backend::*, atlas_backend_cpu::*};
 mod fixtures {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/expert.rs"
+        "/tests/runtime/support/expert.rs"
     ));
 }
 use fixtures::*;
@@ -17,7 +17,7 @@ use fixtures::*;
 mod shared_fixtures {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/shared_expert.rs"
+        "/tests/runtime/support/shared_expert.rs"
     ));
 }
 use shared_fixtures::*;
