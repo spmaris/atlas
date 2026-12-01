@@ -9,13 +9,13 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use atlas_backend::{
-    BackendError, BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend, DeviceMemoryBackend,
-    EmbeddingExecutionBackend, HyperConnectionExecutionBackend, LinearExecutionBackend,
-    MultiplyExecutionBackend, PackedF4ExecutionBackend, ResidualExecutionBackend,
-    RmsNormalizationExecutionBackend, RotaryExecutionBackend, RouterScoreReadbackBackend,
-    ScaleExecutionBackend, SiluExecutionBackend, SingleTokenAttentionExecutionBackend,
-    SinkAttentionExecutionBackend, TailRotaryExecutionBackend,
-    UnweightedRmsNormalizationExecutionBackend,
+    BackendError, BackendKind, BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend, DeviceId,
+    DeviceMemoryBackend, EmbeddingExecutionBackend, HyperConnectionExecutionBackend,
+    LinearExecutionBackend, MultiplyExecutionBackend, PackedF4ExecutionBackend,
+    ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
+    RouterScoreReadbackBackend, ScaleExecutionBackend, SiluExecutionBackend,
+    SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
+    TailRotaryExecutionBackend, UnweightedRmsNormalizationExecutionBackend,
 };
 use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_checkpoint::{CheckpointError, CheckpointIndex, CheckpointSource};
@@ -32,6 +32,16 @@ use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, Runtime,
     RuntimeDeviceCapacity, RuntimeError, TokenSummary,
 };
+
+mod consistency;
+mod stepped;
+mod stepped_slots;
+
+use consistency::{
+    assert_cold_accounting, assert_stepped, expected_bytes, routed_bytes, selected_layers,
+    stage_asserted,
+};
+use stepped::run_stepped;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum ContractGap {
@@ -1098,6 +1108,7 @@ struct ForwardEvidence {
     runtime_new: std::time::Duration,
     forward: std::time::Duration,
     logits_read: std::time::Duration,
+    device: DeviceId,
 }
 
 fn read_logits<B: Readable>(
@@ -1221,6 +1232,7 @@ fn run_forward<B: ForwardBackend>(
         runtime_new,
         forward,
         logits_read,
+        device: runtime.device_memory().device().id(),
     })
 }
 
@@ -1272,6 +1284,23 @@ fn print_evidence(label: &str, evidence: &ForwardEvidence) {
         summary.h2d_bytes
     );
     println!(
+        "{label}: bytes checkpoint={}/{} h2d={}/{} h2d_uncertain={} score_readback={}/{} logits_readback={}/{} logits_readback_uncertain={} (done/attempted)",
+        summary.checkpoint_bytes,
+        summary.checkpoint_bytes_attempted,
+        summary.h2d_bytes,
+        summary.h2d_bytes_attempted,
+        summary.h2d_bytes_uncertain,
+        summary.score_readback_bytes,
+        summary.score_readback_bytes_attempted,
+        summary.logits_readback_bytes,
+        summary.logits_readback_bytes_attempted,
+        summary.logits_readback_bytes_uncertain
+    );
+    println!(
+        "{label}: device={:?} cleanup={:?} failed={} measurement_saturated={}",
+        evidence.device, summary.cleanup, summary.failed, summary.measurement_saturated
+    );
+    println!(
         "{label}: resident host_bytes={} device_weight_bytes={} activation_bytes={} quarantined_bytes={}",
         evidence.host_resident_bytes,
         evidence.device_resident_bytes,
@@ -1288,6 +1317,14 @@ fn print_evidence(label: &str, evidence: &ForwardEvidence) {
         summary.synchronization_nanoseconds / 1_000_000,
         summary.score_readback_nanoseconds / 1_000_000,
         summary.logits_readback_nanoseconds / 1_000_000,
+    );
+    println!(
+        "{label}: nanoseconds preparation={} execution={} synchronization={} score_readback={} logits_readback={}",
+        summary.preparation_nanoseconds,
+        summary.execution_nanoseconds,
+        summary.synchronization_nanoseconds,
+        summary.score_readback_nanoseconds,
+        summary.logits_readback_nanoseconds
     );
 }
 
@@ -1336,10 +1373,14 @@ fn attention_layer_count(plan: &ModelPlan) -> usize {
         .count()
 }
 
+type OracleRouting = (Vec<usize>, Vec<f32>, Vec<f32>);
+
 struct OracleReference {
     selected_token: u32,
     logits: Vec<f32>,
     routed_experts: BTreeMap<u32, Vec<u32>>,
+    tensors: BTreeMap<String, Vec<f32>>,
+    routing: BTreeMap<u32, OracleRouting>,
     elapsed: std::time::Duration,
 }
 
@@ -1379,7 +1420,25 @@ fn run_oracle(
         Err(source) => return Err(HarnessError::Oracle { source }),
     };
     let mut routed_experts = BTreeMap::new();
+    let mut routing = BTreeMap::new();
     for layer in 0..layers {
+        match (
+            output.routing_ids(layer),
+            output.routing_scores(layer),
+            output.routing_weights(layer),
+        ) {
+            (Some(ids), Some(scores), Some(weights)) => {
+                routing.insert(
+                    layer as u32,
+                    (ids.to_vec(), scores.to_vec(), weights.to_vec()),
+                );
+            }
+            _ => {
+                return Err(HarnessError::OracleDisagreesWithPlan {
+                    reason: "the oracle produced no routing stage for a layer",
+                });
+            }
+        }
         let ids = match output.routing_ids(layer) {
             Some(value) => value,
             None => {
@@ -1392,10 +1451,18 @@ fn run_oracle(
         sorted.sort_unstable();
         routed_experts.insert(layer as u32, sorted);
     }
+    let mut tensors = BTreeMap::new();
+    for stage in output.stages {
+        if let oracle::summary::StageValue::Tensor { values, .. } = stage.value {
+            tensors.insert(stage.name, values);
+        }
+    }
     Ok(OracleReference {
         selected_token: output.selected_token,
         logits: output.logits,
         routed_experts,
+        tensors,
+        routing,
         elapsed: started.elapsed(),
     })
 }
@@ -1428,14 +1495,27 @@ fn compare_logits(actual: &[f32], reference: &[f32]) -> LogitComparison {
         if a.to_bits() != r.to_bits() {
             comparison.bit_mismatches += 1;
         }
-        let difference = (f64::from(*a) - f64::from(*r)).abs();
+        // `f64::max` ignores NaN: a non-finite difference of differing bits counts as infinite.
+        let difference = if a.to_bits() == r.to_bits() {
+            0.0
+        } else {
+            let value = (f64::from(*a) - f64::from(*r)).abs();
+            if value.is_nan() || !a.is_finite() || !r.is_finite() {
+                f64::INFINITY
+            } else {
+                value
+            }
+        };
         comparison.max_abs = comparison.max_abs.max(difference);
         if *r != 0.0 {
             comparison.max_rel = comparison.max_rel.max(difference / f64::from(r.abs()));
         }
-        comparison.max_scaled = comparison
-            .max_scaled
-            .max(difference / (1.0 + f64::from(r.abs())));
+        let scaled = if difference.is_infinite() {
+            f64::INFINITY
+        } else {
+            difference / (1.0 + f64::from(r.abs()))
+        };
+        comparison.max_scaled = comparison.max_scaled.max(scaled);
         comparison.max_ulp = comparison.max_ulp.max(fixture::ulp_distance(*a, *r));
     }
     let actual_top: Vec<usize> = top_logits(actual, 5).into_iter().map(|(t, _)| t).collect();
@@ -1532,12 +1612,16 @@ fn report_mode_difference(
 
 #[cfg(feature = "rocm")]
 mod real {
-    use atlas_backend::{
-        BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceSelection, select_device,
-    };
+    use atlas_backend::{DeviceDiscovery, DeviceInfo, DeviceSelection, select_device};
     use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
 
+    use super::consistency::StageTolerance;
     use super::*;
+
+    /// Scaled bound of the residual-stream stages against the oracle, set after the first
+    /// measured F32 run: the worst stage (`layer_42_hc_ffn_post`) was 4.6e-4, BF16 rounding
+    /// flips accumulated over the layers; the logits stay within `LOGIT_TOLERANCE`.
+    const HIDDEN_STAGE_TOLERANCE: f64 = 1e-3;
 
     /// Documented ROCm tolerance against the oracle logits, in the repository's
     /// scaled form `|actual - reference| <= TOLERANCE * (1 + |reference|)`, the
@@ -1650,8 +1734,13 @@ mod real {
             load_elapsed.as_millis()
         );
         let layers = attention_layer_count(&plan);
+        let expected = match expected_bytes(&plan, &requirement) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
         drop(plan);
         drop(checkpoint);
+        let requested = DeviceId::new(BackendKind::Rocm, ordinal);
 
         let first = match rocm_forward(&device, capacities, qat) {
             Ok(value) => value,
@@ -1659,12 +1748,22 @@ mod real {
         };
         print_evidence("run 1", &first);
         assert_run_is_consistent(&requirement, layers, &first);
+        assert_eq!(
+            first.device, requested,
+            "the runtime reports the requested device"
+        );
+        assert_cold_accounting("run 1", &expected, &first, Some(&requested));
         let second = match rocm_forward(&device, capacities, qat) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
         print_evidence("run 2", &second);
         assert_run_is_consistent(&requirement, layers, &second);
+        assert_eq!(
+            second.device, requested,
+            "the runtime reports the requested device"
+        );
+        assert_cold_accounting("run 2", &expected, &second, None);
         assert_eq!(first.selected_token, second.selected_token);
         assert_eq!(first.routed_experts, second.routed_experts);
         let identical = first.logits.len() == second.logits.len()
@@ -1713,6 +1812,34 @@ mod real {
                 );
             }
         }
+
+        let (checkpoint, plan) = match load_audited_plan(qat) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let memory = match RocmDeviceMemory::open(device.clone()) {
+            Ok(value) => value,
+            Err(source) => return Err(HarnessError::DeviceUnavailable { source }),
+        };
+        let stepped = match run_stepped(
+            plan,
+            checkpoint,
+            capacities,
+            memory,
+            &selected_layers(layers),
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let tolerance = if qat {
+            None
+        } else {
+            Some(StageTolerance {
+                logits: LOGIT_TOLERANCE,
+                hidden: HIDDEN_STAGE_TOLERANCE,
+            })
+        };
+        assert_stepped("rocm_stepped", &stepped, &first, &reference, tolerance);
         Ok(())
     }
 
@@ -1851,6 +1978,10 @@ mod cpu_reference {
             return Err(error);
         }
         let layers = attention_layer_count(&plan);
+        let expected = match expected_bytes(&plan, &requirement) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
         let evidence = match run_forward(
             plan,
             checkpoint,
@@ -1862,6 +1993,8 @@ mod cpu_reference {
         };
         print_evidence("cpu run", &evidence);
         assert_run_is_consistent(&requirement, layers, &evidence);
+        assert_eq!(evidence.device.backend(), BackendKind::Cpu);
+        assert_cold_accounting("cpu run", &expected, &evidence, Some(&evidence.device));
         let reference = match run_oracle(layers, numerics) {
             Ok(value) => value,
             Err(error) => return Err(error),
@@ -1882,6 +2015,22 @@ mod cpu_reference {
         println!(
             "cpu_vs_oracle: logits bit-identical, token equal, routing identical in all {layers} layers"
         );
+
+        let (checkpoint, plan) = match load_audited_plan(qat) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let stepped = match run_stepped(
+            plan,
+            checkpoint,
+            capacities,
+            ReferenceDeviceMemory::with_reported_capacity(reported_device_bytes),
+            &selected_layers(layers),
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        assert_stepped("cpu_stepped", &stepped, &evidence, &reference, None);
         Ok(())
     }
 
@@ -2502,6 +2651,26 @@ mod tests {
     }
 
     #[test]
+    fn non_finite_values_count_as_infinite_difference_unless_bit_identical() {
+        let reference = [1.0_f32, 2.0, 3.0];
+        let nan_actual = [1.0_f32, f32::NAN, 3.0];
+        let comparison = compare_logits(&nan_actual, &reference);
+        assert_eq!(comparison.max_scaled, f64::INFINITY);
+        assert_eq!(comparison.max_abs, f64::INFINITY);
+        let nan_reference = compare_logits(&reference, &nan_actual);
+        assert_eq!(nan_reference.max_scaled, f64::INFINITY);
+        let infinite = [1.0_f32, f32::INFINITY, 3.0];
+        assert_eq!(
+            compare_logits(&infinite, &reference).max_scaled,
+            f64::INFINITY
+        );
+        let identical = compare_logits(&nan_actual, &nan_actual);
+        assert_eq!(identical.bit_mismatches, 0);
+        assert_eq!(identical.max_abs, 0.0);
+        assert_eq!(identical.max_scaled, 0.0);
+    }
+
+    #[test]
     fn comparison_statistics_count_bits_ulps_and_top_five_overlap() {
         let reference = [1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0, 0.0];
         let exact = compare_logits(&reference, &reference);
@@ -2524,6 +2693,41 @@ mod tests {
         let right = routing(&[(0, &[1, 2]), (1, &[3, 9]), (2, &[5, 7])]);
         assert_eq!(routing_differences(&left, &left), (None, 0));
         assert_eq!(routing_differences(&left, &right), (Some(1), 2));
+    }
+
+    #[test]
+    fn layers_are_selected_early_middle_and_final() {
+        assert_eq!(selected_layers(43), vec![0, 21, 42]);
+        assert_eq!(selected_layers(2), vec![0, 1]);
+        assert_eq!(selected_layers(1), vec![0]);
+        assert!(selected_layers(0).is_empty());
+    }
+
+    #[test]
+    fn routed_bytes_sum_the_selected_experts_and_reject_unknown_ones() {
+        let experts: BTreeMap<(u32, u32), u64> = [((0, 1), 10), ((0, 2), 20), ((1, 1), 40)]
+            .into_iter()
+            .collect();
+        let routed: BTreeMap<u32, Vec<u32>> = [(0, vec![1, 2]), (1, vec![1])].into_iter().collect();
+        assert_eq!(routed_bytes(&experts, &routed), Some(70));
+        assert_eq!(routed_bytes(&experts, &BTreeMap::new()), Some(0));
+        let unknown: BTreeMap<u32, Vec<u32>> = [(1, vec![2])].into_iter().collect();
+        assert_eq!(routed_bytes(&experts, &unknown), None);
+    }
+
+    #[test]
+    fn stages_are_asserted_only_where_routing_matched() {
+        assert!(stage_asserted("logits", None));
+        assert!(stage_asserted("layer_42_ffn_out", None));
+        assert!(stage_asserted("embed", Some(3)));
+        assert!(stage_asserted("layer_2_hc_ffn_post", Some(3)));
+        assert!(stage_asserted("layer_3_attn_out", Some(3)));
+        assert!(stage_asserted("layer_3_ffn_norm", Some(3)));
+        assert!(!stage_asserted("layer_3_ffn_out", Some(3)));
+        assert!(!stage_asserted("layer_3_hc_ffn_post", Some(3)));
+        assert!(!stage_asserted("layer_4_attn_norm", Some(3)));
+        assert!(!stage_asserted("final_norm", Some(3)));
+        assert!(!stage_asserted("logits", Some(3)));
     }
 }
 

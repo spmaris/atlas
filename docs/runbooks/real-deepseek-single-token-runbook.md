@@ -447,13 +447,58 @@ Numerics (implemented by Task 6.2.10 under `DynamicBlockFp8Ue8m0`):
   FP8/FP4 linears (`model.py:108-118`, `kernel.py:105-127`), and BF16 rounding
   after linears (`model.py:25-32`, `151-153`).
 
-## Evidence fields Task 6.3 still has to add
+## Evidence and assertions of Task 6.3
 
-Done in Task 6.2.9 and printed by the harness: derived capacities (above), operation
-count, selected token, logit count, min/max, top 5, logits hash, tier hit counters,
-checkpoint and H2D bytes, resident bytes per store, per-phase times, device identity,
-token and logit agreement with the oracle with the tolerance stated, per-layer routing
-agreement, determinism across two runs.
+Each of the four full-token tests now also runs the 305-operation plan one scheduler
+action at a time on a fresh runtime (`forward/stepped.rs`), built only after the single-call
+runtime of the run was dropped, and reads back selected stages. Layers are early, middle and
+final (`selected_layers`: 0, 21, 42). Accounting and comparison live in `forward/consistency.rs`.
+
+Printed lines (label `run 1`, `run 2`, `cpu run`, then `rocm_stepped` / `cpu_stepped`):
+
+- `bytes checkpoint=A/B h2d=A/B ... (done/attempted)`, `device=DeviceId {..} cleanup=.. failed=..`
+  and a `nanoseconds` line: the summary's byte, device and exact phase-time fields.
+- `accounting routed_bytes=.. non_routed_bytes=.. total=..`
+- `stage <name> elements bit_mismatches max_abs max_scaled asserted=<bool>` for `embed`,
+  `layer_{0,21,42}_{attn_norm,attn_out,ffn_norm,ffn_out,hc_attn_post,hc_ffn_post}`, `hc_head`,
+  `final_norm` and `logits`, against the oracle stage of the same name.
+- `routing layer L rank_order_equal weight_max_abs score_max_abs bit_mismatches` for the
+  selected layers: the runtime's ranked decision against the oracle's ids, scores and weights.
+- `stepped staging summary_checkpoint_bytes direct_host_bytes direct_device_bytes direct_groups`.
+
+Asserted (all four tests, cold runtime at position 0):
+
+- Tier counts: every selected expert is a storage hit (`ram_hits == vram_hits == 0`). Only
+  routed experts are counted: `TokenExecution::selected` in
+  `crates/atlas-runtime/src/observability.rs` adds one hit per `WeightSource`.
+- Bytes: `checkpoint_bytes == checkpoint_bytes_attempted == h2d_bytes == h2d_bytes_attempted ==`
+  routed experts' stored bytes (258 x 13369344 = 3449290752) plus every non-routed group the
+  operations require (8845959388) = 12295250140, each staged once. Checkpoint bytes accumulate
+  each tensor's stored length in `crates/atlas-runtime/src/runtime/host_residency.rs:139-175`,
+  H2D bytes in `crates/atlas-runtime/src/runtime/device_residency.rs:212-246`; stored length is
+  `ceil(elements * bits / 8)` (`tensor_stored_bytes`). `h2d_bytes_uncertain == 0`; logits
+  readback bytes are `129280 * 4` attempted and done; no saturation; `cleanup == Released`
+  (the routing step releases its scratch, `token_routing.rs:46`); the reported device id is the
+  requested one (ROCm ordinal 0) or the CPU backend.
+- Stepped run: logits bit-identical to the single-call run, same routing, same tier counts.
+  The runtime records preparation only inside its private driver and the routing step, so in
+  the stepped walk the summary covers routing, the routed experts and the router/shared groups
+  prepared inside the routing step (4640322048 bytes), and the walk's own staging of the other
+  133 groups (7654928092 bytes, each checked against the plan's stored bytes) is tallied from
+  the `HostLoaded`/`DeviceLoaded` outcomes. Their sum is the full run's 12295250140.
+- Stages and router values against the oracle: CPU (both numerics) and ROCm QAT are
+  bit-exact in every captured stage (0 mismatches in all 25 stages). ROCm F32 is not
+  bit-exact (GPU `expf`, BF16 rounding flips): logits within `1e-5 * (1 + |ref|)` (measured
+  3.7e-6) and hidden-state stages within `1e-3 * (1 + |ref|)` (measured worst
+  `layer_42_hc_ffn_post` 4.6e-4; `layer_0` stages are within 1.5e-6).
+- ROCm F32 flip rule: stages are asserted only where routing matched the oracle. With no
+  routing flip every stage is asserted; with a first flip at layer F, the stages of layers
+  before F, `embed`, and in layer F the stages before its routing (`attn_norm`, `attn_out`,
+  `hc_attn_post`, `ffn_norm`) are asserted, everything later is printed with `asserted=false`
+  (`stage_asserted`; unit-tested). The token-0 run has no flip.
+
+Not covered: `*_pre` stages and the shared expert alone (not observable through the runtime's
+public outputs); per-layer comparison of layers other than the three selected ones.
 
 Still open:
 
@@ -461,7 +506,5 @@ Still open:
   per-operation activation peak and the weight totals are).
 - Per-stage timings below the phase level (index and plan are one figure; staging and
   execution are the summary's preparation, execution and synchronization sums).
-- Per-layer hidden-state comparison: not possible from a full run (activations are
-  retired at last use); it needs the debug retention the plan text leaves to later work.
 - A cold-cache (first read from NVMe) run is not recorded separately: the recorded
   runs read through a warm page cache.
