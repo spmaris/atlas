@@ -6,6 +6,7 @@ use atlas_runtime::*;
 mod fixtures {
     include!("../runtime/support/expert.rs");
 }
+use crate::TEST_LOCK;
 use fixtures::*;
 type Event = std::collections::BTreeMap<String, String>;
 #[derive(Default)]
@@ -28,6 +29,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
 }
 #[test]
 fn every_attempt_has_exactly_one_terminal_result_and_cleanup_is_not_execution_status() {
+    let _guard = ok(TEST_LOCK.lock());
     use tracing_subscriber::layer::SubscriberExt;
     for mode in 0..5 {
         let faults = match mode {
@@ -111,6 +113,7 @@ fn with_message<'a>(events: &'a [Event], message: &str) -> Vec<&'a Event> {
 }
 #[test]
 fn the_shared_expert_has_its_own_event_and_is_never_counted_as_a_routed_expert() {
+    let _guard = ok(TEST_LOCK.lock());
     let (result, events) = shared_events(ReferenceFaultPlan::new());
     assert!(result.is_ok());
     let routed = with_message(&events, "expert execution finished");
@@ -139,6 +142,7 @@ fn the_shared_expert_has_its_own_event_and_is_never_counted_as_a_routed_expert()
 }
 #[test]
 fn a_shared_expert_failure_is_reported_once_and_ends_the_operation_failed() {
+    let _guard = ok(TEST_LOCK.lock());
     let (result, events) = shared_events(ReferenceFaultPlan::new().fail_numerical_on_call(
         NumericalPrimitive::BlockScaledFp8Linear,
         NumericalExecutionOperation::Execute,

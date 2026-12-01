@@ -1,3 +1,8 @@
+#![allow(
+    dead_code,
+    reason = "each test binary uses a subset of the shared support module"
+)]
+
 use std::{fs, path::Path};
 
 pub struct TwoShardFixture {
