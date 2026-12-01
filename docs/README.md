@@ -1,0 +1,52 @@
+# Atlas Documentation
+
+This directory records durable Atlas architecture and implementation decisions.
+`AGENTS.md` remains the authoritative engineering policy; these documents
+explain why the current foundation has its particular shape.
+
+## Plans and designs
+
+- [Foundation follow-ups design](design/foundation-followups-design.md)
+- [Foundation follow-ups implementation plan](design/foundation-followups-plan.md)
+- [Single-token forward pass and generation plan](design/atlas-single-token-forward-generation-plan.md)
+- [Single-token dense linear design](design/single-token-linear-design.md)
+- [Forward-execution progress and continuation](design/single-token-forward-progress.md)
+- [Task 6.2: DeepSeek-V4-Flash position-0 contracts plan](design/real-deepseek-position-zero-plan.md)
+
+## Runbooks
+
+- [Real DeepSeek single-token harness runbook](runbooks/real-deepseek-single-token-runbook.md)
+
+## Research & Long-Term Architecture
+
+- [Maintainer architectural roadmap, master bibliography, and Milestone 6.2 rulings](research/atlas-maintainer-roadmap-and-m6-decisions.md)
+- [Architecture review, workstation roofline, and 2025–2026 ROCm/Linux techniques](research/atlas-research-and-optimization-techniques.md)
+- [Cross-backend architecture (Apple Silicon, CUDA, Unified APUs) and niche techniques](research/atlas-cross-backend-and-niche-techniques.md)
+- [Sparse-MoE architecture physics, multi-tier caching, and split execution](research/atlas-moe-caching-and-split-execution.md)
+
+## Architecture decisions
+
+- [ADR 0001: Stable logical tensor identity](adr/0001-stable-logical-tensor-identity.md)
+- [ADR 0002: Model-owned tensor declarations](adr/0002-model-owned-tensor-declarations.md)
+- [ADR 0003: Required and routed weight groups](adr/0003-required-and-routed-weight-groups.md)
+- [ADR 0004: Independent residency tier state](adr/0004-independent-residency-tier-state.md)
+- [ADR 0005: Packed FP4 physical and logical layouts](adr/0005-packed-fp4-layout.md)
+- [ADR 0006: Explicit unsupported MTP scope](adr/0006-explicit-unsupported-mtp-scope.md)
+- [ADR 0007: Checkpoint payload and host-buffer ownership](adr/0007-checkpoint-payload-and-host-buffer-ownership.md)
+- [ADR 0008: Device memory and atomic device-store ownership](adr/0008-device-memory-and-atomic-device-store-ownership.md)
+- [ADR 0009: Embedding execution and device activation ownership](adr/0009-embedding-execution-and-device-activation-ownership.md)
+- [ADR 0010: Dense linear execution and trace correlation](adr/0010-dense-linear-execution-and-trace-correlation.md)
+- [ADR 0011: Synchronous dense single-token attention prefix](adr/0011-synthetic-attention-prefix.md)
+- [ADR 0012: Explicit routing and token-local tier evidence](adr/0012-routing-and-tier-evidence.md)
+- [ADR 0013: Synchronous selected-expert execution](adr/0013-selected-expert-execution.md)
+- [ADR 0014: Single-token forward coordination](adr/0014-single-token-forward-coordination.md)
+- [ADR 0015: DeepSeek-V4 position-0 contracts, numerics policy seam, and backend-resident hyper-connections](adr/0015-deepseek-v4-position-zero-contracts.md)
+- [ADR 0016: Workspace layout and test placement](adr/0016-workspace-layout-and-test-placement.md)
+
+Each ADR line 3 is `Status: <value>`, where the value is one of `Proposed`,
+`Accepted`, `Superseded by ADR NNNN` or `Deprecated`. Documents dated before
+ADR 0016 use the old crate names (`atlas-backends`, `atlas-utils`) and file
+paths; they are left as written.
+
+Future documentation should link from this index and keep model-specific facts
+inside the relevant adapter documentation.
