@@ -45,16 +45,26 @@ fn capture<T>(body: impl FnOnce() -> T) -> (T, Vec<std::collections::BTreeMap<St
 #[test]
 fn terminal_events_distinguish_token_positions_and_never_report_false_completion() {
     let _guard = ok(TEST_LOCK.lock());
-    let (_d, mut r) = fixture(80, ReferenceFaultPlan::new());
+    let backend = ReferenceDeviceMemory::with_reported_capacity(288 + 80 + 512);
+    let (_d, mut r) = fixture_with_kv_bytes(80, 512, backend, StoredDType::F32);
     let input = prepare(&mut r);
+    let kv = ok(r.create_kv_cache(KvCacheGeometry::new(
+        0,
+        KvCacheRole::KeyAndValuePlanes,
+        2,
+        2,
+        2,
+        StoredDType::F32,
+    )));
     let (_, events) = capture(|| {
-        for position in [1, 2] {
+        for position in [0, 1] {
             let out = match ok(
                 r.execute_attention_scheduler_action(SchedulerAction::Execute {
                     operation_index: 1,
-                    input: OperationInput::Activation {
+                    input: OperationInput::ActivationWithKvCache {
                         execution: context(position),
                         activation: input,
+                        kv_cache: kv,
                     },
                 }),
             ) {
@@ -69,7 +79,7 @@ fn terminal_events_distinguish_token_positions_and_never_report_false_completion
         .filter(|e| e.get("message").map(String::as_str) == Some("attention execution finished"))
         .collect();
     assert_eq!(terminal.len(), 2);
-    for (event, position) in terminal.iter().zip(["1", "2"]) {
+    for (event, position) in terminal.iter().zip(["0", "1"]) {
         for (field, value) in [
             ("execution_trace_id", "92"),
             ("token_id", "0"),
@@ -260,26 +270,64 @@ fn invalid_inputs_are_rejected_before_any_backend_work() {
     let (_d, mut r) = fixture(80, ReferenceFaultPlan::new());
     let input = prepare(&mut r);
     let before = ok(r.device_memory().probe().timeline()).len();
-    for supplied in [
-        OperationInput::Token {
-            execution: context(1),
-        },
+    let refused = |r: &mut Runtime<ReferenceDeviceMemory>, supplied| {
+        r.execute_attention_scheduler_action(SchedulerAction::Execute {
+            operation_index: 1,
+            input: supplied,
+        })
+    };
+    assert!(matches!(
+        refused(
+            &mut r,
+            OperationInput::Token {
+                execution: context(1)
+            }
+        ),
+        Err(RuntimeError::AttentionContract { operation: 1 })
+    ));
+    assert!(matches!(
+        refused(
+            &mut r,
+            OperationInput::Activation {
+                execution: context(0),
+                activation: ActivationId::new(u64::MAX)
+            }
+        ),
+        Err(RuntimeError::AttentionContract { operation: 1 })
+    ));
+    match refused(
+        &mut r,
         OperationInput::Activation {
             execution: context(1),
-            activation: ActivationId::new(u64::MAX),
-        },
-        OperationInput::Activation {
-            execution: context(16_777_217),
             activation: input,
         },
-    ] {
-        assert!(
-            r.execute_attention_scheduler_action(SchedulerAction::Execute {
-                operation_index: 1,
-                input: supplied
-            })
-            .is_err()
-        );
+    ) {
+        Err(RuntimeError::KvAttention(error)) => assert!(matches!(
+            *error,
+            KvAttentionError::CacheRequired {
+                operation: 1,
+                position: 1
+            }
+        )),
+        other => panic!("expected CacheRequired, got {other:?}"),
+    }
+    match refused(
+        &mut r,
+        OperationInput::ActivationWithKvCache {
+            execution: context(16_777_217),
+            activation: input,
+            kv_cache: KvCacheId::new(0),
+        },
+    ) {
+        Err(RuntimeError::AttentionBackend {
+            operation: 1,
+            source,
+            ..
+        }) => assert!(
+            format!("{source:?}").contains("Position"),
+            "unexpected source {source:?}"
+        ),
+        other => panic!("expected the rotary position guard, got {other:?}"),
     }
     assert_eq!(ok(r.device_memory().probe().timeline()).len(), before);
     assert_preserved(&r, input);

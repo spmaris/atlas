@@ -4,4 +4,5 @@ mod deepseek_adapter_forward;
 mod forward_hyper_connection;
 mod forward_latent_attention;
 mod forward_synthetic;
+mod generation_synthetic;
 mod kv_cache_attention;

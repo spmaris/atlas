@@ -242,7 +242,7 @@ fn execution() -> ExecutionContext {
     ExecutionContext::new(
         ExecutionTraceId::new(6260),
         TokenId::new(TOKEN),
-        TokenPosition::new(4),
+        TokenPosition::new(0),
     )
 }
 
@@ -399,7 +399,7 @@ fn read_f32(rt: &Runtime<ReferenceDeviceMemory>, id: ActivationId) -> Vec<f32> {
 #[test]
 fn the_bias_and_the_table_really_change_the_synthetic_selection() {
     let model = write_model();
-    let oracle = oracle_forward(&model.weights, TOKEN as usize, 4);
+    let oracle = oracle_forward(&model.weights, TOKEN as usize, 0);
     assert_eq!(
         oracle.routed[0].ids,
         vec![(TOKEN as usize * 3 + 1) % 8, (TOKEN as usize * 5 + 2) % 8]
@@ -412,7 +412,7 @@ fn the_bias_and_the_table_really_change_the_synthetic_selection() {
 #[test]
 fn forward_pass_with_hashed_and_scored_routing_matches_the_scalar_oracle() {
     let model = write_model();
-    let oracle = oracle_forward(&model.weights, TOKEN as usize, 4);
+    let oracle = oracle_forward(&model.weights, TOKEN as usize, 0);
     let (_dir, mut rt) = runtime(model, ReferenceFaultPlan::new());
     let outcome = ok(rt.execute_single_token_forward(execution()));
     let logits = read_f32(&rt, outcome.logits());
@@ -579,7 +579,7 @@ fn a_token_outside_the_hash_table_fails_the_forward_before_any_activation_is_lef
 
 #[test]
 fn every_forward_fault_of_the_scored_and_hashed_plan_leaves_no_activation_behind() {
-    let oracle = oracle_forward(&write_model().weights, TOKEN as usize, 4);
+    let oracle = oracle_forward(&write_model().weights, TOKEN as usize, 0);
     type Fault = fn(u64) -> ReferenceFaultPlan;
     let faults: [(&str, Fault); 4] = [
         ("allocate", |n| {

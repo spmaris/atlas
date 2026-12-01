@@ -192,7 +192,7 @@ pub(super) fn prepare<B: PrefixBackend>(r: &mut Runtime<B>) -> ActivationId {
     for a in ok(r.next_actions(
         1,
         Some(OperationInput::Activation {
-            execution: context(1),
+            execution: context(0),
             activation: input,
         }),
         None,
@@ -210,7 +210,7 @@ pub(super) fn run<B: PrefixBackend>(
     r.execute_attention_scheduler_action(SchedulerAction::Execute {
         operation_index: 1,
         input: OperationInput::Activation {
-            execution: context(1),
+            execution: context(0),
             activation: input,
         },
     })

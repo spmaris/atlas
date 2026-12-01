@@ -144,6 +144,7 @@ pub struct TokenSummary {
 #[must_use = "finish the token explicitly to emit its single summary"]
 pub struct TokenExecution {
     pub(crate) summary: TokenSummary,
+    pub(crate) logits: Option<(f32, u64)>,
 }
 impl TokenExecution {
     pub fn new(execution: ExecutionContext) -> Self {
@@ -176,6 +177,7 @@ impl TokenExecution {
                 failed: false,
                 measurement_saturated: false,
             },
+            logits: None,
         }
     }
     #[must_use]

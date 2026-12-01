@@ -382,6 +382,8 @@ pub enum RuntimeError {
     KvCache(#[source] Box<KvCacheFailure>),
     #[error("attention over a KV cache failed")]
     KvAttention(#[source] Box<KvAttentionError>),
+    #[error("token generation failed")]
+    Generation(#[source] Box<GenerationError>),
     #[error("device store operation failed for weight group {group:?}")]
     DeviceStore {
         group: WeightGroupId,

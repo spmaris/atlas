@@ -31,8 +31,8 @@ use atlas_backend::{
     TailRotaryExecutionBackend, UnweightedRmsNormalizationExecutionBackend,
 };
 use atlas_core::{
-    ActivationId, AttentionPlan, ExecutionContext, NormalizationPlan, OperationKind,
-    RmsNormalizationPlan, StoredDType, TensorId, TensorRole, TokenId, WeightGroupId,
+    ActivationId, AttentionPlan, ExecutionContext, KvCacheId, NormalizationPlan, OperationKind,
+    RmsNormalizationPlan, StoredDType, TensorId, TensorRole, TokenId, TokenPosition, WeightGroupId,
     WeightGroupKind,
 };
 
@@ -47,6 +47,7 @@ mod views;
 use self::views::weight_view_1d;
 mod final_normalization;
 mod forward_plan;
+mod generation;
 mod residual;
 mod token_forward;
 pub use self::token_forward::{ForwardOutcome, select_next_token};

@@ -104,7 +104,7 @@ fn rocm_hyper_connection_forward_matches_cpu_within_the_documented_tolerance() {
     let execution = ExecutionContext::new(
         ExecutionTraceId::new(6242),
         TokenId::new(3),
-        TokenPosition::new(4),
+        TokenPosition::new(0),
     );
     let (_cpu_dir, mut cpu) = runtime(ReferenceDeviceMemory::with_reported_capacity(1 << 22));
     let cpu_outcome = ok(cpu.execute_single_token_forward(execution));

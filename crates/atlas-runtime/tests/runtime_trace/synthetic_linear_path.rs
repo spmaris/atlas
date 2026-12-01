@@ -191,7 +191,11 @@ fn exercise_adapter_mode(include_attention: bool, include_routing: bool, include
         for action in ok(runtime.next_actions(
             1,
             Some(OperationInput::Activation {
-                execution,
+                execution: ExecutionContext::new(
+                    execution.execution_trace_id(),
+                    execution.token_id(),
+                    TokenPosition::new(0),
+                ),
                 activation: input,
             }),
             None,

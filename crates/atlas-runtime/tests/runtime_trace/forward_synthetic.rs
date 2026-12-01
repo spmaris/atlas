@@ -225,9 +225,9 @@ fn synthetic_forward_pass_matches_independent_cpu_oracle_at_every_stage_and_leav
     let execution = ExecutionContext::new(
         ExecutionTraceId::new(5001),
         TokenId::new(3),
-        TokenPosition::new(4),
+        TokenPosition::new(0),
     );
-    let oracle = run_independent_cpu_oracle(&weights, 3, 4);
+    let oracle = run_independent_cpu_oracle(&weights, 3, 0);
 
     {
         let (_dir2, checkpoint2, _) = build_synthetic_checkpoint(&config);
@@ -460,7 +460,7 @@ fn synthetic_forward_pass_matches_independent_cpu_oracle_at_every_stage_and_leav
     let execution2 = ExecutionContext::new(
         ExecutionTraceId::new(5002),
         TokenId::new(3),
-        TokenPosition::new(4),
+        TokenPosition::new(0),
     );
     let outcome2 = ok(runtime.execute_single_token_forward(execution2));
     assert_eq!(outcome2.selected_token(), oracle.selected_token);
@@ -548,7 +548,7 @@ fn forward_pass_emits_correlated_structured_events_and_single_token_summary() {
     let execution = ExecutionContext::new(
         ExecutionTraceId::new(8842),
         TokenId::new(3),
-        TokenPosition::new(4),
+        TokenPosition::new(0),
     );
     let outcome = tracing::subscriber::with_default(subscriber, || {
         ok(runtime.execute_single_token_forward(execution))
@@ -562,7 +562,7 @@ fn forward_pass_emits_correlated_structured_events_and_single_token_summary() {
         .collect();
     assert_eq!(summary_events.len(), 1);
     assert!(summary_events[0].1.contains("execution_trace_id=8842"));
-    assert!(summary_events[0].1.contains("token_position=4"));
+    assert!(summary_events[0].1.contains("token_position=0"));
     assert!(summary_events[0].1.contains("token_id=3"));
     assert!(summary_events[0].1.contains("selected_expert_count=4"));
     assert!(summary_events[0].1.contains("executed_expert_count=4"));
@@ -590,7 +590,7 @@ fn forward_pass_emits_correlated_structured_events_and_single_token_summary() {
     assert_eq!(resolution_events.len(), 4);
     for (_, fields) in &resolution_events {
         assert!(fields.contains("execution_trace_id=8842"));
-        assert!(fields.contains("token_position=4"));
+        assert!(fields.contains("token_position=0"));
         assert!(fields.contains("initial_source=StorageLoad"));
         assert!(fields.contains("movement_path=StorageToHostToDevice"));
     }
@@ -602,7 +602,7 @@ fn forward_pass_emits_correlated_structured_events_and_single_token_summary() {
     assert_eq!(expert_events.len(), 4);
     for (_, fields) in &expert_events {
         assert!(fields.contains("execution_trace_id=8842"));
-        assert!(fields.contains("token_position=4"));
+        assert!(fields.contains("token_position=0"));
         assert!(fields.contains("execution_source=device_resident"));
     }
 
@@ -630,7 +630,7 @@ fn forward_pass_emits_correlated_structured_events_and_single_token_summary() {
             failed_runtime.execute_single_token_forward(ExecutionContext::new(
                 ExecutionTraceId::new(8842),
                 TokenId::new(3),
-                TokenPosition::new(5),
+                TokenPosition::new(0),
             ))
         })
         .expect_err("logits readback failure");
@@ -646,7 +646,7 @@ fn forward_pass_emits_correlated_structured_events_and_single_token_summary() {
         assert_eq!(summaries.len(), 1);
         let fields = &summaries[0].1;
         assert!(fields.contains("execution_trace_id=8842"));
-        assert!(fields.contains("token_position=5"));
+        assert!(fields.contains("token_position=0"));
         assert!(fields.contains("failed=true"));
         assert!(fields.contains("logits_readback_bytes_attempted=64"));
         assert!(fields.contains("logits_readback_bytes=0"));
@@ -667,7 +667,7 @@ fn forward_pass_cleans_up_intermediate_activations_and_quarantines_uncertain_rel
     let execution = ExecutionContext::new(
         ExecutionTraceId::new(9900),
         TokenId::new(3),
-        TokenPosition::new(4),
+        TokenPosition::new(0),
     );
 
     {
@@ -887,7 +887,7 @@ fn residual_input_release_failure_keeps_single_ownership_of_the_new_output() {
             .execute_single_token_forward(ExecutionContext::new(
                 ExecutionTraceId::new(7799),
                 TokenId::new(3),
-                TokenPosition::new(4),
+                TokenPosition::new(0),
             ))
             .expect_err("one deliberate residual-input release failure");
         assert!(
@@ -955,7 +955,7 @@ fn non_finite_lm_head_weights_fail_selection_and_clean_up_logits_activation() {
     let execution = ExecutionContext::new(
         ExecutionTraceId::new(777),
         TokenId::new(3),
-        TokenPosition::new(4),
+        TokenPosition::new(0),
     );
     let err = runtime
         .execute_single_token_forward(execution)

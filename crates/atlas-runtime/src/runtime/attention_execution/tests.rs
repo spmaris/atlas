@@ -17,9 +17,10 @@ fn selected_intermediates_match_independent_prefix_oracle() {
     let execution = context(1);
     let checked = ok(r.validate_attention(
         1,
-        OperationInput::Activation {
+        OperationInput::ActivationWithKvCache {
             execution,
             activation: input,
+            kv_cache: KvCacheId::new(0),
         },
     ));
     let mut slots = [None; 8];

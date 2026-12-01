@@ -29,6 +29,7 @@ where
         execution: ExecutionContext,
         token: &mut TokenExecution,
         slots: &mut [Option<ActivationId>; 4],
+        caches: Option<&[(u32, KvCacheId)]>,
     ) -> Result<(ActivationId, TokenId), RuntimeError> {
         let operation_count = self.plan.operations().len();
         if operation_count == 0 {
@@ -96,11 +97,12 @@ where
                             (Some(_), Some(_), Some(mixed), None) => mixed,
                             _ => return Err(RuntimeError::ForwardContract),
                         };
-                        let output =
-                            match self.run_attention_operation(index, current, execution, token) {
-                                Ok(value) => value,
-                                Err(error) => return Err(error),
-                            };
+                        let output = match self
+                            .run_attention_operation(index, current, execution, token, caches)
+                        {
+                            Ok(value) => value,
+                            Err(error) => return Err(error),
+                        };
                         slots[3] = Some(output);
                         match self.retire_forward_slot(slots, 2, token) {
                             Ok(()) => {}
@@ -127,11 +129,12 @@ where
                         Some(value) if slots[1].is_none() => value,
                         _ => return Err(RuntimeError::ForwardContract),
                     };
-                    let next_activation =
-                        match self.run_attention_operation(index, current, execution, token) {
-                            Ok(value) => value,
-                            Err(error) => return Err(error),
-                        };
+                    let next_activation = match self
+                        .run_attention_operation(index, current, execution, token, caches)
+                    {
+                        Ok(value) => value,
+                        Err(error) => return Err(error),
+                    };
                     slots[1] = Some(next_activation);
                     match self.retire_forward_slot(slots, 0, token) {
                         Ok(()) => {}

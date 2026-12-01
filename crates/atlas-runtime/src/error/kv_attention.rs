@@ -63,6 +63,10 @@ pub enum KvAttentionError {
     },
     #[error("operation {operation} uses latent-sink attention, which has no KV-cache path")]
     LatentUnsupported { operation: usize },
+    #[error(
+        "operation {operation} attends over a sequence and needs a KV cache at token position {position}"
+    )]
+    CacheRequired { operation: usize, position: u64 },
     #[error("KV cache {cache:?} refused the extension for operation {operation}")]
     Extension {
         operation: usize,

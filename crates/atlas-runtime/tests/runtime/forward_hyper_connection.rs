@@ -34,7 +34,7 @@ fn context() -> ExecutionContext {
     ExecutionContext::new(
         ExecutionTraceId::new(6240),
         TokenId::new(3),
-        TokenPosition::new(4),
+        TokenPosition::new(0),
     )
 }
 

@@ -5,6 +5,8 @@ pub struct ForwardOutcome {
     logits: ActivationId,
     selected_token: TokenId,
     summary: TokenSummary,
+    selected_logit: f32,
+    logits_digest: u64,
 }
 
 impl ForwardOutcome {
@@ -16,6 +18,16 @@ impl ForwardOutcome {
     #[must_use]
     pub const fn selected_token(&self) -> TokenId {
         self.selected_token
+    }
+
+    #[must_use]
+    pub const fn selected_logit(&self) -> f32 {
+        self.selected_logit
+    }
+
+    #[must_use]
+    pub const fn logits_digest(&self) -> u64 {
+        self.logits_digest
     }
 
     #[must_use]
@@ -87,6 +99,14 @@ where
         &mut self,
         execution: ExecutionContext,
     ) -> Result<ForwardOutcome, RuntimeError> {
+        self.execute_forward(execution, None)
+    }
+
+    pub(super) fn execute_forward(
+        &mut self,
+        execution: ExecutionContext,
+        caches: Option<&[(u32, KvCacheId)]>,
+    ) -> Result<ForwardOutcome, RuntimeError> {
         let mut token = TokenExecution::new(execution);
         let before_activation_quarantine = self.activation_store.quarantined_bytes();
         let before_weight_quarantine = self.device_store.quarantined_bytes();
@@ -98,14 +118,27 @@ where
         // Every live activation enters exactly one slot before retirement can
         // fail, so the outer failure drain remains the sole cleanup owner.
         let mut slots = [None; 4];
-        let result = self.run_forward_plan(execution, &mut token, &mut slots);
+        let result = self.run_forward_plan(execution, &mut token, &mut slots, caches);
         match result {
             Ok((logits, selected_token)) => {
+                let (selected_logit, logits_digest) = match token.logits {
+                    Some(value) => value,
+                    None => {
+                        // Selection always records the logits; release the
+                        // resident ones before refusing.
+                        return match self.evict_activation(logits) {
+                            Ok(_) => Err(RuntimeError::ForwardContract),
+                            Err(error) => Err(error),
+                        };
+                    }
+                };
                 let summary = token.finish();
                 Ok(ForwardOutcome {
                     logits,
                     selected_token,
                     summary,
+                    selected_logit,
+                    logits_digest,
                 })
             }
             Err(primary) => {
@@ -248,15 +281,27 @@ where
         current: ActivationId,
         execution: ExecutionContext,
         token: &mut TokenExecution,
+        caches: Option<&[(u32, KvCacheId)]>,
     ) -> Result<ActivationId, RuntimeError> {
-        let actions = match self.next_actions(
-            index,
-            Some(OperationInput::Activation {
+        let kv_cache = match (caches, self.plan.operations().get(index).map(|o| o.kind())) {
+            (Some(caches), Some(OperationKind::Attention { layer })) => caches
+                .iter()
+                .find(|(cached, _)| cached == layer)
+                .map(|(_, cache)| *cache),
+            _ => None,
+        };
+        let input = match kv_cache {
+            Some(kv_cache) => OperationInput::ActivationWithKvCache {
                 execution,
                 activation: current,
-            }),
-            None,
-        ) {
+                kv_cache,
+            },
+            None => OperationInput::Activation {
+                execution,
+                activation: current,
+            },
+        };
+        let actions = match self.next_actions(index, Some(input), None) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
@@ -402,6 +447,19 @@ where
                 return Err(RuntimeError::LogitsReadback { operation, source });
             }
         }
-        select_next_token(&host_logits)
+        let selected = match select_next_token(&host_logits) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let selected_logit = usize::try_from(selected.value())
+            .ok()
+            .and_then(|index| host_logits.get(index).copied());
+        match selected_logit {
+            Some(logit) => {
+                token.logits = Some((logit, crate::generation::logits_digest(&host_logits)));
+                Ok(selected)
+            }
+            None => Err(RuntimeError::ForwardContract),
+        }
     }
 }

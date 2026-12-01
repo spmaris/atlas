@@ -20,7 +20,6 @@ use atlas_models::{
 use atlas_runtime::{
     ActivationStoreCapacity, CleanupStatus, DeviceStoreCapacity, HostStoreCapacity, OperationInput,
     Runtime, RuntimeDeviceCapacity, SchedulerActionOutcome, TierState, TokenExecution,
-    select_next_token,
 };
 
 use atlas_testkit::ok;
@@ -211,11 +210,11 @@ fn rocm_synthetic_forward_pass_matches_cpu_reference() {
     let execution = ExecutionContext::new(
         ExecutionTraceId::new(6001),
         TokenId::new(3),
-        TokenPosition::new(4),
+        TokenPosition::new(0),
     );
 
     let (_cpu_dir, cpu_checkpoint, weights) = build_synthetic_checkpoint(&config);
-    let oracle = run_independent_cpu_oracle(&weights, 3, 4);
+    let oracle = run_independent_cpu_oracle(&weights, 3, 0);
     let cpu_plan = ok(SyntheticMoeAdapter.build_plan(&config, &cpu_checkpoint));
     let mut cpu_runtime = ok(Runtime::new(
         cpu_plan,

@@ -222,15 +222,41 @@ fn last_row_fits_and_the_next_token_is_refused_before_any_work() {
 }
 
 #[test]
-fn position_zero_equals_the_legacy_single_token_output_and_later_positions_differ() {
+fn position_zero_equals_the_legacy_output_and_later_positions_use_the_past() {
     let (_d, mut r, input, kv) = setup(ReferenceFaultPlan::new());
     let legacy0 = legacy(&mut r, input, 0);
     let cached0 = ok(step(&mut r, input, 0, kv));
     assert_eq!(read(&r, cached0), read(&r, legacy0));
-    let legacy1 = legacy(&mut r, cached0, 1);
+    let (timeline, resident, reserved) = (
+        events(&r),
+        r.activation_store.resident_bytes(),
+        r.activation_store.reserved_bytes(),
+    );
+    let action = SchedulerAction::Execute {
+        operation_index: 1,
+        input: OperationInput::Activation {
+            execution: context(1),
+            activation: cached0,
+        },
+    };
+    match r.execute_attention_scheduler_action(action) {
+        Err(RuntimeError::KvAttention(error)) => assert!(
+            matches!(*error, KvAttentionError::CacheRequired { .. }),
+            "{error:?}"
+        ),
+        other => panic!("expected CacheRequired, got {other:?}"),
+    }
+    assert_eq!(events(&r), timeline, "no backend event");
+    assert_eq!(r.activation_store.resident_bytes(), resident);
+    assert_eq!(r.activation_store.reserved_bytes(), reserved);
+    assert_eq!(committed(&r, kv), 1);
+    assert_no_extension(&mut r, kv);
     let cached1 = ok(step(&mut r, cached0, 1, kv));
-    assert_ne!(read(&r, cached1), read(&r, legacy1));
     assert_close(&floats(&r, cached1), &reference(2)[1], "position 1");
+    let other = ok(r.create_kv_cache(geometry(0, KvCacheRole::KeyAndValuePlanes, ROWS, 2, 2)));
+    let _different_past = ok(step(&mut r, cached0, 0, other));
+    let other1 = ok(step(&mut r, cached0, 1, other));
+    assert_ne!(read(&r, other1), read(&r, cached1));
 }
 
 #[test]

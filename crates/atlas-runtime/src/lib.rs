@@ -8,6 +8,7 @@ mod activation_store;
 pub(crate) use atlas_testkit::deepseek_adapter_fixture as adapter_fixture;
 mod device_store;
 mod error;
+mod generation;
 #[cfg(test)]
 pub(crate) use atlas_testkit::latent_fixture as fixture;
 mod host_store;
@@ -37,9 +38,11 @@ pub use device_store::{
 };
 pub use error::{
     ActivationRowsViewError, ActivationStoreError, DeviceCleanupFailure, DeviceStoreError,
-    HostStoreError, KvAttentionError, KvCacheFailure, KvCacheStoreError, KvCacheViewError,
-    LinearContract, ResidencyError, RuntimeDeviceCapacityError, RuntimeError, SchedulerError,
+    GenerationError, HostStoreError, KvAttentionError, KvCacheFailure, KvCacheStoreError,
+    KvCacheViewError, LinearContract, ResidencyError, RuntimeDeviceCapacityError, RuntimeError,
+    SchedulerError,
 };
+pub use generation::{GenerationOutcome, GenerationRequest, GenerationStep, logits_digest};
 pub use host_store::{HostStore, HostStoreCapacity, HostTensorBuffer, HostWeightGroup};
 pub use kv_cache_store::{
     DeviceKvCache, DeviceKvCacheSpan, KvCacheCommitFailure, KvCacheExtension,

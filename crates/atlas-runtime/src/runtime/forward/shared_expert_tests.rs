@@ -285,7 +285,7 @@ fn execution() -> ExecutionContext {
     ExecutionContext::new(
         ExecutionTraceId::new(6270),
         TokenId::new(TOKEN),
-        TokenPosition::new(4),
+        TokenPosition::new(0),
     )
 }
 

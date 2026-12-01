@@ -55,6 +55,31 @@ fn run_independent_cpu_oracle(
     token_id: u64,
     token_position: u64,
 ) -> OracleTrace {
+    let mut past = [Vec::new(), Vec::new()];
+    run_independent_cpu_oracle_with_past(weights, token_id, token_position, &mut past)
+}
+
+/// Independent reference selection: the first maximum wins (lower index);
+/// non-finite logits are a bug in the reference run itself.
+fn oracle_first_max(logits: &[f32]) -> TokenId {
+    let mut best = 0_usize;
+    for (index, value) in logits.iter().enumerate() {
+        assert!(value.is_finite(), "non-finite oracle logit at {index}");
+        if *value > logits[best] {
+            best = index;
+        }
+    }
+    TokenId::new(best as u64)
+}
+
+type OraclePast = [Vec<(Vec<f32>, Vec<f32>)>; 2];
+
+fn run_independent_cpu_oracle_with_past(
+    weights: &std::collections::BTreeMap<String, Vec<f32>>,
+    token_id: u64,
+    token_position: u64,
+    past: &mut OraclePast,
+) -> OracleTrace {
     let h = 8_usize;
     let v = 16_usize;
     let emb_table = &weights["token_embedding.weight"];
@@ -77,9 +102,35 @@ fn run_independent_cpu_oracle(
         let q = cpu_oracle_linear(&normed, q_w, h, h);
         let k = cpu_oracle_linear(&normed, k_w, h, h);
         let val = cpu_oracle_linear(&normed, v_w, h, h);
-        let _rq = cpu_oracle_rotary(&q, 2, 10000.0, token_position);
-        let _rk = cpu_oracle_rotary(&k, 2, 10000.0, token_position);
-        let context = val;
+        let rq = cpu_oracle_rotary(&q, 2, 10000.0, token_position);
+        let rk = cpu_oracle_rotary(&k, 2, 10000.0, token_position);
+        past[layer].push((rk, val));
+        // One head: softmax over every cached row; with one row it is [1.0] and
+        // the context is exactly the value.
+        let divisor = (h as f32).sqrt();
+        let scores: Vec<f32> = past[layer]
+            .iter()
+            .map(|(key, _)| {
+                let mut score = 0.0_f32;
+                for c in 0..h {
+                    score += rq[c] * key[c];
+                }
+                score / divisor
+            })
+            .collect();
+        let maximum = scores.iter().copied().fold(scores[0], f32::max);
+        let numerators: Vec<f32> = scores.iter().map(|s| (s - maximum).exp()).collect();
+        let denominator: f32 = numerators.iter().skip(1).fold(numerators[0], |a, n| a + n);
+        let mut context: Vec<f32> = past[layer][0]
+            .1
+            .iter()
+            .map(|v| numerators[0] / denominator * v)
+            .collect();
+        for (n, (_, value)) in numerators.iter().zip(&past[layer]).skip(1) {
+            for (acc, v) in context.iter_mut().zip(value) {
+                *acc += n / denominator * v;
+            }
+        }
         let projected = cpu_oracle_linear(&context, o_w, h, h);
         let attn_out: Vec<f32> = hidden
             .iter()
@@ -135,7 +186,7 @@ fn run_independent_cpu_oracle(
     let final_norm = cpu_oracle_rms_norm(&hidden, final_norm_w, 1e-5);
     let lm_head_w = &weights["lm_head.weight"];
     let logits = cpu_oracle_linear(&final_norm, lm_head_w, h, v);
-    let selected_token = ok(select_next_token(&logits));
+    let selected_token = oracle_first_max(&logits);
 
     OracleTrace {
         embedding,
@@ -437,7 +488,7 @@ fn run_independent_hc_cpu_oracle(
     );
     let final_norm = cpu_oracle_rms_norm(&collapsed, &weights["final_norm.weight"], 1e-5);
     let logits = cpu_oracle_linear(&final_norm, &weights["lm_head.weight"], h, v);
-    let selected_token = ok(select_next_token(&logits));
+    let selected_token = oracle_first_max(&logits);
     let mut layer_iter = layers.into_iter();
     let (first, second) = (layer_iter.next(), layer_iter.next());
     let mut selected_iter = selected_all.into_iter();

@@ -150,6 +150,16 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             | OperationInput::ActivationWithKvCache { activation, .. } => activation,
             _ => return Err(contract(operation)),
         };
+        // Without a cache the operation would ignore every earlier token.
+        if let OperationInput::Activation { execution, .. } = input {
+            let position = execution.token_position().value();
+            if position > 0 {
+                return Err(kv_error(KvAttentionError::CacheRequired {
+                    operation,
+                    position,
+                }));
+            }
+        }
         let rotary = match RotaryParameters::new(
             plan.heads(),
             plan.head_dimension(),
