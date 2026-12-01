@@ -188,10 +188,10 @@ For example:
 
 ```text
 DeepSeek tensor mapping        -> atlas_models
-ROCm allocation logic          -> atlas_backends
+ROCm allocation logic          -> atlas_backend_rocm
 cache eviction policy          -> atlas_runtime
 SafeTensors indexing           -> atlas_checkpoint
-structured logging             -> atlas_utils
+structured logging             -> atlas_cli
 ```
 
 A utility belongs in `atlas_utils` only when it is genuinely independent of a specific Atlas subsystem.
@@ -294,12 +294,13 @@ atlas-models
 atlas-runtime
    /       \
 atlas-checkpoint
-atlas-backends
+atlas-backend (traits) <- atlas-backend-cpu, atlas-backend-rocm
     |
 atlas-core
 
-Cross-cutting:
-atlas-utils
+Test-only:
+atlas-oracle (no Atlas dependencies)
+atlas-testkit (dev-dependency only)
 ```
 
 Exact crate boundaries may evolve while the project matures.
