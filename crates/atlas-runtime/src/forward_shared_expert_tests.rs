@@ -143,14 +143,14 @@ fn write_model() -> Model {
 
     let mut tensors: Vec<TensorSpec> = base.tensors().cloned().collect();
     let mut groups: Vec<WeightGroup> = base.weight_groups().cloned().collect();
-    let mut next_group = 1 + groups.iter().map(|g| g.id().value()).max().unwrap_or(0);
+    let first_group = 1 + groups.iter().map(|g| g.id().value()).max().unwrap_or(0);
     let mut shared_groups = vec![];
     let roles = [
         (TensorRole::ExpertGateWeight, TensorRole::ExpertGateScale),
         (TensorRole::ExpertUpWeight, TensorRole::ExpertUpScale),
         (TensorRole::ExpertDownWeight, TensorRole::ExpertDownScale),
     ];
-    for layer in 0..2_usize {
+    for (layer, next_group) in (0..2_usize).zip(first_group..) {
         let mut members = vec![];
         for (position, name) in shared_names(layer).iter().enumerate() {
             let weight_name = format!("{name}.weight");
@@ -187,7 +187,6 @@ fn write_model() -> Model {
             }
         }
         let id = WeightGroupId::new(next_group);
-        next_group += 1;
         groups.push(WeightGroup::new(
             id,
             WeightGroupKind::SharedExpert {

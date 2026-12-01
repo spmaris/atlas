@@ -3,10 +3,11 @@ name = "atlas-backends"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
+rust-version.workspace = true
 build = "build.rs"
 
 [features]
-default = ["rocm"]
+default = []
 rocm = []
 
 [dependencies]
@@ -16,3 +17,6 @@ thiserror.workspace = true
 
 [build-dependencies]
 cc.workspace = true
+
+[lints]
+workspace = true

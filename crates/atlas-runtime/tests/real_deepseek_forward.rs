@@ -1508,6 +1508,7 @@ fn numerics_of(qat: bool) -> oracle::config::NumericsMode {
     }
 }
 
+#[cfg(feature = "rocm")]
 const QAT_LOGIT_TOLERANCE: f64 = 1e-5;
 
 fn report_mode_difference(

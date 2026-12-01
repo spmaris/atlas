@@ -53,6 +53,7 @@ fn qat_policy() -> atlas_core::QuantizedInputPolicy {
 /// difference; a BF16 flip would be 2^-8 relative and, reaching the next activation
 /// quantization, up to an E4M3 step of 2^-3). Kept at the F32 bound so any such flip is reported: one BF16 flip
 /// (2^-8) can reach the next activation quantization (an E4M3 step is 2^-3 relative).
+#[cfg(feature = "rocm")]
 const QAT_ROCM_TOLERANCE: f64 = 1e-5;
 
 trait Readable: DeviceMemoryBackend {
@@ -298,7 +299,9 @@ fn run_runtime<B: Backend>(
 struct Chain {
     q: Vec<f32>,
     kv: Vec<f32>,
+    #[cfg(feature = "rocm")]
     q_stages: Vec<(&'static str, Vec<f32>)>,
+    #[cfg(feature = "rocm")]
     o_stages: Vec<(&'static str, Vec<f32>)>,
 }
 
@@ -559,15 +562,18 @@ fn run_chain<B: Backend>(
     ok(backend.synchronize_block_scaled_fp8_linear());
     round(backend, &mut latent, plan.latent_width());
     let attn_out = fp8(backend, "wo_b", &latent, plan.latent_width(), hidden);
+    #[cfg(feature = "rocm")]
     let stage = |backend: &mut B, a: &B::Allocation, count: u64| {
         f32_values(&ok(backend.read(a, count * 4)))
     };
+    #[cfg(feature = "rocm")]
     let o_stages = vec![
         ("o_attention", stage(backend, &o0, query)),
         ("o_inverse_rope", stage(backend, &o1, query)),
         ("latent", stage(backend, &latent, plan.latent_width())),
         ("attn_out", stage(backend, &attn_out, hidden)),
     ];
+    #[cfg(feature = "rocm")]
     let q_stages = vec![
         ("qa", stage(backend, &qa, rank)),
         ("qr", stage(backend, &qr, rank)),
@@ -576,7 +582,9 @@ fn run_chain<B: Backend>(
         ("q_rope", stage(backend, &q2, query)),
     ];
     let chain = Chain {
+        #[cfg(feature = "rocm")]
         q_stages,
+        #[cfg(feature = "rocm")]
         o_stages,
         q: f32_values(&ok(backend.read(&q2, query * 4))),
         kv: f32_values(&ok(backend.read(&kv1, head_dim * 4))),

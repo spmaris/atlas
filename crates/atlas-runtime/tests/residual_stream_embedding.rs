@@ -72,10 +72,7 @@ fn run_embedding(
     for action in ok(runtime.next_actions(0, Some(input), None)) {
         match action {
             SchedulerAction::Execute { .. } => {
-                match runtime.execute_embedding_scheduler_action(action) {
-                    Ok(value) => outcome = Some(value),
-                    Err(error) => return Err(error),
-                }
+                outcome = Some(runtime.execute_embedding_scheduler_action(action)?);
             }
             other => {
                 ok(runtime.execute_scheduler_action(other));

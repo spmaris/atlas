@@ -191,6 +191,7 @@ fn real_layer0_wq_a_matches_oracle_on_cpu_and_rocm() {
         &scales,
     );
     let cpu_us = cpu_started.elapsed().as_micros();
+    #[cfg(feature = "rocm")]
     let checkpoint_bytes = geometry.weight_bytes() + geometry.scale_bytes();
     println!(
         "real_fp8_linear tensor=layer0.wq_a out={out_features} in={in_features} token={} weight_bytes={} scale_bytes={} input_bytes={} output_bytes={} oracle_us={oracle_us} checkpoint_read_us={read_us} cpu_us={cpu_us}",

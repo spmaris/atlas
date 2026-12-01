@@ -193,10 +193,7 @@ fn head(
     ));
     let mut out = None;
     for action in actions {
-        match runtime.execute_linear_scheduler_action(action) {
-            Ok(value) => out = Some(value),
-            Err(e) => return Err(e),
-        }
+        out = Some(runtime.execute_linear_scheduler_action(action)?);
     }
     match out {
         Some(v) => Ok(v),

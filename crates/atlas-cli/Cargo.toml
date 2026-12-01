@@ -3,9 +3,10 @@ name = "atlas-cli"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
+rust-version.workspace = true
 
 [features]
-default = ["rocm"]
+default = []
 rocm = ["atlas-backends/rocm"]
 
 [dependencies]
@@ -22,3 +23,6 @@ thiserror.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[lints]
+workspace = true

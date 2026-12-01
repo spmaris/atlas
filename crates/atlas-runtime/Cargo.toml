@@ -3,6 +3,7 @@ name = "atlas-runtime"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
+rust-version.workspace = true
 
 [features]
 default = []
@@ -21,3 +22,6 @@ tracing-subscriber.workspace = true
 atlas-models = { path = "../atlas-models" }
 serde_json.workspace = true
 tempfile.workspace = true
+
+[lints]
+workspace = true

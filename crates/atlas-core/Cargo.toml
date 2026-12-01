@@ -3,6 +3,10 @@ name = "atlas-core"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+
+[lints]
+workspace = true
