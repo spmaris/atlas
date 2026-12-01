@@ -2,7 +2,7 @@
 
 ## Purpose and non-claims
 
-`crates/atlas-runtime/tests/real_deepseek_forward.rs` is the explicit, ignored
+`crates/atlas-runtime/tests/real_deepseek/forward.rs` is the explicit, ignored
 real-model harness for Milestone 6 (Task 6.1). It loads the local
 DeepSeek-V4-Flash config, checkpoint index and `ModelPlan`, audits the plan
 against the runtime's executable contracts, and only then attempts one
@@ -28,7 +28,7 @@ Non-claims:
 
 - Checkpoint at `models/DeepSeek-V4-Flash` relative to the repository root
   (resolved as `CARGO_MANIFEST_DIR/../../models/DeepSeek-V4-Flash`, the same
-  convention as `real_deepseek_embedding.rs`). It is about 149 GiB. The full-run
+  convention as `tests/real_deepseek/embedding.rs`). It is about 149 GiB. The full-run
   harness uses this path for the plan and for the oracle alike, so it does not need
   `ATLAS_DEEPSEEK_V4_ROOT` (the older single-layer real tests do).
 - A ROCm device at ordinal 0 (`ATLAS_ROCM_TEST_ORDINAL`, default 0) for the ROCm tests.
@@ -45,47 +45,71 @@ Non-claims:
 Compile only:
 
 ```bash
-cargo test -p atlas-runtime --test real_deepseek_forward --all-features --no-run
+cargo test -p atlas-runtime --test real_deepseek --all-features --no-run
 ```
 
 Full ROCm run (twice, for determinism) and comparison with the oracle:
 
 ```bash
-ATLAS_ROCM_TEST_ORDINAL=0 cargo test --release -p atlas-runtime --test real_deepseek_forward --all-features real_deepseek_single_token_forward -- --ignored --nocapture
+ATLAS_ROCM_TEST_ORDINAL=0 cargo test --release -p atlas-runtime --test real_deepseek --all-features real_deepseek_single_token_forward -- --ignored --nocapture
 ```
 
 Exactness of the derived capacities (runs the forward with no headroom, then with
 each store one unit short; four full runs):
 
 ```bash
-ATLAS_ROCM_TEST_ORDINAL=0 cargo test --release -p atlas-runtime --test real_deepseek_forward --all-features real_deepseek_capacity_requirement_is_exact -- --ignored --nocapture
+ATLAS_ROCM_TEST_ORDINAL=0 cargo test --release -p atlas-runtime --test real_deepseek --all-features real_deepseek_capacity_requirement_is_exact -- --ignored --nocapture
 ```
 
 Full CPU reference run, bit for bit against the oracle (`ReferenceDeviceMemory`, no GPU
 needed; about a minute):
 
 ```bash
-cargo test --release -p atlas-runtime --test real_deepseek_forward real_deepseek_cpu_reference_forward -- --ignored --nocapture
+cargo test --release -p atlas-runtime --test real_deepseek real_deepseek_cpu_reference_forward -- --ignored --nocapture
 ```
 
 Upstream QAT (Task 6.2.10): the same three runs with the quantizing policy declared on the plan and
 the oracle in `NumericsMode::UpstreamQat`:
 
 ```bash
-ATLAS_ROCM_TEST_ORDINAL=0 cargo test --release -p atlas-runtime --test real_deepseek_forward --all-features real_deepseek_qat_single_token_forward -- --ignored --nocapture
-ATLAS_ROCM_TEST_ORDINAL=0 cargo test --release -p atlas-runtime --test real_deepseek_forward --all-features real_deepseek_qat_capacity_requirement_is_exact -- --ignored --nocapture
-cargo test --release -p atlas-runtime --test real_deepseek_forward real_deepseek_qat_cpu_reference_forward -- --ignored --nocapture
+ATLAS_ROCM_TEST_ORDINAL=0 cargo test --release -p atlas-runtime --test real_deepseek --all-features real_deepseek_qat_single_token_forward -- --ignored --nocapture
+ATLAS_ROCM_TEST_ORDINAL=0 cargo test --release -p atlas-runtime --test real_deepseek --all-features real_deepseek_qat_capacity_requirement_is_exact -- --ignored --nocapture
+cargo test --release -p atlas-runtime --test real_deepseek real_deepseek_qat_cpu_reference_forward -- --ignored --nocapture
 ```
 
 The per-family real-layer QAT checks (layer 0 hyper-connection, attention on layers 0, 2 and 3,
 routing on layers 0, 3 and 42, MoE with the shared expert on layers 0 and 3 with the routing
-pinned to the oracle's selection) are the `*_upstream_qat_oracle_*` tests of
-`real_deepseek_hyper_connection`, `real_deepseek_latent_attention`, `real_deepseek_routing` and
-`real_deepseek_moe` (`ATLAS_DEEPSEEK_V4_ROOT=$PWD/models/DeepSeek-V4-Flash`, `--features rocm`,
-`-- --ignored --test-threads=1`).
+pinned to the oracle's selection) are the `*_upstream_qat_oracle_*` tests in the
+`hyper_connection`, `latent_attention`, `routing` and `moe` modules of the `real_deepseek`
+binary. This command selects those four tests (the filter must not include "matches_the": the
+MoE test is named `..._match_the_upstream_qat_oracle_on_cpu_and_rocm`):
+
+```bash
+ATLAS_DEEPSEEK_V4_ROOT=$PWD/models/DeepSeek-V4-Flash cargo test --release -p atlas-runtime --test real_deepseek --features rocm upstream_qat_oracle_on_cpu_and_rocm -- --ignored --test-threads=1
+```
 
 Run the ignored tests of this target one at a time (`-- --ignored --test-threads=1`)
 when running them together: the CPU run holds about 25 GiB.
+
+Release gate: the full sweep over the whole workspace. Any change that touches the runtime,
+a backend or HIP code must pass it with the fingerprints below unchanged.
+
+```bash
+ATLAS_ROCM_TEST_ORDINAL=0 ATLAS_DEEPSEEK_V4_ROOT=$PWD/models/DeepSeek-V4-Flash cargo test --workspace --all-features --release --no-fail-fast -- --ignored --test-threads=1 --nocapture
+```
+
+Warning: `--ignored` without a filter runs every ignored test in the workspace, including the
+tests with the largest memory use (the CPU full runs hold about 25 GiB). Run it only on a
+machine that meets the prerequisites.
+
+The forward tests print `logits_fnv1a64`, the FNV-1a 64-bit hash of the 129280 token-0 logits
+(`print_evidence` in `crates/atlas-runtime/tests/real_deepseek/forward.rs`). The expected values:
+
+| Run | `logits_fnv1a64` |
+| --- | --- |
+| QAT (ROCm and CPU, bit-identical) | `a58260a5e4963486` |
+| F32 ROCm | `87d542fb5be1796f` |
+| F32 CPU | `06bf66823f201e7e` |
 
 Input: literal `TokenId` 0 (valid in any vocabulary), `ExecutionTraceId` 6001,
 position 0.
