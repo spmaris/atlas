@@ -93,9 +93,7 @@ fn every_nibble_and_scale_endpoint_has_an_explicit_numeric_interpretation() {
         ok(b.release_device_allocation(a));
     }
 }
-fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-    r.unwrap()
-}
+use atlas_testkit::ok;
 fn alloc(b: &mut ReferenceDeviceMemory, v: &[u8]) -> ReferenceAllocation {
     let mut a = ok(b.allocate_device_bytes(v.len() as u64));
     ok(b.populate_device_allocation_from_host(&mut a, 0, v));

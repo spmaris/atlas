@@ -5,12 +5,7 @@ use atlas_core::{
     WeightGroupKind, WeightGroupMember,
 };
 
-fn ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(error) => panic!("unexpected error: {error:?}"),
-    }
-}
+use atlas_testkit::ok;
 
 const STREAMS: u32 = 2;
 const HIDDEN: u64 = 4;

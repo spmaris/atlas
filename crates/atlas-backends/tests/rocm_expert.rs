@@ -1,9 +1,7 @@
 #![cfg(feature = "rocm")]
 use atlas_backends::*;
 use atlas_core::StoredDType;
-fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-    r.unwrap()
-}
+use atlas_testkit::ok;
 fn bytes(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }

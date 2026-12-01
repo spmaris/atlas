@@ -1907,12 +1907,7 @@ mod fixtures {
     use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
     use atlas_models::synthetic::SyntheticMoeConfig;
 
-    fn ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-        match result {
-            Ok(value) => value,
-            Err(error) => panic!("unexpected error: {error:?}"),
-        }
-    }
+    use atlas_testkit::ok;
 
     mod synthetic_fixture {
         include!("support/forward_fixture.rs");
@@ -2540,24 +2535,13 @@ mod tests {
 #[cfg(test)]
 #[allow(
     dead_code,
-    reason = "shared support files are included whole; this target uses a subset"
-)]
-#[path = "support/deepseek_adapter_fixture.rs"]
-mod adapter_fixture;
-#[cfg(test)]
-#[allow(
-    dead_code,
-    reason = "shared support files are included whole; this target uses a subset"
-)]
-#[path = "support/latent_fixture.rs"]
-mod fixture;
-#[cfg(test)]
-#[allow(
-    dead_code,
     reason = "this target uses a small part of the shared oracle"
 )]
-#[path = "support/deepseek_v4_oracle/mod.rs"]
-mod oracle;
+use atlas_oracle as oracle;
+#[cfg(test)]
+use atlas_testkit::deepseek_adapter_fixture as adapter_fixture;
+#[cfg(test)]
+use atlas_testkit::latent_fixture as fixture;
 
 #[cfg(test)]
 mod adapter_plan_audit {

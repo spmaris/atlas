@@ -2,8 +2,7 @@
     dead_code,
     reason = "this target uses a small part of the shared oracle"
 )]
-#[path = "support/deepseek_v4_oracle/mod.rs"]
-mod oracle;
+use atlas_oracle as oracle;
 
 use std::time::Instant;
 
@@ -25,12 +24,7 @@ use oracle::safetensors::Checkpoint;
 const WEIGHT_NAME: &str = "layers.0.attn.wq_a.weight";
 const SCALE_NAME: &str = "layers.0.attn.wq_a.scale";
 
-fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-    match r {
-        Ok(value) => value,
-        Err(error) => panic!("unexpected error: {error:?}"),
-    }
-}
+use atlas_testkit::ok;
 
 fn evaluate<B: BlockScaledFp8LinearBackend + BoundedF32ReadbackBackend>(
     backend: &mut B,

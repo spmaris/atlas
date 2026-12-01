@@ -1,11 +1,6 @@
 use atlas_core::*;
 
-fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-    match r {
-        Ok(v) => v,
-        Err(e) => panic!("{e:?}"),
-    }
-}
+use atlas_testkit::ok;
 
 const HIDDEN: u64 = 8;
 const HEADS: u64 = 2;

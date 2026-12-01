@@ -12,11 +12,14 @@ rocm = []
 
 [dependencies]
 atlas-core = { path = "../atlas-core" }
-atlas-utils = { path = "../atlas-utils" }
 thiserror.workspace = true
+tracing = { workspace = true }
 
 [build-dependencies]
 cc.workspace = true
+
+[dev-dependencies]
+atlas-testkit = { path = "../atlas-testkit" }
 
 [lints]
 workspace = true

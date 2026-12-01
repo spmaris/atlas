@@ -550,7 +550,7 @@ where
                     Some(OperationKind::Attention { layer }) => Some(*layer),
                     _ => None,
                 };
-                atlas_utils::info!(
+                tracing::info!(
                     execution_trace_id = execution.execution_trace_id().value(),
                     token_id = execution.token_id().value(),
                     token_position = execution.token_position().value(),

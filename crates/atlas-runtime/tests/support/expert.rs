@@ -1,7 +1,5 @@
 use super::*;
-pub(super) fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-    r.unwrap()
-}
+pub(super) use atlas_testkit::ok;
 pub(super) fn bytes(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }

@@ -1,0 +1,28 @@
+# Size gate: production Rust files may not exceed 500 lines (`cargo xtask check-size`).
+# Files listed here are grandfathered at a ceiling: they may not grow, and an entry
+# must be removed once the file is at or under 500 lines (or deleted/excluded as a test file).
+# Lower the ceiling whenever a file shrinks. Format: <workspace-relative path> <ceiling>
+crates/atlas-backends/src/hyper_connection.rs 575
+crates/atlas-backends/src/latent_attention.rs 561
+crates/atlas-backends/src/reference_memory.rs 1149
+crates/atlas-backends/src/reference_numerical.rs 1453
+crates/atlas-backends/src/rocm/memory.rs 577
+crates/atlas-backends/src/rocm/numerical_memory.rs 1216
+crates/atlas-checkpoint/src/index.rs 788
+crates/atlas-core/src/latent_attention.rs 639
+crates/atlas-core/src/plan.rs 1472
+crates/atlas-core/src/scored_routing.rs 503
+crates/atlas-models/src/deepseek_v4/mod.rs 1295
+crates/atlas-oracle/src/model.rs 1030
+crates/atlas-oracle/src/ops.rs 710
+crates/atlas-runtime/src/activation_store.rs 930
+crates/atlas-runtime/src/attention_execution.rs 986
+crates/atlas-runtime/src/device_store.rs 1299
+crates/atlas-runtime/src/error.rs 1060
+crates/atlas-runtime/src/expert_execution.rs 1869
+crates/atlas-runtime/src/forward.rs 1691
+crates/atlas-runtime/src/hyper_connection_execution.rs 1516
+crates/atlas-runtime/src/latent_attention_execution.rs 1224
+crates/atlas-runtime/src/linear_execution.rs 753
+crates/atlas-runtime/src/routing_execution.rs 1247
+crates/atlas-runtime/src/runtime.rs 3777

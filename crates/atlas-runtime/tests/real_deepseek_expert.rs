@@ -8,9 +8,7 @@ use atlas_models::{
     ModelAdapter,
     deepseek_v4::{DeepSeekV4FlashAdapter, DeepSeekV4FlashConfig},
 };
-fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-    r.unwrap()
-}
+use atlas_testkit::ok;
 struct Projection {
     geometry: PackedF4Geometry,
     weights: Vec<u8>,

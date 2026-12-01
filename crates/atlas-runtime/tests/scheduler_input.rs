@@ -4,12 +4,7 @@ use atlas_core::{
 };
 use atlas_runtime::{OperationInput, ResidencyManager, Scheduler, SchedulerAction, SchedulerError};
 
-fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(error) => panic!("unexpected error: {error:?}"),
-    }
-}
+use atlas_testkit::ok as require_ok;
 
 fn embedding_plan() -> (ModelPlan, WeightGroupId) {
     let tensor = TensorId::new(11);

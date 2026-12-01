@@ -717,12 +717,7 @@ mod tests {
         DeviceTensorBuffer, StagedDeviceWeightGroup,
     };
 
-    fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-        match result {
-            Ok(value) => value,
-            Err(error) => panic!("unexpected error: {error:?}"),
-        }
-    }
+    use atlas_testkit::ok as require_ok;
 
     fn device() -> DeviceId {
         DeviceId::new(BackendKind::Cpu, 0)

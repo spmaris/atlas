@@ -66,9 +66,10 @@ name = "atlas-backends"
 version = "0.1.0"
 dependencies = [
  "atlas-core",
- "atlas-utils",
+ "atlas-testkit",
  "cc",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
@@ -76,7 +77,7 @@ name = "atlas-checkpoint"
 version = "0.1.0"
 dependencies = [
  "atlas-core",
- "atlas-utils",
+ "atlas-testkit",
  "serde",
  "serde_json",
  "tempfile",
@@ -94,18 +95,21 @@ dependencies = [
  "atlas-core",
  "atlas-models",
  "atlas-runtime",
- "atlas-utils",
+ "atlas-testkit",
  "clap",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
 name = "atlas-core"
 version = "0.1.0"
 dependencies = [
+ "atlas-testkit",
  "thiserror",
 ]
 
@@ -115,10 +119,19 @@ version = "0.1.0"
 dependencies = [
  "atlas-checkpoint",
  "atlas-core",
+ "atlas-testkit",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "atlas-oracle"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -129,7 +142,8 @@ dependencies = [
  "atlas-checkpoint",
  "atlas-core",
  "atlas-models",
- "atlas-utils",
+ "atlas-oracle",
+ "atlas-testkit",
  "serde_json",
  "tempfile",
  "thiserror",
@@ -138,12 +152,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "atlas-utils"
+name = "atlas-testkit"
 version = "0.1.0"
 dependencies = [
- "thiserror",
- "tracing",
- "tracing-subscriber",
+ "atlas-checkpoint",
+ "atlas-core",
+ "atlas-models",
+ "atlas-oracle",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -612,6 +629,10 @@ checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
 ]
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
 
 [[package]]
 name = "zmij"

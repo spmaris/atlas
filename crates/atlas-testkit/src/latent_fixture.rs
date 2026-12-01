@@ -1,3 +1,6 @@
+//! Every `TensorSpec` is read from the production `CheckpointIndex`, so the
+//! checkpoint is the authority for names, dtypes and shapes and
+//! `ModelPlan::new` is what validates them against the attention geometry.
 use std::path::PathBuf;
 
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
@@ -9,17 +12,12 @@ use atlas_core::{
     WeightGroupKind, WeightGroupMember, YarnPlan,
 };
 
-use super::oracle::config::ModelArgs;
-use super::oracle::formats::bf16_to_f32;
-use super::oracle::safetensors::Checkpoint;
-use super::oracle::synthetic;
+use atlas_oracle::config::ModelArgs;
+use atlas_oracle::formats::bf16_to_f32;
+use atlas_oracle::safetensors::Checkpoint;
+use atlas_oracle::synthetic;
 
-pub fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-    match r {
-        Ok(v) => v,
-        Err(e) => panic!("unexpected error: {e:?}"),
-    }
-}
+pub use crate::ok;
 
 pub struct Tiny {
     pub dir: tempfile::TempDir,

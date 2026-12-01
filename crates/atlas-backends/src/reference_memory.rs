@@ -350,7 +350,7 @@ impl Drop for ReferenceAllocation {
                 };
                 match record_memory(&self.journal, event) {
                     Ok(()) => {}
-                    Err(error) => atlas_utils::error!(
+                    Err(error) => tracing::error!(
                         allocation_serial = self.serial.value(),
                         byte_len = self.byte_len,
                         error = %error,

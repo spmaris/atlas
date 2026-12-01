@@ -639,7 +639,7 @@ impl crate::TokenExecution {
         }
         let execution = self.summary.execution;
         if matches!(progress, RouterProgress::Pending) {
-            atlas_utils::info!(
+            tracing::info!(
                 execution_trace_id = execution.execution_trace_id().value(),
                 token_id = execution.token_id().value(),
                 token_position = execution.token_position().value(),
@@ -653,7 +653,7 @@ impl crate::TokenExecution {
         if result.is_err() {
             self.summary.failed = true;
         }
-        atlas_utils::info!(
+        tracing::info!(
             execution_trace_id = execution.execution_trace_id().value(),
             token_id = execution.token_id().value(),
             token_position = execution.token_position().value(),
@@ -730,7 +730,7 @@ impl crate::TokenExecution {
                 });
             }
         };
-        atlas_utils::info!(
+        tracing::info!(
             execution_trace_id = execution.execution_trace_id().value(),
             token_id = execution.token_id().value(),
             token_position = execution.token_position().value(),
@@ -758,7 +758,7 @@ impl crate::TokenExecution {
             } = action
             {
                 self.selected(*initial_source);
-                atlas_utils::info!(
+                tracing::info!(
                     execution_trace_id = execution.execution_trace_id().value(),
                     token_id = execution.token_id().value(),
                     token_position = execution.token_position().value(),

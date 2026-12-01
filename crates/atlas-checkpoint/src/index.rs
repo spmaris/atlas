@@ -322,7 +322,7 @@ impl CheckpointIndex {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        atlas_utils::trace!(
+        tracing::trace!(
             tensor = logical_name,
             retained_shard_id = retained.id.value(),
             offset = absolute_range.start,
@@ -341,7 +341,7 @@ impl CheckpointIndex {
             Ok(()) => {}
             Err(error) => return Err(error),
         }
-        atlas_utils::trace!(
+        tracing::trace!(
             tensor = logical_name,
             retained_shard_id = retained.id.value(),
             requested_bytes = indexed_byte_len,

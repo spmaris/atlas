@@ -32,12 +32,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
     }
 }
 
-fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-    match r {
-        Ok(v) => v,
-        Err(e) => panic!("{e:?}"),
-    }
-}
+use atlas_testkit::ok;
 
 #[test]
 fn synthetic_adapter_embedding_and_head_produce_literal_logits() {

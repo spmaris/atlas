@@ -12,6 +12,7 @@ serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+atlas-testkit = { path = "../atlas-testkit" }
 serde_json.workspace = true
 tempfile.workspace = true
 

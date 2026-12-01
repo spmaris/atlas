@@ -1,11 +1,6 @@
 use atlas_core::*;
 use atlas_runtime::*;
-fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-    match r {
-        Ok(v) => v,
-        Err(e) => panic!("{e:?}"),
-    }
-}
+use atlas_testkit::ok;
 fn plan() -> ModelPlan {
     let mut tensors = vec![];
     let mut groups = vec![];

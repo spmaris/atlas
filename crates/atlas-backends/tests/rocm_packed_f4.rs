@@ -1,8 +1,6 @@
 #![cfg(feature = "rocm")]
 use atlas_backends::*;
-fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-    r.unwrap()
-}
+use atlas_testkit::ok;
 fn evaluate<B: PackedF4ExecutionBackend + RouterScoreReadbackBackend>(b: &mut B) -> [f32; 3] {
     let x: Vec<_> = (0..34).map(|i| (i as f32 - 16.) / 16.).collect();
     let w: Vec<u8> = (0..51).map(|i| (i * 37) as u8).collect();

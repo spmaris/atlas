@@ -7,13 +7,13 @@ rust-version.workspace = true
 
 [dependencies]
 atlas-core = { path = "../atlas-core" }
-atlas-utils = { path = "../atlas-utils" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tracing = { workspace = true }
 
 [dev-dependencies]
-tracing.workspace = true
+atlas-testkit = { path = "../atlas-testkit" }
 tracing-subscriber.workspace = true
 tempfile.workspace = true
 

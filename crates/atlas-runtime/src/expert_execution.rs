@@ -777,7 +777,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Some(_) => "selected_and_shared_experts",
             None => "selected_experts",
         };
-        atlas_utils::info!(execution_trace_id=execution.execution_trace_id().value(),token_id=execution.token_id().value(),token_position=execution.token_position().value(),operation_index,layer,backend_kind=self.device_memory.device().backend().name(),device_ordinal=self.device_memory.device().ordinal(),result=if success{"completed"}else{"failed"},expert_execution=true,scope=scope,execution_nanoseconds=m.execution_nanoseconds,synchronization_nanoseconds=m.synchronization_nanoseconds,quarantined_bytes=m.quarantined_bytes,cleanup=?m.cleanup,"selected expert operation finished");
+        tracing::info!(execution_trace_id=execution.execution_trace_id().value(),token_id=execution.token_id().value(),token_position=execution.token_position().value(),operation_index,layer,backend_kind=self.device_memory.device().backend().name(),device_ordinal=self.device_memory.device().ordinal(),result=if success{"completed"}else{"failed"},expert_execution=true,scope=scope,execution_nanoseconds=m.execution_nanoseconds,synchronization_nanoseconds=m.synchronization_nanoseconds,quarantined_bytes=m.quarantined_bytes,cleanup=?m.cleanup,"selected expert operation finished");
     }
     fn validate_expert_group(
         &self,
@@ -853,7 +853,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 match checked {
                     Ok(()) => {}
                     Err(error) => {
-                        atlas_utils::warn!(
+                        tracing::warn!(
                             operation_index = operation,
                             group_id = group.value(),
                             shared_expert = shared,
@@ -1164,7 +1164,7 @@ where
             };
             let result =
                 self.build_contribution(op, e, p, input, selection.group(), Some(scale), slots, m);
-            atlas_utils::info!(
+            tracing::info!(
                 execution_trace_id = e.execution_trace_id().value(),
                 token_id = e.token_id().value(),
                 token_position = e.token_position().value(),
@@ -1204,7 +1204,7 @@ where
             let before_sync = m.synchronization_nanoseconds;
             // Weight 1.0: no Scale stage runs, rather than multiplying by one.
             let result = self.build_contribution(op, e, p, input, shared, None, slots, m);
-            atlas_utils::info!(
+            tracing::info!(
                 execution_trace_id = e.execution_trace_id().value(),
                 token_id = e.token_id().value(),
                 token_position = e.token_position().value(),

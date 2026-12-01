@@ -299,7 +299,7 @@ impl<B: LinearExecutionBackend> Runtime<B> {
                 match result {
                     Ok(outcome) => Ok(outcome),
                     Err(error) => {
-                        atlas_utils::error!(execution_trace_id=execution.execution_trace_id().value(), token_position=execution.token_position().value(), token_id=execution.token_id().value(), operation_index, backend_kind=self.device_memory.device().backend().name(), device_ordinal=self.device_memory.device().ordinal(), elapsed_microseconds=elapsed_microseconds(started), quarantined_bytes=self.activation_store.quarantined_bytes(), result="failed", error=%error, "linear execution failed");
+                        tracing::error!(execution_trace_id=execution.execution_trace_id().value(), token_position=execution.token_position().value(), token_id=execution.token_id().value(), operation_index, backend_kind=self.device_memory.device().backend().name(), device_ordinal=self.device_memory.device().ordinal(), elapsed_microseconds=elapsed_microseconds(started), quarantined_bytes=self.activation_store.quarantined_bytes(), result="failed", error=%error, "linear execution failed");
                         Err(error)
                     }
                 }
@@ -389,7 +389,7 @@ impl<B: LinearExecutionBackend> Runtime<B> {
             }
         }
         let execution = input.execution();
-        atlas_utils::info!(
+        tracing::info!(
             execution_trace_id=execution.execution_trace_id().value(),
             token_id=execution.token_id().value(), token_position=execution.token_position().value(),
             operation_index, input_activation_id=checked.input.value(), activation_id=activation.value(),
@@ -514,12 +514,7 @@ mod tests {
         WeightGroup, WeightGroupMember,
     };
 
-    fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-        match r {
-            Ok(v) => v,
-            Err(e) => panic!("{e:?}"),
-        }
-    }
+    use atlas_testkit::ok;
     fn execution() -> ExecutionContext {
         ExecutionContext::new(
             ExecutionTraceId::new(91),

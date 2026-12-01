@@ -156,12 +156,7 @@ fn two_group_plan() -> (ModelPlan, WeightGroupId, WeightGroupId, TensorId, Tenso
     (plan, first_group, second_group, first_tensor, second_tensor)
 }
 
-fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(error) => panic!("unexpected error: {error:?}"),
-    }
-}
+use atlas_testkit::ok as require_ok;
 
 /// `CheckpointIndex` retains one descriptor per shard, so unlinking the
 /// pathname no longer affects an indexed read; truncation does.

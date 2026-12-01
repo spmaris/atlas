@@ -20,12 +20,7 @@ mod fixtures {
     ));
 }
 
-fn ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(error) => panic!("unexpected error: {error:?}"),
-    }
-}
+use atlas_testkit::ok;
 
 fn context() -> ExecutionContext {
     ExecutionContext::new(

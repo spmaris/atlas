@@ -1,3 +1,7 @@
+//! The oracle reads the inference `config.json` of the checkpoint
+//! (`ModelArgs`); the adapter reads an HF-style `config.json`. This file holds
+//! the explicit key mapping between the two and writes both from one set of
+//! numbers.
 use std::path::PathBuf;
 
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
@@ -7,10 +11,10 @@ use atlas_models::{
     deepseek_v4::{DeepSeekV4FlashAdapter, DeepSeekV4FlashConfig},
 };
 
-use super::fixture::ok;
-use super::oracle::config::ModelArgs;
-use super::oracle::safetensors::Checkpoint;
-use super::oracle::synthetic;
+use crate::latent_fixture::ok;
+use atlas_oracle::config::ModelArgs;
+use atlas_oracle::safetensors::Checkpoint;
+use atlas_oracle::synthetic;
 
 pub struct AdapterTiny {
     pub dir: tempfile::TempDir,

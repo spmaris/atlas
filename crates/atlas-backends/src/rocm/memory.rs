@@ -107,7 +107,7 @@ impl Drop for RocmAllocation {
             None => {}
             Some(resource) => match release_resource(&resource) {
                 Ok(()) => {}
-                Err(error) => atlas_utils::error!(
+                Err(error) => tracing::error!(
                     device_ordinal = resource.ordinal,
                     byte_len = self.byte_len,
                     error = %error,

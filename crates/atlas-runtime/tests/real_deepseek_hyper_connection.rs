@@ -6,8 +6,7 @@
     dead_code,
     reason = "this target uses a small part of the shared oracle"
 )]
-#[path = "support/deepseek_v4_oracle/mod.rs"]
-mod oracle;
+use atlas_oracle as oracle;
 
 use std::time::Instant;
 
@@ -22,12 +21,7 @@ use oracle::config::{NumericsMode, OracleSettings};
 use oracle::model;
 use oracle::safetensors::Checkpoint;
 
-fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-    match r {
-        Ok(value) => value,
-        Err(error) => panic!("unexpected error: {error:?}"),
-    }
-}
+use atlas_testkit::ok;
 
 fn bytes_of(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()

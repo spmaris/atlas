@@ -7,12 +7,7 @@ use atlas_models::{
     deepseek_v4::{DeepSeekV4FlashAdapter, DeepSeekV4FlashConfig},
 };
 
-fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(error) => panic!("unexpected error: {error:?}"),
-    }
-}
+use atlas_testkit::ok as require_ok;
 
 #[test]
 #[ignore = "requires the local 149 GiB DeepSeek-V4-Flash checkpoint"]

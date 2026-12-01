@@ -1,14 +1,10 @@
 [package]
-name = "atlas-utils"
+name = "xtask"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
-
-[dependencies]
-thiserror.workspace = true
-tracing.workspace = true
-tracing-subscriber.workspace = true
+publish = false
 
 [lints]
 workspace = true

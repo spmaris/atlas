@@ -9,12 +9,7 @@ use atlas_backends::{
 };
 use atlas_core::{StoredDType, TokenId};
 
-fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(error) => panic!("unexpected error: {error:?}"),
-    }
-}
+use atlas_testkit::ok as require_ok;
 
 fn intended_device() -> DeviceId {
     let ordinal = match std::env::var("ATLAS_ROCM_TEST_ORDINAL") {

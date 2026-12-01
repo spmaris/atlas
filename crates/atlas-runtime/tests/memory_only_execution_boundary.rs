@@ -50,12 +50,7 @@ impl DeviceMemoryBackend for MemoryOnlyBackend {
     }
 }
 
-fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(error) => panic!("unexpected error: {error:?}"),
-    }
-}
+use atlas_testkit::ok as require_ok;
 
 #[test]
 fn memory_only_backend_stages_weights_and_rejects_only_numerical_execute() {

@@ -5,12 +5,7 @@ use atlas_backends::{
     DeviceSelection, RocmBackend, RocmDeviceMemory, select_device,
 };
 
-fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(error) => panic!("unexpected error: {error:?}"),
-    }
-}
+use atlas_testkit::ok as require_ok;
 
 /// Pinned rather than automatic so a multi-GPU machine cannot silently verify a
 /// different device than the one being reported. Override with

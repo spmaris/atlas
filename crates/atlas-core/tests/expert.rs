@@ -77,9 +77,7 @@ fn normalized_expert_input_requires_a_router_that_actually_produces_weights() {
     assert!(build(RoutingNormalization::SelectedSoftmax).is_ok());
     assert!(build(RoutingNormalization::None).is_err());
 }
-fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-    r.unwrap()
-}
+use atlas_testkit::ok;
 #[test]
 fn expert_geometry_and_semantics_are_checked_before_plan_execution() {
     assert!(

@@ -1,5 +1,4 @@
-#[path = "support/deepseek_v4_oracle/mod.rs"]
-mod oracle;
+use atlas_oracle as oracle;
 
 use std::collections::BTreeMap;
 

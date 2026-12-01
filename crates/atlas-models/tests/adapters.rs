@@ -14,12 +14,7 @@ use atlas_models::{
     synthetic::{SyntheticMoeAdapter, SyntheticMoeConfig},
 };
 
-fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(error) => panic!("unexpected error: {error:?}"),
-    }
-}
+use atlas_testkit::ok as require_ok;
 
 fn checkpoint(names: &[String]) -> (tempfile::TempDir, CheckpointIndex) {
     let directory = require_ok(tempfile::tempdir());

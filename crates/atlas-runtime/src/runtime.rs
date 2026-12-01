@@ -427,7 +427,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let store_failure = if uncertain_bytes != 0 {
             match self.activation_store.quarantine_bytes(uncertain_bytes) {
                 Ok(()) => {
-                    atlas_utils::warn!(
+                    tracing::warn!(
                         activation_id = activation.value(),
                         quarantined_bytes = uncertain_bytes,
                         total_quarantined_bytes = self.activation_store.quarantined_bytes(),
@@ -655,7 +655,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let activation = match self.activation_store.reserve(output_bytes) {
             Ok(value) => value,
             Err(ActivationStoreError::CapacityExceeded { .. }) => {
-                atlas_utils::warn!(
+                tracing::warn!(
                     execution_trace_id = execution.execution_trace_id().value(),
                     token_position = execution.token_position().value(),
                     operation_index,
@@ -685,7 +685,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let output = match self.device_memory.allocate_device_bytes(output_bytes) {
             Ok(value) => value,
             Err(source) => {
-                atlas_utils::error!(
+                tracing::error!(
                     execution_trace_id = execution.execution_trace_id().value(),
                     token_position = execution.token_position().value(),
                     operation_index,
@@ -746,7 +746,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 ));
             }
         };
-        atlas_utils::info!(
+        tracing::info!(
             execution_trace_id = execution.execution_trace_id().value(),
             token_position = execution.token_position().value(),
             operation_index,
@@ -852,7 +852,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             match result {
                 Ok(()) => {}
                 Err(source) => {
-                    atlas_utils::error!(
+                    tracing::error!(
                         execution_trace_id = execution.execution_trace_id().value(),
                         token_position = execution.token_position().value(),
                         operation_index,
@@ -902,7 +902,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         match result {
             Ok(()) => {}
             Err(source) => {
-                atlas_utils::error!(
+                tracing::error!(
                     execution_trace_id = execution.execution_trace_id().value(),
                     token_position = execution.token_position().value(),
                     operation_index,
@@ -942,7 +942,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(()) => {}
             Err(failure) => {
                 let (source, recovered) = failure.into_parts();
-                atlas_utils::error!(
+                tracing::error!(
                     execution_trace_id = execution.execution_trace_id().value(),
                     token_position = execution.token_position().value(),
                     operation_index,
@@ -972,7 +972,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 ));
             }
         }
-        atlas_utils::info!(
+        tracing::info!(
                     execution_trace_id = execution.execution_trace_id().value(),
                     token_position = execution.token_position().value(),
             operation_index,
@@ -1029,7 +1029,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(()) => {}
             Err(source) => return Err(RuntimeError::Residency(source)),
         }
-        atlas_utils::info!(
+        tracing::info!(
             group_id = group.value(),
             bytes = expected.byte_len,
             "starting host weight-group eviction"
@@ -1050,7 +1050,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             .apply(group, ResidencyTransition::CompleteHostEviction)
         {
             Ok(()) => {
-                atlas_utils::info!(
+                tracing::info!(
                     group_id = group.value(),
                     evicted_bytes = removed.byte_len(),
                     resident_bytes = self.host_store.resident_bytes(),
@@ -1101,7 +1101,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(()) => {}
             Err(source) => return Err(RuntimeError::Residency(source)),
         }
-        atlas_utils::info!(
+        tracing::info!(
             group_id = group.value(),
             bytes = expected.byte_len,
             "starting device weight-group eviction"
@@ -1155,7 +1155,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             .apply(group, ResidencyTransition::CompleteDeviceEviction)
         {
             Ok(()) => {
-                atlas_utils::info!(
+                tracing::info!(
                     group_id = group.value(),
                     evicted_bytes = evicted_bytes,
                     resident_bytes = self.device_store.resident_bytes(),
@@ -1300,7 +1300,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                         });
                     }
                 }
-                atlas_utils::info!(
+                tracing::info!(
                     execution_trace_id = execution.execution_trace_id().value(),
                     token_position = execution.token_position().value(),
                     token_id = execution.token_id().value(),
@@ -1325,7 +1325,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             (TierState::Absent, false) => {}
             (host, _) => return Err(RuntimeError::HostStateNotReady { group, host }),
         }
-        atlas_utils::info!(
+        tracing::info!(
             execution_trace_id = execution.execution_trace_id().value(),
             token_position = execution.token_position().value(),
             token_id = execution.token_id().value(),
@@ -1363,7 +1363,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 ));
             }
         }
-        atlas_utils::info!(
+        tracing::info!(
             execution_trace_id = execution.execution_trace_id().value(),
             token_position = execution.token_position().value(),
             token_id = execution.token_id().value(),
@@ -1375,7 +1375,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         );
         let mut buffers = Vec::with_capacity(expected.tensors.len());
         for tensor in &expected.tensors {
-            atlas_utils::debug!(
+            tracing::debug!(
                 execution_trace_id = execution.execution_trace_id().value(),
                 token_position = execution.token_position().value(),
                 token_id = execution.token_id().value(),
@@ -1427,7 +1427,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 payload.byte_len(),
                 &mut measurements.measurement_saturated,
             );
-            atlas_utils::debug!(
+            tracing::debug!(
                 execution_trace_id = execution.execution_trace_id().value(),
                 token_position = execution.token_position().value(),
                 token_id = execution.token_id().value(),
@@ -1479,7 +1479,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             .apply(group, ResidencyTransition::CompleteHostLoad)
         {
             Ok(()) => {
-                atlas_utils::info!(
+                tracing::info!(
                     execution_trace_id = execution.execution_trace_id().value(),
                     token_position = execution.token_position().value(),
                     token_id = execution.token_id().value(),
@@ -1560,7 +1560,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                         });
                     }
                 }
-                atlas_utils::info!(
+                tracing::info!(
                     execution_trace_id = execution.execution_trace_id().value(),
                     token_position = execution.token_position().value(),
                     token_id = execution.token_id().value(),
@@ -1617,7 +1617,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 });
             }
         }
-        atlas_utils::info!(
+        tracing::info!(
             execution_trace_id = execution.execution_trace_id().value(),
             token_position = execution.token_position().value(),
             token_id = execution.token_id().value(),
@@ -1637,7 +1637,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         match self.device_store.reserve_group(group, expected.byte_len) {
             Ok(()) => {}
             Err(DeviceStoreError::CapacityExceeded { .. }) => {
-                atlas_utils::info!(
+                tracing::info!(
                     execution_trace_id = execution.execution_trace_id().value(),
                     token_position = execution.token_position().value(),
                     token_id = execution.token_id().value(),
@@ -1753,7 +1753,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             // The span is allocation-relative, so a later strategy may place
             // several tensors in one allocation without changing the store.
             let allocation_index = staged.push_allocation(allocation, tensor.byte_len);
-            atlas_utils::debug!(
+            tracing::debug!(
                 execution_trace_id = execution.execution_trace_id().value(),
                 token_position = execution.token_position().value(),
                 token_id = execution.token_id().value(),
@@ -1840,7 +1840,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             .apply(group, ResidencyTransition::CompleteDeviceTransfer)
         {
             Ok(()) => {
-                atlas_utils::info!(
+                tracing::info!(
                     execution_trace_id = execution.execution_trace_id().value(),
                     token_position = execution.token_position().value(),
                     token_id = execution.token_id().value(),
@@ -1924,7 +1924,7 @@ impl<B: DeviceMemoryBackend> Drop for Runtime<B> {
                     );
                     let uncertain_bytes = failures.uncertain_bytes();
                     if let Some((error, additional)) = failures.into_primary() {
-                        atlas_utils::error!(
+                        tracing::error!(
                             activation_id = activation.value(),
                             additional_failures = additional,
                             unconfirmed_bytes = uncertain_bytes,
@@ -1935,7 +1935,7 @@ impl<B: DeviceMemoryBackend> Drop for Runtime<B> {
                         );
                     }
                 }
-                Err(error) => atlas_utils::error!(
+                Err(error) => tracing::error!(
                     activation_id = activation.value(),
                     error = %error,
                     "runtime shutdown could not drain a device activation"
@@ -1953,7 +1953,7 @@ impl<B: DeviceMemoryBackend> Drop for Runtime<B> {
                         // The Drop fallback below may still succeed, but its
                         // result is not observable, so this is reported as
                         // possibly-leaked rather than as a confirmed leak.
-                        atlas_utils::error!(
+                        tracing::error!(
                             group_id = group.value(),
                             additional_failures = additional,
                             unconfirmed_bytes = uncertain_bytes,
@@ -1962,7 +1962,7 @@ impl<B: DeviceMemoryBackend> Drop for Runtime<B> {
                         );
                     }
                 }
-                Err(error) => atlas_utils::error!(
+                Err(error) => tracing::error!(
                     group_id = group.value(),
                     error = %error,
                     "runtime shutdown could not drain a device weight group"
@@ -2117,7 +2117,7 @@ pub(crate) fn cleanup_staged_activation<B: DeviceMemoryBackend>(
     if uncertain != 0 {
         match store.quarantine_bytes(uncertain) {
             Ok(()) => {
-                atlas_utils::warn!(
+                tracing::warn!(
                     activation_id = activation.value(),
                     quarantined_bytes = uncertain,
                     total_quarantined_bytes = store.quarantined_bytes(),
@@ -2181,7 +2181,7 @@ fn quarantine_uncertain_bytes<A: DeviceAllocation>(
             // The release failure itself is returned to the caller and reported
             // once at the operational boundary. This records only the capacity
             // consequence, which the propagated error does not carry.
-            atlas_utils::warn!(
+            tracing::warn!(
                 group_id = group.value(),
                 quarantined_bytes = uncertain_bytes,
                 total_quarantined_bytes = device_store.quarantined_bytes(),
@@ -2535,12 +2535,7 @@ mod tests {
     use super::*;
     use crate::{ResidencyTier, TierFailure};
 
-    fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-        match result {
-            Ok(value) => value,
-            Err(error) => panic!("unexpected error: {error:?}"),
-        }
-    }
+    use atlas_testkit::ok as require_ok;
 
     fn runtime_device_capacity(weights: u64) -> RuntimeDeviceCapacity {
         require_ok(RuntimeDeviceCapacity::new(
@@ -3237,12 +3232,7 @@ mod device_invariant_tests {
     use super::*;
     use crate::{DeviceStoreCapacity, HostStoreCapacity, SchedulerAction};
 
-    fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-        match result {
-            Ok(value) => value,
-            Err(error) => panic!("unexpected error: {error:?}"),
-        }
-    }
+    use atlas_testkit::ok as require_ok;
 
     fn runtime_device_capacity(weights: u64) -> RuntimeDeviceCapacity {
         require_ok(RuntimeDeviceCapacity::new(

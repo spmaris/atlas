@@ -1,8 +1,6 @@
 use atlas_core::*;
 
-fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-    r.unwrap()
-}
+use atlas_testkit::ok;
 
 const HIDDEN: u64 = 2;
 const INTERMEDIATE: u64 = 3;

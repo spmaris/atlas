@@ -8,5 +8,8 @@ rust-version.workspace = true
 [dependencies]
 thiserror.workspace = true
 
+[dev-dependencies]
+atlas-testkit = { path = "../atlas-testkit" }
+
 [lints]
 workspace = true

@@ -1,12 +1,7 @@
 #![allow(dead_code)]
 use atlas_backends::*;
 
-pub fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-    match r {
-        Ok(v) => v,
-        Err(e) => panic!("{e:?}"),
-    }
-}
+pub use atlas_testkit::ok;
 
 #[derive(Clone, Debug)]
 pub struct Fixture {

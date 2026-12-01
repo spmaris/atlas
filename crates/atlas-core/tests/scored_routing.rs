@@ -1,11 +1,6 @@
 use atlas_core::*;
 
-fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-    match r {
-        Ok(v) => v,
-        Err(e) => panic!("{e:?}"),
-    }
-}
+use atlas_testkit::ok;
 fn ids(n: u64) -> Vec<WeightGroupId> {
     (0..n).map(|i| WeightGroupId::new(100 + i)).collect()
 }

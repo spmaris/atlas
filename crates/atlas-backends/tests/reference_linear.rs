@@ -4,12 +4,7 @@ use atlas_backends::{
 };
 use atlas_core::StoredDType;
 
-fn ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(error) => panic!("{error:?}"),
-    }
-}
+use atlas_testkit::ok;
 fn bytes(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }

@@ -1,10 +1,5 @@
 use atlas_core::*;
-fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
-    match r {
-        Ok(v) => v,
-        Err(e) => panic!("{e:?}"),
-    }
-}
+use atlas_testkit::ok;
 fn metadata() -> DenseAttentionPlan {
     ok(DenseAttentionPlan::new(4, 2, 2, 2, 1e-5, 10000.))
 }

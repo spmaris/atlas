@@ -17,12 +17,7 @@ use atlas_runtime::{
 // Serialize scoped subscriber capture with callsite registration in this binary.
 static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(error) => panic!("unexpected error: {error:?}"),
-    }
-}
+use atlas_testkit::ok as require_ok;
 
 fn f32_bytes(values: &[f32]) -> Vec<u8> {
     values

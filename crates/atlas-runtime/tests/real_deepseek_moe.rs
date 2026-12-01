@@ -1,15 +1,9 @@
 #[allow(
     dead_code,
-    reason = "this target uses a small part of the shared fixture"
-)]
-#[path = "support/latent_fixture.rs"]
-mod fixture;
-#[allow(
-    dead_code,
     reason = "this target uses a small part of the shared oracle"
 )]
-#[path = "support/deepseek_v4_oracle/mod.rs"]
-mod oracle;
+use atlas_oracle as oracle;
+use atlas_testkit::latent_fixture as fixture;
 
 use std::collections::BTreeMap;
 use std::time::Instant;

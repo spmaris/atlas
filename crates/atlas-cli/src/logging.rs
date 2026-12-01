@@ -2,14 +2,14 @@ use thiserror::Error;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Error)]
-pub enum LoggingError {
+pub(crate) enum LoggingError {
     #[error("diagnostic filter is invalid")]
     InvalidFilter(#[source] tracing_subscriber::filter::ParseError),
     #[error("diagnostic subscriber initialization failed")]
     Initialization(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
-pub fn initialize(filter: &str) -> Result<(), LoggingError> {
+pub(crate) fn initialize(filter: &str) -> Result<(), LoggingError> {
     let env_filter = match EnvFilter::try_new(filter) {
         Ok(value) => value,
         Err(source) => return Err(LoggingError::InvalidFilter(source)),

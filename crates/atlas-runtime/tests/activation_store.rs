@@ -33,12 +33,7 @@ fn allocation(device: DeviceId, bytes: u64) -> TestAllocation {
     }
 }
 
-fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(error) => panic!("unexpected error: {error:?}"),
-    }
-}
+use atlas_testkit::ok as require_ok;
 
 #[test]
 fn activation_commit_atomically_publishes_metadata_and_vec_owned_allocations() {

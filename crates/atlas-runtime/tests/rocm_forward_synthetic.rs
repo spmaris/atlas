@@ -26,12 +26,7 @@ use atlas_runtime::{
     select_next_token,
 };
 
-fn ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(error) => panic!("unexpected error: {error:?}"),
-    }
-}
+use atlas_testkit::ok;
 
 mod fixtures {
     include!("support/forward_fixture.rs");

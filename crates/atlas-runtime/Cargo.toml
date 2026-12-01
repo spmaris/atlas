@@ -13,11 +13,12 @@ rocm = ["atlas-backends/rocm"]
 atlas-checkpoint = { path = "../atlas-checkpoint" }
 atlas-backends = { path = "../atlas-backends", default-features = false }
 atlas-core = { path = "../atlas-core" }
-atlas-utils = { path = "../atlas-utils" }
 thiserror.workspace = true
+tracing = { workspace = true }
 
 [dev-dependencies]
-tracing.workspace = true
+atlas-oracle = { path = "../atlas-oracle" }
+atlas-testkit = { path = "../atlas-testkit" }
 tracing-subscriber.workspace = true
 atlas-models = { path = "../atlas-models" }
 serde_json.workspace = true

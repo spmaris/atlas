@@ -5,18 +5,20 @@
 
 mod cli;
 mod error;
+mod error_reporting;
+mod logging;
 
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    if let Err(error) = atlas_utils::logging::initialize("info") {
-        atlas_utils::error_reporting::report(&error);
+    if let Err(error) = logging::initialize("info") {
+        error_reporting::report(&error);
         return ExitCode::FAILURE;
     }
     match cli::parse_and_run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            atlas_utils::error_reporting::report(&error);
+            error_reporting::report(&error);
             ExitCode::FAILURE
         }
     }

@@ -5,30 +5,15 @@
 
 mod activation_store;
 #[cfg(test)]
-#[allow(
-    dead_code,
-    reason = "the shared adapter fixture is included whole; unit tests use a subset"
-)]
-#[path = "../tests/support/deepseek_adapter_fixture.rs"]
-mod adapter_fixture;
+pub(crate) use atlas_testkit::deepseek_adapter_fixture as adapter_fixture;
 mod device_store;
 mod error;
 #[cfg(test)]
-#[allow(
-    dead_code,
-    reason = "the shared fixture is included whole; unit tests use a subset"
-)]
-#[path = "../tests/support/latent_fixture.rs"]
-mod fixture;
+pub(crate) use atlas_testkit::latent_fixture as fixture;
 mod host_store;
 mod observability;
 #[cfg(test)]
-#[allow(
-    dead_code,
-    reason = "the shared oracle is included whole; unit tests use a subset"
-)]
-#[path = "../tests/support/deepseek_v4_oracle/mod.rs"]
-mod oracle;
+pub(crate) use atlas_oracle as oracle;
 pub use observability::ExpertMeasurements;
 mod residency;
 mod runtime;

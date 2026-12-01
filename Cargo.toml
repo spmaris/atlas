@@ -5,9 +5,11 @@ members = [
     "crates/atlas-checkpoint",
     "crates/atlas-models",
     "crates/atlas-backends",
+    "crates/atlas-oracle",
+    "crates/atlas-testkit",
     "crates/atlas-runtime",
-    "crates/atlas-utils",
     "crates/atlas-cli",
+    "xtask",
 ]
 
 [workspace.package]

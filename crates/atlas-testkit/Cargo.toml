@@ -1,0 +1,18 @@
+[package]
+name = "atlas-testkit"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+atlas-core = { path = "../atlas-core" }
+atlas-checkpoint = { path = "../atlas-checkpoint" }
+atlas-models = { path = "../atlas-models" }
+atlas-oracle = { path = "../atlas-oracle" }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
