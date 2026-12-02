@@ -17,7 +17,7 @@ use atlas_models::{
 use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, GenerationControl, GenerationObserver,
     GenerationOutcome, GenerationRequest, GenerationStep, HostStoreCapacity, KvCacheStoreCapacity,
-    Runtime, RuntimeDeviceCapacity,
+    Runtime, RuntimeDeviceCapacity, WeightEvictionPolicy,
 };
 use atlas_tokenizer::{END_OF_SENTENCE_TOKEN, Tokenizer};
 
@@ -170,7 +170,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
                 memory,
             );
             let mut runtime = match runtime {
-                Ok(value) => value,
+                Ok(value) => value.with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed),
                 Err(source) => return Err(CliError::Runtime(source)),
             };
             let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| match runtime
@@ -233,7 +233,7 @@ fn run_rocm(
         capacity,
         memory,
     ) {
-        Ok(value) => value,
+        Ok(value) => value.with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed),
         Err(source) => return Err(CliError::Runtime(source)),
     };
     let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| match runtime

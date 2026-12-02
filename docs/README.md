@@ -49,6 +49,7 @@ explain why the current foundation has its particular shape.
 - [ADR 0021: Compressor-only latent attention over sequence state](adr/0021-compressor-only-latent-attention.md)
 - [ADR 0022: Indexer and compressor backend operations for ratio-4 latent attention](adr/0022-indexer-backend-operations.md)
 - [ADR 0023: Indexed (ratio-4) latent attention in generation](adr/0023-indexed-latent-attention.md)
+- [ADR 0024: Weight eviction under capacity pressure](adr/0024-weight-eviction-under-capacity-pressure.md)
 
 Each ADR line 3 is `Status: <value>`, where the value is one of `Proposed`,
 `Accepted`, `Superseded by ADR NNNN` or `Deprecated`. Documents dated before

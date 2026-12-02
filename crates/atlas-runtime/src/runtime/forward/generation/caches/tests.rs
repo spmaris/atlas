@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, KvCacheStoreCapacity,
-    RuntimeDeviceCapacity,
+    ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, KvCacheGeometry, KvCacheRole,
+    KvCacheStoreCapacity, RuntimeDeviceCapacity,
 };
 use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_testkit::deepseek_adapter_fixture as adapter_fixture;

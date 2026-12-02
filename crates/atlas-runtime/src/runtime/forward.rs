@@ -50,6 +50,7 @@ mod final_normalization;
 mod forward_plan;
 mod generation;
 use self::generation::LayerCaches;
+pub use self::generation::{generation_kv_bytes, generation_kv_geometries};
 mod residual;
 mod token_forward;
 pub use self::token_forward::{ForwardOutcome, select_next_token};

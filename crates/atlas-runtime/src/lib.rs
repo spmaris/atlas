@@ -57,7 +57,10 @@ pub use residency::{
     ResidencyTransition, TierFailure, TierState,
 };
 pub use runtime::RouterActionOutcome;
-pub use runtime::forward::{ForwardOutcome, select_next_token};
+pub use runtime::WeightEvictionPolicy;
+pub use runtime::forward::{
+    ForwardOutcome, generation_kv_bytes, generation_kv_geometries, select_next_token,
+};
 pub use runtime::{
     ActivationEvictionOutcome, DeviceEvictionOutcome, HostEvictionOutcome, KvCacheEvictionOutcome,
     Runtime, RuntimeDeviceCapacity, SchedulerActionOutcome,

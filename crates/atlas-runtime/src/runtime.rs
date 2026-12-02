@@ -36,6 +36,8 @@ mod hyper_connection_execution;
 mod kv_cache;
 mod linear_execution;
 mod operation;
+mod weight_eviction;
+pub use self::weight_eviction::WeightEvictionPolicy;
 mod quantization_execution;
 use self::host_residency::stored_byte_len;
 mod device_residency;
@@ -113,6 +115,7 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     kv_cache_store: KvCacheStore<B::Allocation>,
     device_memory: B,
     expected_groups: BTreeMap<WeightGroupId, ExpectedWeightGroup>,
+    weight_eviction: weight_eviction::WeightEvictionState,
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
@@ -185,6 +188,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             kv_cache_store: KvCacheStore::new(device_capacity.kv_caches(), device_id),
             device_memory,
             expected_groups,
+            weight_eviction: weight_eviction::WeightEvictionState::default(),
         })
     }
 

@@ -15,7 +15,7 @@ use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, GenerationControl, GenerationError,
     GenerationObserver, GenerationOutcome, GenerationRequest, GenerationStep, GenerationStopReason,
     HostStoreCapacity, KvCacheStoreCapacity, Runtime, RuntimeDeviceCapacity, RuntimeError,
-    logits_digest,
+    generation_kv_bytes, generation_kv_geometries, logits_digest,
 };
 use fixture::ok;
 
@@ -324,6 +324,32 @@ fn kv_bytes(t: &adapter_fixture::AdapterTiny, tokens: u64) -> u64 {
 }
 
 #[test]
+fn the_public_kv_sizing_matches_the_hand_computed_bytes_and_the_refusal() {
+    let t = adapter_fixture::adapter_tiny(SEED);
+    let index = t.index();
+    let plan = t.plan(&index);
+    for rows in [1, 3, 4, 5, 40, 127] {
+        assert_eq!(ok(generation_kv_bytes(&plan, rows)), kv_bytes(&t, rows));
+        let geometries = ok(generation_kv_geometries(&plan, rows));
+        let total: u64 = geometries.iter().map(|g| ok(g.total_bytes())).sum();
+        assert_eq!(total, kv_bytes(&t, rows));
+    }
+}
+
+#[test]
+fn rows_below_every_ratio_leave_no_compressed_geometry() {
+    let t = adapter_fixture::adapter_tiny(SEED);
+    let index = t.index();
+    let plan = t.plan(&index);
+    // Three layer windows plus a pre-pool cache for each of the three compressors.
+    let short = ok(generation_kv_geometries(&plan, 3));
+    assert_eq!(short.len(), 3 + 3);
+    // Four rows complete one group of the ratio-4 layer's two compressors.
+    let four = ok(generation_kv_geometries(&plan, 4));
+    assert_eq!(four.len(), 3 + 3 + 2);
+}
+
+#[test]
 fn the_indexer_caches_count_toward_the_kv_capacity_and_a_short_store_is_refused_up_front() {
     let t = adapter_fixture::adapter_tiny(SEED);
     let request = || {
@@ -335,6 +361,10 @@ fn the_indexer_caches_count_toward_the_kv_capacity_and_a_short_store_is_refused_
         )
     };
     let exact = kv_bytes(&t, POSITIONS);
+    let sized = {
+        let index = t.index();
+        ok(generation_kv_bytes(&t.plan(&index), POSITIONS))
+    };
     for (capacity, fits) in [(exact - 1, false), (exact, true)] {
         let index = t.index();
         let plan = t.plan(&index);
@@ -357,7 +387,9 @@ fn the_indexer_caches_count_toward_the_kv_capacity_and_a_short_store_is_refused_
                 matches!(
                     *error,
                     GenerationError::KvCapacity { requested, available }
-                        if requested == exact && available == capacity
+                        if requested == exact
+                            && requested == sized
+                            && available == capacity
                 ),
                 "{error:?}"
             ),

@@ -18,5 +18,6 @@ mod runtime_capacity;
 mod runtime_expert;
 mod scheduler_input;
 mod scored_routing_scheduler;
+mod weight_eviction_generation;
 mod window_only_generation;
 mod window_only_prompt;

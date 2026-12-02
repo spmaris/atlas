@@ -182,6 +182,25 @@ impl crate::TokenExecution {
                 );
             }
         }
+        // Every selected group of this decision (and the operation's required
+        // groups) must stay resident until the experts have run, so none of
+        // them may be evicted to make room for another.
+        let protected = actions
+            .iter()
+            .filter_map(|action| match action {
+                SchedulerAction::PrepareSelectedGroup { selection, .. } => Some(selection.group()),
+                _ => None,
+            })
+            .chain(
+                runtime
+                    .plan
+                    .operations()
+                    .get(routed_operation)
+                    .into_iter()
+                    .flat_map(|op| op.required_weight_groups()),
+            )
+            .collect::<Vec<_>>();
+        runtime.protect_weight_groups(protected);
         let mut primary = None;
         for action in actions {
             match action {
@@ -241,6 +260,7 @@ impl crate::TokenExecution {
                 }
             }
         }
+        runtime.clear_weight_protection();
         match primary {
             Some(e) => Err(e),
             None => Ok(decision),

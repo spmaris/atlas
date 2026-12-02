@@ -21,7 +21,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         )
     }
 
-    pub(super) fn ensure_device_group_measured(
+    pub(super) fn ensure_device_group_once(
         &mut self,
         group: WeightGroupId,
         operation_index: usize,

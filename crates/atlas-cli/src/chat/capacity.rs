@@ -1,5 +1,5 @@
-use atlas_core::{AttentionPlan, ModelPlan, OperationKind, StoredDType};
-use atlas_runtime::{KvCacheGeometry, KvCacheRole};
+use atlas_core::ModelPlan;
+use atlas_runtime::generation_kv_bytes;
 
 use crate::error::CliError;
 
@@ -17,46 +17,6 @@ pub struct Budget {
     pub device_weight_bytes: u64,
     pub activation_bytes: u64,
     pub kv_cache_bytes: u64,
-}
-
-fn kv_bytes_per_row(plan: &ModelPlan) -> Result<u64, CliError> {
-    let mut total = 0_u64;
-    for operation in plan.operations() {
-        let layer = match operation.kind() {
-            OperationKind::Attention { layer } => *layer,
-            _ => continue,
-        };
-        let (role, heads, head_dimension) = match operation.attention() {
-            Some(AttentionPlan::DensePrefix(dense)) => (
-                KvCacheRole::KeyAndValuePlanes,
-                dense.heads(),
-                dense.head_dimension(),
-            ),
-            Some(AttentionPlan::LatentSink(latent)) if latent.is_window_only() => {
-                (KvCacheRole::KeyValue, 1, latent.head_dimension())
-            }
-            _ => continue,
-        };
-        let geometry =
-            KvCacheGeometry::new(layer, role, 1, heads, head_dimension, StoredDType::F32);
-        let bytes = match geometry.total_bytes() {
-            Ok(value) => value,
-            Err(_) => {
-                return Err(CliError::BudgetOverflow {
-                    quantity: "KV bytes per row",
-                });
-            }
-        };
-        total = match total.checked_add(bytes) {
-            Some(value) => value,
-            None => {
-                return Err(CliError::BudgetOverflow {
-                    quantity: "KV bytes per row",
-                });
-            }
-        };
-    }
-    Ok(total)
 }
 
 /// Splits the memory the machine offers into the four budgets.
@@ -81,13 +41,11 @@ pub fn budget(
     } else {
         (host_usable, device_total)
     };
-    let per_row = match kv_bytes_per_row(plan) {
+    // Compressed and indexed layers cache pre-pool and compressed rows as well;
+    // the runtime sizes them, so the budget asks it.
+    let kv_cache_bytes = match generation_kv_bytes(plan, CONTEXT_ROWS) {
         Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let kv_cache_bytes = match per_row.checked_mul(CONTEXT_ROWS) {
-        Some(value) => value,
-        None => {
+        Err(_) => {
             return Err(CliError::BudgetOverflow {
                 quantity: "KV cache bytes",
             });

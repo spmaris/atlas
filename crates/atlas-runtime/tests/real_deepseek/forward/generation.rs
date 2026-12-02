@@ -1,7 +1,6 @@
 use super::*;
 
-use atlas_core::StoredDType;
-use atlas_runtime::{GenerationOutcome, GenerationRequest, KvCacheGeometry, KvCacheRole};
+use atlas_runtime::{GenerationOutcome, GenerationRequest, generation_kv_bytes};
 use atlas_runtime::{KvCacheStoreCapacity, logits_digest};
 
 const PROMPT: [u64; 2] = [INPUT_TOKEN, 1];
@@ -15,97 +14,22 @@ const fn run_rows() -> u64 {
 }
 
 fn kv_cache_bytes(plan: &ModelPlan, rows: u64) -> Result<u64, HarnessError> {
-    let mut total = 0_u64;
-    let mut add = |geometry: KvCacheGeometry| -> Result<(), HarnessError> {
-        match geometry.total_bytes() {
-            Ok(bytes) => match checked_add(total, bytes) {
-                Ok(value) => {
-                    total = value;
-                    Ok(())
-                }
-                Err(error) => Err(error),
-            },
-            Err(_) => Err(HarnessError::CapacityOverflow),
-        }
-    };
-    for operation in plan.operations() {
-        let layer = match operation.kind() {
-            OperationKind::Attention { layer } => *layer,
-            _ => continue,
-        };
-        match operation.attention() {
-            Some(AttentionPlan::DensePrefix(dense)) => {
-                if let Err(error) = add(KvCacheGeometry::new(
-                    layer,
-                    KvCacheRole::KeyAndValuePlanes,
-                    rows,
-                    dense.heads(),
-                    dense.head_dimension(),
-                    StoredDType::F32,
-                )) {
-                    return Err(error);
-                }
-            }
-            Some(AttentionPlan::LatentSink(latent)) => {
-                if let Err(error) = add(KvCacheGeometry::new(
-                    layer,
-                    KvCacheRole::KeyValue,
-                    rows,
-                    1,
-                    latent.head_dimension(),
-                    StoredDType::F32,
-                )) {
-                    return Err(error);
-                }
-                let compressors = [
-                    latent
-                        .compressor_only()
-                        .map(|(ratio, compressor)| (ratio, vec![compressor])),
-                    latent
-                        .indexed_compressor()
-                        .map(|(ratio, main, index)| (ratio, vec![main, index.compressor()])),
-                ];
-                for (ratio, geometries) in compressors.into_iter().flatten() {
-                    for compressor in geometries {
-                        let width = match compressor
-                            .head_dim()
-                            .checked_mul(u64::from(compressor.coefficient()))
-                        {
-                            Some(value) => value,
-                            None => return Err(HarnessError::CapacityOverflow),
-                        };
-                        if let Err(error) = add(KvCacheGeometry::new(
-                            layer,
-                            KvCacheRole::KeyAndValuePlanes,
-                            rows,
-                            1,
-                            width,
-                            StoredDType::F32,
-                        )) {
-                            return Err(error);
-                        }
-                        let groups = rows / u64::from(ratio);
-                        if groups > 0
-                            && let Err(error) = add(KvCacheGeometry::new(
-                                layer,
-                                KvCacheRole::KeyValue,
-                                groups,
-                                1,
-                                compressor.head_dim(),
-                                StoredDType::F32,
-                            ))
-                        {
-                            return Err(error);
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
+    match generation_kv_bytes(plan, rows) {
+        Ok(bytes) => Ok(bytes),
+        Err(_) => Err(HarnessError::CapacityOverflow),
     }
-    Ok(total)
 }
 
+/// An upper bound, in bytes, of what a compressed layer keeps live beyond the
+/// single-token model of `activation_requirement`, over every compressed layer:
+/// the gathered keys `(window + min(visible, top_k or visible)) * head_dim`
+/// (bounded here by every visible row), the pooled row and its normalized row
+/// (`2 * 2 * head_dim`, the widest overlapped row), and for an indexed layer
+/// the indexer query `heads * head_dim`, head weights `heads`, scores
+/// `visible` and temporary `max(query, heads)`, plus the indexer's pooled rows.
+/// The maximum over the compressed layers, not their sum, since layers run one
+/// after another and release what they hold; a per-layer overestimate; the stores account exact
+/// bytes and the headroom of `with_headroom` is added on top.
 fn compressed_activation_extra(plan: &ModelPlan, rows: u64) -> Result<u64, HarnessError> {
     let mut extra = 0_u64;
     for operation in plan.operations() {

@@ -5,7 +5,9 @@ use crate::{
 };
 
 mod caches;
+mod kv_sizing;
 pub(in crate::runtime::forward) use self::caches::LayerCaches;
+pub use self::kv_sizing::{generation_kv_bytes, generation_kv_geometries};
 
 struct AlwaysContinue;
 

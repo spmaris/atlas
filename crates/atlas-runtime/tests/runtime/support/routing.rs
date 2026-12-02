@@ -29,6 +29,18 @@ pub(super) fn fixture_top_k(
     Runtime<ReferenceDeviceMemory>,
     ActivationId,
 ) {
+    fixture_with_host(capacity, 68, faults, top_k)
+}
+pub(super) fn fixture_with_host(
+    capacity: u64,
+    host_capacity: u64,
+    faults: ReferenceFaultPlan,
+    top_k: usize,
+) -> (
+    tempfile::TempDir,
+    Runtime<ReferenceDeviceMemory>,
+    ActivationId,
+) {
     let dir = ok(tempfile::tempdir());
     let path = dir.path().join("routing.safetensors");
     let mut fields = vec![];
@@ -121,7 +133,7 @@ pub(super) fn fixture_top_k(
     let mut r = ok(Runtime::new(
         plan,
         ok(CheckpointIndex::open(CheckpointSource::SingleFile(path))),
-        HostStoreCapacity::new(68),
+        HostStoreCapacity::new(host_capacity),
         ok(RuntimeDeviceCapacity::new(
             DeviceStoreCapacity::new(capacity),
             ActivationStoreCapacity::new(20),

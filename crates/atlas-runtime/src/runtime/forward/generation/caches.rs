@@ -1,7 +1,6 @@
+use super::kv_sizing::{CompressorGeometries, LayerPlan, layers_bytes, plan_layers};
 use super::*;
-use atlas_core::CompressorGeometry;
-
-use crate::{CompressorCaches, GenerationError, KvCacheGeometry, KvCacheRole};
+use crate::CompressorCaches;
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime::forward) struct LayerCaches {
@@ -34,145 +33,21 @@ impl LayerCaches {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct CompressorGeometries {
-    pre_pool: KvCacheGeometry,
-    compressed: Option<KvCacheGeometry>,
-}
-
-/// The cache geometries of one compressor: a pre-pool cache `head_dim *
-/// coefficient` wide, `tokens` rows deep, and a compressed cache `head_dim`
-/// wide with one row per complete group (absent while there is none).
-fn compressor_geometries(
-    layer: u32,
-    tokens: u64,
-    ratio: u32,
-    compressor: CompressorGeometry,
-) -> Result<CompressorGeometries, GenerationError> {
-    let make =
-        |role, rows, width| KvCacheGeometry::new(layer, role, rows, 1, width, StoredDType::F32);
-    let pre_pool_width = match compressor
-        .head_dim()
-        .checked_mul(u64::from(compressor.coefficient()))
-    {
-        Some(value) => value,
-        None => {
-            return Err(GenerationError::AccountingOverflow {
-                quantity: "KV cache bytes",
-            });
-        }
-    };
-    let groups = match u64::from(ratio) {
-        0 => 0,
-        ratio => tokens / ratio,
-    };
-    let compressed = if groups == 0 {
-        None
-    } else {
-        Some(make(KvCacheRole::KeyValue, groups, compressor.head_dim()))
-    };
-    Ok(CompressorGeometries {
-        pre_pool: make(KvCacheRole::KeyAndValuePlanes, tokens, pre_pool_width),
-        compressed,
-    })
-}
-
-pub(super) struct LayerPlan {
-    layer: u32,
-    primary: KvCacheGeometry,
-    main: Option<CompressorGeometries>,
-    indexer: Option<CompressorGeometries>,
-}
-
 pub(super) struct CachePlan {
     pub(super) layers: Vec<LayerPlan>,
     pub(super) bytes: u64,
 }
 
-impl LayerPlan {
-    fn geometries(&self) -> Vec<KvCacheGeometry> {
-        let mut all = vec![self.primary];
-        for compressor in [self.main, self.indexer].into_iter().flatten() {
-            all.push(compressor.pre_pool);
-            all.extend(compressor.compressed);
-        }
-        all
-    }
-}
-
 impl<B: DeviceMemoryBackend> Runtime<B> {
     pub(super) fn plan_generation_caches(&self, tokens: u64) -> Result<CachePlan, GenerationError> {
-        let mut layers = Vec::new();
-        let mut bytes = 0_u64;
-        for planned in self.plan.operations() {
-            let layer = match planned.kind() {
-                OperationKind::Attention { layer } => *layer,
-                _ => continue,
-            };
-            // A dense layer keeps key and value planes; a latent layer keeps one
-            // shared key row per position, a compressor-only layer adds the pre-pool
-            // rows and the compressed rows, and an indexed layer adds the same pair
-            // for its indexer.
-            let (role, heads, head_dimension) = match planned.attention() {
-                Some(AttentionPlan::DensePrefix(dense)) => (
-                    KvCacheRole::KeyAndValuePlanes,
-                    dense.heads(),
-                    dense.head_dimension(),
-                ),
-                Some(AttentionPlan::LatentSink(latent)) => {
-                    (KvCacheRole::KeyValue, 1, latent.head_dimension())
-                }
-                _ => continue,
-            };
-            let primary =
-                KvCacheGeometry::new(layer, role, tokens, heads, head_dimension, StoredDType::F32);
-            let (main, indexer) = match planned.attention() {
-                Some(AttentionPlan::LatentSink(latent)) => {
-                    match (latent.compressor_only(), latent.indexed_compressor()) {
-                        (Some((ratio, compressor)), _) => {
-                            match compressor_geometries(layer, tokens, ratio, compressor) {
-                                Ok(main) => (Some(main), None),
-                                Err(error) => return Err(error),
-                            }
-                        }
-                        (None, Some((ratio, compressor, index))) => {
-                            let main = match compressor_geometries(layer, tokens, ratio, compressor)
-                            {
-                                Ok(main) => main,
-                                Err(error) => return Err(error),
-                            };
-                            match compressor_geometries(layer, tokens, ratio, index.compressor()) {
-                                Ok(indexer) => (Some(main), Some(indexer)),
-                                Err(error) => return Err(error),
-                            }
-                        }
-                        (None, None) => (None, None),
-                    }
-                }
-                _ => (None, None),
-            };
-            let entry = LayerPlan {
-                layer,
-                primary,
-                main,
-                indexer,
-            };
-            for geometry in entry.geometries() {
-                let geometry_bytes = match geometry.total_bytes() {
-                    Ok(value) => value,
-                    Err(source) => return Err(GenerationError::KvGeometry { layer, source }),
-                };
-                bytes = match bytes.checked_add(geometry_bytes) {
-                    Some(value) => value,
-                    None => {
-                        return Err(GenerationError::AccountingOverflow {
-                            quantity: "KV cache bytes",
-                        });
-                    }
-                };
-            }
-            layers.push(entry);
-        }
+        let layers = match plan_layers(&self.plan, tokens) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let bytes = match layers_bytes(&layers) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
         let available = self.kv_cache_store.available_bytes();
         if bytes > available {
             return Err(GenerationError::KvCapacity {

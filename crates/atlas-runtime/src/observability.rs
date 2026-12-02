@@ -31,6 +31,8 @@ pub struct PreparationMeasurements {
     pub h2d_bytes_attempted: u64,
     pub h2d_bytes: u64,
     pub h2d_bytes_uncertain: u64,
+    pub device_evictions: u64,
+    pub host_evictions: u64,
     pub synchronization_nanoseconds: u128,
     pub preparation_nanoseconds: u128,
 }
@@ -125,6 +127,8 @@ pub struct TokenSummary {
     pub h2d_bytes: u64,
     pub h2d_bytes_attempted: u64,
     pub h2d_bytes_uncertain: u64,
+    pub device_evictions: u64,
+    pub host_evictions: u64,
     pub preparation_nanoseconds: u128,
     pub execution_nanoseconds: u128,
     pub synchronization_nanoseconds: u128,
@@ -162,6 +166,8 @@ impl TokenExecution {
                 h2d_bytes: 0,
                 h2d_bytes_attempted: 0,
                 h2d_bytes_uncertain: 0,
+                device_evictions: 0,
+                host_evictions: 0,
                 preparation_nanoseconds: 0,
                 execution_nanoseconds: 0,
                 synchronization_nanoseconds: 0,
@@ -183,7 +189,7 @@ impl TokenExecution {
     #[must_use]
     pub fn finish(self) -> TokenSummary {
         let s = self.summary;
-        tracing::info!(execution_trace_id=s.execution.execution_trace_id().value(),token_id=s.execution.token_id().value(),token_position=s.execution.token_position().value(),selected_expert_count=s.selected_expert_count,vram_hit_count=s.vram_hits,ram_hit_count=s.ram_hits,storage_hit_count=s.storage_hits,checkpoint_bytes=s.checkpoint_bytes,checkpoint_bytes_attempted=s.checkpoint_bytes_attempted,h2d_bytes=s.h2d_bytes,h2d_bytes_attempted=s.h2d_bytes_attempted,h2d_bytes_uncertain=s.h2d_bytes_uncertain,preparation_nanoseconds=s.preparation_nanoseconds,execution_nanoseconds=s.execution_nanoseconds,synchronization_nanoseconds=s.synchronization_nanoseconds,score_readback_bytes=s.score_readback_bytes,score_readback_bytes_attempted=s.score_readback_bytes_attempted,score_readback_nanoseconds=s.score_readback_nanoseconds,logits_readback_bytes_attempted=s.logits_readback_bytes_attempted,logits_readback_bytes=s.logits_readback_bytes,logits_readback_bytes_uncertain=s.logits_readback_bytes_uncertain,logits_readback_nanoseconds=s.logits_readback_nanoseconds,quarantined_bytes=s.quarantined_bytes,cleanup=?s.cleanup,failed=s.failed,measurement_saturated=s.measurement_saturated,executed_expert_count=s.executed_expert_count,expert_execution_attempted=s.expert_execution_attempted,scope=if s.expert_execution_attempted{"routing_and_selected_experts"}else{"routing_and_preparation"},expert_execution=s.executed_expert_count>0,"token routing summary");
+        tracing::info!(execution_trace_id=s.execution.execution_trace_id().value(),token_id=s.execution.token_id().value(),token_position=s.execution.token_position().value(),selected_expert_count=s.selected_expert_count,vram_hit_count=s.vram_hits,ram_hit_count=s.ram_hits,storage_hit_count=s.storage_hits,checkpoint_bytes=s.checkpoint_bytes,checkpoint_bytes_attempted=s.checkpoint_bytes_attempted,h2d_bytes=s.h2d_bytes,h2d_bytes_attempted=s.h2d_bytes_attempted,h2d_bytes_uncertain=s.h2d_bytes_uncertain,device_evictions=s.device_evictions,host_evictions=s.host_evictions,preparation_nanoseconds=s.preparation_nanoseconds,execution_nanoseconds=s.execution_nanoseconds,synchronization_nanoseconds=s.synchronization_nanoseconds,score_readback_bytes=s.score_readback_bytes,score_readback_bytes_attempted=s.score_readback_bytes_attempted,score_readback_nanoseconds=s.score_readback_nanoseconds,logits_readback_bytes_attempted=s.logits_readback_bytes_attempted,logits_readback_bytes=s.logits_readback_bytes,logits_readback_bytes_uncertain=s.logits_readback_bytes_uncertain,logits_readback_nanoseconds=s.logits_readback_nanoseconds,quarantined_bytes=s.quarantined_bytes,cleanup=?s.cleanup,failed=s.failed,measurement_saturated=s.measurement_saturated,executed_expert_count=s.executed_expert_count,expert_execution_attempted=s.expert_execution_attempted,scope=if s.expert_execution_attempted{"routing_and_selected_experts"}else{"routing_and_preparation"},expert_execution=s.executed_expert_count>0,"token routing summary");
         s
     }
     pub(crate) fn record_preparation(&mut self, m: PreparationMeasurements) {
@@ -208,6 +214,16 @@ impl TokenExecution {
         add(
             &mut s.h2d_bytes_uncertain,
             m.h2d_bytes_uncertain,
+            &mut s.measurement_saturated,
+        );
+        add(
+            &mut s.device_evictions,
+            m.device_evictions,
+            &mut s.measurement_saturated,
+        );
+        add(
+            &mut s.host_evictions,
+            m.host_evictions,
             &mut s.measurement_saturated,
         );
         add_time(
