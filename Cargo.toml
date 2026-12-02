@@ -9,6 +9,7 @@ members = [
     "crates/atlas-backend-rocm",
     "crates/atlas-oracle",
     "crates/atlas-testkit",
+    "crates/atlas-tokenizer",
     "crates/atlas-runtime",
     "crates/atlas-cli",
     "xtask",
@@ -32,6 +33,7 @@ undocumented_unsafe_blocks = "warn"
 thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+fancy-regex = "0.20"
 tempfile = "3.23"
 cc = "1.2"
 clap = { version = "4.5", features = ["derive"] }
