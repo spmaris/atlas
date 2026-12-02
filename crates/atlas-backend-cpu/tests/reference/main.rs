@@ -2,6 +2,8 @@ mod support;
 
 mod attention;
 mod block_scaled_fp8;
+mod compressor_pool;
+mod device_copy;
 mod device_memory;
 mod device_selection;
 mod elementwise;

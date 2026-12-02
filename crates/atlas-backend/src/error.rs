@@ -53,6 +53,8 @@ pub enum BackendError {
     NormalizationDType { dtype: StoredDType },
     #[error("unsupported sink logit stored dtype {dtype:?}")]
     SinkDType { dtype: StoredDType },
+    #[error("unsupported compressor position bias stored dtype {dtype:?}")]
+    CompressorBiasDType { dtype: StoredDType },
     #[error("reference {primitive:?} {operation:?} failed on call {call}")]
     ReferenceNumericalFault {
         primitive: crate::NumericalPrimitive,

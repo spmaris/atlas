@@ -104,6 +104,13 @@ int32_t atlas_hip_attention_prefix_v1(const void* query, uint64_t query_offset,
 int32_t atlas_hip_prefix_attention_v1(const void* query, uint64_t query_offset,
     const void* keys, uint64_t key_offset, const void* values, uint64_t value_offset,
     uint64_t heads, uint64_t head_dim, uint64_t key_count, void* output, uint64_t output_offset);
+/* Pools `ratio` rows of `width` F32 values with F32 scores and a position bias that is
+ * F32 (`bias_bf16` 0) or BF16 (1) into one F32 row of `width`; spans are checked by safe Rust. */
+int32_t atlas_hip_compressor_pool_v1(const void* values, uint64_t value_offset,
+    const void* scores, uint64_t score_offset, const void* bias, uint64_t bias_offset,
+    uint32_t bias_bf16, uint64_t ratio, uint64_t width, void* output, uint64_t output_offset);
+int32_t atlas_hip_device_copy_v1(const void* source, uint64_t source_offset,
+    void* destination, uint64_t destination_offset, uint64_t byte_len);
 int32_t atlas_hip_residual_v1(const void* left, uint64_t left_offset,
     const void* right, uint64_t right_offset, uint64_t features,
     void* output, uint64_t output_offset);

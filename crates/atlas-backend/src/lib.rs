@@ -6,7 +6,9 @@
 mod attention;
 mod backend;
 mod block_scaled_fp8;
+mod compressor_pool;
 mod device;
+mod device_copy;
 mod device_memory;
 mod elementwise;
 mod embedding;
@@ -30,7 +32,9 @@ pub mod implementer;
 pub use attention::SingleTokenAttentionExecutionBackend;
 pub use backend::DeviceDiscovery;
 pub use block_scaled_fp8::{BlockScaledFp8Geometry, BlockScaledFp8LinearBackend};
+pub use compressor_pool::{CompressorPoolExecutionBackend, CompressorPoolGeometry};
 pub use device::{BackendKind, DeviceId, DeviceInfo, DeviceKind, DeviceSelection};
+pub use device_copy::DeviceCopyExecutionBackend;
 pub use device_memory::{DeviceAllocation, DeviceMemoryBackend, DeviceMemoryOperation};
 pub use elementwise::ResidualExecutionBackend;
 pub use embedding::{

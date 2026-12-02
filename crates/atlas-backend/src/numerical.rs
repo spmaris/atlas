@@ -54,8 +54,10 @@ pub enum NumericalPrimitive {
     KvFakeQuantization,
     Bf16Rounding,
     PrefixAttention,
+    CompressorPool,
+    DeviceCopy,
 }
-pub const NUMERICAL_PRIMITIVE_COUNT: usize = 20;
+pub const NUMERICAL_PRIMITIVE_COUNT: usize = 22;
 impl NumericalPrimitive {
     pub const fn index(self) -> usize {
         match self {
@@ -79,6 +81,8 @@ impl NumericalPrimitive {
             Self::KvFakeQuantization => 17,
             Self::Bf16Rounding => 18,
             Self::PrefixAttention => 19,
+            Self::CompressorPool => 20,
+            Self::DeviceCopy => 21,
         }
     }
 }
@@ -126,6 +130,8 @@ pub enum NumericalOperand {
     Scale,
     Sink,
     ActivationScales,
+    Scores,
+    PositionBias,
 }
 
 pub(crate) fn invalid(

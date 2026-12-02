@@ -253,6 +253,26 @@ unsafe extern "C" {
         output: *mut c_void,
         output_offset: u64,
     ) -> i32;
+    pub(crate) fn atlas_hip_compressor_pool_v1(
+        values: *const c_void,
+        value_offset: u64,
+        scores: *const c_void,
+        score_offset: u64,
+        bias: *const c_void,
+        bias_offset: u64,
+        bias_bf16: u32,
+        ratio: u64,
+        width: u64,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_device_copy_v1(
+        source: *const c_void,
+        source_offset: u64,
+        destination: *mut c_void,
+        destination_offset: u64,
+        byte_len: u64,
+    ) -> i32;
     pub(crate) fn atlas_hip_residual_v1(
         left: *const c_void,
         left_offset: u64,

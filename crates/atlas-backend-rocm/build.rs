@@ -22,6 +22,8 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_hyper_connection.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_latent_attention.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_quantization.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_compressor_pool.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_device_copy.hip".to_owned(),
         format!(
             "cargo:rustc-link-search=native={}",
             rocm_path.join("lib").display()
@@ -55,6 +57,8 @@ fn main() {
         .file("native/atlas_hyper_connection.hip")
         .file("native/atlas_latent_attention.hip")
         .file("native/atlas_quantization.hip")
+        .file("native/atlas_compressor_pool.hip")
+        .file("native/atlas_device_copy.hip")
         .try_compile("atlas_hip_bridge");
     match compile_result {
         Ok(()) => {}

@@ -2,6 +2,8 @@
 
 mod attention_prefix;
 mod block_scaled_fp8;
+mod compressor_pool;
+mod device_copy;
 mod device_memory;
 mod embedding;
 mod expert;

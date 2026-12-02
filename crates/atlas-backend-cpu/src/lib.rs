@@ -4,6 +4,7 @@
 )]
 
 mod block_scaled_fp8;
+mod compressor_pool;
 mod cpu;
 mod hyper_connection;
 mod latent_attention;

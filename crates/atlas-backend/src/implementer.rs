@@ -2,6 +2,10 @@ pub mod attention {
     pub use crate::attention::validate;
 }
 
+pub mod device_copy {
+    pub use crate::device_copy::validate_device_copy;
+}
+
 pub mod device_memory {
     pub use crate::device_memory::{checked_span_end, device_length_to_usize};
 }
