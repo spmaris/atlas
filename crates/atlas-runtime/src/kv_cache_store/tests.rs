@@ -180,7 +180,7 @@ fn begin_extension_refuses_a_span_outside_the_allocation() {
         Err(error) => assert!(is_out_of_bounds(&error, 16, 64), "{error:?}"),
         Ok(extension) => panic!("span past the allocation was admitted: {extension:?}"),
     }
-    assert!(store.extension.is_none());
+    assert!(store.extensions.is_empty());
     // Three rows end exactly at the allocation's last byte.
     ok(store.begin_extension(id, 3));
 }
@@ -195,7 +195,7 @@ fn commit_extension_span_failure_leaves_the_extension_outstanding() {
         Err(error) => assert!(is_out_of_bounds(&error, 48, 32), "{error:?}"),
         Ok(rows) => panic!("span past the allocation was committed: {rows}"),
     }
-    assert!(store.extension.is_some());
+    assert!(!store.extensions.is_empty());
     assert_eq!(store.cache(id).map(DeviceKvCache::committed_rows), Some(0));
     assert!(matches!(
         store.extension_view_mut(id),
@@ -232,5 +232,5 @@ fn misaligned_and_overflowing_spans_are_typed_errors() {
         store.begin_extension(id, 1),
         Err(KvCacheStoreError::SpanOverflow)
     ));
-    assert!(store.extension.is_none());
+    assert!(store.extensions.is_empty());
 }

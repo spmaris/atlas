@@ -19,7 +19,10 @@ where
         + SinkAttentionExecutionBackend
         + ActivationQuantizationExecutionBackend
         + KvFakeQuantizationExecutionBackend
-        + Bf16RoundingExecutionBackend,
+        + Bf16RoundingExecutionBackend
+        + LinearExecutionBackend
+        + CompressorPoolExecutionBackend
+        + DeviceCopyExecutionBackend,
 {
     pub(super) fn finish_latent_output(
         backend_memory: &mut B,
@@ -43,6 +46,9 @@ where
                     | LatentWork::HeadNorm(_)
                     | LatentWork::Attend(..)
                     | LatentWork::AttendWindow(..)
+                    | LatentWork::Compressed(
+                        CompressorWork::Gather(_) | CompressorWork::Attend(..)
+                    )
             );
         if rounds {
             let mut timing = Timing {
@@ -102,7 +108,7 @@ where
         &mut self,
         operation: usize,
         c: &CheckedLatentAttention,
-        kv: KvCacheId,
+        (kv, rotary): (KvCacheId, TailRotaryGeometry),
         source: ActivationId,
         measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<(), RuntimeError> {
@@ -133,9 +139,7 @@ where
             Err(e) => return Err(backend(operation, NumericalExecutionOperation::Execute, e)),
         };
         let started = Instant::now();
-        let executed = self
-            .device_memory
-            .execute_tail_rotary(x, c.key_value_rotary, out);
+        let executed = self.device_memory.execute_tail_rotary(x, rotary, out);
         add_execution(measurements, started);
         match executed {
             Ok(()) => {}
@@ -203,7 +207,7 @@ where
             operation,
             execution,
             &checked,
-            Some((kv, first_row)),
+            LatentKeys::Window(kv, first_row),
             &mut slots,
             measurements,
         );
@@ -248,7 +252,7 @@ where
         })
     }
 
-    fn validate_latent_kv_cache(
+    pub(super) fn validate_latent_kv_cache(
         &self,
         operation: usize,
         c: &CheckedLatentAttention,

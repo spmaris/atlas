@@ -94,6 +94,8 @@ where
     B: HyperConnectionExecutionBackend
         + RmsNormalizationExecutionBackend
         + atlas_backend::Bf16RoundingExecutionBackend
+        + atlas_backend::CompressorPoolExecutionBackend
+        + atlas_backend::DeviceCopyExecutionBackend
         + BoundedF32ReadbackBackend,
 {
     // Under the QAT policy the reference returns BF16 from `hc_pre`, the site norm, `hc_post`

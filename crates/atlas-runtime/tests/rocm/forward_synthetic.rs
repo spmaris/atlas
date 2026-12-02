@@ -99,6 +99,8 @@ where
         + atlas_backend::ActivationQuantizationExecutionBackend
         + atlas_backend::KvFakeQuantizationExecutionBackend
         + atlas_backend::Bf16RoundingExecutionBackend
+        + atlas_backend::CompressorPoolExecutionBackend
+        + atlas_backend::DeviceCopyExecutionBackend
         + RouterScoreReadbackBackend
         + SiluExecutionBackend
         + MultiplyExecutionBackend

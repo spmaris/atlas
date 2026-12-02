@@ -75,6 +75,27 @@ pub enum KvAttentionError {
         "operation {operation} attends over a sequence and needs a KV cache at token position {position}"
     )]
     CacheRequired { operation: usize, position: u64 },
+    #[error("operation {operation} needs a compressor-only latent layer for a set of KV caches")]
+    CacheSetUnsupported { operation: usize },
+    #[error(
+        "operation {operation} has a compressor of coefficient {coefficient}; only coefficient 1 is supported"
+    )]
+    CompressorGeometryUnsupported { operation: usize, coefficient: u32 },
+    #[error("operation {operation} was given KV cache {cache:?} for more than one role")]
+    CachesAliased { operation: usize, cache: KvCacheId },
+    #[error(
+        "operation {operation} at token position {position} attends compressed rows and needs a compressed KV cache"
+    )]
+    CompressedCacheRequired { operation: usize, position: u64 },
+    #[error(
+        "operation {operation} expects {expected_rows} compressed rows but KV cache {cache:?} holds {committed_rows}"
+    )]
+    CompressedRowsMismatch {
+        operation: usize,
+        cache: KvCacheId,
+        expected_rows: u64,
+        committed_rows: u64,
+    },
     #[error("KV cache {cache:?} refused the extension for operation {operation}")]
     Extension {
         operation: usize,

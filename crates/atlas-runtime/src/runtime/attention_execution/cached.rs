@@ -23,7 +23,10 @@ where
         + SinkAttentionExecutionBackend
         + ActivationQuantizationExecutionBackend
         + KvFakeQuantizationExecutionBackend
-        + Bf16RoundingExecutionBackend,
+        + Bf16RoundingExecutionBackend
+        + LinearExecutionBackend
+        + CompressorPoolExecutionBackend
+        + DeviceCopyExecutionBackend,
 {
     pub(super) fn execute_cached_attention(
         &mut self,

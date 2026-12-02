@@ -536,29 +536,75 @@ fn extension_refusals_change_nothing() {
 }
 
 #[test]
-fn a_second_extension_is_refused_while_one_is_outstanding() {
+fn a_second_extension_on_the_same_cache_is_refused_while_one_is_outstanding() {
     let mut store = store(128);
     let first = commit_cache(&mut store);
     let second = commit_cache(&mut store);
     require_ok(store.begin_extension(first, 1));
-    for target in [first, second] {
-        assert!(matches!(
-            store.begin_extension(target, 1),
-            Err(KvCacheStoreError::ExtensionInProgress { active }) if active == first
-        ));
-    }
+    assert!(matches!(
+        store.begin_extension(first, 1),
+        Err(KvCacheStoreError::ExtensionInProgress { active }) if active == first
+    ));
     assert!(matches!(
         store.commit_extension(second),
-        Err(KvCacheStoreError::ExtensionMismatch { requested, active })
-            if requested == second && active == first
+        Err(KvCacheStoreError::MissingExtension { id }) if id == second
+    ));
+    assert!(matches!(
+        store.cancel_extension(second),
+        Err(KvCacheStoreError::MissingExtension { id }) if id == second
     ));
     assert!(matches!(
         store.extension_view_mut(second),
         Err(KvCacheViewError::Store(
-            KvCacheStoreError::ExtensionMismatch { .. }
+            KvCacheStoreError::MissingExtension { .. }
         ))
     ));
     assert_eq!(require_ok(store.commit_extension(first)), 1);
+}
+
+#[test]
+fn two_caches_may_be_extended_at_once_and_settle_independently() {
+    let mut store = store(128);
+    let first = commit_cache(&mut store);
+    let second = commit_cache(&mut store);
+    require_ok(store.begin_extension(first, 2));
+    require_ok(store.begin_extension(second, 3));
+    assert_eq!(store.cache(first).map(|c| c.committed_rows()), Some(0));
+    assert_eq!(store.cache(second).map(|c| c.committed_rows()), Some(0));
+    require_ok(store.cancel_extension(first));
+    assert_eq!(require_ok(store.commit_extension(second)), 3);
+    assert!(matches!(
+        store.commit_extension(first),
+        Err(KvCacheStoreError::MissingExtension { .. })
+    ));
+    assert_eq!(store.cache(first).map(|c| c.committed_rows()), Some(0));
+    require_ok(store.begin_extension(first, 4));
+    assert_eq!(require_ok(store.commit_extension(first)), 4);
+}
+
+#[test]
+fn capacity_is_checked_per_cache_with_several_extensions_pending() {
+    let mut store = store(128);
+    let first = commit_cache(&mut store);
+    let second = commit_cache(&mut store);
+    require_ok(store.begin_extension(first, 4));
+    // The first cache's pending rows do not use the second cache's capacity.
+    require_ok(store.begin_extension(second, 4));
+    require_ok(store.cancel_extension(second));
+    assert!(matches!(
+        store.begin_extension(second, 5),
+        Err(KvCacheStoreError::SequenceCapacityExceeded {
+            committed: 0,
+            requested: 5,
+            capacity: 4,
+            ..
+        })
+    ));
+    assert_eq!(require_ok(store.commit_extension(first)), 4);
+    assert!(matches!(
+        store.begin_extension(first, 1),
+        Err(KvCacheStoreError::SequenceCapacityExceeded { .. })
+    ));
 }
 
 #[test]
@@ -987,4 +1033,41 @@ fn shutdown_releases_activations_then_kv_caches_then_weights() {
     released_weights.sort();
     weights.sort();
     assert_eq!(released_weights, weights);
+}
+
+#[test]
+fn committing_several_extensions_publishes_all_of_them() {
+    let mut store = store(128);
+    let first = commit_cache(&mut store);
+    let second = commit_cache(&mut store);
+    require_ok(store.begin_extension(first, 2));
+    require_ok(store.begin_extension(second, 3));
+    require_ok(store.commit_extensions(&[first, second]));
+    assert_eq!(store.cache(first).map(|c| c.committed_rows()), Some(2));
+    assert_eq!(store.cache(second).map(|c| c.committed_rows()), Some(3));
+    require_ok(store.begin_extension(first, 1));
+    require_ok(store.begin_extension(second, 1));
+}
+
+#[test]
+fn a_failing_id_commits_nothing_and_leaves_every_extension_pending() {
+    let mut store = store(256);
+    let first = commit_cache(&mut store);
+    let second = commit_cache(&mut store);
+    let idle = commit_cache(&mut store);
+    require_ok(store.begin_extension(first, 2));
+    require_ok(store.begin_extension(second, 3));
+    assert!(matches!(
+        store.commit_extensions(&[first, second, idle]),
+        Err(KvCacheStoreError::MissingExtension { .. })
+    ));
+    assert!(matches!(
+        store.commit_extensions(&[first, second, first]),
+        Err(KvCacheStoreError::DuplicateCommit { .. })
+    ));
+    for (id, rows) in [(first, 0), (second, 0), (idle, 0)] {
+        assert_eq!(store.cache(id).map(|c| c.committed_rows()), Some(rows));
+    }
+    assert_eq!(require_ok(store.commit_extension(first)), 2);
+    assert_eq!(require_ok(store.commit_extension(second)), 3);
 }

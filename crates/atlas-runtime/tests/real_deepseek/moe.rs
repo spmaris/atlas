@@ -57,6 +57,8 @@ trait Backend:
     + ResidualExecutionBackend
     + atlas_backend::ActivationQuantizationExecutionBackend
     + atlas_backend::Bf16RoundingExecutionBackend
+    + atlas_backend::CompressorPoolExecutionBackend
+    + atlas_backend::DeviceCopyExecutionBackend
 {
     fn read(&self, a: &Self::Allocation, offset: u64, length: u64)
     -> Result<Vec<u8>, BackendError>;

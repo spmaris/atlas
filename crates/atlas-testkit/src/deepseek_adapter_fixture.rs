@@ -99,9 +99,53 @@ pub fn adapter_tiny_window_only(seed: u64) -> AdapterTiny {
     adapter_tiny_from(seed, inference)
 }
 
+/// The window-only checkpoint with layer 1 a compressor-only layer: compress
+/// ratio 8, which the oracle gives no indexer (it keys that on ratio 4), so
+/// the attention keys are the window rows plus every complete compressed row.
+pub fn adapter_tiny_compressor_only(seed: u64) -> AdapterTiny {
+    let mut inference = inference_config();
+    inference["compress_ratios"] = serde_json::json!([0, 8, 0, 0]);
+    adapter_tiny_from(seed, inference)
+}
+
+/// The compressor-only checkpoint whose layer-1 compressor tensors are stored
+/// for `coefficient * head_dim` channels and a norm of `head_dim` (zero data):
+/// a geometry the runtime refuses, used to prove it is refused.
+pub fn adapter_tiny_compressor_geometry(
+    seed: u64,
+    coefficient: usize,
+    head_dim: usize,
+) -> AdapterTiny {
+    let mut inference = inference_config();
+    inference["compress_ratios"] = serde_json::json!([0, 8, 0, 0]);
+    let args = ok(ModelArgs::from_json_str(&inference.to_string()));
+    let mut tensors = synthetic::tiny_tensors(&args, seed);
+    let width = coefficient * head_dim;
+    for tensor in &mut tensors {
+        let shape = match tensor.name.strip_prefix("layers.1.attn.compressor.") {
+            Some("ape") => vec![8, width],
+            Some("wkv.weight" | "wgate.weight") => vec![width, args.dim],
+            Some("norm.weight") => vec![head_dim],
+            _ => continue,
+        };
+        let element = if tensor.dtype == "BF16" { 2 } else { 4 };
+        tensor.bytes = vec![0; shape.iter().product::<usize>() * element];
+        tensor.shape = shape;
+    }
+    adapter_tiny_with(inference, args, tensors)
+}
+
 fn adapter_tiny_from(seed: u64, inference: serde_json::Value) -> AdapterTiny {
     let args = ok(ModelArgs::from_json_str(&inference.to_string()));
     let tensors = synthetic::tiny_tensors(&args, seed);
+    adapter_tiny_with(inference, args, tensors)
+}
+
+fn adapter_tiny_with(
+    inference: serde_json::Value,
+    args: ModelArgs,
+    tensors: Vec<atlas_oracle::safetensors::TensorSpec>,
+) -> AdapterTiny {
     let dir = ok(tempfile::tempdir());
     ok(synthetic::write_checkpoint(
         dir.path(),

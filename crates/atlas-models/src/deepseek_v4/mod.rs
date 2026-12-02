@@ -460,7 +460,7 @@ fn latent_attention_plan(
             };
             (rope, AttentionCompression::None)
         }
-        4 | 128 => {
+        4 | 8 | 128 => {
             let scaling = config.yarn();
             let yarn = match YarnPlan::new(
                 scaling.factor,

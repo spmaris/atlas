@@ -384,7 +384,7 @@ pub struct KvCacheStore<A> {
     resident_bytes: u64,
     quarantined_bytes: u64,
     reservation: Option<KvCacheReservation>,
-    extension: Option<KvCacheExtension>,
+    extensions: BTreeMap<KvCacheId, KvCacheExtension>,
     next_id: u64,
     caches: BTreeMap<KvCacheId, DeviceKvCache<A>>,
     #[cfg(test)]
@@ -400,7 +400,7 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
             resident_bytes: 0,
             quarantined_bytes: 0,
             reservation: None,
-            extension: None,
+            extensions: BTreeMap::new(),
             next_id: 0,
             caches: BTreeMap::new(),
             #[cfg(test)]

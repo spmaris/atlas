@@ -22,6 +22,9 @@ where
         + ActivationQuantizationExecutionBackend
         + KvFakeQuantizationExecutionBackend
         + Bf16RoundingExecutionBackend
+        + LinearExecutionBackend
+        + CompressorPoolExecutionBackend
+        + DeviceCopyExecutionBackend
         + BoundedF32ReadbackBackend,
 {
     pub(super) fn run_forward_plan(
@@ -29,7 +32,7 @@ where
         execution: ExecutionContext,
         token: &mut TokenExecution,
         slots: &mut [Option<ActivationId>; 4],
-        caches: Option<&[(u32, KvCacheId)]>,
+        caches: Option<&[LayerCaches]>,
     ) -> Result<(ActivationId, TokenId), RuntimeError> {
         let operation_count = self.plan.operations().len();
         if operation_count == 0 {

@@ -25,13 +25,17 @@ use super::*;
 use crate::KvAttentionError;
 use atlas_backend::{
     ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend, BlockScaledFp8Geometry,
-    BlockScaledFp8LinearBackend, KvFakeQuantizationExecutionBackend, KvFakeQuantizationGeometry,
-    NumericalExecutionOperation, RmsNormalizationExecutionBackend, SinkAttentionExecutionBackend,
-    SinkAttentionGeometry, TailRotaryExecutionBackend, TailRotaryGeometry, UnweightedRmsGeometry,
-    UnweightedRmsNormalizationExecutionBackend, YarnParameters,
+    BlockScaledFp8LinearBackend, CompressorPoolExecutionBackend, CompressorPoolGeometry,
+    DeviceCopyExecutionBackend, KvFakeQuantizationExecutionBackend, KvFakeQuantizationGeometry,
+    LinearExecutionBackend, NumericalExecutionOperation, RmsNormalizationExecutionBackend,
+    SinkAttentionExecutionBackend, SinkAttentionGeometry, TailRotaryExecutionBackend,
+    TailRotaryGeometry, UnweightedRmsGeometry, UnweightedRmsNormalizationExecutionBackend,
+    YarnParameters,
 };
 use atlas_core::{AttentionPlan, ExecutionContext, KvCacheId, LatentSinkAttentionPlan};
 mod cached;
+mod compressor;
+mod compressor_work;
 mod latent_work;
 mod staging;
 mod validation;
@@ -39,14 +43,19 @@ mod validation;
 #[cfg(test)]
 mod cached_tests;
 #[cfg(test)]
+mod compressor_tests;
+#[cfg(test)]
 mod tests;
 
 /// One ownership slot per intermediate. A slot is filled right after the
 /// activation is published and emptied when the activation is retired. The
 /// last slot holds the quantized activation of a quantized-input policy: only
 /// one exists at a time, so one slot serves every quantized projection.
-const SLOTS: usize = 12;
+const SLOTS: usize = 15;
 const QUANTIZED_SLOT: usize = 11;
+const POOLED_SLOT: usize = 12;
+const POOLED_NORM_SLOT: usize = 13;
+const GATHERED_SLOT: usize = 14;
 
 type ProjectionSpans<'a, A> = ((&'a A, u64), Option<(&'a A, u64)>);
 
@@ -84,6 +93,43 @@ struct CheckedLatentAttention {
     attention: SinkAttentionGeometry,
     qat: Option<QatMode>,
     kv_fake: Option<KvFakeQuantizationGeometry>,
+    compressor: Option<CheckedCompressor>,
+}
+
+struct CheckedCompressor {
+    width: u64,
+    bias: Located,
+    key_value: Located,
+    gate: Located,
+    norm: Located,
+    pool: CompressorPoolGeometry,
+    rotary: TailRotaryGeometry,
+    keys: u64,
+}
+
+#[derive(Clone, Copy)]
+struct CompressorRun {
+    window: KvCacheId,
+    first_row: u64,
+    pre_pool: KvCacheId,
+    compressed: Option<KvCacheId>,
+    group_first: Option<u64>,
+    committed_compressed: u64,
+}
+
+#[derive(Clone, Copy)]
+enum LatentKeys {
+    Own,
+    Window(KvCacheId, u64),
+    Compressor(CompressorRun),
+}
+
+#[derive(Clone, Copy)]
+enum CompressorWork {
+    Pool(KvCacheId, u64),
+    Norm(ActivationId),
+    Gather(CompressorRun),
+    Attend(ActivationId, ActivationId),
 }
 
 #[derive(Clone, Copy)]
@@ -102,6 +148,7 @@ enum LatentWork {
     OutputRotary(ActivationId),
     OutputDown(ActivationId),
     OutputUp(ActivationId),
+    Compressed(CompressorWork),
 }
 
 impl CheckedLatentAttention {
@@ -124,6 +171,7 @@ impl CheckedLatentAttention {
             | LatentWork::KeyValueRotary(_) => plan.head_dimension(),
             LatentWork::OutputDown(_) => plan.latent_width(),
             LatentWork::OutputUp(_) => plan.hidden_size(),
+            LatentWork::Compressed(work) => self.compressor_output_width(work),
         }
     }
 }

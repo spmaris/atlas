@@ -25,7 +25,23 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         // Later positions read this layer's earlier key rows from its cache, which
         // only a window-only layer has.
         let cached = matches!(input, OperationInput::ActivationWithKvCache { .. });
-        if position > 0 && !(plan.is_window_only() && cached) {
+        // A compressor-only layer keeps its window, pre-pool and compressed rows in a
+        // cache set, and any other layer refuses a set before any side effect.
+        let cache_set = matches!(input, OperationInput::ActivationWithKvCaches { .. });
+        if cache_set && plan.compressor_only().is_none() {
+            return Err(kv_error(KvAttentionError::CacheSetUnsupported {
+                operation,
+            }));
+        }
+        if let (true, Some((_, geometry))) = (cache_set, plan.compressor_only())
+            && geometry.coefficient() != 1
+        {
+            return Err(kv_error(KvAttentionError::CompressorGeometryUnsupported {
+                operation,
+                coefficient: geometry.coefficient(),
+            }));
+        }
+        if position > 0 && !((plan.is_window_only() && cached) || cache_set) {
             return Err(RuntimeError::PositionRequiresSequenceState {
                 operation,
                 position,
@@ -36,7 +52,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         }
         let activation = match input {
             OperationInput::Activation { activation, .. }
-            | OperationInput::ActivationWithKvCache { activation, .. } => activation,
+            | OperationInput::ActivationWithKvCache { activation, .. }
+            | OperationInput::ActivationWithKvCaches { activation, .. } => activation,
             _ => return Err(contract(operation)),
         };
         let mut groups = op.required_weight_groups();
@@ -237,35 +254,98 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             },
             None => None,
         };
-        let rotary = |rows: u64, inverse: bool| -> Result<TailRotaryGeometry, RuntimeError> {
-            match TailRotaryGeometry::new(
-                rows,
-                plan.head_dimension(),
-                plan.rotary_dimensions(),
-                plan.rope().base(),
-                yarn,
-                position,
-                inverse,
-            ) {
-                Ok(v) => Ok(v),
-                Err(e) => Err(geometry_error(e)),
-            }
-        };
-        let query_rotary = match rotary(plan.heads(), false) {
+        let rotary =
+            |rows: u64, inverse: bool, at: u64| -> Result<TailRotaryGeometry, RuntimeError> {
+                match TailRotaryGeometry::new(
+                    rows,
+                    plan.head_dimension(),
+                    plan.rotary_dimensions(),
+                    plan.rope().base(),
+                    yarn,
+                    at,
+                    inverse,
+                ) {
+                    Ok(v) => Ok(v),
+                    Err(e) => Err(geometry_error(e)),
+                }
+            };
+        let query_rotary = match rotary(plan.heads(), false, position) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
-        let key_value_rotary = match rotary(1, false) {
+        let key_value_rotary = match rotary(1, false, position) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
-        let output_rotary = match rotary(plan.heads(), true) {
+        let output_rotary = match rotary(plan.heads(), true, position) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
-        let keys = match position.checked_add(1) {
-            Some(rows) => rows.min(plan.window()),
+        let rows = match position.checked_add(1) {
+            Some(rows) => rows,
             None => return Err(contract(operation)),
+        };
+        let mut keys = rows.min(plan.window());
+        let compressor = match (cache_set, plan.compressor_only()) {
+            (true, Some((ratio, geometry))) => {
+                let ratio = u64::from(ratio);
+                let width = match geometry
+                    .head_dim()
+                    .checked_mul(u64::from(geometry.coefficient()))
+                {
+                    Some(v) => v,
+                    None => return Err(contract(operation)),
+                };
+                if ratio == 0 || geometry.coefficient() != 1 || width != plan.head_dimension() {
+                    return Err(contract(operation));
+                }
+                keys = match keys.checked_add(rows / ratio) {
+                    Some(v) => v,
+                    None => return Err(contract(operation)),
+                };
+                let (elements, projection) =
+                    match (ratio.checked_mul(width), width.checked_mul(hidden)) {
+                        (Some(e), Some(p)) => (e, p),
+                        _ => return Err(contract(operation)),
+                    };
+                let bias = match float_width(TensorRole::CompressorPositionBias, elements) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                let key_value = match float_width(TensorRole::CompressorKeyValueWeight, projection)
+                {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                let gate = match float_width(TensorRole::CompressorGateWeight, projection) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                let norm = match float_width(TensorRole::CompressorNormalization, width) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                let pool = match CompressorPoolGeometry::new(ratio, width, bias.dtype) {
+                    Ok(v) => v,
+                    Err(e) => return Err(geometry_error(e)),
+                };
+                // A completed group's row is rotated at the position of its first token.
+                let rotary = match rotary(1, false, rows.saturating_sub(ratio)) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                Some(CheckedCompressor {
+                    width,
+                    bias,
+                    key_value,
+                    gate,
+                    norm,
+                    pool,
+                    rotary,
+                    keys,
+                })
+            }
+            _ => None,
         };
         let attention =
             match SinkAttentionGeometry::new(plan.heads(), plan.head_dimension(), keys, sink.dtype)
@@ -314,6 +394,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             attention,
             qat,
             kv_fake,
+            compressor,
         })
     }
 }

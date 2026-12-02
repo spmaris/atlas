@@ -15,7 +15,10 @@ where
         + SinkAttentionExecutionBackend
         + ActivationQuantizationExecutionBackend
         + KvFakeQuantizationExecutionBackend
-        + Bf16RoundingExecutionBackend,
+        + Bf16RoundingExecutionBackend
+        + LinearExecutionBackend
+        + CompressorPoolExecutionBackend
+        + DeviceCopyExecutionBackend,
 {
     pub(super) fn stage_attention(
         &mut self,

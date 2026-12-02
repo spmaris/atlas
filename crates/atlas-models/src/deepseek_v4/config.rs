@@ -181,7 +181,7 @@ impl DeepSeekV4FlashConfig {
 
     fn validate_attention_and_streams(&self) -> Result<(), ModelError> {
         for (layer, ratio) in self.compress_ratios.iter().enumerate() {
-            if !matches!(*ratio, 0 | 4 | 128) {
+            if !matches!(*ratio, 0 | 4 | 8 | 128) {
                 return Err(ModelError::UnsupportedCompressionRatio {
                     layer,
                     ratio: *ratio,

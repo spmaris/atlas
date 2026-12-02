@@ -14,7 +14,10 @@ where
         + SinkAttentionExecutionBackend
         + ActivationQuantizationExecutionBackend
         + KvFakeQuantizationExecutionBackend
-        + Bf16RoundingExecutionBackend,
+        + Bf16RoundingExecutionBackend
+        + LinearExecutionBackend
+        + CompressorPoolExecutionBackend
+        + DeviceCopyExecutionBackend,
 {
     pub(super) fn execute_attention_prefix(
         &mut self,
@@ -28,6 +31,9 @@ where
             .get(operation)
             .and_then(|o| o.attention())
         {
+            if let OperationInput::ActivationWithKvCaches { .. } = input {
+                return self.execute_compressor_latent_attention(operation, input, measurements);
+            }
             if let OperationInput::ActivationWithKvCache { kv_cache, .. } = input {
                 return self.execute_cached_latent_attention(
                     operation,

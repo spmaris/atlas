@@ -2,10 +2,11 @@ use super::*;
 use crate::KvAttentionError;
 use atlas_backend::{
     ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend,
-    BlockScaledFp8LinearBackend, KvFakeQuantizationExecutionBackend, LinearExecutionBackend,
-    NumericalExecutionOperation, PrefixAttentionExecutionBackend, PrefixAttentionGeometry,
-    ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
-    RotaryParameters, SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
+    BlockScaledFp8LinearBackend, CompressorPoolExecutionBackend, DeviceCopyExecutionBackend,
+    KvFakeQuantizationExecutionBackend, LinearExecutionBackend, NumericalExecutionOperation,
+    PrefixAttentionExecutionBackend, PrefixAttentionGeometry, ResidualExecutionBackend,
+    RmsNormalizationExecutionBackend, RotaryExecutionBackend, RotaryParameters,
+    SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
     TailRotaryExecutionBackend, UnweightedRmsNormalizationExecutionBackend,
 };
 use atlas_core::{AttentionPlan, DENSE_ATTENTION_ROLES, DenseAttentionPlan, ExecutionContext};
@@ -353,7 +354,10 @@ where
         + SinkAttentionExecutionBackend
         + ActivationQuantizationExecutionBackend
         + KvFakeQuantizationExecutionBackend
-        + Bf16RoundingExecutionBackend,
+        + Bf16RoundingExecutionBackend
+        + LinearExecutionBackend
+        + CompressorPoolExecutionBackend
+        + DeviceCopyExecutionBackend,
 {
     pub fn execute_attention_scheduler_action(
         &mut self,

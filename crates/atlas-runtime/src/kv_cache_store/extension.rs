@@ -61,8 +61,8 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
             Some(value) => value,
             None => return Err(KvCacheStoreError::UnknownCache { id }),
         };
-        if let Some(active) = self.extension {
-            return Err(KvCacheStoreError::ExtensionInProgress { active: active.id });
+        if self.extensions.contains_key(&id) {
+            return Err(KvCacheStoreError::ExtensionInProgress { active: id });
         }
         let capacity = cache.geometry.sequence_capacity_rows;
         match cache.committed_rows.checked_add(rows) {
@@ -85,7 +85,7 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
             first_row: cache.committed_rows,
             rows,
         };
-        self.extension = Some(extension);
+        self.extensions.insert(id, extension);
         Ok(extension)
     }
 
@@ -93,17 +93,13 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
         &self,
         id: KvCacheId,
     ) -> Result<KvCacheExtension, KvCacheStoreError> {
-        match self.extension {
-            Some(active) if active.id == id => Ok(active),
-            Some(active) => Err(KvCacheStoreError::ExtensionMismatch {
-                requested: id,
-                active: active.id,
-            }),
+        match self.extensions.get(&id) {
+            Some(active) => Ok(*active),
             None => Err(KvCacheStoreError::MissingExtension { id }),
         }
     }
 
-    pub fn commit_extension(&mut self, id: KvCacheId) -> Result<u64, KvCacheStoreError> {
+    fn checked_commit(&mut self, id: KvCacheId) -> Result<u64, KvCacheStoreError> {
         let extension = match self.active_extension(id) {
             Ok(value) => value,
             Err(error) => return Err(error),
@@ -112,7 +108,7 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
         if std::mem::take(&mut self.fail_next_commit_extension) {
             return Err(KvCacheStoreError::MissingExtension { id });
         }
-        let cache = match self.caches.get_mut(&id) {
+        let cache = match self.caches.get(&id) {
             Some(value) => value,
             None => return Err(KvCacheStoreError::UnknownCache { id }),
         };
@@ -129,18 +125,51 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
             }
         };
         match cache.row_span(extension.first_row, extension.rows) {
-            Ok(_) => {}
-            Err(error) => return Err(error),
+            Ok(_) => Ok(committed),
+            Err(error) => Err(error),
         }
-        cache.committed_rows = committed;
-        self.extension = None;
+    }
+
+    pub fn commit_extension(&mut self, id: KvCacheId) -> Result<u64, KvCacheStoreError> {
+        let committed = match self.checked_commit(id) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        if let Some(cache) = self.caches.get_mut(&id) {
+            cache.committed_rows = committed;
+        }
+        self.extensions.remove(&id);
         Ok(committed)
+    }
+
+    /// Every id is validated first (known, one outstanding append, listed once,
+    /// the checks of `commit_extension`) without changing anything; only then
+    /// are all row counts applied, which cannot fail. On an error every append
+    /// is still outstanding for the caller to cancel.
+    pub fn commit_extensions(&mut self, ids: &[KvCacheId]) -> Result<(), KvCacheStoreError> {
+        let mut planned: Vec<(KvCacheId, u64)> = Vec::new();
+        for id in ids {
+            if planned.iter().any(|(seen, _)| seen == id) {
+                return Err(KvCacheStoreError::DuplicateCommit { id: *id });
+            }
+            match self.checked_commit(*id) {
+                Ok(committed) => planned.push((*id, committed)),
+                Err(error) => return Err(error),
+            }
+        }
+        for (id, committed) in planned {
+            if let Some(cache) = self.caches.get_mut(&id) {
+                cache.committed_rows = committed;
+            }
+            self.extensions.remove(&id);
+        }
+        Ok(())
     }
 
     pub fn cancel_extension(&mut self, id: KvCacheId) -> Result<(), KvCacheStoreError> {
         match self.active_extension(id) {
             Ok(_) => {
-                self.extension = None;
+                self.extensions.remove(&id);
                 Ok(())
             }
             Err(error) => Err(error),

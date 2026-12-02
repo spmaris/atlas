@@ -98,11 +98,8 @@ pub enum KvCacheStoreError {
     ExtensionInProgress { active: KvCacheId },
     #[error("KV cache {id:?} has no outstanding extension")]
     MissingExtension { id: KvCacheId },
-    #[error("outstanding KV-cache extension belongs to {active:?}, not {requested:?}")]
-    ExtensionMismatch {
-        requested: KvCacheId,
-        active: KvCacheId,
-    },
+    #[error("KV cache {id:?} is listed twice in one commit")]
+    DuplicateCommit { id: KvCacheId },
     #[error("KV cache {id:?} cannot be evicted while its extension is outstanding")]
     EvictionWithExtension { id: KvCacheId },
     #[error("removing KV cache {id:?} underflowed resident accounting")]

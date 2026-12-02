@@ -61,6 +61,16 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
         plane: KvPlane,
         rows: u64,
     ) -> Result<KvCacheRowsView<'_, A>, KvCacheViewError> {
+        self.plane_range_view(id, plane, 0, rows)
+    }
+
+    fn plane_range_view(
+        &self,
+        id: KvCacheId,
+        plane: KvPlane,
+        first_row: u64,
+        rows: u64,
+    ) -> Result<KvCacheRowsView<'_, A>, KvCacheViewError> {
         let cache = match self.caches.get(&id) {
             Some(value) => value,
             None => {
@@ -69,7 +79,7 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
                 }));
             }
         };
-        let (offset, length) = match cache.plane_span(plane, 0, rows) {
+        let (offset, length) = match cache.plane_span(plane, first_row, rows) {
             Ok(value) => value,
             Err(error) => return Err(KvCacheViewError::Store(error)),
         };
@@ -150,6 +160,37 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
             }
         };
         match self.plane_view(id, plane, rows) {
+            Ok(rows) => Ok(rows.into_view()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn pending_plane_range_view(
+        &self,
+        id: KvCacheId,
+        plane: KvPlane,
+        first_row: u64,
+    ) -> Result<DeviceAllocationView<'_, A>, KvCacheViewError> {
+        let pending = match self.pending_row(id) {
+            Ok(value) => value,
+            Err(error) => return Err(KvCacheViewError::Store(error)),
+        };
+        let rows = match pending
+            .checked_sub(first_row)
+            .and_then(|before| before.checked_add(1))
+        {
+            Some(value) => value,
+            None => {
+                return Err(KvCacheViewError::Store(
+                    KvCacheStoreError::RowRangeInvalid {
+                        id,
+                        first_row,
+                        pending_row: pending,
+                    },
+                ));
+            }
+        };
+        match self.plane_range_view(id, plane, first_row, rows) {
             Ok(rows) => Ok(rows.into_view()),
             Err(error) => Err(error),
         }

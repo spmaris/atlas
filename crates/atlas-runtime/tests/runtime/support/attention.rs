@@ -153,6 +153,8 @@ pub(super) trait PrefixBackend:
     + atlas_backend::ActivationQuantizationExecutionBackend
     + atlas_backend::KvFakeQuantizationExecutionBackend
     + atlas_backend::Bf16RoundingExecutionBackend
+    + atlas_backend::CompressorPoolExecutionBackend
+    + atlas_backend::DeviceCopyExecutionBackend
 {
 }
 impl<
@@ -169,7 +171,9 @@ impl<
         + atlas_backend::SinkAttentionExecutionBackend
         + atlas_backend::ActivationQuantizationExecutionBackend
         + atlas_backend::KvFakeQuantizationExecutionBackend
-        + atlas_backend::Bf16RoundingExecutionBackend,
+        + atlas_backend::Bf16RoundingExecutionBackend
+        + atlas_backend::CompressorPoolExecutionBackend
+        + atlas_backend::DeviceCopyExecutionBackend,
 > PrefixBackend for T
 {
 }

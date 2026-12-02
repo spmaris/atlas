@@ -9,7 +9,10 @@ where
         + SinkAttentionExecutionBackend
         + ActivationQuantizationExecutionBackend
         + KvFakeQuantizationExecutionBackend
-        + Bf16RoundingExecutionBackend,
+        + Bf16RoundingExecutionBackend
+        + LinearExecutionBackend
+        + CompressorPoolExecutionBackend
+        + DeviceCopyExecutionBackend,
 {
     #[allow(
         clippy::too_many_arguments,
@@ -100,7 +103,7 @@ where
         operation: usize,
         execution: ExecutionContext,
         c: &CheckedLatentAttention,
-        window_cache: Option<(KvCacheId, u64)>,
+        keys: LatentKeys,
         slots: &mut [Option<ActivationId>; SLOTS],
         measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<Pending<B::Allocation>, RuntimeError> {
@@ -166,14 +169,37 @@ where
         retire!(5);
         // Without a cache the rotated row is an activation (slot 7); with one it is
         // written straight into the pending cache row and attention reads the window.
-        let o0 = match window_cache {
-            None => {
+        let o0 = match keys {
+            LatentKeys::Own => {
                 let kv1 = step!(LatentWork::KeyValueRotary(kv0), 7);
                 retire!(6);
                 step!(LatentWork::Attend(q2, kv1), 8)
             }
-            Some((kv, first_row)) => {
-                match self.write_key_value_row(operation, c, kv, kv0, measurements) {
+            LatentKeys::Compressor(run) => {
+                let gathered = match self.build_compressor_keys(
+                    operation,
+                    execution,
+                    c,
+                    run,
+                    slots,
+                    measurements,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                step!(
+                    LatentWork::Compressed(CompressorWork::Attend(q2, gathered)),
+                    8
+                )
+            }
+            LatentKeys::Window(kv, first_row) => {
+                match self.write_key_value_row(
+                    operation,
+                    c,
+                    (kv, c.key_value_rotary),
+                    kv0,
+                    measurements,
+                ) {
                     Ok(()) => {}
                     Err(e) => return Err(e),
                 }
@@ -181,7 +207,7 @@ where
                 step!(LatentWork::AttendWindow(q2, kv, first_row), 8)
             }
         };
-        retire!(4, 7);
+        retire!(4, 7, GATHERED_SLOT);
         let o1 = step!(LatentWork::OutputRotary(o0), 9);
         retire!(8);
         let latent = step!(LatentWork::OutputDown(o1), 10);

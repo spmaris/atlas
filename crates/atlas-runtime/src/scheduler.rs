@@ -68,6 +68,13 @@ pub enum OperationInput {
         activation: ActivationId,
         kv_cache: KvCacheId,
     },
+    ActivationWithKvCaches {
+        execution: ExecutionContext,
+        activation: ActivationId,
+        window: KvCacheId,
+        pre_pool: KvCacheId,
+        compressed: Option<KvCacheId>,
+    },
     Residual {
         execution: ExecutionContext,
         left: ActivationId,
@@ -88,6 +95,7 @@ impl OperationInput {
             Self::Token { execution }
             | Self::Activation { execution, .. }
             | Self::ActivationWithKvCache { execution, .. }
+            | Self::ActivationWithKvCaches { execution, .. }
             | Self::Residual { execution, .. }
             | Self::StreamCombine { execution, .. } => execution,
         }
@@ -200,7 +208,9 @@ impl Scheduler {
             (OperationKind::LanguageModelHead, OperationInput::Activation { .. }) => {}
             (
                 OperationKind::Attention { .. },
-                OperationInput::Activation { .. } | OperationInput::ActivationWithKvCache { .. },
+                OperationInput::Activation { .. }
+                | OperationInput::ActivationWithKvCache { .. }
+                | OperationInput::ActivationWithKvCaches { .. },
             ) => {}
             (
                 OperationKind::Routing { .. } | OperationKind::SparseExperts { .. },

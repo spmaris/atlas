@@ -93,6 +93,9 @@ where
         + ActivationQuantizationExecutionBackend
         + KvFakeQuantizationExecutionBackend
         + Bf16RoundingExecutionBackend
+        + LinearExecutionBackend
+        + CompressorPoolExecutionBackend
+        + DeviceCopyExecutionBackend
         + BoundedF32ReadbackBackend,
 {
     pub fn execute_single_token_forward(
@@ -105,7 +108,7 @@ where
     pub(super) fn execute_forward(
         &mut self,
         execution: ExecutionContext,
-        caches: Option<&[(u32, KvCacheId)]>,
+        caches: Option<&[LayerCaches]>,
     ) -> Result<ForwardOutcome, RuntimeError> {
         let mut token = TokenExecution::new(execution);
         let before_activation_quarantine = self.activation_store.quarantined_bytes();
@@ -281,20 +284,34 @@ where
         current: ActivationId,
         execution: ExecutionContext,
         token: &mut TokenExecution,
-        caches: Option<&[(u32, KvCacheId)]>,
+        caches: Option<&[LayerCaches]>,
     ) -> Result<ActivationId, RuntimeError> {
-        let kv_cache = match (caches, self.plan.operations().get(index).map(|o| o.kind())) {
-            (Some(caches), Some(OperationKind::Attention { layer })) => caches
-                .iter()
-                .find(|(cached, _)| cached == layer)
-                .map(|(_, cache)| *cache),
+        let layer_caches = match (caches, self.plan.operations().get(index).map(|o| o.kind())) {
+            (Some(caches), Some(&OperationKind::Attention { layer })) => {
+                caches.iter().find(|cached| cached.layer == layer).copied()
+            }
             _ => None,
         };
-        let input = match kv_cache {
-            Some(kv_cache) => OperationInput::ActivationWithKvCache {
+        let input = match layer_caches {
+            Some(LayerCaches {
+                primary,
+                pooling: Some((pre_pool, compressed)),
+                ..
+            }) => OperationInput::ActivationWithKvCaches {
                 execution,
                 activation: current,
-                kv_cache,
+                window: primary,
+                pre_pool,
+                compressed,
+            },
+            Some(LayerCaches {
+                primary,
+                pooling: None,
+                ..
+            }) => OperationInput::ActivationWithKvCache {
+                execution,
+                activation: current,
+                kv_cache: primary,
             },
             None => OperationInput::Activation {
                 execution,

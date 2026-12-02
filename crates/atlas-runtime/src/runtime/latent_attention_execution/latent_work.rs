@@ -9,7 +9,10 @@ where
         + SinkAttentionExecutionBackend
         + ActivationQuantizationExecutionBackend
         + KvFakeQuantizationExecutionBackend
-        + Bf16RoundingExecutionBackend,
+        + Bf16RoundingExecutionBackend
+        + LinearExecutionBackend
+        + CompressorPoolExecutionBackend
+        + DeviceCopyExecutionBackend,
 {
     pub(super) fn execute_latent_work(
         &mut self,
@@ -19,6 +22,9 @@ where
         staged: &mut StagedDeviceActivation<B::Allocation>,
         measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<(), RuntimeError> {
+        if let LatentWork::Compressed(compressor) = work {
+            return self.execute_compressor_work(operation, c, compressor, staged, measurements);
+        }
         let device = self.device_memory.device().id();
         let plan = c.plan;
         let group = c.group;
@@ -80,6 +86,7 @@ where
         let execution_error =
             |e: BackendError| backend(operation, NumericalExecutionOperation::Execute, e);
         let result = match work {
+            LatentWork::Compressed(_) => return Err(contract(operation)),
             LatentWork::Quantize(id, width) => {
                 let block = match c.qat {
                     Some(qat) => qat.activation_block,
@@ -324,6 +331,7 @@ where
             LatentWork::Attend(..) | LatentWork::AttendWindow(..) => {
                 backend_memory.synchronize_sink_attention()
             }
+            LatentWork::Compressed(_) => return Err(contract(operation)),
         };
         crate::observability::add_time(
             &mut measurements.synchronization_nanoseconds,
@@ -365,7 +373,7 @@ where
             operation,
             execution,
             &checked,
-            None,
+            LatentKeys::Own,
             &mut slots,
             measurements,
         );

@@ -21,14 +21,15 @@ use std::time::Instant;
 
 use atlas_backend::{
     ActivationQuantizationExecutionBackend, BackendError, Bf16RoundingExecutionBackend,
-    BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend, DeviceAllocation, DeviceAllocationView,
-    DeviceAllocationViewMut, DeviceId, DeviceMemoryBackend, EmbeddingExecutionBackend,
-    HyperConnectionExecutionBackend, KvFakeQuantizationExecutionBackend, LinearExecutionBackend,
-    MultiplyExecutionBackend, NumericalExecutionOperation, PackedF4ExecutionBackend,
-    ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
-    RouterScoreReadbackBackend, ScaleExecutionBackend, SiluExecutionBackend,
-    SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
-    TailRotaryExecutionBackend, UnweightedRmsNormalizationExecutionBackend,
+    BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend, CompressorPoolExecutionBackend,
+    DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceCopyExecutionBackend,
+    DeviceId, DeviceMemoryBackend, EmbeddingExecutionBackend, HyperConnectionExecutionBackend,
+    KvFakeQuantizationExecutionBackend, LinearExecutionBackend, MultiplyExecutionBackend,
+    NumericalExecutionOperation, PackedF4ExecutionBackend, ResidualExecutionBackend,
+    RmsNormalizationExecutionBackend, RotaryExecutionBackend, RouterScoreReadbackBackend,
+    ScaleExecutionBackend, SiluExecutionBackend, SingleTokenAttentionExecutionBackend,
+    SinkAttentionExecutionBackend, TailRotaryExecutionBackend,
+    UnweightedRmsNormalizationExecutionBackend,
 };
 use atlas_core::{
     ActivationId, AttentionPlan, ExecutionContext, KvCacheId, NormalizationPlan, OperationKind,
@@ -48,6 +49,7 @@ use self::views::weight_view_1d;
 mod final_normalization;
 mod forward_plan;
 mod generation;
+use self::generation::LayerCaches;
 mod residual;
 mod token_forward;
 pub use self::token_forward::{ForwardOutcome, select_next_token};

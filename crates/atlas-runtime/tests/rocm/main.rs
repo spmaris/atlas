@@ -1,5 +1,6 @@
 #![cfg(feature = "rocm")]
 
+mod compressor_only_generation;
 mod deepseek_adapter_forward;
 mod forward_hyper_connection;
 mod forward_latent_attention;

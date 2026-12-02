@@ -127,7 +127,7 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
     }
 
     pub fn evict(&mut self, id: KvCacheId) -> Result<DeviceKvCache<A>, KvCacheStoreError> {
-        if matches!(self.extension, Some(active) if active.id == id) {
+        if self.extensions.contains_key(&id) {
             return Err(KvCacheStoreError::EvictionWithExtension { id });
         }
         self.remove_unchecked(id)
@@ -149,9 +149,7 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
                 return Err(KvCacheStoreError::ResidentAccountingUnderflow { id });
             }
         };
-        if matches!(self.extension, Some(active) if active.id == id) {
-            self.extension = None;
-        }
+        self.extensions.remove(&id);
         Ok(cache)
     }
 }

@@ -5,6 +5,7 @@ use crate::{
 };
 
 mod caches;
+pub(in crate::runtime::forward) use self::caches::LayerCaches;
 
 struct AlwaysContinue;
 
@@ -68,6 +69,9 @@ where
         + ActivationQuantizationExecutionBackend
         + KvFakeQuantizationExecutionBackend
         + Bf16RoundingExecutionBackend
+        + LinearExecutionBackend
+        + CompressorPoolExecutionBackend
+        + DeviceCopyExecutionBackend
         + BoundedF32ReadbackBackend,
 {
     /// Generates up to `request.max_generated_tokens()` tokens, one forward
@@ -192,7 +196,7 @@ where
                 }));
             }
         }
-        let caches = match self.create_generation_caches(&plan.geometries) {
+        let caches = match self.create_generation_caches(&plan.layers) {
             Ok(value) => value,
             Err(error) => return Err(failure(error)),
         };
@@ -243,7 +247,7 @@ where
         &mut self,
         request: &GenerationRequest,
         observer: &mut dyn GenerationObserver,
-        caches: &[(u32, KvCacheId)],
+        caches: &[LayerCaches],
         tokens: &mut Vec<TokenId>,
         steps: &mut Vec<GenerationStep>,
     ) -> Result<(GenerationStopReason, u64), (u64, RuntimeError)> {
@@ -317,7 +321,7 @@ where
     fn forward_position(
         &mut self,
         request: &GenerationRequest,
-        caches: &[(u32, KvCacheId)],
+        caches: &[LayerCaches],
         token: TokenId,
         position: u64,
     ) -> Result<(ForwardOutcome, u128), RuntimeError> {

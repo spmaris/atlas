@@ -90,6 +90,8 @@ trait Backend:
     + atlas_backend::ActivationQuantizationExecutionBackend
     + atlas_backend::KvFakeQuantizationExecutionBackend
     + atlas_backend::Bf16RoundingExecutionBackend
+    + atlas_backend::CompressorPoolExecutionBackend
+    + atlas_backend::DeviceCopyExecutionBackend
     + BoundedF32ReadbackBackend
 {
 }
@@ -116,6 +118,8 @@ impl<T> Backend for T where
         + atlas_backend::ActivationQuantizationExecutionBackend
         + atlas_backend::KvFakeQuantizationExecutionBackend
         + atlas_backend::Bf16RoundingExecutionBackend
+        + atlas_backend::CompressorPoolExecutionBackend
+        + atlas_backend::DeviceCopyExecutionBackend
         + BoundedF32ReadbackBackend
 {
 }
