@@ -5,7 +5,8 @@
 #pragma clang fp contract(off)
 namespace {
 template<unsigned Kind> __global__ void pointwise(const float* x,const float* r,uint64_t n,float scalar,float* y){
-    for(uint64_t i=0;i<n;++i){
+    const uint64_t stride=static_cast<uint64_t>(gridDim.x)*blockDim.x;
+    for(uint64_t i=static_cast<uint64_t>(blockIdx.x)*blockDim.x+threadIdx.x;i<n;i+=stride){
         if constexpr(Kind==0){const float v=scalar>0.0f && x[i]>scalar?scalar:x[i];y[i]=v/(1.0f+expf(-v));}
         if constexpr(Kind==1){const float v=scalar>0.0f?(r[i]>scalar?scalar:(r[i]<-scalar?-scalar:r[i])):r[i];y[i]=__fmul_rn(x[i],v);}
         if constexpr(Kind==2){y[i]=__fmul_rn(x[i],scalar);}
@@ -67,8 +68,10 @@ extern "C" int32_t atlas_hip_expert_pointwise_v1(uint32_t kind,const void* input
     const float* x=reinterpret_cast<const float*>(static_cast<const unsigned char*>(input)+io);
     const float* r=reinterpret_cast<const float*>(static_cast<const unsigned char*>(right)+ro);
     float* y=reinterpret_cast<float*>(static_cast<unsigned char*>(output)+oo);
-    if(kind==0u)hipLaunchKernelGGL(pointwise<0>,dim3(1),dim3(1),0,nullptr,x,r,n,scalar,y);
-    if(kind==1u)hipLaunchKernelGGL(pointwise<1>,dim3(1),dim3(1),0,nullptr,x,r,n,scalar,y);
-    if(kind==2u)hipLaunchKernelGGL(pointwise<2>,dim3(1),dim3(1),0,nullptr,x,r,n,scalar,y);
+    constexpr uint32_t threads=256u;const uint64_t wanted=n/threads+(n%threads!=0u);
+    const uint32_t grid=static_cast<uint32_t>(wanted<65535u?wanted:65535u);
+    if(kind==0u)hipLaunchKernelGGL(pointwise<0>,dim3(grid),dim3(threads),0,nullptr,x,r,n,scalar,y);
+    if(kind==1u)hipLaunchKernelGGL(pointwise<1>,dim3(grid),dim3(threads),0,nullptr,x,r,n,scalar,y);
+    if(kind==2u)hipLaunchKernelGGL(pointwise<2>,dim3(grid),dim3(threads),0,nullptr,x,r,n,scalar,y);
     return static_cast<int32_t>(hipGetLastError());
 }

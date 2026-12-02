@@ -94,3 +94,51 @@ fn rocm_hyper_connection_matches_cpu_within_the_documented_tolerance() {
         stats.total, stats.exact, stats.max_ulp, stats.max_abs, stats.max_rel, bytes
     );
 }
+
+/// Mixing dots longer than one round of the device's partial buffer (256 blocks of 128 elements),
+/// ragged last block, and a stream count that gives more mixing rows than one thread block. Post has no
+/// transcendental and must be bit-identical; the `expf` outputs must agree with the CPU in almost
+/// every bit (a changed dot order would flip far more than the rare `expf` last-bit cases).
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_hyper_connection_dots_beyond_one_round_of_partials_match_cpu() {
+    let ordinal = std::env::var("ATLAS_ROCM_TEST_ORDINAL")
+        .map(|s| ok(s.parse()))
+        .unwrap_or(0);
+    let device = ok(select_device(
+        &ok(RocmBackend::new().enumerate_devices()),
+        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+    ));
+    let mut gpu = ok(RocmDeviceMemory::open(device));
+    let mut cpu = ReferenceDeviceMemory::new();
+    let mut stats = Stats::default();
+    for (name, streams, hidden, iterations) in [
+        ("s4_d8200_257_blocks", 4_usize, 8200_usize, 20_u32),
+        ("s4_d4096_real", 4, 4096, 20),
+        ("s3_d11000_258_blocks", 3, 11_000, 2),
+        ("s17_d130_many_mixes", 17, 130, 3),
+    ] {
+        let f = random_fixture(name, streams, hidden, iterations);
+        let (cy, cc) = evaluate_pre(&mut cpu, &f);
+        let (gy, gc) = evaluate_pre(&mut gpu, &f);
+        stats.record(&format!("{name} pre y"), &gy, &cy);
+        stats.record(&format!("{name} pre coefficients"), &gc, &cc);
+        let cpu_post = evaluate_post(&mut cpu, &f, &cc);
+        let gpu_post = evaluate_post(&mut gpu, &f, &cc);
+        same_bits(&gpu_post, &cpu_post, &format!("{name} post"));
+        stats.record(&format!("{name} post"), &gpu_post, &cpu_post);
+        let cpu_head = evaluate_head(&mut cpu, &f);
+        let gpu_head = evaluate_head(&mut gpu, &f);
+        stats.record(&format!("{name} head"), &gpu_head, &cpu_head);
+    }
+    println!(
+        "rocm hyper-connection long dots: values={} bit_identical={} max_ulp={}",
+        stats.total, stats.exact, stats.max_ulp
+    );
+    assert!(
+        stats.exact * 100 >= stats.total * 97,
+        "{} of {} values exact",
+        stats.exact,
+        stats.total
+    );
+}

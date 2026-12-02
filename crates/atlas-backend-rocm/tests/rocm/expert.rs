@@ -137,3 +137,101 @@ fn rocm_expert_stages_match_cpu() {
         started.elapsed().as_micros()
     );
 }
+
+/// The pointwise kernels run one thread per element: lengths that are not a multiple of the block
+/// size, and several blocks, must match the CPU. Multiply and scale have no transcendental and are
+/// bit-identical (clamped and unclamped); SiLU goes through `expf`.
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_pointwise_stages_match_cpu_across_several_thread_blocks() {
+    let ordinal = std::env::var("ATLAS_ROCM_TEST_ORDINAL")
+        .map(|s| ok(s.parse()))
+        .unwrap_or(0);
+    let device = ok(select_device(
+        &ok(RocmBackend::new().enumerate_devices()),
+        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+    ));
+    let mut gpu = ok(RocmDeviceMemory::open(device));
+    let mut cpu = ReferenceDeviceMemory::new();
+    for count in [1_u64, 255, 256, 257, 1000, 4096 * 3 + 5] {
+        let left: Vec<f32> = (0..count)
+            .map(|i| ((i * 37 % 101) as f32 - 50.0) * 0.21)
+            .collect();
+        let right: Vec<f32> = (0..count)
+            .map(|i| ((i * 53 % 97) as f32 - 48.0) * 0.17)
+            .collect();
+        let (g, c) = (
+            pointwise(&mut gpu, &left, &right),
+            pointwise(&mut cpu, &left, &right),
+        );
+        for (stage, (a, e)) in g.iter().zip(&c).enumerate() {
+            for (index, (a, e)) in a.iter().zip(e).enumerate() {
+                if stage == 0 {
+                    assert!(
+                        (a - e).abs() <= 2e-6 * (1. + e.abs()),
+                        "silu {count}[{index}]"
+                    );
+                } else {
+                    assert_eq!(a.to_bits(), e.to_bits(), "stage {stage} {count}[{index}]");
+                }
+            }
+        }
+    }
+}
+fn pointwise<B: TestBackend>(b: &mut B, left: &[f32], right: &[f32]) -> Vec<Vec<f32>> {
+    let count = left.len() as u64;
+    let byte_len = count * 4;
+    let mut upload = |data: &[f32]| {
+        let raw = bytes(data);
+        let mut a = ok(b.allocate_device_bytes(raw.len() as u64));
+        ok(b.populate_device_allocation_from_host(&mut a, 0, &raw));
+        a
+    };
+    let (mut l, mut r) = (upload(left), upload(right));
+    ok(b.synchronize_device_transfers());
+    let mut outputs = vec![];
+    for _ in 0..4 {
+        outputs.push(ok(b.allocate_device_bytes(byte_len)));
+    }
+    ok(b.execute_silu(
+        ok(DeviceAllocationView::new(&l, 0, byte_len)),
+        count,
+        7.,
+        ok(DeviceAllocationViewMut::new(&mut outputs[0], 0, byte_len)),
+    ));
+    ok(b.synchronize_silu());
+    for (index, clamp) in [(1, 0.), (2, 3.)] {
+        ok(b.execute_multiply(
+            ok(DeviceAllocationView::new(&l, 0, byte_len)),
+            ok(DeviceAllocationView::new(&r, 0, byte_len)),
+            count,
+            clamp,
+            ok(DeviceAllocationViewMut::new(
+                &mut outputs[index],
+                0,
+                byte_len,
+            )),
+        ));
+        ok(b.synchronize_multiply());
+    }
+    ok(b.execute_scale(
+        ok(DeviceAllocationView::new(&l, 0, byte_len)),
+        count,
+        0.25,
+        ok(DeviceAllocationViewMut::new(&mut outputs[3], 0, byte_len)),
+    ));
+    ok(b.synchronize_scale());
+    let mut results = vec![];
+    for a in outputs.iter_mut() {
+        results.push(
+            b.read(a)
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect(),
+        );
+        ok(b.release_device_allocation(a));
+    }
+    ok(b.release_device_allocation(&mut l));
+    ok(b.release_device_allocation(&mut r));
+    results
+}

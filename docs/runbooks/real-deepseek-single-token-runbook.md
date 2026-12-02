@@ -613,6 +613,41 @@ StreamCombine is hc post (4.2); Attention is sink attention (15.2) plus about 9.
 plus head rms (3.1) and rotaries (about 3.5); Routing is 7 experts x (2 x 0.5 + 0.25) plus the
 single-thread pointwise kernels.
 
+### After the order-preserving parallel kernels (2026-12-02)
+
+The single-thread `dim3(1), dim3(1)` kernels were made parallel without changing a bit (ADR 0015
+decision 3 kept): `atlas_block_dot` (`native/atlas_hip_block_dot.h`) gives one thread per 128-element
+block the same sequential inner loop, then thread 0 adds the partials in ascending block order
+starting from 0.0f (more than 256 blocks run in consecutive rounds, so the order is unchanged and
+shared memory is fixed). hc coefficients: one GPU block per mixing row (raw mixes parked in the
+coefficient buffer, no scratch) plus a second one-block launch for the activations and the sequential
+Sinkhorn. hc mix, hc post, tail rotary and the expert pointwise kernels: one thread per element. Head
+rms: one block per row. Sink attention: one block per head, key order unchanged. hc head: one block.
+Token-0 fingerprints are unchanged (`a58260a5e4963486`, `87d542fb5be1796f`, `06bf66823f201e7e`).
+
+Measured the same day, same machine and commands. Warm unstepped wall 1119 ms (was 4130); warm
+stepped wall 1122 ms and 1122 ms (was 4126 and 4149). Stepped run 1:
+
+| kind | count | total ms | mean ms | max ms | share |
+|---|---|---|---|---|---|
+| Routing + SparseExperts | 43 | 520.8 | 12.11 | 12.55 | 46.4 % |
+| Attention | 43 | 448.6 | 10.43 | 11.24 | 40.0 % |
+| LanguageModelHead | 1 | 89.7 | 89.67 | 89.67 | 8.0 % |
+| StreamMix | 86 | 59.7 | 0.69 | 1.43 | 5.3 % |
+| StreamCombine | 86 | 2.3 | 0.027 | 0.10 | 0.2 % |
+
+| kernel | shape | ms before | ms after |
+|---|---|---|---|
+| hc coefficients | 4 streams x 4096 | 16.2 | 0.183 |
+| hc post | 4 x 4096 | 4.18 | 0.017 |
+| hc mix | 4 x 4096 | 2.16 | 0.017 |
+| sink attention | 64 heads x 512, 1 key | 15.3 | 0.028 |
+| unweighted head rms | 64 x 512 | 3.1 | 0.022 |
+| tail rotary | 64 x 512 | 1.8 | 0.018 |
+
+What remains is the row-per-thread linears (fp8 and packed F4), the prefix attention kernels and
+per-launch synchronisation.
+
 Causes (file:line under `crates/atlas-backend-rocm/native/`):
 
 - `atlas_hyper_connection.hip:58-100`, launched `dim3(1), dim3(1)` at `:173`: ONE thread computes

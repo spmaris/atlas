@@ -1,4 +1,5 @@
 #include "atlas_hip_bf16.h"
+#include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
 #include <hip/hip_runtime.h>
 #include <cmath>
@@ -7,69 +8,76 @@
 #pragma clang fp contract(off)
 
 namespace {
-constexpr uint64_t kBlock = 128u;
 constexpr uint64_t kMaxPairs = 256u;
 constexpr uint64_t kMaxPosition = 16777216u;
+constexpr uint32_t kThreads = ATLAS_DOT_THREADS;
+constexpr uint64_t kMaxGrid = 65535u;
+
+uint32_t grid_for(uint64_t items) {
+    const uint64_t blocks = items / kThreads + (items % kThreads != 0u ? 1u : 0u);
+    return static_cast<uint32_t>(blocks < kMaxGrid ? blocks : kMaxGrid);
+}
 
 struct Frequencies {
     float values[kMaxPairs];
 };
 
+// dot(a, b) with the reference blocked order, computed by the whole thread block (every thread of
+// the block must call it and receives the total).
 __device__ float dot_blocked(const float* a, const float* b, uint64_t n) {
-    float total = 0.0f;
-    for (uint64_t low = 0; low < n; low += kBlock) {
-        const uint64_t high = low + kBlock < n ? low + kBlock : n;
-        float partial = 0.0f;
-        for (uint64_t k = low; k < high; ++k) partial = __fadd_rn(partial, __fmul_rn(a[k], b[k]));
-        total = __fadd_rn(total, partial);
-    }
-    return total;
+    return atlas_block_dot(n, [=](uint64_t k) { return __fmul_rn(a[k], b[k]); });
 }
 
+// y = x * (1 / sqrt(mean(x^2) + epsilon)) for every row. With `bf16_rounding` every torch operation of the
+// reference rounds its output to BF16: square, mean, `+ eps`, rsqrt, product. One GPU block per row
+// (grid-stride over rows); the per-row blocked sum is block-parallel, the scaling strides over features.
 __global__ void unweighted_rms(const float* x, uint64_t rows, uint64_t features, float epsilon,
                                uint32_t bf16_rounding, float* y) {
-    for (uint64_t row = 0; row < rows; ++row) {
+    for (uint64_t row = blockIdx.x; row < rows; row += gridDim.x) {
         const float* source = x + row * features;
         if (bf16_rounding != 0u) {
-            float total = 0.0f;
-            for (uint64_t low = 0; low < features; low += kBlock) {
-                const uint64_t high = low + kBlock < features ? low + kBlock : features;
-                float partial = 0.0f;
-                for (uint64_t k = low; k < high; ++k) {
-                    partial = __fadd_rn(partial, atlas_bf16_round(__fmul_rn(source[k], source[k])));
-                }
-                total = __fadd_rn(total, partial);
-            }
+            const float total = atlas_block_dot(features, [=](uint64_t k) {
+                return atlas_bf16_round(__fmul_rn(source[k], source[k]));
+            });
             const float mean = atlas_bf16_round(__fdiv_rn(total, static_cast<float>(features)));
             const float shifted = atlas_bf16_round(__fadd_rn(mean, epsilon));
             const float scale = atlas_bf16_round(__fdiv_rn(1.0f, sqrtf(shifted)));
-            for (uint64_t i = 0; i < features; ++i) {
+            for (uint64_t i = threadIdx.x; i < features; i += blockDim.x) {
                 y[row * features + i] = atlas_bf16_round(__fmul_rn(source[i], scale));
             }
             continue;
         }
         const float mean = __fdiv_rn(dot_blocked(source, source, features), static_cast<float>(features));
         const float scale = __fdiv_rn(1.0f, sqrtf(__fadd_rn(mean, epsilon)));
-        for (uint64_t i = 0; i < features; ++i) y[row * features + i] = __fmul_rn(source[i], scale);
+        for (uint64_t i = threadIdx.x; i < features; i += blockDim.x) y[row * features + i] = __fmul_rn(source[i], scale);
     }
 }
 
+// Rotates the trailing `dims` features of each row; the leading ones are copied. One thread per
+// copied element or per rotated pair (`width - dims + pairs` work items per row), grid-stride.
 __global__ void tail_rotary(const float* x, uint64_t rows, uint64_t width, uint64_t dims, uint64_t pairs,
                             float position, uint32_t inverse, Frequencies frequencies, float* y) {
     const uint64_t tail = width - dims;
-    for (uint64_t row = 0; row < rows; ++row) {
+    const uint64_t items = tail + pairs;
+    const uint64_t stride = static_cast<uint64_t>(gridDim.x) * blockDim.x;
+    for (uint64_t item = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x; item < rows * items;
+         item += stride) {
+        const uint64_t row = item / items;
+        const uint64_t local = item % items;
         const float* source = x + row * width;
         float* target = y + row * width;
-        for (uint64_t i = 0; i < tail; ++i) target[i] = source[i];
-        for (uint64_t pair = 0; pair < pairs; ++pair) {
-            const float theta = __fmul_rn(position, frequencies.values[pair]);
-            const float cosine = cosf(theta);
-            const float sine = inverse != 0u ? -sinf(theta) : sinf(theta);
-            const float a = source[tail + 2u * pair];
-            const float b = source[tail + 2u * pair + 1u];
-            target[tail + 2u * pair] = __fsub_rn(__fmul_rn(a, cosine), __fmul_rn(b, sine));
-            target[tail + 2u * pair + 1u] = __fadd_rn(__fmul_rn(a, sine), __fmul_rn(b, cosine));
+        if (local < tail) {
+            target[local] = source[local];
+            continue;
         }
+        const uint64_t pair = local - tail;
+        const float theta = __fmul_rn(position, frequencies.values[pair]);
+        const float cosine = cosf(theta);
+        const float sine = inverse != 0u ? -sinf(theta) : sinf(theta);
+        const float a = source[tail + 2u * pair];
+        const float b = source[tail + 2u * pair + 1u];
+        target[tail + 2u * pair] = __fsub_rn(__fmul_rn(a, cosine), __fmul_rn(b, sine));
+        target[tail + 2u * pair + 1u] = __fadd_rn(__fmul_rn(a, sine), __fmul_rn(b, cosine));
     }
 }
 
@@ -80,30 +88,29 @@ __device__ float score_of(const float* q, const float* key, uint64_t head_dim, f
 __global__ void sink_attention(const float* q, const float* keys, const unsigned char* sinks,
                                uint32_t sink_dtype, uint64_t heads, uint64_t head_dim,
                                uint64_t key_count, float scale, uint32_t bf16_rounding, float* y) {
-    for (uint64_t head = 0; head < heads; ++head) {
+    for (uint64_t head = blockIdx.x; head < heads; head += gridDim.x) {
         const float* query = q + head * head_dim;
         float maximum = -INFINITY;
         for (uint64_t j = 0; j < key_count; ++j) {
             maximum = fmaxf(maximum, score_of(query, keys + j * head_dim, head_dim, scale));
         }
         float denominator = 0.0f;
-        for (uint64_t j = 0; j < key_count; ++j) {
-            const float score = score_of(query, keys + j * head_dim, head_dim, scale);
-            denominator = __fadd_rn(denominator, expf(__fsub_rn(score, maximum)));
-        }
         float* out = y + head * head_dim;
-        for (uint64_t d = 0; d < head_dim; ++d) out[d] = 0.0f;
+        for (uint64_t d = threadIdx.x; d < head_dim; d += blockDim.x) out[d] = 0.0f;
         for (uint64_t j = 0; j < key_count; ++j) {
             const float* key = keys + j * head_dim;
-            float probability = expf(__fsub_rn(score_of(query, key, head_dim, scale), maximum));
-            if (bf16_rounding != 0u) probability = atlas_bf16_round(probability);
-            for (uint64_t d = 0; d < head_dim; ++d) out[d] = __fadd_rn(out[d], __fmul_rn(probability, key[d]));
+            const float weight = expf(__fsub_rn(score_of(query, key, head_dim, scale), maximum));
+            denominator = __fadd_rn(denominator, weight);
+            const float probability = bf16_rounding != 0u ? atlas_bf16_round(weight) : weight;
+            for (uint64_t d = threadIdx.x; d < head_dim; d += blockDim.x) {
+                out[d] = __fadd_rn(out[d], __fmul_rn(probability, key[d]));
+            }
         }
         const float sink = sink_dtype == 1u
             ? reinterpret_cast<const float*>(sinks)[head]
             : __uint_as_float(static_cast<uint32_t>(reinterpret_cast<const uint16_t*>(sinks)[head]) << 16u);
         denominator = __fadd_rn(denominator, expf(__fsub_rn(sink, maximum)));
-        for (uint64_t d = 0; d < head_dim; ++d) {
+        for (uint64_t d = threadIdx.x; d < head_dim; d += blockDim.x) {
             const float result = __fdiv_rn(out[d], denominator);
             out[d] = bf16_rounding != 0u ? atlas_bf16_round(result) : result;
         }
@@ -134,7 +141,7 @@ extern "C" int32_t atlas_hip_unweighted_rms_v1(const void* input, uint64_t input
     if (!valid_span(input, input_offset, count, 4u) || !valid_span(output, output_offset, count, 4u)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    hipLaunchKernelGGL(unweighted_rms, dim3(1), dim3(1), 0, nullptr, input_at(input, input_offset), rows,
+    hipLaunchKernelGGL(unweighted_rms, dim3(static_cast<uint32_t>(rows < kMaxGrid ? rows : kMaxGrid)), dim3(kThreads), 0, nullptr, input_at(input, input_offset), rows,
                        features, epsilon, bf16_rounding, output_at(output, output_offset));
     return static_cast<int32_t>(hipGetLastError());
 }
@@ -154,7 +161,7 @@ extern "C" int32_t atlas_hip_tail_rotary_v1(const void* input, uint64_t input_of
     }
     Frequencies frequencies;
     for (uint64_t i = 0; i < kMaxPairs; ++i) frequencies.values[i] = i < pairs ? inverse_frequencies[i] : 0.0f;
-    hipLaunchKernelGGL(tail_rotary, dim3(1), dim3(1), 0, nullptr, input_at(input, input_offset), rows, width,
+    hipLaunchKernelGGL(tail_rotary, dim3(grid_for(rows * (width - dims + pairs))), dim3(kThreads), 0, nullptr, input_at(input, input_offset), rows, width,
                        dims, pairs, static_cast<float>(position), inverse, frequencies,
                        output_at(output, output_offset));
     return static_cast<int32_t>(hipGetLastError());
@@ -176,7 +183,7 @@ extern "C" int32_t atlas_hip_sink_attention_v1(const void* query, uint64_t query
         !valid_span(output, output_offset, heads * head_dim, 4u)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    hipLaunchKernelGGL(sink_attention, dim3(1), dim3(1), 0, nullptr, input_at(query, query_offset),
+    hipLaunchKernelGGL(sink_attention, dim3(static_cast<uint32_t>(heads < kMaxGrid ? heads : kMaxGrid)), dim3(kThreads), 0, nullptr, input_at(query, query_offset),
                        input_at(keys, key_offset),
                        static_cast<const unsigned char*>(sinks) + sink_offset, sink_dtype, heads, head_dim,
                        key_count, scale, bf16_rounding, output_at(output, output_offset));

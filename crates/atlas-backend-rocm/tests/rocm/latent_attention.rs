@@ -178,3 +178,57 @@ fn rocm_latent_attention_primitives_match_cpu_within_the_documented_tolerance() 
     assert!(nan.iter().all(|v| v.is_nan()));
     sink.report("sink_attention");
 }
+
+/// Blocked dots longer than one round of the device's partial buffer (256 blocks of 128 elements)
+/// with a ragged last block: the block order and the ascending partial sum must still match the CPU
+/// reference bit for bit (the weightless RMS). The sink probabilities go through `expf`, so the sink
+/// is held to the repository tolerance only; its long-dot code path is the same block dot.
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_blocked_dots_beyond_one_round_of_partials_match_cpu() {
+    let ordinal = std::env::var("ATLAS_ROCM_TEST_ORDINAL")
+        .map(|s| ok(s.parse()))
+        .unwrap_or(0);
+    let device = ok(select_device(
+        &ok(RocmBackend::new().enumerate_devices()),
+        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+    ));
+    let mut gpu = ok(RocmDeviceMemory::open(device));
+    let mut cpu = ReferenceDeviceMemory::new();
+    for (rows, features) in [(3_u64, 32_900_u64), (2, 65_541), (2, 32_768), (70, 130)] {
+        let x = values(rows * 31 + features, (rows * features) as usize, 3.0);
+        let g = run_rms(&mut gpu, &x, rows, features, 1e-6);
+        let c = run_rms(&mut cpu, &x, rows, features, 1e-6);
+        same_bits(&g, &c, &format!("long rms {rows}x{features}"));
+    }
+    let mut sink = Stats::default();
+    for (name, heads, head_dim, keys) in [
+        ("h3_d33000_k3", 3_usize, 33_000_usize, 3_usize),
+        ("h5_d300_k4", 5, 300, 4),
+        ("h70_d130_k2", 70, 130, 2),
+    ] {
+        let f = sink_fixture(name, heads, head_dim, keys);
+        for dtype in [StoredDType::F32, StoredDType::Bf16] {
+            let g = run_sink(
+                &mut gpu,
+                &f.q,
+                &f.key_rows,
+                &f.sinks,
+                heads as u64,
+                head_dim as u64,
+                dtype,
+            );
+            let c = run_sink(
+                &mut cpu,
+                &f.q,
+                &f.key_rows,
+                &f.sinks,
+                heads as u64,
+                head_dim as u64,
+                dtype,
+            );
+            sink.record(&format!("sink {name} {dtype:?}"), &g, &c);
+        }
+    }
+    sink.report("long sink_attention");
+}
