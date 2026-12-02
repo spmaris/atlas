@@ -72,7 +72,11 @@ where
         + LinearExecutionBackend
         + CompressorPoolExecutionBackend
         + DeviceCopyExecutionBackend
-        + BoundedF32ReadbackBackend,
+        + BoundedF32ReadbackBackend
+        + atlas_backend::OverlappedCompressorPoolExecutionBackend
+        + atlas_backend::HadamardFp4ExecutionBackend
+        + atlas_backend::IndexerScoreExecutionBackend
+        + atlas_backend::RowGatherExecutionBackend,
 {
     /// Generates up to `request.max_generated_tokens()` tokens, one forward
     /// per token, feeding each selection back as the next input.

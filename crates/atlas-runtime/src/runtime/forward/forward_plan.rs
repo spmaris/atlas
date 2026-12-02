@@ -25,7 +25,11 @@ where
         + LinearExecutionBackend
         + CompressorPoolExecutionBackend
         + DeviceCopyExecutionBackend
-        + BoundedF32ReadbackBackend,
+        + BoundedF32ReadbackBackend
+        + atlas_backend::OverlappedCompressorPoolExecutionBackend
+        + atlas_backend::HadamardFp4ExecutionBackend
+        + atlas_backend::IndexerScoreExecutionBackend
+        + atlas_backend::RowGatherExecutionBackend,
 {
     pub(super) fn run_forward_plan(
         &mut self,

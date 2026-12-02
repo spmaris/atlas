@@ -165,6 +165,42 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
         }
     }
 
+    /// Committed rows `[first_row, first_row + rows)` of one plane, for a
+    /// reader that needs an earlier group's rows (never the pending row).
+    #[allow(
+        dead_code,
+        reason = "the overlapped pool reads the previous group's rows through it; only tests call it until then"
+    )]
+    pub(crate) fn committed_plane_range_view(
+        &self,
+        id: KvCacheId,
+        plane: KvPlane,
+        first_row: u64,
+        rows: u64,
+    ) -> Result<DeviceAllocationView<'_, A>, KvCacheViewError> {
+        let committed_rows = match self.committed_rows_of(id) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        match first_row.checked_add(rows) {
+            Some(end) if end <= committed_rows => {}
+            _ => {
+                return Err(KvCacheViewError::Store(
+                    KvCacheStoreError::CommittedRowRangeExceeded {
+                        id,
+                        first_row,
+                        rows,
+                        committed_rows,
+                    },
+                ));
+            }
+        }
+        match self.plane_range_view(id, plane, first_row, rows) {
+            Ok(view) => Ok(view.into_view()),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) fn pending_plane_range_view(
         &self,
         id: KvCacheId,

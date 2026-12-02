@@ -1,17 +1,48 @@
 use super::*;
-use crate::{GenerationError, KvCacheGeometry, KvCacheRole};
+use crate::{CompressorCaches, GenerationError, KvCacheGeometry, KvCacheRole};
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime::forward) struct LayerCaches {
     pub(in crate::runtime::forward) layer: u32,
     pub(in crate::runtime::forward) primary: KvCacheId,
-    pub(in crate::runtime::forward) pooling: Option<(KvCacheId, Option<KvCacheId>)>,
+    pub(in crate::runtime::forward) main: Option<CompressorCaches>,
+    pub(in crate::runtime::forward) indexer: Option<CompressorCaches>,
+}
+
+impl LayerCaches {
+    pub(in crate::runtime::forward) fn attention_input(
+        self,
+        execution: ExecutionContext,
+        activation: ActivationId,
+    ) -> OperationInput {
+        match self.main {
+            Some(main) => OperationInput::ActivationWithKvCaches {
+                execution,
+                activation,
+                window: self.primary,
+                main,
+                indexer: self.indexer,
+            },
+            None => OperationInput::ActivationWithKvCache {
+                execution,
+                activation,
+                kv_cache: self.primary,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CompressorGeometries {
+    pre_pool: KvCacheGeometry,
+    compressed: Option<KvCacheGeometry>,
 }
 
 pub(super) struct LayerPlan {
     layer: u32,
     primary: KvCacheGeometry,
-    pooling: Option<(KvCacheGeometry, Option<KvCacheGeometry>)>,
+    main: Option<CompressorGeometries>,
+    indexer: Option<CompressorGeometries>,
 }
 
 pub(super) struct CachePlan {
@@ -22,9 +53,9 @@ pub(super) struct CachePlan {
 impl LayerPlan {
     fn geometries(&self) -> Vec<KvCacheGeometry> {
         let mut all = vec![self.primary];
-        if let Some((pre_pool, compressed)) = self.pooling {
-            all.push(pre_pool);
-            all.extend(compressed);
+        for compressor in [self.main, self.indexer].into_iter().flatten() {
+            all.push(compressor.pre_pool);
+            all.extend(compressor.compressed);
         }
         all
     }
@@ -59,7 +90,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 KvCacheGeometry::new(layer, role, rows, heads, head_dimension, StoredDType::F32)
             };
             let primary = make(role, tokens, heads, head_dimension);
-            let pooling = match planned.attention() {
+            let main = match planned.attention() {
                 Some(AttentionPlan::LatentSink(latent)) => match latent.compressor_only() {
                     Some((ratio, compressor)) => {
                         let width = match compressor
@@ -82,10 +113,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                         } else {
                             Some(make(KvCacheRole::KeyValue, groups, 1, width))
                         };
-                        Some((
-                            make(KvCacheRole::KeyAndValuePlanes, tokens, 1, width),
+                        Some(CompressorGeometries {
+                            pre_pool: make(KvCacheRole::KeyAndValuePlanes, tokens, 1, width),
                             compressed,
-                        ))
+                        })
                     }
                     None => None,
                 },
@@ -94,7 +125,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             let entry = LayerPlan {
                 layer,
                 primary,
-                pooling,
+                main,
+                indexer: None,
             };
             for geometry in entry.geometries() {
                 let geometry_bytes = match geometry.total_bytes() {
@@ -159,26 +191,59 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let mut layer = LayerCaches {
             layer: planned.layer,
             primary,
-            pooling: None,
+            main: None,
+            indexer: None,
         };
-        let (pre_pool_geometry, compressed_geometry) = match planned.pooling {
-            Some(value) => value,
-            None => return Ok(layer),
-        };
-        let pre_pool = match self.create_kv_cache(pre_pool_geometry) {
+        if let Some(geometries) = planned.main {
+            match self.create_compressor_caches(geometries) {
+                Ok(created) => layer.main = Some(created),
+                Err(failure) => {
+                    let (error, partial) = *failure;
+                    layer.main = partial;
+                    return Err(Box::new((planned.layer, error, Some(layer))));
+                }
+            }
+        }
+        if let Some(geometries) = planned.indexer {
+            match self.create_compressor_caches(geometries) {
+                Ok(created) => layer.indexer = Some(created),
+                Err(failure) => {
+                    let (error, partial) = *failure;
+                    layer.indexer = partial;
+                    return Err(Box::new((planned.layer, error, Some(layer))));
+                }
+            }
+        }
+        Ok(layer)
+    }
+
+    fn create_compressor_caches(
+        &mut self,
+        geometries: CompressorGeometries,
+    ) -> Result<CompressorCaches, Box<(RuntimeError, Option<CompressorCaches>)>> {
+        let pre_pool = match self.create_kv_cache(geometries.pre_pool) {
             Ok(cache) => cache,
-            Err(error) => return Err(Box::new((planned.layer, error, Some(layer)))),
+            Err(error) => return Err(Box::new((error, None))),
         };
-        layer.pooling = Some((pre_pool, None));
-        let compressed = match compressed_geometry {
+        let compressed = match geometries.compressed {
             Some(geometry) => match self.create_kv_cache(geometry) {
                 Ok(cache) => Some(cache),
-                Err(error) => return Err(Box::new((planned.layer, error, Some(layer)))),
+                Err(error) => {
+                    return Err(Box::new((
+                        error,
+                        Some(CompressorCaches {
+                            pre_pool,
+                            compressed: None,
+                        }),
+                    )));
+                }
             },
             None => None,
         };
-        layer.pooling = Some((pre_pool, compressed));
-        Ok(layer)
+        Ok(CompressorCaches {
+            pre_pool,
+            compressed,
+        })
     }
 
     pub(super) fn evict_generation_caches(
@@ -189,9 +254,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let mut additional = 0_u64;
         for layer in caches {
             let mut ids = vec![layer.primary];
-            if let Some((pre_pool, compressed)) = layer.pooling {
-                ids.push(pre_pool);
-                ids.extend(compressed);
+            for compressor in [layer.main, layer.indexer].into_iter().flatten() {
+                ids.push(compressor.pre_pool);
+                ids.extend(compressor.compressed);
             }
             for cache in ids {
                 match self.evict_kv_cache(cache) {
@@ -225,3 +290,6 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

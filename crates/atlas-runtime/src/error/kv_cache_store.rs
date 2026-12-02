@@ -118,6 +118,15 @@ pub enum KvCacheStoreError {
         first_row: u64,
         pending_row: u64,
     },
+    #[error(
+        "KV cache {id:?} holds {committed_rows} committed rows, fewer than the {rows} requested from row {first_row}"
+    )]
+    CommittedRowRangeExceeded {
+        id: KvCacheId,
+        first_row: u64,
+        rows: u64,
+        committed_rows: u64,
+    },
     #[error("KV cache {id:?} extension holds {rows} rows, plane access needs exactly one")]
     PendingRowCount { id: KvCacheId, rows: u64 },
     #[error("KV-cache quarantine accounting overflowed")]

@@ -17,7 +17,13 @@ where
         + Bf16RoundingExecutionBackend
         + LinearExecutionBackend
         + CompressorPoolExecutionBackend
-        + DeviceCopyExecutionBackend,
+        + DeviceCopyExecutionBackend
+        + atlas_backend::OverlappedCompressorPoolExecutionBackend
+        + atlas_backend::HadamardFp4ExecutionBackend
+        + atlas_backend::IndexerScoreExecutionBackend
+        + atlas_backend::RowGatherExecutionBackend
+        + atlas_backend::ScaleExecutionBackend
+        + atlas_backend::BoundedF32ReadbackBackend,
 {
     pub(super) fn execute_attention_prefix(
         &mut self,

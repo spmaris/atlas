@@ -11,6 +11,7 @@ mod expert;
 mod hyper_connection;
 mod id;
 mod latent_attention;
+mod latent_indexer;
 mod latent_window;
 mod normalization;
 mod numerics;
@@ -34,9 +35,9 @@ pub use id::{
     WeightGroupId,
 };
 pub use latent_attention::{
-    AttentionCompression, CompressorGeometry, IndexerGeometry, LatentSinkAttentionPlan, RopePlan,
-    YarnPlan,
+    AttentionCompression, CompressorGeometry, LatentSinkAttentionPlan, RopePlan, YarnPlan,
 };
+pub use latent_indexer::IndexerGeometry;
 pub use normalization::{NormalizationPlan, NormalizationPlanError, RmsNormalizationPlan};
 pub use numerics::{
     DynamicBlockFp8Ue8m0Policy, NumericsPolicyError, OutputRounding, QuantizedInputPolicy,

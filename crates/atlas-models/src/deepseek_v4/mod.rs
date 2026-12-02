@@ -1,4 +1,5 @@
 mod config;
+mod indexer;
 
 pub use config::{
     DeepSeekExpertDType, DeepSeekScaleFormat, DeepSeekScoringFunction, DeepSeekV4FlashConfig,
@@ -10,13 +11,14 @@ use std::collections::BTreeSet;
 use atlas_checkpoint::CheckpointIndex;
 use atlas_core::{
     AttentionCompression, AttentionPlanError, CompressorGeometry, HashedRoutingPlan,
-    HyperConnectionSite, IndexerGeometry, LatentSinkAttentionPlan, LogicalElementKind, ModelPlan,
-    Operation, OperationKind, PackedElementOrder, PackedTensorLayout, PlanExclusion,
-    PlanExclusionReason, QuantizationMetadata, ResidualStreams, RopePlan, RoutingScore,
-    RoutingWeightNormalization, ScoredRoutingPlan, StoredDType, TensorId, TensorRole, TensorSpec,
-    WeightGroup, WeightGroupId, WeightGroupKind, WeightGroupMember, YarnPlan,
+    HyperConnectionSite, LatentSinkAttentionPlan, LogicalElementKind, ModelPlan, Operation,
+    OperationKind, PackedElementOrder, PackedTensorLayout, PlanExclusion, PlanExclusionReason,
+    QuantizationMetadata, ResidualStreams, RopePlan, RoutingScore, RoutingWeightNormalization,
+    ScoredRoutingPlan, StoredDType, TensorId, TensorRole, TensorSpec, WeightGroup, WeightGroupId,
+    WeightGroupKind, WeightGroupMember, YarnPlan,
 };
 
+use self::indexer::indexer_geometry;
 use crate::{
     ModelAdapter, ModelError,
     tensor_spec::{ModelTensorDeclaration, resolve_tensor_spec},
@@ -481,12 +483,7 @@ fn latent_attention_plan(
                 Err(source) => return Err(plan_error(source)),
             };
             let indexer = if ratio == 4 {
-                let index_head_dim = u64::from(config.index_head_dim());
-                let inner = match CompressorGeometry::new(index_head_dim, 2) {
-                    Ok(value) => value,
-                    Err(source) => return Err(plan_error(source)),
-                };
-                match IndexerGeometry::new(u64::from(config.index_heads()), index_head_dim, inner) {
+                match indexer_geometry(config) {
                     Ok(value) => Some(value),
                     Err(source) => return Err(plan_error(source)),
                 }

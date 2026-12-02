@@ -29,6 +29,7 @@ fn ratio4_compression() -> AttentionCompression {
             2,
             4,
             ok(CompressorGeometry::new(4, 2)),
+            2,
         ))),
     ))
 }
@@ -428,17 +429,22 @@ fn compression_geometry_is_validated() {
     assert!(compressor(8, 2).is_ok());
     let inner = ok(compressor(4, 2));
     assert_eq!(
-        IndexerGeometry::new(0, 4, inner).err(),
+        IndexerGeometry::new(0, 4, inner, 2).err(),
         Some(CompressionGeometry)
     );
     assert_eq!(
-        IndexerGeometry::new(2, 0, inner).err(),
+        IndexerGeometry::new(2, 0, inner, 2).err(),
         Some(CompressionGeometry)
     );
     assert_eq!(
-        IndexerGeometry::new(2, 8, inner).err(),
+        IndexerGeometry::new(2, 8, inner, 2).err(),
         Some(CompressionGeometry)
     );
+    assert_eq!(
+        IndexerGeometry::new(2, 4, inner, 0).err(),
+        Some(CompressionGeometry)
+    );
+    assert_eq!(ok(IndexerGeometry::new(2, 4, inner, 7)).top_k(), 7);
     let main = ok(compressor(8, 2));
     for ratio in [0, 1] {
         assert_eq!(

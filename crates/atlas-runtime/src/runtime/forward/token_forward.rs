@@ -96,7 +96,11 @@ where
         + LinearExecutionBackend
         + CompressorPoolExecutionBackend
         + DeviceCopyExecutionBackend
-        + BoundedF32ReadbackBackend,
+        + BoundedF32ReadbackBackend
+        + atlas_backend::OverlappedCompressorPoolExecutionBackend
+        + atlas_backend::HadamardFp4ExecutionBackend
+        + atlas_backend::IndexerScoreExecutionBackend
+        + atlas_backend::RowGatherExecutionBackend,
 {
     pub fn execute_single_token_forward(
         &mut self,
@@ -293,26 +297,7 @@ where
             _ => None,
         };
         let input = match layer_caches {
-            Some(LayerCaches {
-                primary,
-                pooling: Some((pre_pool, compressed)),
-                ..
-            }) => OperationInput::ActivationWithKvCaches {
-                execution,
-                activation: current,
-                window: primary,
-                pre_pool,
-                compressed,
-            },
-            Some(LayerCaches {
-                primary,
-                pooling: None,
-                ..
-            }) => OperationInput::ActivationWithKvCache {
-                execution,
-                activation: current,
-                kv_cache: primary,
-            },
+            Some(layer) => layer.attention_input(execution, current),
             None => OperationInput::Activation {
                 execution,
                 activation: current,

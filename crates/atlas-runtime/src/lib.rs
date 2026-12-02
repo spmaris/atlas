@@ -63,4 +63,4 @@ pub use runtime::{
     Runtime, RuntimeDeviceCapacity, SchedulerActionOutcome,
 };
 pub use scheduler::SelectedWeightWork;
-pub use scheduler::{OperationInput, Scheduler, SchedulerAction};
+pub use scheduler::{CompressorCaches, OperationInput, Scheduler, SchedulerAction};

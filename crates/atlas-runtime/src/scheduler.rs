@@ -72,8 +72,8 @@ pub enum OperationInput {
         execution: ExecutionContext,
         activation: ActivationId,
         window: KvCacheId,
-        pre_pool: KvCacheId,
-        compressed: Option<KvCacheId>,
+        main: CompressorCaches,
+        indexer: Option<CompressorCaches>,
     },
     Residual {
         execution: ExecutionContext,
@@ -86,6 +86,12 @@ pub enum OperationInput {
         coefficients: ActivationId,
         sublayer: ActivationId,
     },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CompressorCaches {
+    pub pre_pool: KvCacheId,
+    pub compressed: Option<KvCacheId>,
 }
 
 impl OperationInput {

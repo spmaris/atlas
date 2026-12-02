@@ -181,3 +181,50 @@ fn a_fifth_row_cannot_open_so_no_pending_row_exists_past_the_allocation() {
         &missing
     ));
 }
+
+#[test]
+fn a_committed_plane_range_views_earlier_rows_of_one_plane() {
+    let (store, id) = extending(KvCacheRole::KeyAndValuePlanes, 3);
+    // Capacity 4 rows of 8 bytes: key plane at 0, value plane at 32.
+    let key = ok(store.committed_plane_range_view(id, KvPlane::Key, 1, 2));
+    assert_eq!((key.offset(), key.length()), (8, 16));
+    let value = ok(store.committed_plane_range_view(id, KvPlane::Value, 0, 3));
+    assert_eq!((value.offset(), value.length()), (32, 24));
+}
+
+#[test]
+fn a_committed_plane_range_past_the_committed_rows_is_refused() {
+    let (store, id) = extending(KvCacheRole::KeyAndValuePlanes, 2);
+    // The pending row is not committed, so rows 0..3 pass the two committed ones.
+    for (first_row, rows) in [(0, 3), (2, 1), (1, 2), (u64::MAX, 2), (1, u64::MAX)] {
+        assert!(is_store_error(
+            store.committed_plane_range_view(id, KvPlane::Key, first_row, rows),
+            &KvCacheStoreError::CommittedRowRangeExceeded {
+                id,
+                first_row,
+                rows,
+                committed_rows: 2
+            }
+        ));
+    }
+    assert!(
+        store
+            .committed_plane_range_view(id, KvPlane::Key, 0, 2)
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_committed_plane_range_needs_a_known_two_plane_cache() {
+    let (store, id) = extending(KvCacheRole::KeyValue, 1);
+    assert!(is_store_error(
+        store.committed_plane_range_view(id, KvPlane::Key, 0, 1),
+        &KvCacheStoreError::TwoPlaneRoleRequired { id }
+    ));
+    let (mut store, id) = cache(KvCacheRole::KeyAndValuePlanes);
+    ok(store.evict(id));
+    assert!(is_store_error(
+        store.committed_plane_range_view(id, KvPlane::Key, 0, 0),
+        &KvCacheStoreError::UnknownCache { id }
+    ));
+}

@@ -9,7 +9,26 @@
 //! cache holds a row of a failed token.
 
 use super::*;
-use crate::KvCacheRole;
+use crate::{CompressorCaches, KvCacheRole};
+
+pub(super) fn first_aliased_cache(
+    window: KvCacheId,
+    main: CompressorCaches,
+    indexer: Option<CompressorCaches>,
+) -> Option<KvCacheId> {
+    let mut present = vec![window, main.pre_pool];
+    present.extend(main.compressed);
+    if let Some(indexer) = indexer {
+        present.push(indexer.pre_pool);
+        present.extend(indexer.compressed);
+    }
+    for (index, cache) in present.iter().enumerate() {
+        if present[index + 1..].contains(cache) {
+            return Some(*cache);
+        }
+    }
+    None
+}
 
 impl CompressorRun {
     fn extended(self) -> [Option<KvCacheId>; 3] {
@@ -33,7 +52,13 @@ where
         + Bf16RoundingExecutionBackend
         + LinearExecutionBackend
         + CompressorPoolExecutionBackend
-        + DeviceCopyExecutionBackend,
+        + DeviceCopyExecutionBackend
+        + atlas_backend::OverlappedCompressorPoolExecutionBackend
+        + atlas_backend::HadamardFp4ExecutionBackend
+        + atlas_backend::IndexerScoreExecutionBackend
+        + atlas_backend::RowGatherExecutionBackend
+        + atlas_backend::ScaleExecutionBackend
+        + atlas_backend::BoundedF32ReadbackBackend,
 {
     pub(in crate::runtime) fn execute_compressor_latent_attention(
         &mut self,
@@ -45,22 +70,19 @@ where
             Ok(v) => v,
             Err(e) => return Err(e),
         };
-        let (window, pre_pool, compressed) = match input {
+        let (window, main, indexer) = match input {
             OperationInput::ActivationWithKvCaches {
                 window,
-                pre_pool,
-                compressed,
+                main,
+                indexer,
                 ..
-            } => (window, pre_pool, compressed),
+            } => (window, main, indexer),
             _ => return Err(contract(operation)),
         };
         let execution = input.execution();
-        let run = match self.validate_compressor_caches(
-            operation,
-            &checked,
-            (window, pre_pool, compressed),
-            execution,
-        ) {
+        let run = match self
+            .validate_compressor_caches(operation, &checked, window, main, indexer, execution)
+        {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
@@ -245,7 +267,9 @@ where
         &self,
         operation: usize,
         c: &CheckedLatentAttention,
-        (window, pre_pool, compressed): (KvCacheId, KvCacheId, Option<KvCacheId>),
+        window: KvCacheId,
+        main: CompressorCaches,
+        indexer: Option<CompressorCaches>,
         execution: ExecutionContext,
     ) -> Result<CompressorRun, RuntimeError> {
         let (ratio, width) = match &c.compressor {
@@ -257,18 +281,18 @@ where
             Some(v) => v,
             None => return Err(contract(operation)),
         };
-        let aliased = if window == pre_pool || compressed == Some(window) {
-            Some(window)
-        } else if compressed == Some(pre_pool) {
-            Some(pre_pool)
-        } else {
-            None
-        };
-        if let Some(cache) = aliased {
+        let CompressorCaches {
+            pre_pool,
+            compressed,
+        } = main;
+        if let Some(cache) = first_aliased_cache(window, main, indexer) {
             return Err(kv_error(KvAttentionError::CachesAliased {
                 operation,
                 cache,
             }));
+        }
+        if indexer.is_some() {
+            return Err(contract(operation));
         }
         let first_row = match self.validate_latent_kv_cache(operation, c, window, execution) {
             Ok(v) => v,

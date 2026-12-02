@@ -1,7 +1,8 @@
+use super::compressor::first_aliased_cache;
 use super::*;
 use crate::{
-    ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, KvCacheGeometry, KvCacheRole,
-    KvCacheStoreCapacity, RuntimeDeviceCapacity,
+    ActivationStoreCapacity, CompressorCaches, DeviceStoreCapacity, HostStoreCapacity,
+    KvCacheGeometry, KvCacheRole, KvCacheStoreCapacity, RuntimeDeviceCapacity,
 };
 use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_core::{ExecutionTraceId, StoredDType, TokenId, TokenPosition};
@@ -86,8 +87,11 @@ fn a_commit_failure_leaves_the_three_caches_at_the_same_rows() {
                 execution: context(position),
                 activation: input,
                 window,
-                pre_pool,
-                compressed: Some(compressed),
+                main: CompressorCaches {
+                    pre_pool,
+                    compressed: Some(compressed),
+                },
+                indexer: None,
             },
         })
     };
@@ -113,6 +117,40 @@ fn a_commit_failure_leaves_the_three_caches_at_the_same_rows() {
         assert_eq!(
             r.kv_cache_store.cache(cache).map(|c| c.committed_rows()),
             Some(rows)
+        );
+    }
+}
+
+#[test]
+fn aliasing_covers_every_cache_present_in_the_set() {
+    let id = KvCacheId::new;
+    let pair = |pre_pool: u64, compressed: Option<u64>| CompressorCaches {
+        pre_pool: id(pre_pool),
+        compressed: compressed.map(id),
+    };
+    let distinct = (id(0), pair(1, Some(2)), Some(pair(3, Some(4))));
+    assert_eq!(
+        first_aliased_cache(distinct.0, distinct.1, distinct.2),
+        None
+    );
+    assert_eq!(first_aliased_cache(id(0), pair(1, None), None), None);
+    assert_eq!(
+        first_aliased_cache(id(0), pair(0, Some(2)), None),
+        Some(id(0))
+    );
+    assert_eq!(
+        first_aliased_cache(id(0), pair(1, Some(1)), None),
+        Some(id(1))
+    );
+    for (indexer, aliased) in [
+        (pair(0, Some(4)), id(0)),
+        (pair(3, Some(1)), id(1)),
+        (pair(2, None), id(2)),
+        (pair(3, Some(3)), id(3)),
+    ] {
+        assert_eq!(
+            first_aliased_cache(id(0), pair(1, Some(2)), Some(indexer)),
+            Some(aliased)
         );
     }
 }

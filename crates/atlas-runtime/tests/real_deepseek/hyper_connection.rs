@@ -96,7 +96,12 @@ where
         + atlas_backend::Bf16RoundingExecutionBackend
         + atlas_backend::CompressorPoolExecutionBackend
         + atlas_backend::DeviceCopyExecutionBackend
-        + BoundedF32ReadbackBackend,
+        + BoundedF32ReadbackBackend
+        + atlas_backend::OverlappedCompressorPoolExecutionBackend
+        + atlas_backend::HadamardFp4ExecutionBackend
+        + atlas_backend::IndexerScoreExecutionBackend
+        + atlas_backend::RowGatherExecutionBackend
+        + atlas_backend::ScaleExecutionBackend,
 {
     // Under the QAT policy the reference returns BF16 from `hc_pre`, the site norm, `hc_post`
     // and `hc_head`; the coefficients stay F32.

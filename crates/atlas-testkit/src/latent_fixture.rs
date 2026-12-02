@@ -78,6 +78,7 @@ pub fn latent_plan(args: &ModelArgs, layer: usize) -> LatentSinkAttentionPlan {
                 args.index_n_heads as u64,
                 args.index_head_dim as u64,
                 ok(CompressorGeometry::new(args.index_head_dim as u64, 2)),
+                args.index_topk as u32,
             )))
         } else {
             None

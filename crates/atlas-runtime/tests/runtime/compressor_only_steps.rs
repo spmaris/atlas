@@ -10,8 +10,8 @@ use atlas_core::{
     KvCacheId, LatentSinkAttentionPlan, StoredDType, TokenId, TokenPosition, WeightGroupId,
 };
 use atlas_runtime::{
-    ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, KvAttentionError,
-    KvCacheGeometry, KvCacheRole, KvCacheStoreCapacity, OperationInput, Runtime,
+    ActivationStoreCapacity, CompressorCaches, DeviceStoreCapacity, HostStoreCapacity,
+    KvAttentionError, KvCacheGeometry, KvCacheRole, KvCacheStoreCapacity, OperationInput, Runtime,
     RuntimeDeviceCapacity, RuntimeError, SchedulerAction, SchedulerActionOutcome,
 };
 use fixture::ok;
@@ -160,8 +160,11 @@ fn step_with(
             execution: context(position),
             activation: s.input,
             window,
-            pre_pool,
-            compressed,
+            main: CompressorCaches {
+                pre_pool,
+                compressed,
+            },
+            indexer: None,
         },
     })
 }

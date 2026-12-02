@@ -105,7 +105,12 @@ where
         + SiluExecutionBackend
         + MultiplyExecutionBackend
         + ScaleExecutionBackend
-        + PackedF4ExecutionBackend,
+        + PackedF4ExecutionBackend
+        + atlas_backend::OverlappedCompressorPoolExecutionBackend
+        + atlas_backend::HadamardFp4ExecutionBackend
+        + atlas_backend::IndexerScoreExecutionBackend
+        + atlas_backend::RowGatherExecutionBackend
+        + atlas_backend::BoundedF32ReadbackBackend,
 {
     let mut trace = StepTrace {
         outputs: Vec::with_capacity(9),

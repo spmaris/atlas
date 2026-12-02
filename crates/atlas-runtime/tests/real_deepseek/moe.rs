@@ -59,6 +59,11 @@ trait Backend:
     + atlas_backend::Bf16RoundingExecutionBackend
     + atlas_backend::CompressorPoolExecutionBackend
     + atlas_backend::DeviceCopyExecutionBackend
+    + atlas_backend::OverlappedCompressorPoolExecutionBackend
+    + atlas_backend::HadamardFp4ExecutionBackend
+    + atlas_backend::IndexerScoreExecutionBackend
+    + atlas_backend::RowGatherExecutionBackend
+    + atlas_backend::BoundedF32ReadbackBackend
 {
     fn read(&self, a: &Self::Allocation, offset: u64, length: u64)
     -> Result<Vec<u8>, BackendError>;

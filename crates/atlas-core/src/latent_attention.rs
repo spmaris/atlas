@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    AttentionPlanError, BlockScaledFp8Pair, StoredDType, TensorId, TensorRole, TensorSpec,
-    WeightGroup, WeightGroupKind,
+    AttentionPlanError, BlockScaledFp8Pair, IndexerGeometry, StoredDType, TensorId, TensorRole,
+    TensorSpec, WeightGroup, WeightGroupKind,
 };
 
 /// Edge length of the FP8 scale block; a grouped output projection's rank must
@@ -114,46 +114,6 @@ impl CompressorGeometry {
     #[must_use]
     pub const fn coefficient(self) -> u32 {
         self.coefficient
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct IndexerGeometry {
-    heads: u64,
-    head_dim: u64,
-    compressor: CompressorGeometry,
-}
-
-impl IndexerGeometry {
-    pub fn new(
-        heads: u64,
-        head_dim: u64,
-        compressor: CompressorGeometry,
-    ) -> Result<Self, AttentionPlanError> {
-        if heads == 0
-            || head_dim == 0
-            || compressor.head_dim() != head_dim
-            || heads.checked_mul(head_dim).is_none()
-        {
-            return Err(AttentionPlanError::CompressionGeometry);
-        }
-        Ok(Self {
-            heads,
-            head_dim,
-            compressor,
-        })
-    }
-    #[must_use]
-    pub const fn heads(self) -> u64 {
-        self.heads
-    }
-    #[must_use]
-    pub const fn head_dim(self) -> u64 {
-        self.head_dim
-    }
-    #[must_use]
-    pub const fn compressor(self) -> CompressorGeometry {
-        self.compressor
     }
 }
 
@@ -461,14 +421,14 @@ impl LatentSinkAttentionPlan {
                 members.push(fp8(
                     IndexerQueryUpWeight,
                     IndexerQueryUpScale,
-                    indexer.heads * indexer.head_dim,
+                    indexer.heads() * indexer.head_dim(),
                     self.query_rank,
                 ));
                 members.push(float(
                     IndexerHeadWeight,
-                    vec![indexer.heads, self.hidden_size],
+                    vec![indexer.heads(), self.hidden_size],
                 ));
-                let inner = indexer.compressor;
+                let inner = indexer.compressor();
                 let inner_width = u64::from(inner.coefficient) * inner.head_dim;
                 members.push(float(
                     IndexerCompressorPositionBias,
@@ -599,10 +559,10 @@ fn validate_scalars(
         }
         if let Some(indexer) = indexer {
             let inner_width =
-                u64::from(indexer.compressor.coefficient) * indexer.compressor.head_dim;
+                u64::from(indexer.compressor().coefficient()) * indexer.compressor().head_dim();
             for factors in [
-                [indexer.heads, indexer.head_dim, query_rank],
-                [indexer.heads, hidden, 4],
+                [indexer.heads(), indexer.head_dim(), query_rank],
+                [indexer.heads(), hidden, 4],
                 [ratio, inner_width, 4],
                 [inner_width, hidden, 4],
             ] {

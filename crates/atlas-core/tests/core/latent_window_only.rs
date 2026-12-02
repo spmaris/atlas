@@ -44,6 +44,7 @@ fn only_a_compressor_without_an_indexer_is_compressor_only() {
         2,
         4,
         ok(CompressorGeometry::new(4, 2)),
+        2,
     ));
     let indexed = ok(AttentionCompression::compressed(
         4,

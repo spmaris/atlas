@@ -155,6 +155,12 @@ pub(super) trait PrefixBackend:
     + atlas_backend::Bf16RoundingExecutionBackend
     + atlas_backend::CompressorPoolExecutionBackend
     + atlas_backend::DeviceCopyExecutionBackend
+    + atlas_backend::OverlappedCompressorPoolExecutionBackend
+    + atlas_backend::HadamardFp4ExecutionBackend
+    + atlas_backend::IndexerScoreExecutionBackend
+    + atlas_backend::RowGatherExecutionBackend
+    + atlas_backend::ScaleExecutionBackend
+    + atlas_backend::BoundedF32ReadbackBackend
 {
 }
 impl<
@@ -173,7 +179,13 @@ impl<
         + atlas_backend::KvFakeQuantizationExecutionBackend
         + atlas_backend::Bf16RoundingExecutionBackend
         + atlas_backend::CompressorPoolExecutionBackend
-        + atlas_backend::DeviceCopyExecutionBackend,
+        + atlas_backend::DeviceCopyExecutionBackend
+        + atlas_backend::OverlappedCompressorPoolExecutionBackend
+        + atlas_backend::HadamardFp4ExecutionBackend
+        + atlas_backend::IndexerScoreExecutionBackend
+        + atlas_backend::RowGatherExecutionBackend
+        + atlas_backend::ScaleExecutionBackend
+        + atlas_backend::BoundedF32ReadbackBackend,
 > PrefixBackend for T
 {
 }

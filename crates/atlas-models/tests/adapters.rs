@@ -803,6 +803,7 @@ fn expected_latent_plan(layer: u32) -> atlas_core::LatentSinkAttentionPlan {
                     2,
                     128,
                     require_ok(CompressorGeometry::new(128, 2)),
+                    4,
                 ))),
             )),
         ),
