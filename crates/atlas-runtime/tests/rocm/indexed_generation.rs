@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 
 use atlas_backend::{BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, select_device};
 use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
-use atlas_core::{ExecutionTraceId, TokenId};
+use atlas_core::{
+    DynamicBlockFp8Ue8m0Policy, ExecutionTraceId, OutputRounding, QuantizedInputPolicy, TokenId,
+};
 use atlas_oracle::config::NumericsMode;
 use atlas_oracle::sequence::{ForwardSequenceOptions, forward_sequence};
 use atlas_runtime::{
@@ -26,6 +28,24 @@ const GENERATED: u64 = 36;
 #[test]
 #[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
 fn rocm_indexed_prompt_generation_matches_the_oracle() {
+    compare(None, NumericsMode::F32);
+}
+
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_indexed_prompt_generation_matches_the_oracle_under_upstream_qat() {
+    let policy = ok(DynamicBlockFp8Ue8m0Policy::new(
+        128,
+        64,
+        OutputRounding::Bf16,
+    ));
+    compare(
+        Some(QuantizedInputPolicy::DynamicBlockFp8Ue8m0(policy)),
+        NumericsMode::UpstreamQat,
+    );
+}
+
+fn compare(policy: Option<QuantizedInputPolicy>, numerics: NumericsMode) {
     let ordinal = std::env::var("ATLAS_ROCM_TEST_ORDINAL")
         .map(|s| ok(s.parse()))
         .unwrap_or(0);
@@ -35,7 +55,10 @@ fn rocm_indexed_prompt_generation_matches_the_oracle() {
     ));
     let t = adapter_fixture::adapter_tiny(SEED);
     let index = t.index();
-    let plan = t.plan(&index);
+    let mut plan = t.plan(&index);
+    if let Some(policy) = policy {
+        plan = plan.with_quantized_input_policy(policy);
+    }
     let capacity = ok(ok(RuntimeDeviceCapacity::new(
         DeviceStoreCapacity::new(1 << 26),
         ActivationStoreCapacity::new(1 << 20),
@@ -66,7 +89,7 @@ fn rocm_indexed_prompt_generation_matches_the_oracle() {
         &ForwardSequenceOptions {
             tokens: fed,
             layers: t.args.n_layers,
-            numerics: NumericsMode::F32,
+            numerics,
             pin_routing: BTreeMap::new(),
         },
     ));

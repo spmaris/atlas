@@ -1,5 +1,6 @@
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
 #include <cmath>
 #include <limits>
@@ -8,7 +9,7 @@ namespace {
 template<unsigned Kind> __global__ void pointwise(const float* x,const float* r,uint64_t n,float scalar,float* y){
     const uint64_t stride=static_cast<uint64_t>(gridDim.x)*blockDim.x;
     for(uint64_t i=static_cast<uint64_t>(blockIdx.x)*blockDim.x+threadIdx.x;i<n;i+=stride){
-        if constexpr(Kind==0){const float v=scalar>0.0f && x[i]>scalar?scalar:x[i];y[i]=v/(1.0f+expf(-v));}
+        if constexpr(Kind==0){const float v=scalar>0.0f && x[i]>scalar?scalar:x[i];y[i]=v/(1.0f+atlas_exp_rounded(-v));}
         if constexpr(Kind==1){const float v=scalar>0.0f?(r[i]>scalar?scalar:(r[i]<-scalar?-scalar:r[i])):r[i];y[i]=__fmul_rn(x[i],v);}
         if constexpr(Kind==2){y[i]=__fmul_rn(x[i],scalar);}
     }

@@ -21,7 +21,7 @@ use crate::forward::{
 };
 
 #[cfg(feature = "rocm")]
-const ROCM_F32_COLD_FNV: u64 = 0x87d5_42fb_5be1_796f;
+const ROCM_F32_COLD_FNV: u64 = 0xf3be_b0eb_391a_f8ca;
 const CPU_F32_COLD_FNV: u64 = 0x06bf_6682_3f20_1e7e;
 #[cfg(feature = "rocm")]
 const OTHER_TOKEN: u64 = 1;

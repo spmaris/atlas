@@ -1,16 +1,29 @@
+//! The capacities of `capacity_requirement` size one token. Here the KV bytes
+//! are the sum of the planned cache geometries for the run, the routed weight
+//! bytes are a few operations' worth of selections (`EVICTION_ROUTED_OPERATIONS`;
+//! eviction frees the rest, one operation's selection is protected while it
+//! runs), and the activation bytes gain the compressed layers' extra live set,
+//! see `compressed_activation_extra`.
+
 use super::*;
 
 use atlas_runtime::{GenerationOutcome, GenerationRequest, generation_kv_bytes};
-use atlas_runtime::{KvCacheStoreCapacity, logits_digest};
+use atlas_runtime::{KvCacheStoreCapacity, WeightEvictionPolicy, logits_digest};
 
+/// Two prompt tokens, then `GENERATED` generated tokens, the last selection
+/// being made by the last forward. The ratio-4 layers complete their first
+/// compression group once position 3 is written and the indexer reads that row
+/// from position 4 on, so a run needs at least five forwards to exercise
+/// selection among compressed rows; the runs here make six.
 const PROMPT: [u64; 2] = [INPUT_TOKEN, 1];
-const GENERATED: u64 = 1;
+const GENERATED: u64 = 5;
+const EVICTION_ROUTED_OPERATIONS: u64 = 4;
 const GENERATION_TRACE_ID: u64 = 6002;
 
 /// Rows every KV cache of the run holds: each forward but the last selection's
 /// feeds a row, as `Runtime::generate` counts them.
-const fn run_rows() -> u64 {
-    PROMPT.len() as u64 + GENERATED - 1
+const fn run_rows(generated: u64) -> u64 {
+    PROMPT.len() as u64 + generated - 1
 }
 
 fn kv_cache_bytes(plan: &ModelPlan, rows: u64) -> Result<u64, HarnessError> {
@@ -75,20 +88,47 @@ fn compressed_activation_extra(plan: &ModelPlan, rows: u64) -> Result<u64, Harne
     checked_mul(extra, F32_BYTES)
 }
 
+/// The largest routed selection of any one operation, in bytes: what eviction
+/// must keep resident at once, since only one operation's selection is protected.
+fn largest_routed_selection_bytes(plan: &ModelPlan) -> Result<u64, HarnessError> {
+    let mut largest = 0_u64;
+    for operation in plan.operations() {
+        let routed = match operation.routed_weight_groups() {
+            Some(value) => value,
+            None => continue,
+        };
+        let mut sizes = Vec::with_capacity(routed.candidates().len());
+        for candidate in routed.candidates() {
+            match group_stored_bytes(plan, candidate) {
+                Ok(value) => sizes.push(value),
+                Err(error) => return Err(error),
+            }
+        }
+        match routed_selection_bytes(sizes, routed.max_active()) {
+            Ok((bytes, _)) => largest = largest.max(bytes),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(largest)
+}
+
 fn generation_capacities(
     plan: &ModelPlan,
-    forwards: u64,
+    generated: u64,
 ) -> Result<(Capacities, u64), HarnessError> {
+    let forwards = run_rows(generated);
     let mut requirement = match capacity_requirement(plan) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
     assert!(requirement.uniform_candidates);
-    requirement.routed_selection_bytes =
-        match checked_mul(requirement.routed_selection_bytes, forwards) {
+    requirement.routed_selection_bytes = match largest_routed_selection_bytes(plan) {
+        Ok(value) => match checked_mul(value, EVICTION_ROUTED_OPERATIONS) {
             Ok(value) => value,
             Err(error) => return Err(error),
-        };
+        },
+        Err(error) => return Err(error),
+    };
     let extra = match compressed_activation_extra(plan, forwards) {
         Ok(value) => value,
         Err(error) => return Err(error),
@@ -101,14 +141,17 @@ fn generation_capacities(
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let kv = match kv_cache_bytes(plan, run_rows()) {
+    let kv = match kv_cache_bytes(plan, run_rows(generated)) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
     if let Err(error) = print_capacities(&requirement, &capacities, plan) {
         return Err(error);
     }
-    println!("capacity: kv_cache_bytes={kv} for {} rows", run_rows());
+    println!(
+        "capacity: kv_cache_bytes={kv} for {} rows, {forwards} forwards",
+        run_rows(generated)
+    );
     Ok((capacities, kv))
 }
 
@@ -116,6 +159,7 @@ fn run_generation<B: ForwardBackend>(
     plan: ModelPlan,
     checkpoint: CheckpointIndex,
     (capacities, kv_bytes): (Capacities, u64),
+    generated: u64,
     memory: B,
 ) -> Result<GenerationOutcome, HarnessError> {
     let device_capacity = match RuntimeDeviceCapacity::new(
@@ -143,7 +187,7 @@ fn run_generation<B: ForwardBackend>(
         device_capacity,
         memory,
     ) {
-        Ok(value) => value,
+        Ok(value) => value.with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed),
         Err(error) => {
             return Err(HarnessError::RuntimeSetup {
                 reason: runtime_failure_reason(&error),
@@ -153,10 +197,24 @@ fn run_generation<B: ForwardBackend>(
     let request = GenerationRequest::from_prompt(
         ExecutionTraceId::new(GENERATION_TRACE_ID),
         PROMPT.iter().copied().map(TokenId::new).collect(),
-        GENERATED,
+        generated,
     );
     match runtime.generate(request) {
-        Ok(outcome) => Ok(outcome),
+        Ok(outcome) => {
+            // Every confirmed upload past the device weight capacity forced a
+            // routed group out; the stores never grow past their capacity.
+            println!(
+                "generation: h2d_bytes={} device_weight_bytes={} checkpoint_bytes={}",
+                outcome.h2d_bytes(),
+                capacities.device_weight_bytes,
+                outcome.checkpoint_bytes()
+            );
+            assert!(
+                outcome.h2d_bytes() > capacities.device_weight_bytes,
+                "the run uploaded no more than the device weight capacity, so nothing was evicted"
+            );
+            Ok(outcome)
+        }
         Err(error) => Err(HarnessError::Forward {
             reason: runtime_failure_reason(&error),
         }),
@@ -209,10 +267,11 @@ fn assert_matches_oracle(
     label: &str,
     outcome: &GenerationOutcome,
     reference: &[oracle::model::ForwardOutput],
+    generated: u64,
     exact: bool,
 ) {
-    assert_eq!(outcome.steps().len(), GENERATED as usize, "{label} steps");
-    assert_eq!(reference.len(), GENERATED as usize, "{label} oracle rows");
+    assert_eq!(outcome.steps().len(), generated as usize, "{label} steps");
+    assert_eq!(reference.len(), generated as usize, "{label} oracle rows");
     for (index, (step, expected)) in outcome.steps().iter().zip(reference).enumerate() {
         let logit = expected.logits[expected.selected_token as usize];
         assert_eq!(
@@ -253,7 +312,7 @@ mod cpu_generation {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        let (capacities, kv_bytes) = match generation_capacities(&plan, run_rows()) {
+        let (capacities, kv_bytes) = match generation_capacities(&plan, GENERATED) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
@@ -282,6 +341,7 @@ mod cpu_generation {
             plan,
             checkpoint,
             (capacities, kv_bytes),
+            GENERATED,
             ReferenceDeviceMemory::with_reported_capacity(reported_device_bytes),
         ) {
             Ok(value) => value,
@@ -292,7 +352,7 @@ mod cpu_generation {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        assert_matches_oracle("cpu", &outcome, &reference, true);
+        assert_matches_oracle("cpu", &outcome, &reference, GENERATED, true);
         Ok(())
     }
 
@@ -329,7 +389,7 @@ mod rocm_generation {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        let (capacities, kv_bytes) = match generation_capacities(&plan, run_rows()) {
+        let (capacities, kv_bytes) = match generation_capacities(&plan, GENERATED) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
@@ -360,16 +420,17 @@ mod rocm_generation {
             Ok(value) => value,
             Err(source) => return Err(HarnessError::DeviceUnavailable { source }),
         };
-        let outcome = match run_generation(plan, checkpoint, (capacities, kv_bytes), memory) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let outcome =
+            match run_generation(plan, checkpoint, (capacities, kv_bytes), GENERATED, memory) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
         println!("rocm generation: tokens={:?}", outcome.tokens());
         let reference = match oracle_positions(&outcome, numerics) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        assert_matches_oracle("rocm", &outcome, &reference, false);
+        assert_matches_oracle("rocm", &outcome, &reference, GENERATED, false);
         Ok(())
     }
 

@@ -1,9 +1,16 @@
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
 #include <cmath>
 #include <limits>
 
+// Scalar reference-order kernels. Every multiply, add, divide and square root
+// is separately rounded (no contraction, no fast-math), and every long dot
+// product sums 128-element blocks sequentially before adding the block
+// partials, exactly like the CPU reference. The exponential (inside sigmoid and the
+// softmax) uses atlas_exp_rounded (double result rounded to float), which agrees
+// with the CPU except in rare double-rounding cases.
 #pragma clang fp contract(off)
 
 namespace {
@@ -14,7 +21,7 @@ __device__ float dot_blocked(const float* a, const float* b, uint64_t n) {
 }
 
 __device__ float sigmoid_f(float x) {
-    return __fdiv_rn(1.0f, __fadd_rn(1.0f, expf(-x)));
+    return __fdiv_rn(1.0f, __fadd_rn(1.0f, atlas_exp_rounded(-x)));
 }
 
 // rsqrt(mean(x^2) + eps) as 1 / sqrt, over the flattened streams.
@@ -75,7 +82,7 @@ __global__ void hyper_connection_finish(const float* base, const float* scale, u
         float* values = comb + j * streams;
         float row_max = -INFINITY;
         for (uint64_t k = 0; k < streams; ++k) row_max = fmaxf(row_max, values[k]);
-        for (uint64_t k = 0; k < streams; ++k) values[k] = expf(__fsub_rn(values[k], row_max));
+        for (uint64_t k = 0; k < streams; ++k) values[k] = atlas_exp_rounded(__fsub_rn(values[k], row_max));
         float row_sum = 0.0f;
         for (uint64_t k = 0; k < streams; ++k) row_sum = __fadd_rn(row_sum, values[k]);
         for (uint64_t k = 0; k < streams; ++k) values[k] = __fadd_rn(__fdiv_rn(values[k], row_sum), hc_eps);

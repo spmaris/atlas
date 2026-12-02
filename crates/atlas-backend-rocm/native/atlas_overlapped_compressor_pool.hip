@@ -1,8 +1,17 @@
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
 #include <cmath>
 #include <limits>
 
+// Overlapped (coefficient 2) compressor pooling, one thread per output channel.
+// Per channel the 2 * ratio terms run in the oracle's order: the previous group's
+// rows at channel `c` (or `(0, -inf)` when there is no previous group), then the
+// current group's rows at channel `head_dim + c`. Every add, subtract, multiply
+// and divide is separately rounded (no contraction); the maximum, the
+// exponential total and the pooled sum all run in term order, exactly like the
+// CPU reference. The exponential uses atlas_exp_rounded (double result rounded to float), which
+// agrees with the CPU except in rare double-rounding cases.
 #pragma clang fp contract(off)
 
 namespace {
@@ -49,11 +58,11 @@ __global__ void overlapped_compressor_pool(Planes p, float* y) {
         for (uint64_t t = 0; t < terms; ++t) maximum = fmaxf(maximum, term_score(p, width, c, t));
         float total = 0.0f;
         for (uint64_t t = 0; t < terms; ++t) {
-            total = __fadd_rn(total, expf(__fsub_rn(term_score(p, width, c, t), maximum)));
+            total = __fadd_rn(total, atlas_exp_rounded(__fsub_rn(term_score(p, width, c, t), maximum)));
         }
         float pooled = 0.0f;
         for (uint64_t t = 0; t < terms; ++t) {
-            const float weight = __fdiv_rn(expf(__fsub_rn(term_score(p, width, c, t), maximum)), total);
+            const float weight = __fdiv_rn(atlas_exp_rounded(__fsub_rn(term_score(p, width, c, t), maximum)), total);
             pooled = __fadd_rn(pooled, __fmul_rn(term_value(p, width, c, t), weight));
         }
         y[c] = pooled;

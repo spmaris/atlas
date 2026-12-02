@@ -1,8 +1,16 @@
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
 #include <cmath>
 #include <limits>
 
+// Scalar reference-order kernel for compressor pooling, one thread per channel.
+// Every add, subtract, multiply and divide is separately rounded (no
+// contraction); per channel the maximum, the exponential total and the pooled
+// sum all run in row order, exactly like the CPU reference. The exponentials are
+// recomputed per pass instead of stored, which is deterministic. `exp` goes through
+// atlas_exp_rounded (double result rounded to float), which agrees with the CPU
+// except in rare double-rounding cases.
 #pragma clang fp contract(off)
 
 namespace {
@@ -27,12 +35,12 @@ __global__ void compressor_pool(const float* values, const float* scores, const 
         float total = 0.0f;
         for (uint64_t r = 0; r < ratio; ++r) {
             const float t = __fadd_rn(scores[r * width + c], bias_at(bias, bf16, r * width + c));
-            total = __fadd_rn(total, expf(__fsub_rn(t, maximum)));
+            total = __fadd_rn(total, atlas_exp_rounded(__fsub_rn(t, maximum)));
         }
         float pooled = 0.0f;
         for (uint64_t r = 0; r < ratio; ++r) {
             const float t = __fadd_rn(scores[r * width + c], bias_at(bias, bf16, r * width + c));
-            const float weight = __fdiv_rn(expf(__fsub_rn(t, maximum)), total);
+            const float weight = __fdiv_rn(atlas_exp_rounded(__fsub_rn(t, maximum)), total);
             pooled = __fadd_rn(pooled, __fmul_rn(values[r * width + c], weight));
         }
         y[c] = pooled;

@@ -1,4 +1,5 @@
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
 #include <cmath>
 #include <limits>
@@ -27,7 +28,7 @@ __global__ void rotary(const float* x, uint64_t n, uint64_t width,
         if (col >= dims) { y[i] = x[i]; continue; }
         const uint64_t pair = col / 2u * 2u;
         const float angle = static_cast<float>(position) * powf(base, -static_cast<float>(pair) / static_cast<float>(dims));
-        const float sine = sinf(angle), cosine = cosf(angle);
+        const float sine = atlas_sin_rounded(angle), cosine = atlas_cos_rounded(angle);
         const uint64_t first = i - col + pair;
         y[i] = col % 2u == 0u
             ? __fsub_rn(__fmul_rn(x[first], cosine), __fmul_rn(x[first + 1u], sine))
@@ -41,7 +42,7 @@ __global__ void attention(const float* q, const float* k, const float* v,
         for (uint64_t c = 0; c < width; ++c) score = __fadd_rn(score, __fmul_rn(q[h*width+c], k[h*width+c]));
         score /= sqrtf(static_cast<float>(width));
         const float maximum = score;
-        const float numerator = expf(score - maximum);
+        const float numerator = atlas_exp_rounded(score - maximum);
         const float denominator = numerator;
         const float weight = numerator / denominator;
         for (uint64_t c = 0; c < width; ++c) y[h*width+c] = __fmul_rn(weight, v[h*width+c]);

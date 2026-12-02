@@ -1,8 +1,16 @@
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
 #include <cmath>
 #include <limits>
 
+// Scalar reference-order kernel for attention over cached key and value rows.
+// Every multiply, add and divide is separately rounded (no contraction); the
+// scores, the denominator and the weighted sum all run in key order and the
+// weighted sum starts from the first term, exactly like the CPU reference.
+// Scores are recomputed per pass instead of stored, which is deterministic.
+// The exponential uses atlas_exp_rounded (double result rounded to float), which
+// agrees with the CPU except in rare double-rounding cases.
 #pragma clang fp contract(off)
 
 namespace {
@@ -27,12 +35,12 @@ __global__ void prefix_attention(const float* q, const float* k, const float* v,
         float denominator = 0.0f;
         for (uint64_t j = 0; j < keys; ++j) {
             const float score = scaled_score(query, k + j * row + h * head_dim, head_dim, divisor);
-            const float numerator = expf(__fsub_rn(score, maximum));
+            const float numerator = atlas_exp_rounded(__fsub_rn(score, maximum));
             denominator = j == 0u ? numerator : __fadd_rn(denominator, numerator);
         }
         for (uint64_t j = 0; j < keys; ++j) {
             const float score = scaled_score(query, k + j * row + h * head_dim, head_dim, divisor);
-            const float weight = __fdiv_rn(expf(__fsub_rn(score, maximum)), denominator);
+            const float weight = __fdiv_rn(atlas_exp_rounded(__fsub_rn(score, maximum)), denominator);
             const float* value = v + j * row + h * head_dim;
             for (uint64_t c = 0; c < head_dim; ++c) {
                 const float term = __fmul_rn(weight, value[c]);

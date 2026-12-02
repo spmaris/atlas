@@ -1,10 +1,18 @@
 #include "atlas_hip_bf16.h"
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
 #include <cmath>
 #include <limits>
 
+// Scalar reference-order kernels for latent-sink attention. Every multiply,
+// add, subtract, divide and square root is separately rounded (no contraction,
+// no fast-math) and every long dot product sums 128-element blocks
+// sequentially before adding the block partials, exactly like the CPU
+// reference. Square roots use sqrtf (correctly rounded here), never __fsqrt_rn (the native
+// v_sqrt_f32 on this toolchain). The exp, sin and cos use atlas_*_rounded (double result rounded to
+// float), which agree with the CPU except in rare double-rounding cases.
 #pragma clang fp contract(off)
 
 namespace {
@@ -18,6 +26,8 @@ uint32_t grid_for(uint64_t items) {
     return static_cast<uint32_t>(blocks < kMaxGrid ? blocks : kMaxGrid);
 }
 
+// By-value kernel argument: the inverse frequencies are computed once on the
+// host in the CPU reference's exact arithmetic, so sin/cos go through atlas_sin_rounded/atlas_cos_rounded.
 struct Frequencies {
     float values[kMaxPairs];
 };
@@ -72,8 +82,8 @@ __global__ void tail_rotary(const float* x, uint64_t rows, uint64_t width, uint6
         }
         const uint64_t pair = local - tail;
         const float theta = __fmul_rn(position, frequencies.values[pair]);
-        const float cosine = cosf(theta);
-        const float sine = inverse != 0u ? -sinf(theta) : sinf(theta);
+        const float cosine = atlas_cos_rounded(theta);
+        const float sine = inverse != 0u ? -atlas_sin_rounded(theta) : atlas_sin_rounded(theta);
         const float a = source[tail + 2u * pair];
         const float b = source[tail + 2u * pair + 1u];
         target[tail + 2u * pair] = __fsub_rn(__fmul_rn(a, cosine), __fmul_rn(b, sine));
@@ -99,7 +109,7 @@ __global__ void sink_attention(const float* q, const float* keys, const unsigned
         for (uint64_t d = threadIdx.x; d < head_dim; d += blockDim.x) out[d] = 0.0f;
         for (uint64_t j = 0; j < key_count; ++j) {
             const float* key = keys + j * head_dim;
-            const float weight = expf(__fsub_rn(score_of(query, key, head_dim, scale), maximum));
+            const float weight = atlas_exp_rounded(__fsub_rn(score_of(query, key, head_dim, scale), maximum));
             denominator = __fadd_rn(denominator, weight);
             const float probability = bf16_rounding != 0u ? atlas_bf16_round(weight) : weight;
             for (uint64_t d = threadIdx.x; d < head_dim; d += blockDim.x) {
@@ -109,7 +119,7 @@ __global__ void sink_attention(const float* q, const float* keys, const unsigned
         const float sink = sink_dtype == 1u
             ? reinterpret_cast<const float*>(sinks)[head]
             : __uint_as_float(static_cast<uint32_t>(reinterpret_cast<const uint16_t*>(sinks)[head]) << 16u);
-        denominator = __fadd_rn(denominator, expf(__fsub_rn(sink, maximum)));
+        denominator = __fadd_rn(denominator, atlas_exp_rounded(__fsub_rn(sink, maximum)));
         for (uint64_t d = threadIdx.x; d < head_dim; d += blockDim.x) {
             const float result = __fdiv_rn(out[d], denominator);
             out[d] = bf16_rounding != 0u ? atlas_bf16_round(result) : result;
