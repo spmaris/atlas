@@ -91,6 +91,8 @@ pub enum CheckpointError {
         offset: u64,
         read: u64,
     },
+    #[error("a concurrent payload reader panicked before completing checkpoint tensor {tensor}")]
+    PayloadReaderPanicked { tensor: String },
     #[error("failed to allocate {length} payload bytes for checkpoint tensor {tensor}")]
     PayloadAllocation {
         tensor: String,

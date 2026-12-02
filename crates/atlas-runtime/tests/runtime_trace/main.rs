@@ -4,6 +4,7 @@ mod expert_failure_trace;
 mod forward_synthetic;
 mod generation_trace;
 mod kv_cache_shutdown;
+mod payload_prefetch;
 mod routing_trace;
 mod runtime_attention;
 mod runtime_embedding;

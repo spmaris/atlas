@@ -121,6 +121,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             "starting host weight-group load"
         );
         let mut buffers = Vec::with_capacity(expected.tensors.len());
+        let mut prefetched = self.payload_prefetch.take_group(group);
         for tensor in &expected.tensors {
             tracing::debug!(
                 execution_trace_id = execution.execution_trace_id().value(),
@@ -138,10 +139,15 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 tensor.byte_len,
                 &mut measurements.measurement_saturated,
             );
-            let payload = match self
-                .checkpoint
-                .read_tensor_payload_exact(&tensor.logical_name, tensor.byte_len)
-            {
+            // A payload read ahead concurrently carries the exact result the
+            // read below would produce; absent entries are read here.
+            let read = match prefetched.pop_front().flatten() {
+                Some(value) => value,
+                None => self
+                    .checkpoint
+                    .read_tensor_payload_exact(&tensor.logical_name, tensor.byte_len),
+            };
+            let payload = match read {
                 Ok(value) => value,
                 Err(source) => {
                     match &source {

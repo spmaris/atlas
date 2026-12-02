@@ -36,6 +36,7 @@ mod hyper_connection_execution;
 mod kv_cache;
 mod linear_execution;
 mod operation;
+mod payload_prefetch;
 mod weight_eviction;
 pub use self::weight_eviction::WeightEvictionPolicy;
 mod quantization_execution;
@@ -116,6 +117,7 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     device_memory: B,
     expected_groups: BTreeMap<WeightGroupId, ExpectedWeightGroup>,
     weight_eviction: weight_eviction::WeightEvictionState,
+    payload_prefetch: payload_prefetch::PayloadPrefetch,
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
@@ -189,6 +191,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             device_memory,
             expected_groups,
             weight_eviction: weight_eviction::WeightEvictionState::default(),
+            payload_prefetch: payload_prefetch::PayloadPrefetch::default(),
         })
     }
 

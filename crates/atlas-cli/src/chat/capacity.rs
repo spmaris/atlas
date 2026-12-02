@@ -1,3 +1,7 @@
+//! Sizes the stores of a chat runtime from the machine, because every byte
+//! the stores may hold must be budgeted up front: the weight stores evict
+//! routed groups only under LRU pressure, never beyond their fixed capacity.
+
 use atlas_core::ModelPlan;
 use atlas_runtime::generation_kv_bytes;
 

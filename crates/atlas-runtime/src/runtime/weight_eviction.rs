@@ -55,6 +55,22 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         self.weight_eviction.protected = groups.into_iter().collect();
     }
 
+    pub(super) fn host_admission_bound(&self) -> u64 {
+        let mut bound = self.host_store.available_bytes();
+        if self.weight_eviction.policy != WeightEvictionPolicy::LeastRecentlyUsed {
+            return bound;
+        }
+        for group in &self.weight_eviction.routed {
+            if self.weight_eviction.protected.contains(group) {
+                continue;
+            }
+            if let Some(resident) = self.host_store.group(*group) {
+                bound = bound.saturating_add(resident.byte_len());
+            }
+        }
+        bound
+    }
+
     pub(super) fn clear_weight_protection(&mut self) {
         self.weight_eviction.protected.clear();
     }

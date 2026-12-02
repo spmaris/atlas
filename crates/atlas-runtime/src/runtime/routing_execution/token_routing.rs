@@ -201,6 +201,18 @@ impl crate::TokenExecution {
             )
             .collect::<Vec<_>>();
         runtime.protect_weight_groups(protected);
+        let load_groups = actions
+            .iter()
+            .filter_map(|action| match action {
+                SchedulerAction::PrepareSelectedGroup {
+                    selection,
+                    work: crate::SelectedWeightWork::LoadAndTransfer,
+                    ..
+                } => Some(selection.group()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        runtime.prefetch_group_payloads(&load_groups);
         let mut primary = None;
         for action in actions {
             match action {
@@ -260,6 +272,7 @@ impl crate::TokenExecution {
                 }
             }
         }
+        runtime.clear_payload_prefetch();
         runtime.clear_weight_protection();
         match primary {
             Some(e) => Err(e),

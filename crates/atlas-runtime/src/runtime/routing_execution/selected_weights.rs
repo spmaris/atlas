@@ -25,7 +25,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         measurements.preparation_nanoseconds = started
             .elapsed()
             .as_nanos()
-            .saturating_sub(measurements.synchronization_nanoseconds);
+            .saturating_sub(measurements.synchronization_nanoseconds)
+            .saturating_add(self.payload_prefetch.take_nanoseconds());
         let quarantined_bytes = self.device_store.quarantined_bytes().saturating_sub(before);
         let resolution = match &result {
             Ok(()) => ResolutionResult::Ready,
