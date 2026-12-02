@@ -166,3 +166,89 @@ fn mixed_backend_raw_ordinal_is_rejected_before_device_discovery() {
     assert!(!output.status.success());
     assert!(stderr.contains("backend-qualified device identity"));
 }
+
+#[test]
+fn chat_refuses_zero_new_tokens_and_a_missing_checkpoint_directory() {
+    let zero = require_ok(
+        Command::new(binary())
+            .args([
+                "chat",
+                "--checkpoint",
+                ".",
+                "--backend",
+                "cpu",
+                "--max-new-tokens",
+                "0",
+            ])
+            .output(),
+    );
+    assert!(!zero.status.success());
+    let missing = require_ok(
+        Command::new(binary())
+            .args([
+                "chat",
+                "--checkpoint",
+                "/nonexistent-atlas-dir",
+                "--backend",
+                "cpu",
+                "--prompt",
+                "hi",
+            ])
+            .output(),
+    );
+    assert!(!missing.status.success());
+}
+
+#[test]
+#[ignore = "needs the real DeepSeek-V4-Flash checkpoint and a ROCm device"]
+fn real_model_one_turn_answers_or_reports_the_latent_sink_refusal() {
+    let (Ok(root), Ok(ordinal)) = (
+        std::env::var("ATLAS_DEEPSEEK_V4_ROOT"),
+        std::env::var("ATLAS_ROCM_TEST_ORDINAL"),
+    ) else {
+        panic!("ATLAS_DEEPSEEK_V4_ROOT and ATLAS_ROCM_TEST_ORDINAL must be set");
+    };
+    let output = require_ok(
+        Command::new(binary())
+            .args([
+                "chat",
+                "--checkpoint",
+                &root,
+                "--backend",
+                "rocm",
+                "--select",
+                &ordinal,
+            ])
+            .args(["--max-new-tokens", "4", "--prompt", "What is 2+2?"])
+            .output(),
+    );
+    let stderr = require_ok(String::from_utf8(output.stderr));
+    if output.status.success() {
+        assert!(!output.stdout.is_empty());
+    } else {
+        assert!(stderr.contains("latent-sink attention"), "{stderr}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+#[ignore = "needs the real DeepSeek-V4-Flash checkpoint"]
+fn real_checkpoint_directory_holds_a_loadable_tokenizer() {
+    let root = require_ok(std::env::var("ATLAS_DEEPSEEK_V4_ROOT"));
+    let output = require_ok(
+        Command::new(binary())
+            .args([
+                "chat",
+                "--checkpoint",
+                &root,
+                "--backend",
+                "cpu",
+                "--prompt",
+                "hi",
+            ])
+            .output(),
+    );
+    // The tokenizer loads before anything else can fail, so a tokenizer failure would say so.
+    let stderr = require_ok(String::from_utf8(output.stderr));
+    assert!(!stderr.contains("tokenizer failed"), "{stderr}");
+}

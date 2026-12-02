@@ -17,7 +17,10 @@ atlas-checkpoint = { path = "../atlas-checkpoint" }
 atlas-core = { path = "../atlas-core" }
 atlas-models = { path = "../atlas-models" }
 atlas-runtime = { path = "../atlas-runtime" }
+atlas-tokenizer = { path = "../atlas-tokenizer" }
 clap.workspace = true
+crossterm.workspace = true
+ratatui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

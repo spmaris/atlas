@@ -1,3 +1,8 @@
+use std::{
+    io::{self, Write},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
 use thiserror::Error;
 use tracing_subscriber::EnvFilter;
 
@@ -16,10 +21,44 @@ pub(crate) fn initialize(filter: &str) -> Result<(), LoggingError> {
     };
     match tracing_subscriber::fmt()
         .with_env_filter(env_filter)
-        .with_writer(std::io::stderr)
+        .with_writer(GatedStderr)
         .try_init()
     {
         Ok(()) => Ok(()),
         Err(source) => Err(LoggingError::Initialization(source)),
+    }
+}
+
+static SUSPENDED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn suspend(suspended: bool) {
+    SUSPENDED.store(suspended, Ordering::SeqCst);
+}
+
+struct GatedStderr;
+
+struct GatedWriter;
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for GatedStderr {
+    type Writer = GatedWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        GatedWriter
+    }
+}
+
+impl Write for GatedWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if SUSPENDED.load(Ordering::SeqCst) {
+            return Ok(bytes.len());
+        }
+        io::stderr().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if SUSPENDED.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        io::stderr().flush()
     }
 }

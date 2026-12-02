@@ -1,0 +1,93 @@
+use std::io::Write;
+
+use atlas_runtime::GenerationControl;
+use atlas_tokenizer::{DecodeStream, Tokenizer};
+
+use crate::error::CliError;
+
+pub trait TokenSink {
+    fn accept(&mut self, token: u64) -> GenerationControl;
+}
+
+/// Feeds tokens to a [`DecodeStream`] and writes each completed piece,
+/// flushed. A multi-byte character split across tokens is written once whole.
+/// The stop token is never decoded or written.
+pub struct TokenStream<'a> {
+    decoder: DecodeStream<'a>,
+    stop_token: u32,
+    output: &'a mut dyn Write,
+    reply: String,
+    failure: Option<CliError>,
+}
+
+impl<'a> TokenStream<'a> {
+    pub fn new(tokenizer: &'a Tokenizer, stop_token: u32, output: &'a mut dyn Write) -> Self {
+        Self {
+            decoder: DecodeStream::new(tokenizer, true),
+            stop_token,
+            output,
+            reply: String::new(),
+            failure: None,
+        }
+    }
+
+    fn emit(&mut self, piece: &str) -> GenerationControl {
+        if piece.is_empty() {
+            return GenerationControl::Continue;
+        }
+        let written = match self.output.write_all(piece.as_bytes()) {
+            Ok(()) => self.output.flush(),
+            Err(source) => Err(source),
+        };
+        match written {
+            Ok(()) => {
+                self.reply.push_str(piece);
+                GenerationControl::Continue
+            }
+            Err(source) => {
+                self.failure = Some(CliError::Output(source));
+                GenerationControl::Stop
+            }
+        }
+    }
+
+    pub fn finish(mut self) -> Result<String, CliError> {
+        if let Some(error) = self.failure.take() {
+            return Err(error);
+        }
+        let rest = self.decoder.finish();
+        match self.emit(&rest) {
+            GenerationControl::Continue => {}
+            GenerationControl::Stop => {
+                if let Some(error) = self.failure.take() {
+                    return Err(error);
+                }
+            }
+        }
+        Ok(self.reply)
+    }
+}
+
+/// After a failure the run is asked to stop and the failure is returned by
+/// [`TokenStream::finish`].
+impl TokenSink for TokenStream<'_> {
+    fn accept(&mut self, token: u64) -> GenerationControl {
+        let id = match u32::try_from(token) {
+            Ok(value) => value,
+            Err(_) => {
+                self.failure = Some(CliError::TokenIdOutOfRange { id: token });
+                return GenerationControl::Stop;
+            }
+        };
+        if id == self.stop_token {
+            return GenerationControl::Continue;
+        }
+        match self.decoder.step(id) {
+            Ok(piece) => self.emit(&piece),
+            Err(source) => {
+                self.failure = Some(CliError::Tokenizer(source));
+                GenerationControl::Stop
+            }
+        }
+    }
+}

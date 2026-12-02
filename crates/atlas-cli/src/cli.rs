@@ -20,13 +20,26 @@ use atlas_models::{
 use atlas_runtime::{HostStoreCapacity, Runtime, RuntimeDeviceCapacity};
 use clap::{Parser, Subcommand, ValueEnum};
 
-use crate::error::CliError;
+use crate::{
+    chat::{self, ChatArgs},
+    error::CliError,
+};
 
 #[derive(Parser)]
 #[command(name = "atlas-cli", version, about = "Atlas architecture diagnostics")]
 pub struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[cfg(test)]
+impl Cli {
+    pub(crate) fn chat_args(&self) -> &ChatArgs {
+        match &self.command {
+            Command::Chat(args) => args,
+            _ => panic!("not a chat command"),
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -49,6 +62,8 @@ enum Command {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+    /// Chat with a DeepSeek-V4-Flash checkpoint.
+    Chat(ChatArgs),
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -88,6 +103,7 @@ pub fn parse_and_run() -> Result<(), CliError> {
             model,
             config,
         } => run_plan(&checkpoint, model, config.as_deref()),
+        Command::Chat(args) => chat::run(&args),
     }
 }
 
@@ -212,7 +228,7 @@ fn parse_selection(value: &str, choice: BackendChoice) -> Result<DeviceSelection
     }
 }
 
-fn open_checkpoint(path: &Path) -> Result<CheckpointIndex, CliError> {
+pub(crate) fn open_checkpoint(path: &Path) -> Result<CheckpointIndex, CliError> {
     let source = if path
         .file_name()
         .and_then(|name| name.to_str())
@@ -397,7 +413,7 @@ const fn exclusion_reason_name(reason: atlas_core::PlanExclusionReason) -> &'sta
     }
 }
 
-fn read_config<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, CliError> {
+pub(crate) fn read_config<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, CliError> {
     let bytes = match fs::read(path) {
         Ok(value) => value,
         Err(source) => {

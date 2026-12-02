@@ -43,6 +43,36 @@ pub enum CliError {
         #[source]
         source: serde_json::Error,
     },
+    #[error("chat template could not render the conversation")]
+    ChatTemplate(#[source] atlas_tokenizer::ChatTemplateError),
+    #[error("tokenizer failed")]
+    Tokenizer(#[source] atlas_tokenizer::TokenizerError),
+    #[error("generated token id {id} does not fit the tokenizer's 32-bit ids")]
+    TokenIdOutOfRange { id: u64 },
+    #[error("the tokenizer has no end-of-sentence token")]
+    MissingStopToken,
+    #[error("generation failed")]
+    Generation(#[source] atlas_runtime::RuntimeError),
+    #[error("reading chat input failed")]
+    Input(#[source] io::Error),
+    #[error("the conversation needs {needed} KV rows but a chat holds {available}")]
+    ContextTooLong { needed: u64, available: u64 },
+    #[error("{quantity} overflows the 64-bit range")]
+    BudgetOverflow { quantity: &'static str },
+    #[error("not enough {what}: {available} bytes available, {margin} bytes must stay reserved")]
+    NotEnoughMemory {
+        what: &'static str,
+        available: u64,
+        margin: u64,
+    },
+    #[error("available host memory could not be read from /proc/meminfo")]
+    HostMemoryUnknown,
+    #[error("quantized numerics policy is invalid")]
+    Numerics(#[source] atlas_core::NumericsPolicyError),
+    #[error("runtime device capacity is invalid")]
+    Capacity(#[source] atlas_runtime::RuntimeDeviceCapacityError),
+    #[error("terminal operation failed")]
+    Terminal(#[source] io::Error),
     #[error("CLI output failed")]
     Output(#[source] io::Error),
 }

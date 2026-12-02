@@ -1,0 +1,180 @@
+use std::io::{BufRead, Write};
+
+use atlas_core::{ExecutionTraceId, TokenId};
+use atlas_runtime::{GenerationRequest, GenerationStopReason};
+use atlas_tokenizer::Tokenizer;
+
+use super::{
+    conversation::Conversation,
+    stream::{TokenSink, TokenStream},
+};
+use crate::error::CliError;
+
+#[derive(Clone, Copy, Debug)]
+pub struct TurnStats {
+    pub prompt_tokens: u64,
+    pub generated_tokens: u64,
+    pub stop_reason: GenerationStopReason,
+    pub prompt_nanoseconds: u64,
+    pub total_nanoseconds: u128,
+}
+
+impl TurnStats {
+    /// Milliseconds per generated token over the time after the prompt prefill;
+    /// `None` when nothing was generated.
+    pub fn milliseconds_per_token(&self) -> Option<f64> {
+        if self.generated_tokens == 0 {
+            return None;
+        }
+        let decode = self
+            .total_nanoseconds
+            .saturating_sub(u128::from(self.prompt_nanoseconds));
+        Some(decode as f64 / self.generated_tokens as f64 / 1.0e6)
+    }
+}
+
+pub type GenerateFn<'a> =
+    dyn FnMut(GenerationRequest, &mut dyn TokenSink) -> Result<TurnStats, CliError> + 'a;
+
+pub struct Settings {
+    pub system: Option<String>,
+    pub prompt: Option<String>,
+    pub max_new_tokens: u64,
+    pub stop_token: u32,
+    pub context_rows: u64,
+}
+
+pub struct Session<'a> {
+    tokenizer: &'a Tokenizer,
+    max_new_tokens: u64,
+    stop_token: u32,
+    context_rows: u64,
+    conversation: Conversation,
+    turn: u64,
+}
+
+impl<'a> Session<'a> {
+    pub fn new(settings: &Settings, tokenizer: &'a Tokenizer) -> Self {
+        Self {
+            tokenizer,
+            max_new_tokens: settings.max_new_tokens,
+            stop_token: settings.stop_token,
+            context_rows: settings.context_rows,
+            conversation: Conversation::new(settings.system.as_deref()),
+            turn: 0,
+        }
+    }
+
+    pub fn turn(
+        &mut self,
+        generate: &mut GenerateFn<'_>,
+        text: &str,
+        output: &mut dyn Write,
+    ) -> Result<TurnStats, CliError> {
+        self.conversation.push_user(text);
+        let result = self.generate_reply(generate, output);
+        match result {
+            Ok((stats, reply)) => {
+                self.conversation.push_assistant(&reply);
+                self.turn = self.turn.saturating_add(1);
+                Ok(stats)
+            }
+            Err(error) => {
+                self.conversation.discard_last();
+                Err(error)
+            }
+        }
+    }
+
+    fn generate_reply(
+        &self,
+        generate: &mut GenerateFn<'_>,
+        output: &mut dyn Write,
+    ) -> Result<(TurnStats, String), CliError> {
+        let prompt = match self.conversation.prompt_tokens(self.tokenizer) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        // The run needs `prompt + max_new - 1` rows in every cache.
+        let needed = match u64::try_from(prompt.len())
+            .ok()
+            .and_then(|length| length.checked_add(self.max_new_tokens))
+        {
+            Some(total) => total.saturating_sub(1),
+            None => u64::MAX,
+        };
+        if needed > self.context_rows {
+            return Err(CliError::ContextTooLong {
+                needed,
+                available: self.context_rows,
+            });
+        }
+        let request = GenerationRequest::from_prompt(
+            ExecutionTraceId::new(self.turn),
+            prompt,
+            self.max_new_tokens,
+        )
+        .with_stop_token(TokenId::new(u64::from(self.stop_token)));
+        let mut stream = TokenStream::new(self.tokenizer, self.stop_token, output);
+        let outcome = generate(request, &mut stream);
+        let reply = stream.finish();
+        match (outcome, reply) {
+            (Ok(stats), Ok(reply)) => Ok((stats, reply)),
+            (Err(error), _) | (Ok(_), Err(error)) => Err(error),
+        }
+    }
+}
+
+/// Plain line chat: the one `--prompt` turn, or every non-empty input line
+/// until end of input. The first failing turn ends the chat with its error.
+pub fn run_plain(
+    settings: &Settings,
+    tokenizer: &Tokenizer,
+    generate: &mut GenerateFn<'_>,
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
+) -> Result<(), CliError> {
+    let mut session = Session::new(settings, tokenizer);
+    if let Some(prompt) = &settings.prompt {
+        return plain_turn(&mut session, generate, prompt, output);
+    }
+    loop {
+        let mut line = String::new();
+        match input.read_line(&mut line) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {}
+            Err(source) => return Err(CliError::Input(source)),
+        }
+        let text = line.trim_end_matches(['\n', '\r']);
+        if text.is_empty() {
+            continue;
+        }
+        if let Err(error) = plain_turn(&mut session, generate, text, output) {
+            return Err(error);
+        }
+    }
+}
+
+fn plain_turn(
+    session: &mut Session<'_>,
+    generate: &mut GenerateFn<'_>,
+    text: &str,
+    output: &mut dyn Write,
+) -> Result<(), CliError> {
+    let stats = match session.turn(generate, text, output) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    if let Err(source) = output.write_all(b"\n").and_then(|()| output.flush()) {
+        return Err(CliError::Output(source));
+    }
+    tracing::info!(
+        prompt_tokens = stats.prompt_tokens,
+        generated_tokens = stats.generated_tokens,
+        stop_reason = ?stats.stop_reason,
+        prompt_ms = stats.prompt_nanoseconds as f64 / 1.0e6,
+        ms_per_generated_token = stats.milliseconds_per_token(),
+        "chat turn"
+    );
+    Ok(())
+}

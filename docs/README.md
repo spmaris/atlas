@@ -45,6 +45,7 @@ explain why the current foundation has its particular shape.
 - [ADR 0017: KV-cache identity, ownership and lifecycle](adr/0017-kv-cache-ownership.md)
 - [ADR 0018: Window-only latent attention past position 0](adr/0018-window-only-latent-attention.md)
 - [ADR 0019: Tokenizer crate](adr/0019-tokenizer-crate.md)
+- [ADR 0020: Chat terminal interface](adr/0020-chat-terminal-interface.md)
 
 Each ADR line 3 is `Status: <value>`, where the value is one of `Proposed`,
 `Accepted`, `Superseded by ADR NNNN` or `Deprecated`. Documents dated before
