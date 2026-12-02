@@ -6,15 +6,32 @@ oracle that shares no code with the engine is used to check both.
 
 ## Status
 
-Atlas executes one full position-0 token of DeepSeek-V4-Flash (input token 0,
-43 layers). Under the upstream-QAT numerics policy the CPU reference backend and
-ROCm are both bit-identical to the oracle. KV cache and multi-token generation
-are not implemented yet; they are planned in Milestone 7 of
-`docs/design/atlas-single-token-forward-generation-plan.md`.
+Atlas generates text with the real DeepSeek-V4-Flash checkpoint through all 43
+layers, including the compressed (ratio 128) and indexed (ratio 4) attention
+layers, with KV caches and greedy multi-token generation. `atlas-cli chat` is a
+terminal chat on top of that:
+
+```bash
+cargo run --release -p atlas-cli --features rocm -- chat \
+    --checkpoint models/DeepSeek-V4-Flash --backend rocm \
+    --prompt 'What is the capital of France?'
+# The capital of France is Paris.
+```
+
+Routed expert weights do not all fit in device memory, so the chat evicts the
+least recently used ones; this makes it slow today (about one second per token
+on a 24 GB GPU).
+
+Single-position execution is checked against the oracle on real weights: under
+the upstream-QAT numerics policy the CPU reference backend and ROCm are both
+bit-identical to it. Real-model generation is checked against the oracle over
+short sequences only.
 
 ## Requirements
 
 * A Rust toolchain at or above the `rust-version` in `Cargo.toml` (1.87).
+  `rust-toolchain.toml` pins the version CI and development use (1.100.1), so
+  lints match between a local run and CI.
 * For the `rocm` feature only: ROCm with `hipcc`. Without the feature the
   workspace builds and tests on the CPU reference backend alone.
 * For the real-model tests only: the DeepSeek-V4-Flash checkpoint at

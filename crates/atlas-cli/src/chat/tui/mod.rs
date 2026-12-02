@@ -61,13 +61,13 @@ pub fn is_quit(key: &KeyEvent) -> bool {
         || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
 }
 
-struct ScreenWriter<'a, B: Backend> {
+struct ScreenWriter<'a, B: Backend<Error = io::Error>> {
     terminal: &'a mut Terminal<B>,
     view: &'a mut View,
     quit: &'a mut bool,
 }
 
-impl<B: Backend> Write for ScreenWriter<'_, B> {
+impl<B: Backend<Error = io::Error>> Write for ScreenWriter<'_, B> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         match self.write_all(bytes) {
             Ok(()) => Ok(bytes.len()),
