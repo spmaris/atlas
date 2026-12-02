@@ -1,7 +1,7 @@
 use super::*;
 use crate::kv_cache_store::KvPlane;
 
-fn float_view<'a, A: DeviceAllocation>(
+pub(super) fn float_view<'a, A: DeviceAllocation>(
     store: &'a DeviceStore<A>,
     group: WeightGroupId,
     tensor: &Located,
@@ -23,7 +23,7 @@ fn float_view<'a, A: DeviceAllocation>(
     }
 }
 
-fn row_view<'a, A: DeviceAllocation>(
+pub(super) fn row_view<'a, A: DeviceAllocation>(
     store: &'a DeviceActivationStore<A>,
     id: ActivationId,
     width: u64,

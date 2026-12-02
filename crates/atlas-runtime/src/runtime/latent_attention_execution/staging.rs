@@ -55,6 +55,21 @@ where
         measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<Pending<B::Allocation>, RuntimeError> {
         let width = c.output_width(work);
+        self.stage_activation(operation, execution, width, |this, staged| {
+            this.execute_latent_work(operation, c, work, staged, measurements)
+        })
+    }
+
+    pub(super) fn stage_activation(
+        &mut self,
+        operation: usize,
+        execution: ExecutionContext,
+        width: u64,
+        fill: impl FnOnce(
+            &mut Self,
+            &mut StagedDeviceActivation<B::Allocation>,
+        ) -> Result<(), RuntimeError>,
+    ) -> Result<Pending<B::Allocation>, RuntimeError> {
         let bytes = match width.checked_mul(4) {
             Some(v) => v,
             None => return Err(contract(operation)),
@@ -96,7 +111,7 @@ where
             DeviceActivationSpan::new(0, 0, bytes),
         );
         staged.push_allocation(allocation, bytes);
-        match self.execute_latent_work(operation, c, work, &mut staged, measurements) {
+        match fill(self, &mut staged) {
             Ok(()) => Ok(Pending { id, staged }),
             Err(primary) => {
                 Err(self.discard_attention(operation, execution, Pending { id, staged }, primary))
@@ -159,6 +174,16 @@ where
             qr
         };
         let q0 = step!(LatentWork::QueryUp(q0_input), 2);
+        // An indexed layer's indexer query reads the same (quantized) query-norm row;
+        // it is only needed while a compressed row is visible.
+        if let (LatentKeys::Compressor(run), true) = (keys, c.indexer.is_some())
+            && run.visible_rows() > 0
+        {
+            match self.build_indexer_query(operation, execution, c, q0_input, slots, measurements) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+        }
         retire!(QUANTIZED_SLOT, 1);
         let q1 = step!(LatentWork::HeadNorm(q0), 3);
         retire!(2);

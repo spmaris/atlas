@@ -26,11 +26,11 @@ use crate::KvAttentionError;
 use atlas_backend::{
     ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend, BlockScaledFp8Geometry,
     BlockScaledFp8LinearBackend, CompressorPoolExecutionBackend, CompressorPoolGeometry,
-    DeviceCopyExecutionBackend, HadamardFp4Geometry, IndexerNumerics,
+    DeviceCopyExecutionBackend, HadamardFp4Geometry, IndexerNumerics, IndexerScoreGeometry,
     KvFakeQuantizationExecutionBackend, KvFakeQuantizationGeometry, LinearExecutionBackend,
     NumericalExecutionOperation, OverlappedCompressorPoolGeometry, PreviousPoolGroup,
-    RmsNormalizationExecutionBackend, SinkAttentionExecutionBackend, SinkAttentionGeometry,
-    TailRotaryExecutionBackend, TailRotaryGeometry, UnweightedRmsGeometry,
+    RmsNormalizationExecutionBackend, RowGatherGeometry, SinkAttentionExecutionBackend,
+    SinkAttentionGeometry, TailRotaryExecutionBackend, TailRotaryGeometry, UnweightedRmsGeometry,
     UnweightedRmsNormalizationExecutionBackend, YarnParameters,
 };
 use atlas_core::{
@@ -40,6 +40,9 @@ mod cached;
 mod compressor;
 mod compressor_work;
 mod indexed;
+mod indexer_query;
+mod indexer_select;
+mod indexer_work;
 mod latent_work;
 mod staging;
 mod validation;
@@ -49,17 +52,23 @@ mod cached_tests;
 #[cfg(test)]
 mod compressor_tests;
 #[cfg(test)]
+mod indexed_attention_tests;
+#[cfg(test)]
 mod tests;
 
 /// One ownership slot per intermediate. A slot is filled right after the
 /// activation is published and emptied when the activation is retired. The
 /// last slot holds the quantized activation of a quantized-input policy: only
 /// one exists at a time, so one slot serves every quantized projection.
-const SLOTS: usize = 15;
+const SLOTS: usize = 19;
 const QUANTIZED_SLOT: usize = 11;
 const POOLED_SLOT: usize = 12;
 const POOLED_NORM_SLOT: usize = 13;
 const GATHERED_SLOT: usize = 14;
+const INDEXER_TEMP_SLOT: usize = 15;
+const INDEXER_QUERY_SLOT: usize = 16;
+const INDEXER_WEIGHTS_SLOT: usize = 17;
+const INDEXER_SCORES_SLOT: usize = 18;
 
 type ProjectionSpans<'a, A> = ((&'a A, u64), Option<(&'a A, u64)>);
 
@@ -127,6 +136,18 @@ enum Side {
 struct CheckedIndexer {
     compressor: CheckedCompressor,
     hadamard: HadamardFp4Geometry,
+    query: IndexerQuery,
+}
+
+struct IndexerQuery {
+    up: Fp8Linear,
+    head_weight: Located,
+    rotary: TailRotaryGeometry,
+    hadamard: HadamardFp4Geometry,
+    numerics: IndexerNumerics,
+    heads: u64,
+    head_dim: u64,
+    top_k: u64,
 }
 
 struct CheckedCompressor {

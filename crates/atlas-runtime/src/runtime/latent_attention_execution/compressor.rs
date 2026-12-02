@@ -225,7 +225,12 @@ where
                 Err(e) => return Err(e),
             }
         }
+        // An indexed layer attends the window rows and the main compressed rows its
+        // indexer selects; while no compressed row is visible it is window-only.
         let run = if c.indexer.is_some() {
+            if run.visible_rows() > 0 {
+                return self.build_indexed_keys(operation, execution, c, run, slots, measurements);
+            }
             CompressorRun {
                 compressed: None,
                 ..run

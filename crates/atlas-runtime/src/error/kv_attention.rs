@@ -85,6 +85,10 @@ pub enum KvAttentionError {
     IndexerCachesRequired { operation: usize },
     #[error("operation {operation} has no indexer but was given indexer caches")]
     IndexerCachesUnexpected { operation: usize },
+    #[error(
+        "operation {operation} at token position {position} has indexer scores with no order (NaN) or too many rows to index"
+    )]
+    IndexerScoreUnordered { operation: usize, position: u64 },
     #[error("operation {operation} was given KV cache {cache:?} for more than one role")]
     CachesAliased { operation: usize, cache: KvCacheId },
     #[error(

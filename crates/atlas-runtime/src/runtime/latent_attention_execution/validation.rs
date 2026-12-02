@@ -1,3 +1,4 @@
+use super::indexer_query::indexer_query_of;
 use super::*;
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
@@ -384,10 +385,6 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     {
                         return Err(contract(operation));
                     }
-                    let main = match compressor_of(ratio, geometry, main_roles, keys) {
-                        Ok(v) => v,
-                        Err(e) => return Err(e),
-                    };
                     let inner = match compressor_of(
                         ratio,
                         index.compressor(),
@@ -411,11 +408,25 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                         Ok(v) => v,
                         Err(e) => return Err(geometry_error(e)),
                     };
+                    let query = match indexer_query_of(
+                        (operation, plan, index, numerics),
+                        (&fp8, &float_width, &rotary_wide, &geometry_error),
+                        position,
+                    ) {
+                        Ok(v) => v,
+                        Err(e) => return Err(e),
+                    };
+                    keys = keys.saturating_add((rows / ratio).min(query.top_k));
+                    let main = match compressor_of(ratio, geometry, main_roles, keys) {
+                        Ok(v) => v,
+                        Err(e) => return Err(e),
+                    };
                     (
                         Some(main),
                         Some(CheckedIndexer {
                             compressor: inner,
                             hadamard,
+                            query,
                         }),
                     )
                 }
