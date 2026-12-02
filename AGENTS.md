@@ -122,24 +122,20 @@ The original source error should remain available whenever practical.
 
 # Centralized Error Reporting and Logging
 
-Cross-cutting logging, tracing, metrics, and error-reporting facilities belong in `atlas_utils`.
+Cross-cutting logging, tracing, metrics, and error-reporting concerns belong with the subsystem that owns them. There is no shared utilities crate, and none is to be created.
 
-The intended structure is approximately:
+Crates call `tracing` macros directly.
+
+Logging initialisation and error-chain reporting live in the binary:
 
 ```text
-atlas_utils
-├── logging
-├── error_reporting
-├── metrics
-├── timing
-└── other genuinely cross-cutting utilities
+crates/atlas-cli/src/logging.rs
+crates/atlas-cli/src/error_reporting.rs
 ```
 
-Atlas should expose a project-owned logging and reporting facade rather than allowing each subsystem to configure logging independently.
+Library crates must not configure logging or install subscribers independently.
 
-The facade may eventually wrap libraries such as `tracing`, but Atlas code should depend primarily on Atlas-owned interfaces where doing so improves consistency.
-
-The centralized reporting layer may:
+The reporting code may:
 
 * attach structured context
 * record subsystem information
@@ -164,37 +160,35 @@ Avoid repeatedly logging the same error while propagating it through multiple la
 
 ---
 
-# atlas_utils
+# Cross-cutting code
 
-Reusable cross-cutting functionality belongs in `atlas_utils`.
+Cross-cutting code belongs with the subsystem that owns it.
 
-Examples of appropriate functionality:
+Do not create a dumping-ground crate for logging, metrics, timing, byte-size helpers, common identifiers, or small generic utilities.
 
-* logging
-* error reporting helpers
-* metrics
-* timing utilities
-* byte-size helpers
-* common identifiers
-* small generic utilities used across multiple crates
-
-`atlas_utils` must not become a dumping ground.
-
-Do not move code into `atlas_utils` merely because two files happen to use similar logic.
+Do not extract shared code merely because two files happen to use similar logic.
 
 Domain-specific behavior remains with its domain.
 
 For example:
 
 ```text
-DeepSeek tensor mapping        -> atlas_models
-ROCm allocation logic          -> atlas_backend_rocm
-cache eviction policy          -> atlas_runtime
-SafeTensors indexing           -> atlas_checkpoint
-structured logging             -> atlas_cli
+DeepSeek tensor mapping        -> atlas-models
+ROCm allocation logic          -> atlas-backend-rocm
+cache eviction policy          -> atlas-runtime
+SafeTensors indexing           -> atlas-checkpoint
+logging initialisation         -> atlas-cli
+shared test fixtures           -> atlas-testkit
+independent reference          -> atlas-oracle
 ```
 
-A utility belongs in `atlas_utils` only when it is genuinely independent of a specific Atlas subsystem.
+`atlas-testkit` is a dev-dependency only and never depends on `atlas-runtime` or backend implementation crates.
+
+`atlas-oracle` has no Atlas dependencies.
+
+A genuinely subsystem-independent facility needs an ADR before it gets a crate.
+
+Workspace layout and test placement are defined in `docs/adr/0016-workspace-layout-and-test-placement.md`.
 
 ---
 
@@ -316,7 +310,7 @@ Model-specific code belongs in model adapters.
 Initially:
 
 ```text
-atlas_models/
+crates/atlas-models/src/
 └── deepseek_v4/
 ```
 
@@ -1104,7 +1098,7 @@ When adding an abstraction, ensure it has one clear responsibility.
 
 When handling an error, handle it explicitly.
 
-When sharing functionality, place genuinely cross-cutting functionality in `atlas_utils`.
+When sharing functionality, keep it with the subsystem that owns it; a genuinely subsystem-independent facility needs an ADR before it gets a crate.
 
 Atlas should remain understandable even as the runtime becomes highly optimized.
 
