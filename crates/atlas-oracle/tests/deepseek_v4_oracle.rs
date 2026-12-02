@@ -1,5 +1,7 @@
 use atlas_oracle as oracle;
 
+mod torch_check;
+
 use std::collections::BTreeMap;
 
 use oracle::config::{ModelArgs, NumericsMode, OracleSettings, ScoreFunc};
