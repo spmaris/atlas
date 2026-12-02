@@ -508,3 +508,46 @@ Still open:
   execution are the summary's preparation, execution and synchronization sums).
 - A cold-cache (first read from NVMe) run is not recorded separately: the recorded
   runs read through a warm page cache.
+
+## Warm token measurement
+
+`crates/atlas-runtime/tests/real_deepseek/warm.rs` (ignored tests `warm_token_rocm_f32`,
+`warm_token_cpu_f32`) runs token 0 at position 0 repeatedly in ONE `Runtime`, so runs 2 and
+later start with the weights resident. Each run's logits are read, fingerprinted and evicted
+before the next (the activation store holds one token). Command (the filter `warm` selects both;
+the CPU test adds about 80 s):
+
+```bash
+ATLAS_ROCM_TEST_ORDINAL=0 ATLAS_DEEPSEEK_V4_ROOT=$PWD/models/DeepSeek-V4-Flash cargo test -p atlas-runtime --all-features --release --test real_deepseek -- --ignored warm --test-threads=1 --nocapture
+```
+
+Measured (2026-12-02, gfx1100, `NoneF32`, page cache warm from earlier runs; not performance
+claims). ROCm: runs 1 to 3 are token 0, run 4 is token 1. Times in ms from `TokenSummary`:
+
+| run | wall | storage/RAM/VRAM hits | H2D bytes | prep | exec | sync |
+|---|---|---|---|---|---|---|
+| rocm 1 (cold) | 7235 to 7382 | 258/0/0 | 12,295,250,140 | 2784 to 2875 | 9 to 10 | 4415 to 4481 |
+| rocm 2 (warm) | 4128 to 4146 | 0/0/258 | 0 | 0 | 4 to 5 | 4112 to 4128 |
+| rocm 3 (warm) | 4132 to 4149 | 0/0/258 | 0 | 0 | 5 | 4115 to 4132 |
+| rocm 4 (token 1) | 5278 to 6645 | 227/0/31 | 3,034,841,088 | 975 to 2057 | 6 | 4281 to 4566 |
+| cpu 1 (cold) | 42114 | 258/0/0 | 12,295,250,140 | 4119 | 37980 | 0 |
+| cpu 2 (warm) | 37347 | 0/0/258 | 0 | 0 | 37337 | 0 |
+
+Ranges are two separate ROCm processes. Warm runs 2 and 3 are bit-identical to run 1
+(`87d542fb5be1796f` ROCm, `06bf66823f201e7e` CPU, selected token 5). Resident device bytes stay
+12,295,250,140 across runs 1 to 3 (15,330,091,228 after run 4). Run 4's selected token is 294,
+`ce278e9294d3e8c3`.
+
+Reading: weights stay resident; nothing evicts them (eviction is explicit only,
+`runtime/eviction.rs`), so a repeated token reads no checkpoint and uploads nothing. The warm ROCm
+token is about 4.1 s, essentially all in `synchronization` (waiting for the queued GPU work;
+`execution` is only the enqueue), with about 11 to 16 ms of unaccounted host time. The cold
+token's extra is `preparation` (checkpoint read plus H2D) of about 2.8 s here with a warm page
+cache. The earlier cold figure of about 28 s was with a cold page cache. A different token
+re-reads and uploads only its new experts (227 of 258 groups missed).
+
+Caveats: position 0 only (the real model refuses position > 0); the same token keeps its routed
+experts resident, the best case; token 1 is one arbitrary different token, not a hit-rate
+estimate. The stores never evict, so the ROCm test gives the stores one extra token's routed
+bytes (3,449,290,752 per store) of capacity; with the one-token derivation run 4 is refused with
+`InsufficientHostCapacity` (group 968, required 13,369,344, available 6,305,386).

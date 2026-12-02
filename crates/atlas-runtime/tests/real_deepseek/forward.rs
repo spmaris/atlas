@@ -44,7 +44,7 @@ use consistency::{
 use stepped::run_stepped;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-enum ContractGap {
+pub(crate) enum ContractGap {
     UnsupportedNumericsPolicy,
     WeightGroupMemberMismatch {
         operation: usize,
@@ -338,7 +338,7 @@ fn audit_contracts(plan: &ModelPlan, checkpoint: &CheckpointIndex) -> ContractRe
 }
 
 #[derive(Debug)]
-enum HarnessError {
+pub(crate) enum HarnessError {
     CheckpointUnavailable { reason: &'static str },
     ConfigUnreadable { kind: std::io::ErrorKind },
     ConfigInvalid { source: serde_json::Error },
@@ -425,7 +425,7 @@ fn index_failure_reason(error: &CheckpointError) -> &'static str {
     }
 }
 
-fn runtime_failure_reason(error: &RuntimeError) -> &'static str {
+pub(crate) fn runtime_failure_reason(error: &RuntimeError) -> &'static str {
     match error {
         RuntimeError::Checkpoint { .. } => "checkpoint payload staging failed",
         RuntimeError::InsufficientHostCapacity { .. } => HOST_CAPACITY_REASON,
@@ -442,7 +442,7 @@ const F32_BYTES: u64 = 4;
 const HEADROOM_DIVISOR: u64 = 50;
 const HEADROOM_FIXED_BYTES: u64 = 1 << 20;
 
-fn checked_add(left: u64, right: u64) -> Result<u64, HarnessError> {
+pub(crate) fn checked_add(left: u64, right: u64) -> Result<u64, HarnessError> {
     match left.checked_add(right) {
         Some(value) => Ok(value),
         None => Err(HarnessError::CapacityOverflow),
@@ -468,23 +468,23 @@ fn checked_sum(terms: &[u64]) -> Result<u64, HarnessError> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Capacities {
-    host_bytes: u64,
-    device_weight_bytes: u64,
-    activation_bytes: u64,
+pub(crate) struct Capacities {
+    pub(crate) host_bytes: u64,
+    pub(crate) device_weight_bytes: u64,
+    pub(crate) activation_bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct CapacityRequirement {
+pub(crate) struct CapacityRequirement {
     non_routed_weight_bytes: u64,
-    routed_selection_bytes: u64,
+    pub(crate) routed_selection_bytes: u64,
     uniform_candidates: bool,
     activation_bytes: u64,
     peak_activation_operation: usize,
 }
 
 impl CapacityRequirement {
-    fn weight_bytes(self) -> Result<u64, HarnessError> {
+    pub(crate) fn weight_bytes(self) -> Result<u64, HarnessError> {
         checked_add(self.non_routed_weight_bytes, self.routed_selection_bytes)
     }
 
@@ -500,7 +500,7 @@ impl CapacityRequirement {
         })
     }
 
-    fn with_headroom(self) -> Result<Capacities, HarnessError> {
+    pub(crate) fn with_headroom(self) -> Result<Capacities, HarnessError> {
         let exact = match self.exact() {
             Ok(value) => value,
             Err(error) => return Err(error),
@@ -829,7 +829,7 @@ fn activation_requirement(plan: &ModelPlan) -> Result<(u64, usize), HarnessError
     }
 }
 
-fn capacity_requirement(plan: &ModelPlan) -> Result<CapacityRequirement, HarnessError> {
+pub(crate) fn capacity_requirement(plan: &ModelPlan) -> Result<CapacityRequirement, HarnessError> {
     let mut required_groups = BTreeSet::new();
     let mut routed_total = 0_u64;
     let mut uniform_candidates = true;
@@ -894,7 +894,7 @@ fn parse_mem_available(text: &str) -> Option<u64> {
     None
 }
 
-fn available_system_bytes() -> Result<u64, HarnessError> {
+pub(crate) fn available_system_bytes() -> Result<u64, HarnessError> {
     let text = match std::fs::read_to_string("/proc/meminfo") {
         Ok(value) => value,
         Err(_) => {
@@ -911,7 +911,7 @@ fn available_system_bytes() -> Result<u64, HarnessError> {
     }
 }
 
-fn check_physical_limits(
+pub(crate) fn check_physical_limits(
     capacities: Capacities,
     device_total: u64,
     system_bytes: u64,
@@ -937,7 +937,7 @@ fn check_physical_limits(
     Ok(())
 }
 
-fn print_capacities(
+pub(crate) fn print_capacities(
     requirement: &CapacityRequirement,
     capacities: &Capacities,
     plan: &ModelPlan,
@@ -964,8 +964,8 @@ fn print_capacities(
     Ok(())
 }
 
-const INPUT_TOKEN: u64 = 0;
-const TRACE_ID: u64 = 6001;
+pub(crate) const INPUT_TOKEN: u64 = 0;
+pub(crate) const TRACE_ID: u64 = 6001;
 const LOGIT_BYTES_PER_ELEMENT: usize = 4;
 
 fn checkpoint_root() -> PathBuf {
@@ -1012,7 +1012,7 @@ fn qat_policy() -> QuantizedInputPolicy {
     }
 }
 
-fn load_audited_plan(qat: bool) -> Result<(CheckpointIndex, ModelPlan), HarnessError> {
+pub(crate) fn load_audited_plan(qat: bool) -> Result<(CheckpointIndex, ModelPlan), HarnessError> {
     let (checkpoint, mut plan) = match load_plan() {
         Ok(value) => value,
         Err(error) => return Err(error),
@@ -1028,7 +1028,7 @@ fn load_audited_plan(qat: bool) -> Result<(CheckpointIndex, ModelPlan), HarnessE
     Ok((checkpoint, plan))
 }
 
-trait Readable: DeviceMemoryBackend {
+pub(crate) trait Readable: DeviceMemoryBackend {
     fn read(&self, a: &Self::Allocation, offset: u64, length: u64)
     -> Result<Vec<u8>, BackendError>;
 }
@@ -1044,7 +1044,7 @@ impl Readable for ReferenceDeviceMemory {
     }
 }
 
-trait ForwardBackend:
+pub(crate) trait ForwardBackend:
     Readable
     + EmbeddingExecutionBackend
     + LinearExecutionBackend
@@ -1113,7 +1113,7 @@ struct ForwardEvidence {
     device: DeviceId,
 }
 
-fn read_logits<B: Readable>(
+pub(crate) fn read_logits<B: Readable>(
     runtime: &Runtime<B>,
     id: atlas_core::ActivationId,
 ) -> Result<Vec<f32>, HarnessError> {
@@ -1613,7 +1613,7 @@ fn report_mode_difference(
 }
 
 #[cfg(feature = "rocm")]
-mod real {
+pub(crate) mod real {
     use atlas_backend::{DeviceDiscovery, DeviceInfo, DeviceSelection, select_device};
     use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
 
@@ -1655,7 +1655,7 @@ mod real {
         }
     }
 
-    fn selected_device() -> Result<(DeviceInfo, u32), HarnessError> {
+    pub(crate) fn selected_device() -> Result<(DeviceInfo, u32), HarnessError> {
         let ordinal = match intended_ordinal() {
             Ok(value) => value,
             Err(error) => return Err(error),

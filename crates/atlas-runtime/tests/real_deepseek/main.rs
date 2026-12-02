@@ -8,3 +8,4 @@ mod hyper_connection;
 mod latent_attention;
 mod moe;
 mod routing;
+mod warm;
