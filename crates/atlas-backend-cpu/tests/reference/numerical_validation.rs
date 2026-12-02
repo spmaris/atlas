@@ -24,7 +24,11 @@ fn execute(
         | NumericalPrimitive::Bf16Rounding
         | NumericalPrimitive::PrefixAttention
         | NumericalPrimitive::CompressorPool
-        | NumericalPrimitive::DeviceCopy => {
+        | NumericalPrimitive::DeviceCopy
+        | NumericalPrimitive::OverlappedCompressorPool
+        | NumericalPrimitive::HadamardFp4
+        | NumericalPrimitive::IndexerScore
+        | NumericalPrimitive::RowGather => {
             panic!("packed, block-scaled and hyper-connection spans have their own geometry probes")
         }
         NumericalPrimitive::RmsNormalization => {
@@ -143,7 +147,11 @@ fn aligned_nonzero_spans_preserve_guards_and_all_input_bytes() {
             | NumericalPrimitive::Bf16Rounding
             | NumericalPrimitive::PrefixAttention
             | NumericalPrimitive::CompressorPool
-            | NumericalPrimitive::DeviceCopy => {
+            | NumericalPrimitive::DeviceCopy
+            | NumericalPrimitive::OverlappedCompressorPool
+            | NumericalPrimitive::HadamardFp4
+            | NumericalPrimitive::IndexerScore
+            | NumericalPrimitive::RowGather => {
                 panic!(
                     "packed, block-scaled and hyper-connection spans have their own geometry probes"
                 )

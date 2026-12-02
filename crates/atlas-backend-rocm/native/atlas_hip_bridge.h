@@ -109,6 +109,24 @@ int32_t atlas_hip_prefix_attention_v1(const void* query, uint64_t query_offset,
 int32_t atlas_hip_compressor_pool_v1(const void* values, uint64_t value_offset,
     const void* scores, uint64_t score_offset, const void* bias, uint64_t bias_offset,
     uint32_t bias_bf16, uint64_t ratio, uint64_t width, void* output, uint64_t output_offset);
+/* Overlapped (coefficient 2) pooling of `ratio` rows of `2 * head_dim` into one F32 row of `head_dim`.
+ * The previous group's pointers are null for group 0. Spans are checked by safe Rust. */
+int32_t atlas_hip_overlapped_compressor_pool_v1(const void* previous_values, uint64_t previous_value_offset,
+    const void* previous_scores, uint64_t previous_score_offset, const void* values, uint64_t value_offset,
+    const void* scores, uint64_t score_offset, const void* bias, uint64_t bias_offset, uint32_t bias_bf16,
+    uint64_t ratio, uint64_t head_dim, void* output, uint64_t output_offset);
+/* In-place Hadamard rotation (`scale` is row_len^-0.5) of `rows` rows of `row_len` F32, then FP4 fake
+ * quantization when `qat` is 1. `row_len` is a power of two of at most 1024. */
+int32_t atlas_hip_hadamard_fp4_v1(void* span, uint64_t offset, uint64_t rows, uint64_t row_len,
+    float scale, uint32_t qat);
+/* Scores `row_count` index rows of `head_dim` F32 against `heads` query heads; `qat` selects BF16 rounding. */
+int32_t atlas_hip_indexer_score_v1(const void* query, uint64_t query_offset, const void* weights,
+    uint64_t weight_offset, const void* rows, uint64_t rows_offset, uint64_t heads, uint64_t head_dim,
+    uint64_t row_count, uint32_t qat, void* output, uint64_t output_offset);
+/* Bit-copies source row `indices[i]` into destination row `i`, `count` (at most 512) rows of `row_bytes`.
+ * Every index is re-checked against `source_rows` before launch. */
+int32_t atlas_hip_row_gather_v1(const void* source, uint64_t source_offset, uint64_t source_rows,
+    const uint32_t* indices, uint64_t count, uint64_t row_bytes, void* destination, uint64_t destination_offset);
 int32_t atlas_hip_device_copy_v1(const void* source, uint64_t source_offset,
     void* destination, uint64_t destination_offset, uint64_t byte_len);
 int32_t atlas_hip_residual_v1(const void* left, uint64_t left_offset,

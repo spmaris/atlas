@@ -14,17 +14,21 @@ mod elementwise;
 mod embedding;
 mod error;
 mod expert;
+mod hadamard_fp4;
 mod hyper_connection;
+mod indexer_score;
 mod latent_attention;
 mod linear;
 mod normalization;
 mod numerical;
+mod overlapped_compressor_pool;
 mod packed_f4;
 mod prefix_attention;
 mod quantization;
 mod readback;
 mod rotary;
 mod routing;
+mod row_gather;
 mod selection;
 
 pub mod implementer;
@@ -43,9 +47,14 @@ pub use embedding::{
 };
 pub use error::BackendError;
 pub use expert::{MultiplyExecutionBackend, ScaleExecutionBackend, SiluExecutionBackend};
+pub use hadamard_fp4::{
+    FP4_QUANT_BLOCK, HadamardFp4ExecutionBackend, HadamardFp4Geometry, IndexerNumerics,
+    MAX_HADAMARD_ROW,
+};
 pub use hyper_connection::{
     HyperConnectionExecutionBackend, HyperConnectionGeometry, StreamCollapseGeometry,
 };
+pub use indexer_score::{IndexerScoreExecutionBackend, IndexerScoreGeometry};
 pub use latent_attention::{
     MAX_TAIL_ROTARY_PAIRS, SinkAttentionExecutionBackend, SinkAttentionGeometry,
     TailRotaryExecutionBackend, TailRotaryGeometry, UnweightedRmsGeometry,
@@ -55,6 +64,9 @@ pub use linear::{LinearExecutionBackend, LinearExecutionOperation, LinearGeometr
 pub use normalization::RmsNormalizationExecutionBackend;
 pub use numerical::{
     NumericalExecutionOperation, NumericalGeometryFailure, NumericalOperand, NumericalPrimitive,
+};
+pub use overlapped_compressor_pool::{
+    OverlappedCompressorPoolExecutionBackend, OverlappedCompressorPoolGeometry, PreviousPoolGroup,
 };
 pub use packed_f4::{PackedF4ExecutionBackend, PackedF4Geometry};
 pub use prefix_attention::{PrefixAttentionExecutionBackend, PrefixAttentionGeometry};
@@ -66,4 +78,5 @@ pub use quantization::{
 pub use readback::BoundedF32ReadbackBackend;
 pub use rotary::{RotaryExecutionBackend, RotaryParameters};
 pub use routing::{RouterReadbackOperation, RouterScoreReadbackBackend};
+pub use row_gather::{MAX_GATHER_ROWS, RowGatherExecutionBackend, RowGatherGeometry};
 pub use selection::select_device;

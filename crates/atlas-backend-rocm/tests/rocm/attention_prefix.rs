@@ -74,7 +74,11 @@ fn evaluate<B: TestMemory>(
         | NumericalPrimitive::Bf16Rounding
         | NumericalPrimitive::PrefixAttention
         | NumericalPrimitive::CompressorPool
-        | NumericalPrimitive::DeviceCopy => {
+        | NumericalPrimitive::DeviceCopy
+        | NumericalPrimitive::OverlappedCompressorPool
+        | NumericalPrimitive::HadamardFp4
+        | NumericalPrimitive::IndexerScore
+        | NumericalPrimitive::RowGather => {
             panic!(
                 "packed, block-scaled and hyper-connection primitives have their own comparison target"
             )

@@ -7,6 +7,7 @@ mod block_scaled_fp8;
 mod compressor_pool;
 mod cpu;
 mod hyper_connection;
+mod indexer;
 mod latent_attention;
 mod memory;
 mod packed_f4;

@@ -55,6 +55,14 @@ pub enum BackendError {
     SinkDType { dtype: StoredDType },
     #[error("unsupported compressor position bias stored dtype {dtype:?}")]
     CompressorBiasDType { dtype: StoredDType },
+    #[error("row gather index {index} at position {position} is outside the {rows} source rows")]
+    RowGatherIndexOutOfRange {
+        position: u64,
+        index: u32,
+        rows: u64,
+    },
+    #[error("row gather received {actual} indices for {expected} rows")]
+    RowGatherIndexCount { expected: u64, actual: u64 },
     #[error("reference {primitive:?} {operation:?} failed on call {call}")]
     ReferenceNumericalFault {
         primitive: crate::NumericalPrimitive,

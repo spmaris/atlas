@@ -56,8 +56,12 @@ pub enum NumericalPrimitive {
     PrefixAttention,
     CompressorPool,
     DeviceCopy,
+    OverlappedCompressorPool,
+    HadamardFp4,
+    IndexerScore,
+    RowGather,
 }
-pub const NUMERICAL_PRIMITIVE_COUNT: usize = 22;
+pub const NUMERICAL_PRIMITIVE_COUNT: usize = 26;
 impl NumericalPrimitive {
     pub const fn index(self) -> usize {
         match self {
@@ -83,6 +87,10 @@ impl NumericalPrimitive {
             Self::PrefixAttention => 19,
             Self::CompressorPool => 20,
             Self::DeviceCopy => 21,
+            Self::OverlappedCompressorPool => 22,
+            Self::HadamardFp4 => 23,
+            Self::IndexerScore => 24,
+            Self::RowGather => 25,
         }
     }
 }
@@ -111,6 +119,8 @@ pub enum NumericalGeometryFailure {
     RotaryYarn,
     KeyCount,
     Block,
+    PowerOfTwo,
+    RowLimit,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NumericalOperand {
@@ -132,6 +142,8 @@ pub enum NumericalOperand {
     ActivationScales,
     Scores,
     PositionBias,
+    PreviousValues,
+    PreviousScores,
 }
 
 pub(crate) fn invalid(

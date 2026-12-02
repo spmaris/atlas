@@ -266,6 +266,55 @@ unsafe extern "C" {
         output: *mut c_void,
         output_offset: u64,
     ) -> i32;
+    pub(crate) fn atlas_hip_overlapped_compressor_pool_v1(
+        previous_values: *const c_void,
+        previous_value_offset: u64,
+        previous_scores: *const c_void,
+        previous_score_offset: u64,
+        values: *const c_void,
+        value_offset: u64,
+        scores: *const c_void,
+        score_offset: u64,
+        bias: *const c_void,
+        bias_offset: u64,
+        bias_bf16: u32,
+        ratio: u64,
+        head_dim: u64,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_hadamard_fp4_v1(
+        span: *mut c_void,
+        offset: u64,
+        rows: u64,
+        row_len: u64,
+        scale: f32,
+        qat: u32,
+    ) -> i32;
+    pub(crate) fn atlas_hip_indexer_score_v1(
+        query: *const c_void,
+        query_offset: u64,
+        weights: *const c_void,
+        weight_offset: u64,
+        rows: *const c_void,
+        rows_offset: u64,
+        heads: u64,
+        head_dim: u64,
+        row_count: u64,
+        qat: u32,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_row_gather_v1(
+        source: *const c_void,
+        source_offset: u64,
+        source_rows: u64,
+        indices: *const u32,
+        count: u64,
+        row_bytes: u64,
+        destination: *mut c_void,
+        destination_offset: u64,
+    ) -> i32;
     pub(crate) fn atlas_hip_device_copy_v1(
         source: *const c_void,
         source_offset: u64,

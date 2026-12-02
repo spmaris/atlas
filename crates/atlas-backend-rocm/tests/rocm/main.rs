@@ -8,6 +8,7 @@ mod device_memory;
 mod embedding;
 mod expert;
 mod hyper_connection;
+mod indexer_ops;
 mod latent_attention;
 mod linear;
 mod linear_shapes;
