@@ -192,25 +192,6 @@ where
         Err(kv_error(refusal))
     }
 
-    fn cancel_kv_extension(
-        &mut self,
-        operation: usize,
-        kv: KvCacheId,
-        primary: RuntimeError,
-    ) -> RuntimeError {
-        match self.kv_cache_store.cancel_extension(kv) {
-            Ok(()) => primary,
-            Err(source) => RuntimeError::AttentionCleanup {
-                primary: Box::new(primary),
-                secondary: Box::new(kv_error(KvAttentionError::Cancel {
-                    operation,
-                    cache: kv,
-                    source,
-                })),
-            },
-        }
-    }
-
     fn build_cached_attention(
         &mut self,
         operation: usize,
@@ -380,6 +361,27 @@ where
                 NumericalExecutionOperation::Synchronize,
                 e,
             )),
+        }
+    }
+}
+
+impl<B: DeviceMemoryBackend> Runtime<B> {
+    pub(in crate::runtime) fn cancel_kv_extension(
+        &mut self,
+        operation: usize,
+        kv: KvCacheId,
+        primary: RuntimeError,
+    ) -> RuntimeError {
+        match self.kv_cache_store.cancel_extension(kv) {
+            Ok(()) => primary,
+            Err(source) => RuntimeError::AttentionCleanup {
+                primary: Box::new(primary),
+                secondary: Box::new(kv_error(KvAttentionError::Cancel {
+                    operation,
+                    cache: kv,
+                    source,
+                })),
+            },
         }
     }
 }

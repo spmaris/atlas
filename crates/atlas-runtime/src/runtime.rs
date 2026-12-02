@@ -228,6 +228,14 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         {
             let position = input.execution().token_position().value();
             let needs_state = match (operation.kind(), operation.attention()) {
+                (
+                    OperationKind::Attention { .. },
+                    Some(atlas_core::AttentionPlan::LatentSink(latent)),
+                ) if latent.is_window_only()
+                    && matches!(input, OperationInput::ActivationWithKvCache { .. }) =>
+                {
+                    false
+                }
                 (OperationKind::Attention { .. }, Some(attention)) => {
                     attention.requires_sequence_state()
                 }

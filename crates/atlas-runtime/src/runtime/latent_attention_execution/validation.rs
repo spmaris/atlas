@@ -22,14 +22,21 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         };
         let execution = input.execution();
         let position = execution.token_position().value();
-        if position > 0 {
+        // Later positions read this layer's earlier key rows from its cache, which
+        // only a window-only layer has.
+        let cached = matches!(input, OperationInput::ActivationWithKvCache { .. });
+        if position > 0 && !(plan.is_window_only() && cached) {
             return Err(RuntimeError::PositionRequiresSequenceState {
                 operation,
                 position,
             });
         }
+        if cached && !plan.is_window_only() {
+            return Err(kv_error(KvAttentionError::LatentUnsupported { operation }));
+        }
         let activation = match input {
-            OperationInput::Activation { activation, .. } => activation,
+            OperationInput::Activation { activation, .. }
+            | OperationInput::ActivationWithKvCache { activation, .. } => activation,
             _ => return Err(contract(operation)),
         };
         let mut groups = op.required_weight_groups();
@@ -256,8 +263,13 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
+        let keys = match position.checked_add(1) {
+            Some(rows) => rows.min(plan.window()),
+            None => return Err(contract(operation)),
+        };
         let attention =
-            match SinkAttentionGeometry::new(plan.heads(), plan.head_dimension(), 1, sink.dtype) {
+            match SinkAttentionGeometry::new(plan.heads(), plan.head_dimension(), keys, sink.dtype)
+            {
                 Ok(v) if rounds => v.with_bf16_rounding(),
                 Ok(v) => v,
                 Err(e) => return Err(geometry_error(e)),

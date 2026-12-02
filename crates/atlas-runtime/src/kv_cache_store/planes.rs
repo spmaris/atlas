@@ -118,7 +118,7 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
         }
     }
 
-    fn pending_row(&self, id: KvCacheId) -> Result<u64, KvCacheStoreError> {
+    pub(super) fn pending_row(&self, id: KvCacheId) -> Result<u64, KvCacheStoreError> {
         let extension = match self.active_extension(id) {
             Ok(value) => value,
             Err(error) => return Err(error),

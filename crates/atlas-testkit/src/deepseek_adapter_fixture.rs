@@ -90,7 +90,16 @@ pub fn hf_config(inference: &serde_json::Value, layers: usize) -> serde_json::Va
 }
 
 pub fn adapter_tiny(seed: u64) -> AdapterTiny {
-    let inference = inference_config();
+    adapter_tiny_from(seed, inference_config())
+}
+
+pub fn adapter_tiny_window_only(seed: u64) -> AdapterTiny {
+    let mut inference = inference_config();
+    inference["compress_ratios"] = serde_json::json!([0, 0, 0, 0]);
+    adapter_tiny_from(seed, inference)
+}
+
+fn adapter_tiny_from(seed: u64, inference: serde_json::Value) -> AdapterTiny {
     let args = ok(ModelArgs::from_json_str(&inference.to_string()));
     let tensors = synthetic::tiny_tensors(&args, seed);
     let dir = ok(tempfile::tempdir());

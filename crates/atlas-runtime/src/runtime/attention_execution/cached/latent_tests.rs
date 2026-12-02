@@ -16,10 +16,10 @@ fn context(position: u64) -> ExecutionContext {
 }
 
 #[test]
-fn latent_attention_with_a_kv_cache_is_refused_without_side_effects() {
+fn compressed_latent_attention_with_a_kv_cache_is_refused_without_side_effects() {
     let t = tiny(0x5eed_1a7e);
     let index = t.index();
-    let plan = fixture::attention_model(&index, &t.args, 0);
+    let plan = fixture::attention_model(&index, &t.args, 1);
     let mut r = ok(Runtime::new(
         plan,
         index,
@@ -53,7 +53,7 @@ fn latent_attention_with_a_kv_cache_is_refused_without_side_effects() {
         None => panic!("the embedding produced no activation"),
     };
     let kv = ok(r.create_kv_cache(KvCacheGeometry::new(
-        0,
+        1,
         KvCacheRole::KeyAndValuePlanes,
         2,
         1,

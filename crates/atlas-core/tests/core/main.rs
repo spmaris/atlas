@@ -4,6 +4,7 @@ mod execution_ids;
 mod expert;
 mod hyper_connection_plan;
 mod latent_attention_plan;
+mod latent_window_only;
 mod model_plan;
 mod numerics_policy;
 mod residual_streams;

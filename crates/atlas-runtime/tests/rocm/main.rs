@@ -6,3 +6,4 @@ mod forward_latent_attention;
 mod forward_synthetic;
 mod generation_synthetic;
 mod kv_cache_attention;
+mod window_only_generation;

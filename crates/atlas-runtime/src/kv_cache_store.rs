@@ -6,6 +6,7 @@ use atlas_core::{KvCacheId, StoredDType};
 use crate::{KvCacheStoreError, KvCacheViewError};
 mod commit_failure;
 mod extension;
+mod key_value;
 mod lifecycle;
 mod planes;
 mod validation;
@@ -475,5 +476,7 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
     }
 }
 
+#[cfg(test)]
+mod key_value_tests;
 #[cfg(test)]
 mod tests;

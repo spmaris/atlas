@@ -25,6 +25,7 @@ where
         // Disjoint field borrows: the stores are read while the backend runs.
         let activations = &self.activation_store;
         let weights = &self.device_store;
+        let kv_store = &self.kv_cache_store;
         let backend_memory = &mut self.device_memory;
         let output = match staged.allocation_mut(0) {
             Some(v) => v,
@@ -274,6 +275,32 @@ where
                 add_execution(measurements, started);
                 r.map_err(execution_error)
             }
+            LatentWork::AttendWindow(q, kv, first_row) => {
+                let query = match row(q, plan.query_width()) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                let keys = match kv_store.pending_key_value_rows_view(kv, first_row) {
+                    Ok(v) => v,
+                    Err(e) => return Err(kv_view_error(operation, kv, e)),
+                };
+                let sinks = match float_weight(&c.sink, plan.heads()) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                let out_bytes = match plan.query_width().checked_mul(4) {
+                    Some(v) => v,
+                    None => return Err(contract(operation)),
+                };
+                let out = match DeviceAllocationViewMut::new(&mut *output, 0, out_bytes) {
+                    Ok(v) => v,
+                    Err(e) => return Err(execution_error(e)),
+                };
+                let started = Instant::now();
+                let r = backend_memory.execute_sink_attention(query, keys, sinks, c.attention, out);
+                add_execution(measurements, started);
+                r.map_err(execution_error)
+            }
         };
         match result {
             Ok(()) => {}
@@ -294,7 +321,9 @@ where
             LatentWork::QueryRotary(_)
             | LatentWork::OutputRotary(_)
             | LatentWork::KeyValueRotary(_) => backend_memory.synchronize_tail_rotary(),
-            LatentWork::Attend(..) => backend_memory.synchronize_sink_attention(),
+            LatentWork::Attend(..) | LatentWork::AttendWindow(..) => {
+                backend_memory.synchronize_sink_attention()
+            }
         };
         crate::observability::add_time(
             &mut measurements.synchronization_nanoseconds,
@@ -311,64 +340,13 @@ where
                 ));
             }
         }
-        let qat = match c.qat {
-            Some(qat) => qat,
-            None => return Ok(()),
-        };
-        // The reference returns BF16 from every projection, norm and rotation here; the
-        // weightless head RMS and the sink attention round inside their own kernels.
-        let rounds = qat.bf16
-            && !matches!(
-                work,
-                LatentWork::Quantize(..) | LatentWork::HeadNorm(_) | LatentWork::Attend(..)
-            );
-        if rounds {
-            let mut timing = Timing {
-                execution: &mut measurements.execution_nanoseconds,
-                synchronization: &mut measurements.synchronization_nanoseconds,
-                saturated: &mut measurements.measurement_saturated,
-            };
-            match round_bf16_in_place(backend_memory, output, 0, c.output_width(work), &mut timing)
-            {
-                Ok(()) => {}
-                Err(failure) => {
-                    let (phase, source) = failure.into_parts();
-                    return Err(backend(operation, phase, source));
-                }
-            }
-        }
-        // `kv[..., :-rope_dim]` is fake-quantized after the rotation and its rounding.
-        if let (LatentWork::KeyValueRotary(_), Some(geometry)) = (work, c.kv_fake) {
-            let span = match DeviceAllocationViewMut::new(output, 0, geometry.bytes()) {
-                Ok(v) => v,
-                Err(e) => return Err(execution_error(e)),
-            };
-            let started = Instant::now();
-            let executed = backend_memory.execute_kv_fake_quantization(span, geometry);
-            add_execution(measurements, started);
-            match executed {
-                Ok(()) => {}
-                Err(e) => return Err(execution_error(e)),
-            }
-            let started = Instant::now();
-            let synchronized = backend_memory.synchronize_kv_fake_quantization();
-            crate::observability::add_time(
-                &mut measurements.synchronization_nanoseconds,
-                started.elapsed().as_nanos(),
-                &mut measurements.measurement_saturated,
-            );
-            match synchronized {
-                Ok(()) => {}
-                Err(e) => {
-                    return Err(backend(
-                        operation,
-                        NumericalExecutionOperation::Synchronize,
-                        e,
-                    ));
-                }
-            }
-        }
-        Ok(())
+        Self::finish_latent_output(
+            backend_memory,
+            operation,
+            (c, work),
+            (output, 0),
+            measurements,
+        )
     }
 
     pub(in crate::runtime) fn execute_latent_attention(
@@ -383,8 +361,14 @@ where
         };
         let mut slots = [None; SLOTS];
         let execution = input.execution();
-        let result =
-            self.build_latent_attention(operation, execution, &checked, &mut slots, measurements);
+        let result = self.build_latent_attention(
+            operation,
+            execution,
+            &checked,
+            None,
+            &mut slots,
+            measurements,
+        );
         let pending = match result {
             Ok(v) => v,
             Err(primary) => {

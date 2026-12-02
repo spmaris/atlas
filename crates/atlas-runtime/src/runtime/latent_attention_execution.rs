@@ -19,9 +19,10 @@
 //! every intermediate has retired, then it is published. A failure at any point
 //! drains every live intermediate, quarantines uncertain releases through the
 //! shared cleanup, and never replaces the primary error.
-use super::attention_execution::{Pending, backend, contract};
+use super::attention_execution::{Pending, backend, contract, kv_error, kv_view_error};
 use super::quantization_execution::{QatMode, Timing, quantize_activation, round_bf16_in_place};
 use super::*;
+use crate::KvAttentionError;
 use atlas_backend::{
     ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend, BlockScaledFp8Geometry,
     BlockScaledFp8LinearBackend, KvFakeQuantizationExecutionBackend, KvFakeQuantizationGeometry,
@@ -29,11 +30,14 @@ use atlas_backend::{
     SinkAttentionGeometry, TailRotaryExecutionBackend, TailRotaryGeometry, UnweightedRmsGeometry,
     UnweightedRmsNormalizationExecutionBackend, YarnParameters,
 };
-use atlas_core::{AttentionPlan, ExecutionContext, LatentSinkAttentionPlan};
+use atlas_core::{AttentionPlan, ExecutionContext, KvCacheId, LatentSinkAttentionPlan};
+mod cached;
 mod latent_work;
 mod staging;
 mod validation;
 
+#[cfg(test)]
+mod cached_tests;
 #[cfg(test)]
 mod tests;
 
@@ -94,6 +98,7 @@ enum LatentWork {
     KeyValueNorm(ActivationId),
     KeyValueRotary(ActivationId),
     Attend(ActivationId, ActivationId),
+    AttendWindow(ActivationId, KvCacheId, u64),
     OutputRotary(ActivationId),
     OutputDown(ActivationId),
     OutputUp(ActivationId),
@@ -112,6 +117,7 @@ impl CheckedLatentAttention {
             | LatentWork::HeadNorm(_)
             | LatentWork::QueryRotary(_)
             | LatentWork::Attend(..)
+            | LatentWork::AttendWindow(..)
             | LatentWork::OutputRotary(_) => plan.query_width(),
             LatentWork::KeyValueDown(_)
             | LatentWork::KeyValueNorm(_)

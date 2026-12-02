@@ -100,6 +100,7 @@ where
         operation: usize,
         execution: ExecutionContext,
         c: &CheckedLatentAttention,
+        window_cache: Option<(KvCacheId, u64)>,
         slots: &mut [Option<ActivationId>; SLOTS],
         measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<Pending<B::Allocation>, RuntimeError> {
@@ -163,9 +164,23 @@ where
         retire!(QUANTIZED_SLOT);
         let kv0 = step!(LatentWork::KeyValueNorm(kva), 6);
         retire!(5);
-        let kv1 = step!(LatentWork::KeyValueRotary(kv0), 7);
-        retire!(6);
-        let o0 = step!(LatentWork::Attend(q2, kv1), 8);
+        // Without a cache the rotated row is an activation (slot 7); with one it is
+        // written straight into the pending cache row and attention reads the window.
+        let o0 = match window_cache {
+            None => {
+                let kv1 = step!(LatentWork::KeyValueRotary(kv0), 7);
+                retire!(6);
+                step!(LatentWork::Attend(q2, kv1), 8)
+            }
+            Some((kv, first_row)) => {
+                match self.write_key_value_row(operation, c, kv, kv0, measurements) {
+                    Ok(()) => {}
+                    Err(e) => return Err(e),
+                }
+                retire!(6);
+                step!(LatentWork::AttendWindow(q2, kv, first_row), 8)
+            }
+        };
         retire!(4, 7);
         let o1 = step!(LatentWork::OutputRotary(o0), 9);
         retire!(8);

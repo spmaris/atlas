@@ -14,6 +14,14 @@ pub enum KvAttentionError {
         operation_layer: u32,
         cache_layer: u32,
     },
+    #[error(
+        "operation {operation} needs a shared key-value KV cache but {cache:?} has role {role:?}"
+    )]
+    KeyValueRoleMismatch {
+        operation: usize,
+        cache: KvCacheId,
+        role: KvCacheRole,
+    },
     #[error("operation {operation} needs a two-plane KV cache but {cache:?} has role {role:?}")]
     RoleMismatch {
         operation: usize,

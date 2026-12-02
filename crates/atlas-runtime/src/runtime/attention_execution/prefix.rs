@@ -28,8 +28,13 @@ where
             .get(operation)
             .and_then(|o| o.attention())
         {
-            if let OperationInput::ActivationWithKvCache { .. } = input {
-                return Err(kv_error(KvAttentionError::LatentUnsupported { operation }));
+            if let OperationInput::ActivationWithKvCache { kv_cache, .. } = input {
+                return self.execute_cached_latent_attention(
+                    operation,
+                    input,
+                    kv_cache,
+                    measurements,
+                );
             }
             return self.execute_latent_attention(operation, input, measurements);
         }

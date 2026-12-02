@@ -15,21 +15,22 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 OperationKind::Attention { layer } => *layer,
                 _ => continue,
             };
-            let dense = match planned.attention() {
-                Some(AttentionPlan::DensePrefix(dense)) => dense,
+            let (role, heads, head_dimension) = match planned.attention() {
+                Some(AttentionPlan::DensePrefix(dense)) => (
+                    KvCacheRole::KeyAndValuePlanes,
+                    dense.heads(),
+                    dense.head_dimension(),
+                ),
+                Some(AttentionPlan::LatentSink(latent)) if latent.is_window_only() => {
+                    (KvCacheRole::KeyValue, 1, latent.head_dimension())
+                }
                 Some(AttentionPlan::LatentSink(_)) if tokens > 1 => {
                     return Err(GenerationError::LatentSinkSequence { operation });
                 }
                 _ => continue,
             };
-            let geometry = KvCacheGeometry::new(
-                layer,
-                KvCacheRole::KeyAndValuePlanes,
-                tokens,
-                dense.heads(),
-                dense.head_dimension(),
-                StoredDType::F32,
-            );
+            let geometry =
+                KvCacheGeometry::new(layer, role, tokens, heads, head_dimension, StoredDType::F32);
             let layer_bytes = match geometry.total_bytes() {
                 Ok(value) => value,
                 Err(source) => return Err(GenerationError::KvGeometry { layer, source }),

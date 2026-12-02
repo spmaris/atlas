@@ -11,6 +11,7 @@ mod expert;
 mod hyper_connection;
 mod id;
 mod latent_attention;
+mod latent_window;
 mod normalization;
 mod numerics;
 mod plan;

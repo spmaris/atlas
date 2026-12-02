@@ -111,6 +111,16 @@ pub enum KvCacheStoreError {
     TwoPlaneRoleRequired { id: KvCacheId },
     #[error("KV cache {id:?} is a two-plane cache; use the plane views")]
     TwoPlaneRoleUnsupported { id: KvCacheId },
+    #[error("KV cache {id:?} is not a shared key-value cache")]
+    KeyValueRoleRequired { id: KvCacheId },
+    #[error(
+        "KV cache {id:?} window starts at row {first_row}, after its pending row {pending_row}"
+    )]
+    RowRangeInvalid {
+        id: KvCacheId,
+        first_row: u64,
+        pending_row: u64,
+    },
     #[error("KV cache {id:?} extension holds {rows} rows, plane access needs exactly one")]
     PendingRowCount { id: KvCacheId, rows: u64 },
     #[error("KV-cache quarantine accounting overflowed")]
