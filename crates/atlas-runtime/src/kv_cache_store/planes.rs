@@ -167,10 +167,6 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
 
     /// Committed rows `[first_row, first_row + rows)` of one plane, for a
     /// reader that needs an earlier group's rows (never the pending row).
-    #[allow(
-        dead_code,
-        reason = "the overlapped pool reads the previous group's rows through it; only tests call it until then"
-    )]
     pub(crate) fn committed_plane_range_view(
         &self,
         id: KvCacheId,

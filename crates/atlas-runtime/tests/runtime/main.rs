@@ -10,6 +10,7 @@ mod generation_synthetic;
 mod kv_cache_planes;
 mod kv_cache_store;
 mod memory_only_execution_boundary;
+mod ratio4_rows;
 mod residual_stream_embedding;
 mod routing_scheduler;
 mod runtime_capacity;

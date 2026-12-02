@@ -40,12 +40,21 @@ fn row_view<'a, A: DeviceAllocation>(
 }
 
 impl CheckedLatentAttention {
+    pub(super) fn side(&self, side: Side) -> Option<&CheckedCompressor> {
+        match side {
+            Side::Main => self.compressor.as_ref(),
+            Side::Indexer => self.indexer.as_ref().map(|indexer| &indexer.compressor),
+        }
+    }
+
     pub(super) fn compressor_output_width(&self, work: CompressorWork) -> u64 {
         match work {
-            CompressorWork::Pool(..) | CompressorWork::Norm(_) => match &self.compressor {
-                Some(compressor) => compressor.width,
-                None => 0,
-            },
+            CompressorWork::Pool(side, ..) | CompressorWork::Norm(side, _) => {
+                match self.side(side) {
+                    Some(compressor) => compressor.row,
+                    None => 0,
+                }
+            }
             CompressorWork::Gather(_) => match &self.compressor {
                 Some(compressor) => compressor.keys.saturating_mul(self.plan.head_dimension()),
                 None => 0,
@@ -75,14 +84,19 @@ where
         + atlas_backend::ScaleExecutionBackend
         + atlas_backend::BoundedF32ReadbackBackend,
 {
+    /// Projects this token's normalized row into the pending pre-pool row of one
+    /// compressor: the
+    /// key-value plane from the compressor's key-value weight, the score plane
+    /// from its gate weight. The reference applies no quantization and no
+    /// rounding to either.
     pub(super) fn write_pre_pool_rows(
         &mut self,
         operation: usize,
         c: &CheckedLatentAttention,
-        pre_pool: KvCacheId,
+        (side, pre_pool): (Side, KvCacheId),
         measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<(), RuntimeError> {
-        let compressor = match &c.compressor {
+        let compressor = match c.side(side) {
             Some(v) => v,
             None => return Err(contract(operation)),
         };
@@ -157,7 +171,11 @@ where
         staged: &mut StagedDeviceActivation<B::Allocation>,
         measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<(), RuntimeError> {
-        let compressor = match &c.compressor {
+        let compressor = match work {
+            CompressorWork::Pool(side, ..) | CompressorWork::Norm(side, _) => c.side(side),
+            _ => c.compressor.as_ref(),
+        };
+        let compressor = match compressor {
             Some(v) => v,
             None => return Err(contract(operation)),
         };
@@ -185,7 +203,7 @@ where
         };
         let started = Instant::now();
         let executed = match work {
-            CompressorWork::Pool(pre_pool, first_row) => {
+            CompressorWork::Pool(_, pre_pool, first_row) => {
                 let values =
                     match kv_store.pending_plane_range_view(pre_pool, KvPlane::Key, first_row) {
                         Ok(v) => v,
@@ -196,7 +214,11 @@ where
                         Ok(v) => v,
                         Err(e) => return Err(kv_view_error(operation, pre_pool, e)),
                     };
-                let elements = match compressor.pool.ratio().checked_mul(compressor.pool.width()) {
+                let (ratio, width) = match compressor.pool {
+                    Pool::Plain(pool) => (pool.ratio(), pool.width()),
+                    Pool::Overlapped(pool) => (pool.ratio(), compressor.width),
+                };
+                let elements = match ratio.checked_mul(width) {
                     Some(v) => v,
                     None => return Err(contract(operation)),
                 };
@@ -204,21 +226,59 @@ where
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                backend_memory.execute_compressor_pool(values, scores, bias, compressor.pool, out)
+                match compressor.pool {
+                    Pool::Plain(pool) => {
+                        backend_memory.execute_compressor_pool(values, scores, bias, pool, out)
+                    }
+                    Pool::Overlapped(pool) => {
+                        // Group 0 has no earlier group; later groups read the
+                        // committed rows just before this group's first row.
+                        let previous = if first_row == 0 {
+                            None
+                        } else {
+                            let before = first_row - ratio;
+                            let previous_values = match kv_store.committed_plane_range_view(
+                                pre_pool,
+                                KvPlane::Key,
+                                before,
+                                ratio,
+                            ) {
+                                Ok(v) => v,
+                                Err(e) => return Err(kv_view_error(operation, pre_pool, e)),
+                            };
+                            let previous_scores = match kv_store.committed_plane_range_view(
+                                pre_pool,
+                                KvPlane::Value,
+                                before,
+                                ratio,
+                            ) {
+                                Ok(v) => v,
+                                Err(e) => return Err(kv_view_error(operation, pre_pool, e)),
+                            };
+                            Some(PreviousPoolGroup {
+                                values: previous_values,
+                                scores: previous_scores,
+                            })
+                        };
+                        backend_memory.execute_overlapped_compressor_pool(
+                            previous, values, scores, bias, pool, out,
+                        )
+                    }
+                }
             }
-            CompressorWork::Norm(id) => {
-                let x = match row_view(activations, id, compressor.width, at) {
+            CompressorWork::Norm(_, id) => {
+                let x = match row_view(activations, id, compressor.row, at) {
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                let w = match float_view(weights, c.group, &compressor.norm, compressor.width, at) {
+                let w = match float_view(weights, c.group, &compressor.norm, compressor.row, at) {
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
                 backend_memory.execute_rms_normalization(
                     x,
                     w,
-                    compressor.width,
+                    compressor.row,
                     compressor.norm.dtype,
                     plan.epsilon(),
                     out,
@@ -299,8 +359,11 @@ where
         }
         let started = Instant::now();
         let synchronized = match work {
-            CompressorWork::Pool(..) => backend_memory.synchronize_compressor_pool(),
-            CompressorWork::Norm(_) => backend_memory.synchronize_rms_normalization(),
+            CompressorWork::Pool(..) => match compressor.pool {
+                Pool::Plain(_) => backend_memory.synchronize_compressor_pool(),
+                Pool::Overlapped(_) => backend_memory.synchronize_overlapped_compressor_pool(),
+            },
+            CompressorWork::Norm(..) => backend_memory.synchronize_rms_normalization(),
             CompressorWork::Gather(_) => backend_memory.synchronize_device_copy(),
             CompressorWork::Attend(..) => backend_memory.synchronize_sink_attention(),
         };

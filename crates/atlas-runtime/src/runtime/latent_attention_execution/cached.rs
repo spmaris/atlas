@@ -114,22 +114,23 @@ where
         &mut self,
         operation: usize,
         c: &CheckedLatentAttention,
-        (kv, rotary): (KvCacheId, TailRotaryGeometry),
+        (kv, rotary, side): (KvCacheId, TailRotaryGeometry, Side),
         source: ActivationId,
         measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<(), RuntimeError> {
         let device = self.device_memory.device().id();
-        let bytes = match c.plan.head_dimension().checked_mul(4) {
+        let width = match side {
+            Side::Main => c.plan.head_dimension(),
+            Side::Indexer => match c.side(side) {
+                Some(v) => v.row,
+                None => return Err(contract(operation)),
+            },
+        };
+        let bytes = match width.checked_mul(4) {
             Some(v) => v,
             None => return Err(contract(operation)),
         };
-        let x = match row_span(
-            &self.activation_store,
-            source,
-            c.plan.head_dimension(),
-            device,
-            operation,
-        ) {
+        let x = match row_span(&self.activation_store, source, width, device, operation) {
             Ok(s) => match view(s, 0, bytes, operation) {
                 Ok(v) => v,
                 Err(e) => return Err(e),
@@ -168,13 +169,22 @@ where
                 ));
             }
         }
-        Self::finish_latent_output(
-            &mut self.device_memory,
-            operation,
-            (c, LatentWork::KeyValueRotary(source)),
-            (allocation, offset),
-            measurements,
-        )
+        match side {
+            Side::Main => Self::finish_latent_output(
+                &mut self.device_memory,
+                operation,
+                (c, LatentWork::KeyValueRotary(source)),
+                (allocation, offset),
+                measurements,
+            ),
+            Side::Indexer => Self::finish_indexer_row(
+                &mut self.device_memory,
+                operation,
+                c,
+                (allocation, offset),
+                measurements,
+            ),
+        }
     }
 
     pub(in crate::runtime) fn execute_cached_latent_attention(

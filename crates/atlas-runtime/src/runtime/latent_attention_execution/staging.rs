@@ -202,7 +202,7 @@ where
                 match self.write_key_value_row(
                     operation,
                     c,
-                    (kv, c.key_value_rotary),
+                    (kv, c.key_value_rotary, Side::Main),
                     kv0,
                     measurements,
                 ) {

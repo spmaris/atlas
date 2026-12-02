@@ -1,4 +1,4 @@
-use crate::{AttentionCompression, CompressorGeometry, LatentSinkAttentionPlan};
+use crate::{AttentionCompression, CompressorGeometry, IndexerGeometry, LatentSinkAttentionPlan};
 
 impl LatentSinkAttentionPlan {
     #[must_use]
@@ -14,6 +14,18 @@ impl LatentSinkAttentionPlan {
                 compressor,
                 indexer: None,
             } => Some((ratio, compressor)),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn indexed_compressor(self) -> Option<(u32, CompressorGeometry, IndexerGeometry)> {
+        match self.compression() {
+            AttentionCompression::Compressed {
+                ratio,
+                compressor,
+                indexer: Some(indexer),
+            } => Some((ratio, compressor, indexer)),
             _ => None,
         }
     }

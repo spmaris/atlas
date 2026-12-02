@@ -26,16 +26,20 @@ use crate::KvAttentionError;
 use atlas_backend::{
     ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend, BlockScaledFp8Geometry,
     BlockScaledFp8LinearBackend, CompressorPoolExecutionBackend, CompressorPoolGeometry,
-    DeviceCopyExecutionBackend, KvFakeQuantizationExecutionBackend, KvFakeQuantizationGeometry,
-    LinearExecutionBackend, NumericalExecutionOperation, RmsNormalizationExecutionBackend,
-    SinkAttentionExecutionBackend, SinkAttentionGeometry, TailRotaryExecutionBackend,
-    TailRotaryGeometry, UnweightedRmsGeometry, UnweightedRmsNormalizationExecutionBackend,
-    YarnParameters,
+    DeviceCopyExecutionBackend, HadamardFp4Geometry, IndexerNumerics,
+    KvFakeQuantizationExecutionBackend, KvFakeQuantizationGeometry, LinearExecutionBackend,
+    NumericalExecutionOperation, OverlappedCompressorPoolGeometry, PreviousPoolGroup,
+    RmsNormalizationExecutionBackend, SinkAttentionExecutionBackend, SinkAttentionGeometry,
+    TailRotaryExecutionBackend, TailRotaryGeometry, UnweightedRmsGeometry,
+    UnweightedRmsNormalizationExecutionBackend, YarnParameters,
 };
-use atlas_core::{AttentionPlan, ExecutionContext, KvCacheId, LatentSinkAttentionPlan};
+use atlas_core::{
+    AttentionPlan, CompressorGeometry, ExecutionContext, KvCacheId, LatentSinkAttentionPlan,
+};
 mod cached;
 mod compressor;
 mod compressor_work;
+mod indexed;
 mod latent_work;
 mod staging;
 mod validation;
@@ -94,15 +98,45 @@ struct CheckedLatentAttention {
     qat: Option<QatMode>,
     kv_fake: Option<KvFakeQuantizationGeometry>,
     compressor: Option<CheckedCompressor>,
+    indexer: Option<CheckedIndexer>,
+}
+
+#[derive(Clone, Copy)]
+enum Pool {
+    /// Coefficient 1: one row of `head_dim` channels from `ratio` rows.
+    Plain(CompressorPoolGeometry),
+    /// Coefficient 2: the previous group's first-half channels overlap this group's.
+    Overlapped(OverlappedCompressorPoolGeometry),
+}
+
+impl Pool {
+    fn ratio(self) -> u64 {
+        match self {
+            Self::Plain(pool) => pool.ratio(),
+            Self::Overlapped(pool) => pool.ratio(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Main,
+    Indexer,
+}
+
+struct CheckedIndexer {
+    compressor: CheckedCompressor,
+    hadamard: HadamardFp4Geometry,
 }
 
 struct CheckedCompressor {
     width: u64,
+    row: u64,
     bias: Located,
     key_value: Located,
     gate: Located,
     norm: Located,
-    pool: CompressorPoolGeometry,
+    pool: Pool,
     rotary: TailRotaryGeometry,
     keys: u64,
 }
@@ -114,7 +148,14 @@ struct CompressorRun {
     pre_pool: KvCacheId,
     compressed: Option<KvCacheId>,
     group_first: Option<u64>,
+    indexer: Option<IndexerRun>,
     committed_compressed: u64,
+}
+
+#[derive(Clone, Copy)]
+struct IndexerRun {
+    pre_pool: KvCacheId,
+    compressed: Option<KvCacheId>,
 }
 
 #[derive(Clone, Copy)]
@@ -126,8 +167,8 @@ enum LatentKeys {
 
 #[derive(Clone, Copy)]
 enum CompressorWork {
-    Pool(KvCacheId, u64),
-    Norm(ActivationId),
+    Pool(Side, KvCacheId, u64),
+    Norm(Side, ActivationId),
     Gather(CompressorRun),
     Attend(ActivationId, ActivationId),
 }

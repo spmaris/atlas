@@ -81,6 +81,10 @@ pub enum KvAttentionError {
         "operation {operation} has a compressor of coefficient {coefficient}; only coefficient 1 is supported"
     )]
     CompressorGeometryUnsupported { operation: usize, coefficient: u32 },
+    #[error("operation {operation} has an indexer and needs the caches of its indexer compressor")]
+    IndexerCachesRequired { operation: usize },
+    #[error("operation {operation} has no indexer but was given indexer caches")]
+    IndexerCachesUnexpected { operation: usize },
     #[error("operation {operation} was given KV cache {cache:?} for more than one role")]
     CachesAliased { operation: usize, cache: KvCacheId },
     #[error(

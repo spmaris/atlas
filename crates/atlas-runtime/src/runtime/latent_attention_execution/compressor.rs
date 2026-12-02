@@ -31,12 +31,19 @@ pub(super) fn first_aliased_cache(
 }
 
 impl CompressorRun {
-    fn extended(self) -> [Option<KvCacheId>; 3] {
-        let completed = match (self.compressed, self.group_first) {
-            (Some(cache), Some(_)) => Some(cache),
-            _ => None,
-        };
-        [Some(self.window), Some(self.pre_pool), completed]
+    /// The caches this step extends, in extension order: window, main pre-pool,
+    /// main compressed, indexer pre-pool, indexer compressed.
+    fn extended(self) -> [Option<KvCacheId>; 5] {
+        let completes = self.group_first.is_some();
+        let completed = |cache: Option<KvCacheId>| if completes { cache } else { None };
+        [
+            Some(self.window),
+            Some(self.pre_pool),
+            completed(self.compressed),
+            self.indexer.map(|indexer| indexer.pre_pool),
+            self.indexer
+                .and_then(|indexer| completed(indexer.compressed)),
+        ]
     }
 }
 
@@ -178,10 +185,6 @@ where
         slots: &mut [Option<ActivationId>; SLOTS],
         measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<ActivationId, RuntimeError> {
-        let compressor = match &c.compressor {
-            Some(v) => v,
-            None => return Err(contract(operation)),
-        };
         let kv0 = match slots[6] {
             Some(v) => v,
             None => return Err(contract(operation)),
@@ -189,7 +192,7 @@ where
         match self.write_key_value_row(
             operation,
             c,
-            (run.window, c.key_value_rotary),
+            (run.window, c.key_value_rotary, Side::Main),
             kv0,
             measurements,
         ) {
@@ -200,58 +203,36 @@ where
             Ok(()) => {}
             Err(e) => return Err(e),
         }
-        match self.write_pre_pool_rows(operation, c, run.pre_pool, measurements) {
+        match self.write_pre_pool_rows(operation, c, (Side::Main, run.pre_pool), measurements) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
-        if let Some(first) = run.group_first {
-            let compressed = match run.compressed {
-                Some(v) => v,
-                None => return Err(contract(operation)),
-            };
-            let pooled = match self.latent_intermediate(
-                operation,
-                execution,
-                c,
-                LatentWork::Compressed(CompressorWork::Pool(run.pre_pool, first)),
-                slots,
-                POOLED_SLOT,
-                measurements,
-            ) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let normalized = match self.latent_intermediate(
-                operation,
-                execution,
-                c,
-                LatentWork::Compressed(CompressorWork::Norm(pooled)),
-                slots,
-                POOLED_NORM_SLOT,
-                measurements,
-            ) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            match self.retire_attention(slots, POOLED_SLOT) {
-                Ok(()) => {}
-                Err(e) => return Err(e),
-            }
-            match self.write_key_value_row(
+        if let (Some(indexer), true) = (run.indexer, c.indexer.is_some()) {
+            match self.write_pre_pool_rows(
                 operation,
                 c,
-                (compressed, compressor.rotary),
-                normalized,
+                (Side::Indexer, indexer.pre_pool),
                 measurements,
             ) {
-                Ok(()) => {}
-                Err(e) => return Err(e),
-            }
-            match self.retire_attention(slots, POOLED_NORM_SLOT) {
                 Ok(()) => {}
                 Err(e) => return Err(e),
             }
         }
+        if let Some(first) = run.group_first {
+            match self.build_group_rows(operation, execution, c, (run, first), slots, measurements)
+            {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let run = if c.indexer.is_some() {
+            CompressorRun {
+                compressed: None,
+                ..run
+            }
+        } else {
+            run
+        };
         self.latent_intermediate(
             operation,
             execution,
@@ -272,8 +253,8 @@ where
         indexer: Option<CompressorCaches>,
         execution: ExecutionContext,
     ) -> Result<CompressorRun, RuntimeError> {
-        let (ratio, width) = match &c.compressor {
-            Some(compressor) => (compressor.pool.ratio(), compressor.width),
+        let (ratio, row, width) = match &c.compressor {
+            Some(compressor) => (compressor.pool.ratio(), compressor.row, compressor.width),
             None => return Err(contract(operation)),
         };
         let position = execution.token_position().value();
@@ -281,23 +262,80 @@ where
             Some(v) => v,
             None => return Err(contract(operation)),
         };
-        let CompressorCaches {
-            pre_pool,
-            compressed,
-        } = main;
+        let pre_pool = main.pre_pool;
         if let Some(cache) = first_aliased_cache(window, main, indexer) {
             return Err(kv_error(KvAttentionError::CachesAliased {
                 operation,
                 cache,
             }));
         }
-        if indexer.is_some() {
-            return Err(contract(operation));
+        // An indexed layer needs both caches of its indexer compressor and any other
+        // layer must not be given them.
+        match (&c.indexer, indexer) {
+            (Some(_), None) => {
+                return Err(kv_error(KvAttentionError::IndexerCachesRequired {
+                    operation,
+                }));
+            }
+            (None, Some(_)) => {
+                return Err(kv_error(KvAttentionError::IndexerCachesUnexpected {
+                    operation,
+                }));
+            }
+            _ => {}
         }
         let first_row = match self.validate_latent_kv_cache(operation, c, window, execution) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
+        let completes = rows % ratio == 0;
+        let compressed =
+            match self.check_compressor_caches(operation, (main, row, width), (position, ratio)) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+        let indexer_run = match (&c.indexer, indexer) {
+            (Some(checked), Some(caches)) => {
+                let checked = &checked.compressor;
+                match self.check_compressor_caches(
+                    operation,
+                    (caches, checked.row, checked.width),
+                    (position, ratio),
+                ) {
+                    Ok(compressed) => Some(IndexerRun {
+                        pre_pool: caches.pre_pool,
+                        compressed,
+                    }),
+                    Err(e) => return Err(e),
+                }
+            }
+            _ => None,
+        };
+        Ok(CompressorRun {
+            window,
+            first_row,
+            pre_pool,
+            compressed,
+            group_first: if completes { Some(rows - ratio) } else { None },
+            indexer: indexer_run,
+            committed_compressed: position / ratio,
+        })
+    }
+
+    /// Checks one compressor's caches against the position and returns its
+    /// compressed cache when it holds, or this step completes, a row. The
+    /// pre-pool cache holds exactly the earlier rows; the compressed cache holds
+    /// one row per earlier group.
+    fn check_compressor_caches(
+        &self,
+        operation: usize,
+        (caches, row, width): (CompressorCaches, u64, u64),
+        (position, ratio): (u64, u64),
+    ) -> Result<Option<KvCacheId>, RuntimeError> {
+        let CompressorCaches {
+            pre_pool,
+            compressed,
+        } = caches;
         let (committed, capacity) =
             match self.check_cache(operation, pre_pool, KvCacheRole::KeyAndValuePlanes, width) {
                 Ok(v) => v,
@@ -318,12 +356,12 @@ where
                 capacity,
             }));
         }
-        let completes = rows % ratio == 0;
+        let completes = (position + 1) % ratio == 0;
         let committed_compressed = position / ratio;
-        let compressed = match compressed {
+        match compressed {
             Some(cache) => {
                 let (committed, capacity) =
-                    match self.check_cache(operation, cache, KvCacheRole::KeyValue, width) {
+                    match self.check_cache(operation, cache, KvCacheRole::KeyValue, row) {
                         Ok(v) => v,
                         Err(e) => return Err(e),
                     };
@@ -342,24 +380,16 @@ where
                         capacity,
                     }));
                 }
-                Some(cache)
+                Ok(Some(cache))
             }
-            None if rows >= ratio => {
-                return Err(kv_error(KvAttentionError::CompressedCacheRequired {
+            None if position + 1 >= ratio => {
+                Err(kv_error(KvAttentionError::CompressedCacheRequired {
                     operation,
                     position,
-                }));
+                }))
             }
-            None => None,
-        };
-        Ok(CompressorRun {
-            window,
-            first_row,
-            pre_pool,
-            compressed,
-            group_first: if completes { Some(rows - ratio) } else { None },
-            committed_compressed,
-        })
+            None => Ok(None),
+        }
     }
 
     fn check_cache(
