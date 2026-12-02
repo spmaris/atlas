@@ -144,7 +144,14 @@ fn event_loop(
         if is_quit(&key) {
             return Ok(());
         }
-        match key.code {
+        // A line feed reaches crossterm as Ctrl+J; terminals and pasted text
+        // send it for Enter. Other control chords are not text.
+        let code = match (key.code, key.modifiers.contains(KeyModifiers::CONTROL)) {
+            (KeyCode::Char('j'), true) => KeyCode::Enter,
+            (KeyCode::Char(_), true) => continue,
+            (code, _) => code,
+        };
+        match code {
             KeyCode::Char(character) => view.type_char(character),
             KeyCode::Backspace => view.backspace(),
             KeyCode::Enter => {
