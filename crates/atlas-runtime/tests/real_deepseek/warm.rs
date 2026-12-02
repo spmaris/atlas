@@ -192,7 +192,7 @@ fn check_runs(label: &str, runs: &[Run], refusal: Option<String>, cold_fnv: u64,
     }
 }
 
-fn capacities_for(
+pub(crate) fn capacities_for(
     plan: &ModelPlan,
     extra_routed_selections: u64,
 ) -> Result<Capacities, HarnessError> {

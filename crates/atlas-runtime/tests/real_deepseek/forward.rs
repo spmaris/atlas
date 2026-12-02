@@ -36,6 +36,8 @@ use atlas_runtime::{
 mod consistency;
 mod stepped;
 mod stepped_slots;
+#[cfg(feature = "rocm")]
+mod warm_profile;
 
 use consistency::{
     assert_cold_accounting, assert_stepped, expected_bytes, routed_bytes, selected_layers,

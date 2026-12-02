@@ -551,3 +551,123 @@ experts resident, the best case; token 1 is one arbitrary different token, not a
 estimate. The stores never evict, so the ROCm test gives the stores one extra token's routed
 bytes (3,449,290,752 per store) of capacity; with the one-token derivation run 4 is refused with
 `InsufficientHostCapacity` (group 968, required 13,369,344, available 6,305,386).
+
+## Warm token profile
+
+Where the 4.1 s of a warm ROCm token goes. Two ignored ROCm tests in the `real_deepseek` binary,
+measurement only (no assertion on time, no production change):
+
+- `forward/warm_profile.rs`, `warm_token_profile_rocm_f32`: one `Runtime` runs token 0 cold, once
+  unstepped warm, then twice warm operation by operation (the stepped machinery of
+  `forward/stepped.rs`, without stage readback). Each plan step is timed with `Instant`. No extra
+  synchronization is needed: every public execute action already ends in the backend's
+  `synchronize_*` (`hipDeviceSynchronize`) before it returns, so a step's wall time includes its GPU
+  work. A routing step covers `Routing` and `SparseExperts` together (`route_and_execute`). The four
+  logits fingerprints must agree.
+- `kernel_micro.rs`, `kernel_micro_rocm`: the dominant kernels at real geometries on synthetic
+  bytes, mean of 20 launch-plus-synchronize calls (needs a device, no checkpoint).
+
+```bash
+ATLAS_ROCM_TEST_ORDINAL=0 ATLAS_DEEPSEEK_V4_ROOT=$PWD/models/DeepSeek-V4-Flash cargo test -p atlas-runtime --all-features --release --test real_deepseek -- --ignored warm_token_profile --test-threads=1 --nocapture
+ATLAS_ROCM_TEST_ORDINAL=0 cargo test -p atlas-runtime --all-features --release --test real_deepseek -- --ignored kernel_micro --test-threads=1 --nocapture
+```
+
+Measured 2026-12-02 (gfx1100, `NoneF32`, token 0, position 0; not performance claims). Warm
+unstepped wall 4130 ms; warm stepped wall 4126 ms and 4149 ms (the step sum matches; activation
+evictions total under 0.5 ms). Per operation kind, stepped run 1 (run 2 within 2 %):
+
+| kind | count | total ms | mean ms | max ms | share |
+|---|---|---|---|---|---|
+| StreamMix (hc coefficients, mix, norm) | 86 | 1635.0 | 19.01 | 19.90 | 39.6 % |
+| Attention | 43 | 1380.5 | 32.11 | 33.18 | 33.5 % |
+| Routing + SparseExperts | 43 | 657.8 | 15.30 | 16.00 | 15.9 % |
+| StreamCombine (hc post) | 86 | 365.6 | 4.25 | 5.07 | 8.9 % |
+| LanguageModelHead | 1 | 81.1 | 81.13 | 81.13 | 2.0 % |
+| StreamCollapse | 1 | 5.0 | 4.97 | 4.97 | 0.1 % |
+| FinalNormalization | 1 | 0.44 | 0.44 | 0.44 | 0.0 % |
+| Embedding | 1 | 0.19 | 0.19 | 0.19 | 0.0 % |
+
+Top single ops: LanguageModelHead 81 to 93 ms, then Attention layers at 32.8 to 33.8 ms (all 43
+layers are within about 3 % of each other: the cost is per layer, not per token content).
+
+Kernel micro-timings (ms per launch plus synchronize, real shapes):
+
+| kernel | shape | ms |
+|---|---|---|
+| hc coefficients | 4 streams x 4096 | 16.4 |
+| hc post | 4 x 4096 | 4.23 |
+| hc mix | 4 x 4096 | 2.19 |
+| sink attention | 64 heads x 512, 1 key | 15.2 |
+| unweighted head rms | 64 x 512 | 3.1 |
+| tail rotary | 64 x 512 | 1.75 |
+| fp8 linear wq_b | 1024 -> 32768 | 4.0 |
+| fp8 linear wo_b | 8192 -> 4096 | 1.02 |
+| fp8 linear wq_a | 4096 -> 1024 | 0.67 |
+| fp8 linear wo_a group (x8) | 4096 -> 1024 | 0.40 |
+| fp8 linear wkv | 4096 -> 512 | 0.45 |
+| packed f4 expert w1 or w3 | 4096 -> 2048 | 0.5 |
+| packed f4 expert w2 | 2048 -> 4096 | 0.25 |
+
+These reconstruct the step times: StreamMix is the hc coefficients kernel (16.4) plus mix (2.2);
+StreamCombine is hc post (4.2); Attention is sink attention (15.2) plus about 9.7 of fp8 linears
+plus head rms (3.1) and rotaries (about 3.5); Routing is 7 experts x (2 x 0.5 + 0.25) plus the
+single-thread pointwise kernels.
+
+Causes (file:line under `crates/atlas-backend-rocm/native/`):
+
+- `atlas_hyper_connection.hip:58-100`, launched `dim3(1), dim3(1)` at `:173`: ONE thread computes
+  the norm factor over 16384 values and 24 dot products of length 16384 (`dot_blocked`, `:16-25`)
+  plus the 20-iteration Sinkhorn. `hyper_connection_mix` (`:103`, launch `:191`) and
+  `hyper_connection_post` (`:108`, launch `:208`) are single-thread loops over 4096 columns.
+- `atlas_latent_attention.hip:95-126` `sink_attention`, launched `dim3(1), dim3(1)` at `:196`: one
+  thread loops over all 64 heads, each a 512-long blocked dot, three `expf` per key, a 512-long
+  accumulation and a divide pass. `unweighted_rms` (`:40-66`, launch `:154`) and `tail_rotary`
+  (`:69-87`, launch `:174`) are single-thread loops over the rows.
+- `atlas_block_scaled_fp8.hip:32-52` and `atlas_expert.hip:21-40`: one thread per output row, 64
+  threads per block (`:79`, `:54`). The parallelism is the row count (32768 for wq_b, only 512
+  for wkv) and each thread reads its own row at a stride of `columns` bytes, so a wavefront's
+  loads are uncoalesced; wq_b moves 33.5 MB in 4 ms, about 8 GB/s. The decode of E4M3 or E2M1 is
+  per element inside the serial dot.
+- `atlas_expert.hip:7-13` `pointwise` (silu, multiply, scale), launched `dim3(1), dim3(1)`
+  (`:70-72`): single thread over 2048 elements per call.
+- `atlas_linear.hip:6-54` (LM head 129280 rows x 4096): same one-thread-per-row shape, 81 to 93 ms.
+- Host side: every operation of the attention and expert path is its own launch followed by
+  `hipDeviceSynchronize` (`latent_work.rs:286-299`, `expert_work.rs:333-338`), about 25 launches
+  per layer. The kernels are tens of microseconds to milliseconds each, so the sync round trips are
+  minor next to the single-thread kernels. No allocation or readback was observed inside a warm
+  step (activation eviction totals under 0.5 ms).
+
+Parity constraint and whether an order-preserving parallel form exists (ADR 0015 decision 3: the
+mHC and attention kernels are bit-exact with the CPU reference; only `expf`, `sinf`, `cosf` may
+differ in the last bit; multiply and add are never fused, `#pragma clang fp contract(off)`):
+
+- FP8 linear, packed F4 and LM head: the fixed order is per output row (128-element block partial
+  summed sequentially, partial times scale added to the row accumulator, blocks ascending; 32
+  columns for F4). Rows are independent, so a parallel form is order-preserving: more rows in
+  flight, coalesced or LDS-staged weight loads, one wavefront per row group, still one sequential
+  accumulator per row (or lanes that each own a whole 128-block partial, then a sequential
+  ascending combine of the block partials, which is the same sum). No tolerance needed.
+- hc coefficients: the 24 rows of `hc_fn @ x` and the norm factor are independent dot products, each
+  with the fixed blocked order, so they can run as 24 (+1) parallel blocks, and within a dot the
+  128-element block partials can be computed by different lanes and combined ascending in a fixed
+  order: bit-exact. The Sinkhorn (4x4, 20 iterations) is tiny, sequential, stays on one thread.
+  `expf` is already allowed to differ.
+- hc mix and post: elementwise over the 4096 columns with a fixed j (stream) order per element, so
+  one thread per column keeps the order exactly.
+- sink attention: heads are independent (one block per head); within a head the 512-long blocked
+  dot is order-fixed but its 128-blocks are independent partials; the weighted sum over keys is
+  per output element `d` in key order (one thread per `d`). Order-preserving. The `expf` is a
+  permitted last-bit difference.
+- unweighted rms, tail rotary, pointwise: per-row and per-element independent; order-preserving
+  (rms keeps the blocked dot order per row).
+- No kernel here needs a tolerance instead of bit equality if the per-row block partial order is
+  kept; a different reduction tree (for example a wavefront tree sum inside a 128-block) would
+  change the rounding and would need a tolerance and a new ADR decision.
+
+Reading: the warm token is at least about 70 % (micro-timing estimate) in kernels that run on a single GPU thread (hc coefficients,
+mix, post, sink attention, head rms, rotary, pointwise) and most of the rest in row-per-thread
+linears with uncoalesced loads (fp8 linears of attention, experts, LM head). The fixed summation
+orders do not prevent parallelising either family. Not measured here: kernel-only GPU time
+without per-launch synchronization, and the individual attention sub-operations inside the real flow
+(the micro numbers are standalone, on synthetic values; the routed-expert pointwise kernels and
+the router were not micro-timed).
