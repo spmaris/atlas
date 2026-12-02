@@ -42,7 +42,10 @@ pub use error::{
     KvCacheViewError, LinearContract, ResidencyError, RuntimeDeviceCapacityError, RuntimeError,
     SchedulerError,
 };
-pub use generation::{GenerationOutcome, GenerationRequest, GenerationStep, logits_digest};
+pub use generation::{
+    GenerationControl, GenerationObserver, GenerationOutcome, GenerationRequest, GenerationStep,
+    GenerationStopReason, logits_digest,
+};
 pub use host_store::{HostStore, HostStoreCapacity, HostTensorBuffer, HostWeightGroup};
 pub use kv_cache_store::{
     DeviceKvCache, DeviceKvCacheSpan, KvCacheCommitFailure, KvCacheExtension,

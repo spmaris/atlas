@@ -7,3 +7,4 @@ mod forward_synthetic;
 mod generation_synthetic;
 mod kv_cache_attention;
 mod window_only_generation;
+mod window_only_prompt;

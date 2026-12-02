@@ -23,16 +23,16 @@ use atlas_testkit::forward_fixture::*;
 use atlas_testkit::ok;
 include!("support/forward_oracle.rs");
 
-const TRACE: u64 = 7300;
-const INITIAL: u64 = 3;
+pub(crate) const TRACE: u64 = 7300;
+pub(crate) const INITIAL: u64 = 3;
 /// Bytes of one token's KV rows over both layers: 2 planes * 8 floats * 4 bytes
 /// per layer per row.
-const KV_ROW_BYTES: u64 = 2 * 2 * 8 * 4;
-const ACTIVATIONS: u64 = 1024;
+pub(crate) const KV_ROW_BYTES: u64 = 2 * 2 * 8 * 4;
+pub(crate) const ACTIVATIONS: u64 = 1024;
 
-type Rt = Runtime<ReferenceDeviceMemory>;
+pub(crate) type Rt = Runtime<ReferenceDeviceMemory>;
 
-fn runtime_with(
+pub(crate) fn runtime_with(
     weights: Option<&std::collections::BTreeMap<String, Vec<f32>>>,
     activations: u64,
     kv_bytes: u64,
@@ -97,7 +97,7 @@ fn request(count: u64) -> GenerationRequest {
 /// Weights whose language-model head is replaced by a fixed pseudo-random
 /// table. With the stock head every selection is token 11; this head gives a
 /// run whose tokens change, so feeding the selection back is observable.
-fn varied_head_weights() -> std::collections::BTreeMap<String, Vec<f32>> {
+pub(crate) fn varied_head_weights() -> std::collections::BTreeMap<String, Vec<f32>> {
     let config = SyntheticMoeConfig::tiny();
     let (_dir, _checkpoint, mut weights) = build_synthetic_checkpoint(&config);
     let head = weights.get_mut("lm_head.weight").expect("lm_head");
@@ -144,11 +144,11 @@ fn reference_run(
     steps
 }
 
-fn memory_events(runtime: &Rt) -> usize {
+pub(crate) fn memory_events(runtime: &Rt) -> usize {
     ok(runtime.device_memory().probe().events()).len()
 }
 
-fn assert_clean(runtime: &Rt) {
+pub(crate) fn assert_clean(runtime: &Rt) {
     assert_eq!(runtime.kv_cache_store().resident_ids(), vec![]);
     assert_eq!(runtime.kv_cache_store().resident_bytes(), 0);
     assert_eq!(runtime.kv_cache_store().reserved_bytes(), 0);

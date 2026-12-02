@@ -1,7 +1,22 @@
 use super::*;
-use crate::{GenerationError, GenerationOutcome, GenerationRequest, GenerationStep};
+use crate::{
+    GenerationControl, GenerationError, GenerationObserver, GenerationOutcome, GenerationRequest,
+    GenerationStep, GenerationStopReason,
+};
 
 mod caches;
+
+struct AlwaysContinue;
+
+impl GenerationObserver for AlwaysContinue {
+    fn generated(&mut self, _step: &GenerationStep) -> GenerationControl {
+        GenerationControl::Continue
+    }
+}
+
+fn nanoseconds(elapsed: std::time::Duration) -> u64 {
+    u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+}
 
 fn failure(error: GenerationError) -> RuntimeError {
     RuntimeError::Generation(Box::new(error))
@@ -55,16 +70,31 @@ where
         + Bf16RoundingExecutionBackend
         + BoundedF32ReadbackBackend,
 {
+    /// Generates up to `request.max_generated_tokens()` tokens, one forward
+    /// per token, feeding each selection back as the next input.
     pub fn generate(
         &mut self,
         request: GenerationRequest,
     ) -> Result<GenerationOutcome, RuntimeError> {
+        self.generate_observed(request, &mut AlwaysContinue)
+    }
+
+    /// [`Runtime::generate`] that hands each generated token to `observer`
+    /// right after its step is recorded, never for a prompt token. The
+    /// observer's `Stop` ends the run with `GenerationStopReason::Observer`;
+    /// the caches are evicted on that exit too.
+    pub fn generate_observed(
+        &mut self,
+        request: GenerationRequest,
+        observer: &mut dyn GenerationObserver,
+    ) -> Result<GenerationOutcome, RuntimeError> {
         let started = Instant::now();
-        let result = self.run_generation(request, started);
+        let result = self.run_generation(&request, observer, started);
         match &result {
             Ok(outcome) => tracing::info!(
                 execution_trace_id = request.trace().value(),
                 start_position = request.start_position().value(),
+                prompt_tokens = outcome.prompt_tokens,
                 requested_tokens = request.max_generated_tokens(),
                 generated_tokens = outcome.tokens.len(),
                 checkpoint_bytes = outcome.checkpoint_bytes,
@@ -87,7 +117,8 @@ where
 
     fn run_generation(
         &mut self,
-        request: GenerationRequest,
+        request: &GenerationRequest,
+        observer: &mut dyn GenerationObserver,
         started: Instant,
     ) -> Result<GenerationOutcome, RuntimeError> {
         let count = request.max_generated_tokens();
@@ -95,6 +126,15 @@ where
         if count == 0 {
             return Err(failure(GenerationError::ZeroTokens));
         }
+        let prompt_tokens = match u64::try_from(request.prompt().len()) {
+            Ok(0) => return Err(failure(GenerationError::EmptyPrompt)),
+            Ok(value) => value,
+            Err(_) => {
+                return Err(failure(GenerationError::AccountingOverflow {
+                    quantity: "prompt tokens",
+                }));
+            }
+        };
         if start.checked_add(count).is_none() {
             return Err(failure(GenerationError::PositionOverflow {
                 start_position: start,
@@ -114,7 +154,21 @@ where
                 }));
             }
         };
-        let plan = match self.plan_generation_caches(count) {
+        // Every forward but the last selection's feeds a row: the prompt, then
+        // all generated tokens but the last. Added to the count rather than to
+        // the total so a huge count still reaches the capacity refusal.
+        let rows = match prompt_tokens
+            .checked_sub(1)
+            .and_then(|earlier| count.checked_add(earlier))
+        {
+            Some(value) => value,
+            None => {
+                return Err(failure(GenerationError::AccountingOverflow {
+                    quantity: "KV rows",
+                }));
+            }
+        };
+        let plan = match self.plan_generation_caches(rows) {
             Ok(value) => value,
             Err(error) => return Err(failure(error)),
         };
@@ -142,7 +196,7 @@ where
             Ok(value) => value,
             Err(error) => return Err(failure(error)),
         };
-        let looped = self.generation_loop(request, &caches, &mut tokens, &mut steps);
+        let looped = self.generation_loop(request, observer, &caches, &mut tokens, &mut steps);
         let (cleanup, additional) = self.evict_generation_caches(&caches);
         let completed_steps = match u64::try_from(steps.len()) {
             Ok(value) => value,
@@ -160,12 +214,12 @@ where
                 cleanup,
                 additional_cleanup_failures: additional,
             })),
-            (Ok(()), Some(first)) => Err(failure(GenerationError::CacheEviction {
+            (Ok(_), Some(first)) => Err(failure(GenerationError::CacheEviction {
                 completed_steps,
                 first,
                 additional_failures: additional,
             })),
-            (Ok(()), None) => {
+            (Ok((stop_reason, prompt_nanoseconds)), None) => {
                 let (checkpoint_bytes, h2d_bytes) = match totals(&steps) {
                     Ok(value) => value,
                     Err(error) => return Err(failure(error)),
@@ -173,6 +227,9 @@ where
                 Ok(GenerationOutcome {
                     tokens,
                     steps,
+                    stop_reason,
+                    prompt_tokens,
+                    prompt_nanoseconds,
                     checkpoint_bytes,
                     h2d_bytes,
                     kv_cache_bytes: plan.bytes,
@@ -184,22 +241,39 @@ where
 
     fn generation_loop(
         &mut self,
-        request: GenerationRequest,
+        request: &GenerationRequest,
+        observer: &mut dyn GenerationObserver,
         caches: &[(u32, KvCacheId)],
         tokens: &mut Vec<TokenId>,
         steps: &mut Vec<GenerationStep>,
-    ) -> Result<(), (u64, RuntimeError)> {
-        let mut input_token = request.initial_token();
-        for position in 0..request.max_generated_tokens() {
-            let at = TokenPosition::new(position);
-            let execution = ExecutionContext::new(request.trace(), input_token, at);
-            let step_started = Instant::now();
-            let forward = self.execute_forward(execution, Some(caches));
-            let latency_nanoseconds = step_started.elapsed().as_nanos();
-            let outcome = match forward {
-                Ok(value) => value,
+    ) -> Result<(GenerationStopReason, u64), (u64, RuntimeError)> {
+        let (last, earlier) = match request.prompt().split_last() {
+            Some(value) => value,
+            None => return Err((0, RuntimeError::ForwardContract)),
+        };
+        let prefill_started = Instant::now();
+        for (position, token) in (0_u64..).zip(earlier) {
+            match self.forward_position(request, caches, *token, position) {
+                Ok((outcome, _)) => match self.evict_activation(outcome.logits()) {
+                    Ok(_) => {}
+                    Err(error) => return Err((position, error)),
+                },
                 Err(error) => return Err((position, error)),
-            };
+            }
+        }
+        let prompt_nanoseconds = nanoseconds(prefill_started.elapsed());
+        let first = match u64::try_from(earlier.len()) {
+            Ok(value) => value,
+            Err(_) => return Err((0, RuntimeError::ForwardContract)),
+        };
+        let mut input_token = *last;
+        for position in first..first.saturating_add(request.max_generated_tokens()) {
+            let at = TokenPosition::new(position);
+            let (outcome, latency_nanoseconds) =
+                match self.forward_position(request, caches, input_token, position) {
+                    Ok(value) => value,
+                    Err(error) => return Err((position, error)),
+                };
             // The logits stay resident after a forward; release them so one
             // token's activation capacity serves any count.
             match self.evict_activation(outcome.logits()) {
@@ -225,8 +299,35 @@ where
                 kv_committed_rows,
                 kv_capacity_rows,
             });
+            let control = match steps.last() {
+                Some(step) => observer.generated(step),
+                None => return Err((position, RuntimeError::ForwardContract)),
+            };
+            if request.stop_token() == Some(selected_token) {
+                return Ok((GenerationStopReason::StopToken, prompt_nanoseconds));
+            }
+            if control == GenerationControl::Stop {
+                return Ok((GenerationStopReason::Observer, prompt_nanoseconds));
+            }
             input_token = selected_token;
         }
-        Ok(())
+        Ok((GenerationStopReason::TokenLimit, prompt_nanoseconds))
+    }
+
+    fn forward_position(
+        &mut self,
+        request: &GenerationRequest,
+        caches: &[(u32, KvCacheId)],
+        token: TokenId,
+        position: u64,
+    ) -> Result<(ForwardOutcome, u128), RuntimeError> {
+        let execution = ExecutionContext::new(request.trace(), token, TokenPosition::new(position));
+        let started = Instant::now();
+        let forward = self.execute_forward(execution, Some(caches));
+        let latency_nanoseconds = started.elapsed().as_nanos();
+        match forward {
+            Ok(outcome) => Ok((outcome, latency_nanoseconds)),
+            Err(error) => Err(error),
+        }
     }
 }

@@ -2,17 +2,18 @@ use atlas_core::{ExecutionTraceId, TokenId, TokenPosition};
 
 use crate::TokenSummary;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GenerationRequest {
     trace: ExecutionTraceId,
-    initial_token: TokenId,
+    prompt: Vec<TokenId>,
     start_position: TokenPosition,
     max_generated_tokens: u64,
+    stop_token: Option<TokenId>,
 }
 
 impl GenerationRequest {
     #[must_use]
-    pub const fn new(
+    pub fn new(
         trace: ExecutionTraceId,
         initial_token: TokenId,
         start_position: TokenPosition,
@@ -20,10 +21,32 @@ impl GenerationRequest {
     ) -> Self {
         Self {
             trace,
-            initial_token,
+            prompt: vec![initial_token],
             start_position,
             max_generated_tokens,
+            stop_token: None,
         }
+    }
+
+    #[must_use]
+    pub const fn from_prompt(
+        trace: ExecutionTraceId,
+        prompt: Vec<TokenId>,
+        max_generated_tokens: u64,
+    ) -> Self {
+        Self {
+            trace,
+            prompt,
+            start_position: TokenPosition::new(0),
+            max_generated_tokens,
+            stop_token: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_stop_token(mut self, token: TokenId) -> Self {
+        self.stop_token = Some(token);
+        self
     }
 
     #[must_use]
@@ -32,8 +55,13 @@ impl GenerationRequest {
     }
 
     #[must_use]
-    pub const fn initial_token(&self) -> TokenId {
-        self.initial_token
+    pub fn initial_token(&self) -> Option<TokenId> {
+        self.prompt.first().copied()
+    }
+
+    #[must_use]
+    pub fn prompt(&self) -> &[TokenId] {
+        &self.prompt
     }
 
     #[must_use]
@@ -45,6 +73,28 @@ impl GenerationRequest {
     pub const fn max_generated_tokens(&self) -> u64 {
         self.max_generated_tokens
     }
+
+    #[must_use]
+    pub const fn stop_token(&self) -> Option<TokenId> {
+        self.stop_token
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GenerationControl {
+    Continue,
+    Stop,
+}
+
+pub trait GenerationObserver {
+    fn generated(&mut self, step: &GenerationStep) -> GenerationControl;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GenerationStopReason {
+    TokenLimit,
+    StopToken,
+    Observer,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,6 +161,9 @@ impl GenerationStep {
 pub struct GenerationOutcome {
     pub(crate) tokens: Vec<TokenId>,
     pub(crate) steps: Vec<GenerationStep>,
+    pub(crate) stop_reason: GenerationStopReason,
+    pub(crate) prompt_tokens: u64,
+    pub(crate) prompt_nanoseconds: u64,
     pub(crate) checkpoint_bytes: u64,
     pub(crate) h2d_bytes: u64,
     pub(crate) kv_cache_bytes: u64,
@@ -126,6 +179,21 @@ impl GenerationOutcome {
     #[must_use]
     pub fn steps(&self) -> &[GenerationStep] {
         &self.steps
+    }
+
+    #[must_use]
+    pub const fn stop_reason(&self) -> GenerationStopReason {
+        self.stop_reason
+    }
+
+    #[must_use]
+    pub const fn prompt_tokens(&self) -> u64 {
+        self.prompt_tokens
+    }
+
+    #[must_use]
+    pub const fn prompt_nanoseconds(&self) -> u64 {
+        self.prompt_nanoseconds
     }
 
     #[must_use]

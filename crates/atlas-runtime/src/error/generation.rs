@@ -4,6 +4,8 @@ use super::*;
 pub enum GenerationError {
     #[error("generation must produce at least one token")]
     ZeroTokens,
+    #[error("generation needs a prompt of at least one token")]
+    EmptyPrompt,
     #[error("generation starts at token position 0 and cannot resume at {start_position}")]
     NonZeroStartPosition { start_position: u64 },
     #[error("start position {start_position} plus {tokens} tokens overflows the position range")]
@@ -17,7 +19,7 @@ pub enum GenerationError {
         source: std::collections::TryReserveError,
     },
     #[error(
-        "operation {operation} uses latent-sink attention, which cannot generate more than one token"
+        "operation {operation} uses latent-sink attention, which cannot run more than one forward position"
     )]
     LatentSinkSequence { operation: usize },
     #[error("KV-cache geometry of layer {layer} is invalid")]
