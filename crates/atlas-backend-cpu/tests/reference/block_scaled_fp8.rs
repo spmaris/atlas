@@ -179,8 +179,9 @@ fn partial_sum_per_k_block_is_formed_before_the_scale_is_applied() {
     assert_eq!(actual[0], 1.0 + 2f32.powi(-17));
     // A flat sequential f32 sum over the same products rounds every 2^-24 away.
     let mut flat = 0f32;
-    for k in 0..256 {
-        flat += fixture.x[k] * 1.0;
+    assert!(fixture.x.len() >= 256);
+    for value in fixture.x.iter().take(256) {
+        flat += value * 1.0;
     }
     assert_eq!(flat, 1.0);
     assert_ne!(actual[0].to_bits(), flat.to_bits());

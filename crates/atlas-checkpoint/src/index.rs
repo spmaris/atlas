@@ -262,7 +262,6 @@ impl CheckpointIndex {
     pub fn shards(&self) -> &[ShardInfo] {
         &self.shards
     }
-    #[must_use]
     pub fn tensors(&self) -> impl ExactSizeIterator<Item = &IndexedTensor> {
         self.tensors_by_name.values()
     }

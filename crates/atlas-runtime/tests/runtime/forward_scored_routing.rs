@@ -423,7 +423,8 @@ fn forward_pass_with_hashed_and_scored_routing_matches_the_scalar_oracle() {
         outcome.selected_token(),
         ok(select_next_token(&oracle.logits))
     );
-    for layer in 0..2_usize {
+    assert!(oracle.routed.len() >= 2);
+    for (layer, routed) in oracle.routed.iter().enumerate().take(2) {
         let candidates: Vec<_> = rt.plan().operations()[3 + layer * 4]
             .routed_weight_groups()
             .expect("candidates")
@@ -431,7 +432,7 @@ fn forward_pass_with_hashed_and_scored_routing_matches_the_scalar_oracle() {
             .collect();
         for (index, group) in candidates.iter().enumerate() {
             let state = rt.residency_state(*group).expect("state");
-            let expected = if oracle.routed[layer].ids.contains(&index) {
+            let expected = if routed.ids.contains(&index) {
                 TierState::Resident
             } else {
                 TierState::Absent

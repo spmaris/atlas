@@ -283,11 +283,9 @@ impl RoutingDecision {
     pub const fn new(selected: Vec<ExpertSelection>) -> Self {
         Self { selected }
     }
-    #[must_use]
     pub fn selections(&self) -> impl ExactSizeIterator<Item = ExpertSelection> + '_ {
         self.selected.iter().copied()
     }
-    #[must_use]
     pub fn selected_groups(&self) -> impl ExactSizeIterator<Item = WeightGroupId> + '_ {
         self.selected.iter().map(|e| e.group)
     }

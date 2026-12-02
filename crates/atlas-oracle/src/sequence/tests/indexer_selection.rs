@@ -105,8 +105,9 @@ fn indexer_selection_is_visible_bounded_and_nested() {
         let (ck, args) = setup(dir.path(), &|c| c["index_topk"] = index_topk.into());
         let out = seq(&ck, &args, &all, 2, NumericsMode::F32);
         let mut per_position = Vec::new();
-        for p in 0..all.len() {
-            let sel = &out.selections[p][1];
+        assert_eq!(out.selections.len(), all.len());
+        for (p, row) in out.selections.iter().enumerate().take(all.len()) {
+            let sel = &row[1];
             let visible = (p + 1) / 4;
             assert_eq!(sel.compressed.len(), index_topk.min(visible), "p {p}");
             assert!(sel.compressed.iter().all(|j| *j < visible), "p {p}");

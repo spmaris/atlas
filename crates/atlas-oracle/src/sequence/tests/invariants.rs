@@ -103,12 +103,10 @@ fn out_of_window_tokens_do_not_change_attention() {
         inside[2] = (inside[2] + 1) % 16;
         let changed = seq(&ck, &args, &inside, 1, mode);
         assert_ne!(attn(&reference, 9), attn(&changed, 9), "{mode:?}");
-        for p in 0..base.len() {
+        assert_eq!(reference.selections.len(), base.len());
+        for (p, row) in reference.selections.iter().enumerate().take(base.len()) {
             let lo = p.saturating_sub(7);
-            assert_eq!(
-                reference.selections[p][0].window,
-                (lo..=p).collect::<Vec<_>>()
-            );
+            assert_eq!(row[0].window, (lo..=p).collect::<Vec<_>>());
         }
     }
 }

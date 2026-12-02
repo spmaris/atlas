@@ -126,11 +126,9 @@ impl WeightGroup {
     pub const fn kind(&self) -> &WeightGroupKind {
         &self.kind
     }
-    #[must_use]
     pub fn tensors(&self) -> impl ExactSizeIterator<Item = TensorId> + '_ {
         self.members.iter().map(WeightGroupMember::tensor)
     }
-    #[must_use]
     pub fn members(&self) -> impl ExactSizeIterator<Item = &WeightGroupMember> {
         self.members.iter()
     }

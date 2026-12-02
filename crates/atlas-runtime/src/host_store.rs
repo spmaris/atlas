@@ -94,7 +94,6 @@ impl HostWeightGroup {
         self.tensors.get(&tensor)
     }
 
-    #[must_use]
     pub fn tensors(&self) -> impl ExactSizeIterator<Item = &HostTensorBuffer> {
         self.tensors.values()
     }

@@ -151,7 +151,6 @@ impl<A> DeviceWeightGroup<A> {
     pub fn tensor(&self, tensor: TensorId) -> Option<&DeviceTensorBuffer> {
         self.tensors.get(&tensor)
     }
-    #[must_use]
     pub fn tensors(&self) -> impl ExactSizeIterator<Item = &DeviceTensorBuffer> {
         self.tensors.values()
     }

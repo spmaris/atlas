@@ -219,7 +219,6 @@ impl Operation {
     pub const fn stream_collapse(&self) -> Option<crate::StreamCollapsePlan> {
         self.stream_collapse
     }
-    #[must_use]
     pub fn required_weight_groups(&self) -> impl ExactSizeIterator<Item = WeightGroupId> + '_ {
         self.required_weight_groups.iter().copied()
     }
@@ -236,7 +235,6 @@ pub struct RoutedWeightGroups {
 }
 
 impl RoutedWeightGroups {
-    #[must_use]
     pub fn candidates(&self) -> impl ExactSizeIterator<Item = WeightGroupId> + '_ {
         self.candidates.iter().copied()
     }
@@ -692,7 +690,6 @@ impl ModelPlan {
     pub fn name(&self) -> &str {
         &self.name
     }
-    #[must_use]
     pub fn tensors(&self) -> impl ExactSizeIterator<Item = &TensorSpec> {
         self.tensors.values()
     }
@@ -700,7 +697,6 @@ impl ModelPlan {
     pub fn tensor(&self, id: TensorId) -> Option<&TensorSpec> {
         self.tensors.get(&id)
     }
-    #[must_use]
     pub fn weight_groups(&self) -> impl ExactSizeIterator<Item = &WeightGroup> {
         self.weight_groups.values()
     }
