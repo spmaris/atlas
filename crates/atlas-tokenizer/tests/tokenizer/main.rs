@@ -7,6 +7,7 @@
 //! always run. `golden` compares against vectors from the Hugging Face
 //! `tokenizers` library and needs the real `tokenizer.json`.
 
+mod chat;
 mod golden;
 mod refusals;
 mod streaming;

@@ -1,0 +1,279 @@
+//! DeepSeek-V4 chat prompt rendering: a port of `encode_messages` from the
+//! upstream `encoding_dsv4.py`, restricted to system, user and assistant
+//! messages. Anything else upstream handles is refused with a typed error.
+
+use thiserror::Error;
+
+/// Text of the end-of-sentence token. It closes every assistant turn and is the
+/// stop text for generation.
+pub const END_OF_SENTENCE_TOKEN: &str = "<｜end▁of▁sentence｜>";
+
+const BEGIN_OF_SENTENCE_TOKEN: &str = "<｜begin▁of▁sentence｜>";
+const USER_TOKEN: &str = "<｜User｜>";
+const ASSISTANT_TOKEN: &str = "<｜Assistant｜>";
+const THINK_START_TOKEN: &str = "<think>";
+const THINK_END_TOKEN: &str = "</think>";
+const MERGED_USER_SEPARATOR: &str = "\n\n";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatRole {
+    System,
+    User,
+    Assistant,
+    Developer,
+    Tool,
+    LatestReminder,
+}
+
+impl ChatRole {
+    pub fn name(self) -> &'static str {
+        match self {
+            ChatRole::System => "system",
+            ChatRole::User => "user",
+            ChatRole::Assistant => "assistant",
+            ChatRole::Developer => "developer",
+            ChatRole::Tool => "tool",
+            ChatRole::LatestReminder => "latest_reminder",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatFeature {
+    Tools,
+    ToolCalls,
+    ToolResults,
+    ResponseFormat,
+    Task,
+    WithoutEndOfSentence,
+    Context,
+    ReasoningEffort,
+}
+
+impl ChatFeature {
+    pub fn name(self) -> &'static str {
+        match self {
+            ChatFeature::Tools => "tools",
+            ChatFeature::ToolCalls => "tool_calls",
+            ChatFeature::ToolResults => "tool_results",
+            ChatFeature::ResponseFormat => "response_format",
+            ChatFeature::Task => "task",
+            ChatFeature::WithoutEndOfSentence => "wo_eos",
+            ChatFeature::Context => "context",
+            ChatFeature::ReasoningEffort => "reasoning_effort",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReasoningEffort {
+    High,
+    Max,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ChatTemplateError {
+    #[error("unsupported chat role: {}", role.name())]
+    UnsupportedRole { role: ChatRole },
+    #[error("unsupported chat feature: {}", feature.name())]
+    UnsupportedFeature { feature: ChatFeature },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatMessage {
+    role: ChatRole,
+    content: String,
+    reasoning: Option<String>,
+    requested_features: Vec<ChatFeature>,
+}
+
+impl ChatMessage {
+    /// A message with any role. Roles other than system, user and assistant are
+    /// refused when rendering.
+    pub fn new(role: ChatRole, content: impl Into<String>) -> ChatMessage {
+        ChatMessage {
+            role,
+            content: content.into(),
+            reasoning: None,
+            requested_features: Vec::new(),
+        }
+    }
+
+    pub fn system(content: impl Into<String>) -> ChatMessage {
+        ChatMessage::new(ChatRole::System, content)
+    }
+
+    pub fn user(content: impl Into<String>) -> ChatMessage {
+        ChatMessage::new(ChatRole::User, content)
+    }
+
+    /// An assistant turn with optional reasoning text. Reasoning is rendered
+    /// only in thinking mode.
+    pub fn assistant(content: impl Into<String>, reasoning: Option<String>) -> ChatMessage {
+        let mut message = ChatMessage::new(ChatRole::Assistant, content);
+        message.reasoning = reasoning;
+        message
+    }
+
+    pub fn requesting(mut self, feature: ChatFeature) -> ChatMessage {
+        self.requested_features.push(feature);
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThinkingMode {
+    Chat,
+    Thinking,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatRenderOptions {
+    pub thinking_mode: ThinkingMode,
+    pub drop_thinking: bool,
+    pub add_bos: bool,
+    /// Preceding context messages. Any entry is refused.
+    pub context: Vec<ChatMessage>,
+    /// Reasoning effort. Any value is refused.
+    pub reasoning_effort: Option<ReasoningEffort>,
+}
+
+impl Default for ChatRenderOptions {
+    fn default() -> ChatRenderOptions {
+        ChatRenderOptions {
+            thinking_mode: ThinkingMode::Chat,
+            drop_thinking: true,
+            add_bos: true,
+            context: Vec::new(),
+            reasoning_effort: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnKind {
+    System,
+    User,
+    Assistant,
+}
+
+struct Turn<'a> {
+    kind: TurnKind,
+    content: String,
+    reasoning: &'a str,
+}
+
+/// Validates the conversation and applies upstream's `merge_tool_messages`
+/// behaviour for supported roles: adjacent user messages become one turn whose
+/// texts are joined by a blank line.
+fn lower_turns<'a>(
+    messages: &'a [ChatMessage],
+    options: &ChatRenderOptions,
+) -> Result<Vec<Turn<'a>>, ChatTemplateError> {
+    if !options.context.is_empty() {
+        return Err(ChatTemplateError::UnsupportedFeature {
+            feature: ChatFeature::Context,
+        });
+    }
+    if options.reasoning_effort.is_some() {
+        return Err(ChatTemplateError::UnsupportedFeature {
+            feature: ChatFeature::ReasoningEffort,
+        });
+    }
+    let mut turns: Vec<Turn<'a>> = Vec::with_capacity(messages.len());
+    for message in messages {
+        if let Some(feature) = message.requested_features.first() {
+            return Err(ChatTemplateError::UnsupportedFeature { feature: *feature });
+        }
+        let kind = match message.role {
+            ChatRole::System => TurnKind::System,
+            ChatRole::User => TurnKind::User,
+            ChatRole::Assistant => TurnKind::Assistant,
+            ChatRole::Tool => {
+                return Err(ChatTemplateError::UnsupportedFeature {
+                    feature: ChatFeature::ToolResults,
+                });
+            }
+            ChatRole::Developer | ChatRole::LatestReminder => {
+                return Err(ChatTemplateError::UnsupportedRole { role: message.role });
+            }
+        };
+        if kind == TurnKind::User {
+            if let Some(last) = turns.last_mut() {
+                if last.kind == TurnKind::User {
+                    last.content.push_str(MERGED_USER_SEPARATOR);
+                    last.content.push_str(&message.content);
+                    continue;
+                }
+            }
+        }
+        let reasoning = match &message.reasoning {
+            Some(text) => text.as_str(),
+            None => "",
+        };
+        turns.push(Turn {
+            kind,
+            content: message.content.clone(),
+            reasoning,
+        });
+    }
+    Ok(turns)
+}
+
+/// Every assistant turn is closed by [`END_OF_SENTENCE_TOKEN`]. A user turn
+/// followed by an assistant turn, or ending the conversation, is followed by
+/// the assistant marker and `</think>` (chat mode) or `<think>` (thinking
+/// mode). A conversation ending in an assistant turn gets no generation prompt.
+pub fn render_chat(
+    messages: &[ChatMessage],
+    options: &ChatRenderOptions,
+) -> Result<String, ChatTemplateError> {
+    let turns = match lower_turns(messages, options) {
+        Ok(turns) => turns,
+        Err(error) => return Err(error),
+    };
+    let thinking = options.thinking_mode == ThinkingMode::Thinking;
+    let last_user = turns.iter().rposition(|turn| turn.kind == TurnKind::User);
+    let mut prompt = String::new();
+    if options.add_bos {
+        prompt.push_str(BEGIN_OF_SENTENCE_TOKEN);
+    }
+    for (index, turn) in turns.iter().enumerate() {
+        match turn.kind {
+            TurnKind::System => prompt.push_str(&turn.content),
+            TurnKind::User => {
+                prompt.push_str(USER_TOKEN);
+                prompt.push_str(&turn.content);
+            }
+            TurnKind::Assistant => {
+                let after_last_user = match last_user {
+                    Some(user_index) => index > user_index,
+                    None => true,
+                };
+                if thinking && (!options.drop_thinking || after_last_user) {
+                    prompt.push_str(turn.reasoning);
+                    prompt.push_str(THINK_END_TOKEN);
+                }
+                prompt.push_str(&turn.content);
+                prompt.push_str(END_OF_SENTENCE_TOKEN);
+            }
+        }
+        let followed_by_assistant_or_end = match turns.get(index.saturating_add(1)) {
+            Some(next) => next.kind == TurnKind::Assistant,
+            None => true,
+        };
+        if turn.kind == TurnKind::User && followed_by_assistant_or_end {
+            prompt.push_str(ASSISTANT_TOKEN);
+            let at_or_after_last_user = match last_user {
+                Some(user_index) => index >= user_index,
+                None => true,
+            };
+            if thinking && (!options.drop_thinking || at_or_after_last_user) {
+                prompt.push_str(THINK_START_TOKEN);
+            } else {
+                prompt.push_str(THINK_END_TOKEN);
+            }
+        }
+    }
+    Ok(prompt)
+}
