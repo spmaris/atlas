@@ -648,6 +648,75 @@ stepped wall 1122 ms and 1122 ms (was 4126 and 4149). Stepped run 1:
 What remains is the row-per-thread linears (fp8 and packed F4), the prefix attention kernels and
 per-launch synchronisation.
 
+### After step 2: order-preserving parallel linears (2026-12-02)
+
+`kernel_micro_rocm` now also times the shared-expert FP8 linears, the activation-scaled (QAT) FP8
+and F4 forms, the BF16 router (4096 -> 256) and LM head (4096 -> 129280), and an elementwise
+launch floor. Linear lines print a second, "queued" mean: 16 launches then one synchronize, per
+launch, which approximates kernel time without the per-call synchronize.
+
+Attribution before the change (micro ms, launch plus synchronize; per-layer launch counts from the
+plan): Attention 10.4 ms per layer = wq_a 0.65 + wq_b 3.9 + wkv 0.40 + 8 x wo_a 0.45 + wo_b 1.03
+(9.6 ms of FP8 linears) plus about 0.9 ms of norms, rotary, sink attention and their
+synchronizations. Routing + SparseExperts 12.1 ms per layer = router 0.33 + 6 routed experts x
+(w1 0.54 + w3 0.54 + w2 0.25) + shared expert (0.40 + 0.40 + 0.27), about 9.4 ms of linears, plus
+about 2.7 ms of pointwise kernels, the router readback and about 50 launch-plus-synchronize round
+trips (0.017 to 0.05 ms each, 0.004 ms queued). LM head 79 to 91 ms, all in the one BF16 linear.
+
+Change: `atlas_row_block_dot` (`native/atlas_hip_block_dot.h`) makes one (row, block) term the unit
+of parallel work: 256 threads per GPU block, `256 / blocks` whole rows per GPU block when a row has
+at most 256 blocks (thread `t` computes row `t / blocks`, block `t % blocks`), one row in rounds of
+256 when it has more. The term is the reference's sequential in-block partial (from 0.0f, ascending
+k) already multiplied by its scale(s) in the reference order; after a barrier one thread per row
+adds its row's terms in ascending block order from 0.0f. Shared memory is fixed by
+`ATLAS_DOT_THREADS`. All three linear kernels use it (FP8 128-column, F4 32-column, F32/BF16
+128-column blocks); the LM head and the router are the plain BF16 linear. Loads: when the input and
+weight base are 16-byte aligned and the row stride is a multiple of 16 bytes, full blocks are read
+with 16-byte loads (FP8 rows are first copied to shared memory in coalesced 16-byte chunks); the
+values, their decode and their position in the sum are unchanged, and unaligned or tail blocks take
+the scalar loop. The FP8 kernel decodes through a 256-entry table that `decode_e4m3` fills per GPU
+block, so the decoded bits are the function's own. Argument validation and error codes are
+unchanged. New test `tests/rocm/linear_shapes.rs` compares ROCm and CPU bit for bit on one block,
+block tails, one column, one row, row counts that are not a multiple of the rows per GPU block, more
+than 256 blocks per row (with and without a tail), aligned and unaligned operands, F32, BF16, FP8
+and F4, unquantized and activation-scaled (F4 activation blocks 32 and 128). Fingerprints unchanged
+(`a58260a5e4963486`, `87d542fb5be1796f`, `06bf66823f201e7e`; token 1 `ce278e9294d3e8c3`).
+
+| kernel | shape | ms before | ms after (queued) |
+|---|---|---|---|
+| fp8 wq_a | 4096 -> 1024 | 0.65 | 0.06 (0.016) |
+| fp8 wq_b | 1024 -> 32768 | 3.9 | 0.10 (0.049) |
+| fp8 wkv | 4096 -> 512 | 0.40 | 0.031 (0.010) |
+| fp8 wo_a group (x8 per layer) | 4096 -> 1024 | 0.45 | 0.023 (0.008) |
+| fp8 wo_b | 8192 -> 4096 | 1.03 | 0.081 (0.053) |
+| fp8 shared expert w1/w3 | 4096 -> 2048 | 0.40 | 0.033 (0.013) |
+| fp8 shared expert w2 | 2048 -> 4096 | 0.27 | 0.027 (0.017) |
+| f4 expert w1/w3 | 4096 -> 2048 | 0.54 | 0.033 (0.017) |
+| f4 expert w2 | 2048 -> 4096 | 0.25 | 0.037 (0.015) |
+| fp8 scaled wq_b (QAT) | 1024 -> 32768 | 4.1 | 0.067 (0.047) |
+| f4 scaled expert w1/w3 (QAT) | 4096 -> 2048 | 0.47 | 0.032 (0.018) |
+| bf16 router | 4096 -> 256 | 0.33 | 0.047 (0.006) |
+| bf16 LM head | 4096 -> 129280 | 91.4 | 1.47 (1.45) |
+
+Warm unstepped wall 211 ms (was 1115 the same morning); warm stepped wall 210 ms and 211 ms
+(was 1121 and 1115). `warm_token_rocm_f32` runs 2 and 3: 234 and 272 ms. Stepped run 1:
+
+| kind | count | total ms | mean ms | max ms | share |
+|---|---|---|---|---|---|
+| Routing + SparseExperts | 43 | 117.2 | 2.73 | 3.75 | 55.7 % |
+| StreamMix | 86 | 58.4 | 0.68 | 1.64 | 27.7 % |
+| Attention | 43 | 30.8 | 0.72 | 1.84 | 14.6 % |
+| StreamCombine | 86 | 2.1 | 0.025 | 0.13 | 1.0 % |
+| LanguageModelHead | 1 | 1.5 | 1.49 | 1.49 | 0.7 % |
+
+Reading: the linears are now a small part. Per routing layer the linears are 0.35 to 0.75 ms
+(queued to synchronized micro sums) of 2.7 ms; the rest is, by estimate from the plan, about 50
+launch-plus-`hipDeviceSynchronize` round trips (pointwise silu, multiply, scale, add, the router
+readback). Per attention layer the linears are 0.2 to 0.45 ms of 0.72 ms. StreamMix (0.68 ms per call, hc coefficients about 0.2 ms of it) was not touched here.
+Removing the per-action synchronization (queue a layer's launches, synchronize once) would remove
+most of the remaining non-kernel time (queued launch floor 0.004 ms vs 0.02 to 0.05 ms synchronized);
+that changes the runtime execution contract and was not done.
+
 Causes (file:line under `crates/atlas-backend-rocm/native/`):
 
 - `atlas_hyper_connection.hip:58-100`, launched `dim3(1), dim3(1)` at `:173`: ONE thread computes

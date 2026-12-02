@@ -1,3 +1,4 @@
+#include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
 #include <hip/hip_runtime.h>
 #include <cmath>
@@ -19,25 +20,41 @@ bool span(const void* p,uint64_t offset,uint64_t n){const uint64_t max=static_ca
 // `activation_scales` is null for an unquantized activation; otherwise each block partial is multiplied
 // by its activation scale (`activation_scales[block * 32 / activation_block]`) and then by its weight
 // scale, left to right, as the reference kernel.
-__global__ void packed_f4(const float* x,const float* activation_scales,uint64_t activation_block,const unsigned char* w,const unsigned char* s,uint64_t columns,uint64_t rows,float* y){
-    const uint64_t row=static_cast<uint64_t>(blockIdx.x)*blockDim.x+threadIdx.x;
-    if(row>=rows)return;
+// One thread forms one (row, 32-column block) partial and its scale products; `atlas_row_block_dot`
+// then adds a row's scaled partials in ascending block order from 0.0f.
+__global__ void packed_f4(const float* x,const float* activation_scales,uint64_t activation_block,const unsigned char* w,const unsigned char* s,uint64_t columns,uint64_t rows,bool vector,float* y){
     const uint64_t blocks=columns/32u+(columns%32u!=0u);
-    const float magnitudes[8]={0.0f,0.5f,1.0f,1.5f,2.0f,3.0f,4.0f,6.0f};
-    float accumulator=0.0f;
-    for(uint64_t block=0;block<blocks;++block){
+    atlas_row_block_dot(rows,blocks,[&](uint64_t row,uint64_t block){
+        const float magnitudes[8]={0.0f,0.5f,1.0f,1.5f,2.0f,3.0f,4.0f,6.0f};
         float partial=0.0f;
         const uint64_t end=(block*32u+32u)<columns?(block*32u+32u):columns;
-        for(uint64_t c=block*32u;c<end;++c){
+        if(vector && end-block*32u==32u){
+            // The same 32 terms in the same order, fetched in 16-byte loads (alignment checked by
+            // the launcher): low nibble first, as the scalar loop.
+            const uint4 q=*reinterpret_cast<const uint4*>(w+row*(columns/2u)+block*16u);
+            const uint32_t words[4]={q.x,q.y,q.z,q.w};
+            const float4* xv=reinterpret_cast<const float4*>(x+block*32u);
+#pragma unroll
+            for(uint32_t word=0;word<4u;++word){
+                const float4 a=xv[word*2u];const float4 b=xv[word*2u+1u];
+                const float xk[8]={a.x,a.y,a.z,a.w,b.x,b.y,b.z,b.w};
+#pragma unroll
+                for(uint32_t i=0;i<8u;++i){
+                    const unsigned nibble=(words[word]>>(4u*i))&15u;
+                    const float v=nibble&8u?-magnitudes[nibble&7u]:magnitudes[nibble&7u];
+                    partial=__fadd_rn(partial,__fmul_rn(xk[i],v));
+                }
+            }
+        }else for(uint64_t c=block*32u;c<end;++c){
             const unsigned byte=w[row*(columns/2u)+c/2u];const unsigned nibble=c%2u==0u?byte&15u:byte>>4u;
             const float v=nibble&8u?-magnitudes[nibble&7u]:magnitudes[nibble&7u];
             partial=__fadd_rn(partial,__fmul_rn(x[c],v));
         }
         const unsigned encoded=s[row*blocks+block];
         const float scale=encoded==0u?__uint_as_float(0x00400000u):(encoded==255u?__uint_as_float(0x7fc00000u):__uint_as_float(encoded<<23u));
-        if(activation_scales==nullptr){accumulator=__fadd_rn(accumulator,__fmul_rn(partial,scale));}
-        else{accumulator=__fadd_rn(accumulator,__fmul_rn(__fmul_rn(partial,activation_scales[block*32u/activation_block]),scale));}
-    }y[row]=accumulator;
+        if(activation_scales==nullptr)return __fmul_rn(partial,scale);
+        return __fmul_rn(__fmul_rn(partial,activation_scales[block*32u/activation_block]),scale);
+    },y);
 }
 }
 namespace {
@@ -50,9 +67,13 @@ int32_t packed_f4_launch(const void* input,uint64_t io,const void* activation_sc
         // The activation block is a whole number of 32-column weight blocks that divides the columns.
         if(activation_block==0u || activation_block%32u!=0u || columns%activation_block!=0u || !span(activation_scales,ao,columns/activation_block))return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    constexpr uint32_t block=64u;const uint64_t grid=rows/block+(rows%block!=0u);
+    const uint64_t per_group=atlas_rows_per_group(blocks);const uint64_t grid=rows/per_group+(rows%per_group!=0u);
     if(grid>UINT32_MAX)return static_cast<int32_t>(hipErrorInvalidConfiguration);
-    hipLaunchKernelGGL(packed_f4,dim3(static_cast<uint32_t>(grid)),dim3(block),0,nullptr,reinterpret_cast<const float*>(static_cast<const unsigned char*>(input)+io),activation_scales==nullptr?nullptr:reinterpret_cast<const float*>(static_cast<const unsigned char*>(activation_scales)+ao),activation_block,static_cast<const unsigned char*>(weights)+wo,static_cast<const unsigned char*>(scales)+so,columns,rows,reinterpret_cast<float*>(static_cast<unsigned char*>(output)+oo));
+    const float* x=reinterpret_cast<const float*>(static_cast<const unsigned char*>(input)+io);
+    const unsigned char* w=static_cast<const unsigned char*>(weights)+wo;
+    // 16-byte loads need a 16-byte aligned input, weight base and row stride (32 columns).
+    const bool vector=reinterpret_cast<uintptr_t>(x)%16u==0u && reinterpret_cast<uintptr_t>(w)%16u==0u && columns%32u==0u;
+    hipLaunchKernelGGL(packed_f4,dim3(static_cast<uint32_t>(grid)),dim3(ATLAS_DOT_THREADS),0,nullptr,x,activation_scales==nullptr?nullptr:reinterpret_cast<const float*>(static_cast<const unsigned char*>(activation_scales)+ao),activation_block,w,static_cast<const unsigned char*>(scales)+so,columns,rows,vector,reinterpret_cast<float*>(static_cast<unsigned char*>(output)+oo));
     return static_cast<int32_t>(hipGetLastError());
 }
 }

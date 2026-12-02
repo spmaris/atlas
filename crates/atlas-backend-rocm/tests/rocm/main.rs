@@ -8,6 +8,7 @@ mod expert;
 mod hyper_connection;
 mod latent_attention;
 mod linear;
+mod linear_shapes;
 mod packed_f4;
 mod prefix_attention;
 mod quantization;

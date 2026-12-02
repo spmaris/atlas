@@ -8,15 +8,17 @@ use std::time::Instant;
 use atlas_backend::{
     BlockScaledFp8Geometry, BlockScaledFp8LinearBackend, DeviceAllocationView,
     DeviceAllocationViewMut, DeviceMemoryBackend, HyperConnectionExecutionBackend,
-    HyperConnectionGeometry, PackedF4ExecutionBackend, PackedF4Geometry,
-    SinkAttentionExecutionBackend, SinkAttentionGeometry, TailRotaryExecutionBackend,
-    TailRotaryGeometry, UnweightedRmsGeometry, UnweightedRmsNormalizationExecutionBackend,
+    HyperConnectionGeometry, LinearExecutionBackend, LinearGeometry, PackedF4ExecutionBackend,
+    PackedF4Geometry, ScaleExecutionBackend, SinkAttentionExecutionBackend, SinkAttentionGeometry,
+    TailRotaryExecutionBackend, TailRotaryGeometry, UnweightedRmsGeometry,
+    UnweightedRmsNormalizationExecutionBackend,
 };
 use atlas_backend_rocm::RocmDeviceMemory;
 use atlas_core::StoredDType;
 use atlas_testkit::ok;
 
 const REPEATS: u32 = 20;
+const QUEUED: u32 = 16;
 
 fn filled(
     memory: &mut RocmDeviceMemory,
@@ -43,6 +45,20 @@ fn mean_ms(mut run: impl FnMut()) -> f64 {
     started.elapsed().as_secs_f64() * 1000.0 / f64::from(REPEATS)
 }
 
+/// `(single, queued)`: the mean of one launch plus its synchronize, and the per-launch mean of
+/// `QUEUED` launches followed by one synchronize (kernel time with the per-call synchronize and
+/// most launch latency hidden). `run(true)` launches and synchronizes; `run(false)` only launches.
+fn timings(mut run: impl FnMut(bool)) -> (f64, f64) {
+    let single = mean_ms(|| run(true));
+    let queued = mean_ms(|| {
+        for _ in 1..QUEUED {
+            run(false);
+        }
+        run(true);
+    });
+    (single, queued / f64::from(QUEUED))
+}
+
 #[test]
 #[ignore = "requires a ROCm device (ATLAS_ROCM_TEST_ORDINAL); no checkpoint needed"]
 fn kernel_micro_rocm() {
@@ -60,13 +76,15 @@ fn kernel_micro_rocm() {
         ("fp8 wkv 4096->512", 4096, 512),
         ("fp8 wo_a group 4096->1024 (x8 per layer)", 4096, 1024),
         ("fp8 wo_b 8192->4096", 8192, 4096),
+        ("fp8 shared expert w1/w3 4096->2048", 4096, 2048),
+        ("fp8 shared expert w2 2048->4096", 2048, 4096),
     ] {
         let g = ok(BlockScaledFp8Geometry::new(columns, rows));
         let x = filled(&mut memory, g.input_bytes(), true);
         let w = filled(&mut memory, g.weight_bytes(), false);
         let s = filled(&mut memory, g.scale_bytes(), false);
         let mut y = ok(memory.allocate_device_bytes(g.output_bytes()));
-        let ms = mean_ms(|| {
+        let (ms, queued) = timings(|synchronize| {
             ok(memory.execute_block_scaled_fp8_linear_to_f32(
                 ok(DeviceAllocationView::new(&x, 0, g.input_bytes())),
                 ok(DeviceAllocationView::new(&w, 0, g.weight_bytes())),
@@ -74,9 +92,11 @@ fn kernel_micro_rocm() {
                 g,
                 ok(DeviceAllocationViewMut::new(&mut y, 0, g.output_bytes())),
             ));
-            ok(memory.synchronize_block_scaled_fp8_linear());
+            if synchronize {
+                ok(memory.synchronize_block_scaled_fp8_linear());
+            }
         });
-        println!("micro {name}: {ms:.3} ms");
+        println!("micro {name}: {ms:.3} ms (queued {queued:.3} ms)");
     }
     for (name, columns, rows) in [
         ("f4 expert w1/w3 4096->2048", 4096_u64, 2048_u64),
@@ -87,7 +107,7 @@ fn kernel_micro_rocm() {
         let w = filled(&mut memory, g.weight_bytes(), false);
         let s = filled(&mut memory, g.scale_bytes(), false);
         let mut y = ok(memory.allocate_device_bytes(rows * 4));
-        let ms = mean_ms(|| {
+        let (ms, queued) = timings(|synchronize| {
             ok(memory.execute_packed_f4_to_f32(
                 ok(DeviceAllocationView::new(&x, 0, columns * 4)),
                 ok(DeviceAllocationView::new(&w, 0, g.weight_bytes())),
@@ -95,9 +115,99 @@ fn kernel_micro_rocm() {
                 g,
                 ok(DeviceAllocationViewMut::new(&mut y, 0, rows * 4)),
             ));
-            ok(memory.synchronize_packed_f4());
+            if synchronize {
+                ok(memory.synchronize_packed_f4());
+            }
         });
-        println!("micro {name}: {ms:.3} ms");
+        println!("micro {name}: {ms:.3} ms (queued {queued:.3} ms)");
+    }
+    {
+        let (columns, rows) = (1024_u64, 32768_u64);
+        let g = ok(BlockScaledFp8Geometry::new(columns, rows));
+        let x = filled(&mut memory, g.input_bytes(), true);
+        let a = filled(&mut memory, columns / 128 * 4, true);
+        let w = filled(&mut memory, g.weight_bytes(), false);
+        let s = filled(&mut memory, g.scale_bytes(), false);
+        let mut y = ok(memory.allocate_device_bytes(g.output_bytes()));
+        let (ms, queued) = timings(|synchronize| {
+            ok(
+                memory.execute_block_scaled_fp8_linear_with_activation_scales_to_f32(
+                    ok(DeviceAllocationView::new(&x, 0, g.input_bytes())),
+                    ok(DeviceAllocationView::new(&a, 0, columns / 128 * 4)),
+                    ok(DeviceAllocationView::new(&w, 0, g.weight_bytes())),
+                    ok(DeviceAllocationView::new(&s, 0, g.scale_bytes())),
+                    g,
+                    ok(DeviceAllocationViewMut::new(&mut y, 0, g.output_bytes())),
+                ),
+            );
+            if synchronize {
+                ok(memory.synchronize_block_scaled_fp8_linear());
+            }
+        });
+        println!("micro fp8 scaled wq_b 1024->32768: {ms:.3} ms (queued {queued:.3} ms)");
+    }
+    {
+        let (columns, rows) = (4096_u64, 2048_u64);
+        let g = ok(PackedF4Geometry::new(columns, rows));
+        let x = filled(&mut memory, columns * 4, true);
+        let a = filled(&mut memory, columns / 128 * 4, true);
+        let w = filled(&mut memory, g.weight_bytes(), false);
+        let s = filled(&mut memory, g.scale_bytes(), false);
+        let mut y = ok(memory.allocate_device_bytes(rows * 4));
+        let (ms, queued) = timings(|synchronize| {
+            ok(memory.execute_packed_f4_with_activation_scales_to_f32(
+                ok(DeviceAllocationView::new(&x, 0, columns * 4)),
+                ok(DeviceAllocationView::new(&a, 0, columns / 128 * 4)),
+                128,
+                ok(DeviceAllocationView::new(&w, 0, g.weight_bytes())),
+                ok(DeviceAllocationView::new(&s, 0, g.scale_bytes())),
+                g,
+                ok(DeviceAllocationViewMut::new(&mut y, 0, rows * 4)),
+            ));
+            if synchronize {
+                ok(memory.synchronize_packed_f4());
+            }
+        });
+        println!("micro f4 scaled expert w1/w3 4096->2048: {ms:.3} ms (queued {queued:.3} ms)");
+    }
+    for (name, columns, rows) in [
+        ("bf16 router 4096->256", 4096_u64, 256_u64),
+        ("bf16 lm head 4096->129280", 4096, 129_280),
+    ] {
+        let g = ok(LinearGeometry::new(columns, rows, StoredDType::Bf16));
+        let x = filled(&mut memory, g.input_bytes(), true);
+        let w = filled(&mut memory, g.weight_bytes(), false);
+        let mut y = ok(memory.allocate_device_bytes(g.output_bytes()));
+        let (ms, queued) = timings(|synchronize| {
+            ok(memory.execute_linear_to_f32(
+                ok(DeviceAllocationView::new(&x, 0, g.input_bytes())),
+                ok(DeviceAllocationView::new(&w, 0, g.weight_bytes())),
+                columns,
+                rows,
+                StoredDType::Bf16,
+                ok(DeviceAllocationViewMut::new(&mut y, 0, g.output_bytes())),
+            ));
+            if synchronize {
+                ok(memory.synchronize_linear_execution());
+            }
+        });
+        println!("micro {name}: {ms:.3} ms (queued {queued:.3} ms)");
+    }
+    {
+        let x = filled(&mut memory, 2048 * 4, true);
+        let mut y = ok(memory.allocate_device_bytes(2048 * 4));
+        let (ms, queued) = timings(|synchronize| {
+            ok(memory.execute_scale(
+                ok(DeviceAllocationView::new(&x, 0, 2048 * 4)),
+                2048,
+                1.5,
+                ok(DeviceAllocationViewMut::new(&mut y, 0, 2048 * 4)),
+            ));
+            if synchronize {
+                ok(memory.synchronize_scale());
+            }
+        });
+        println!("micro launch floor (scale 2048): {ms:.3} ms (queued {queued:.3} ms)");
     }
     let g = ok(HyperConnectionGeometry::new(4, 4096, 20, 1e-6, 1e-6));
     let streams = filled(&mut memory, g.stream_bytes(), true);

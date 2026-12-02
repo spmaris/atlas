@@ -1,3 +1,4 @@
+#include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
 #include <hip/hip_runtime.h>
 #include <limits>
@@ -29,28 +30,71 @@ __device__ float decode_ue8m0(unsigned encoded) {
 // `activation_scales` is null for an unquantized activation. Otherwise each
 // block partial is multiplied by `activation_scale * weight_scale` (that
 // product first) before it joins the accumulator, as the reference kernel.
+// One thread forms one (row, 128-column block) partial with the reference's
+// sequential inner loop and scale multiply; `atlas_row_block_dot` then adds a
+// row's scaled partials in ascending block order from 0.0f.
+//
+// With `staged` set (16-byte aligned input and weights, columns a multiple of
+// 128, at most ATLAS_DOT_THREADS blocks per row; checked by the launcher) the
+// GPU block's rows, one contiguous span, are first copied to shared memory in
+// coalesced 16-byte loads, and each thread then reads its block from there.
+// Only where the bytes come from changes: every term, its decode and its
+// position in the sum are the scalar loop's. Each 128-byte block is stored at
+// a STAGED_STRIDE stride so the 16-byte shared reads of one wave do not
+// collide on banks.
+constexpr uint32_t STAGED_STRIDE = 144u;
+static_assert(ATLAS_DOT_THREADS == 256u, "the E4M3 decode table is filled one code per thread");
+
 __global__ void block_scaled_fp8_linear(const float* x, const float* activation_scales,
                                         const unsigned char* w, const unsigned char* s,
-                                        uint64_t columns, uint64_t rows, uint64_t scale_columns, float* y) {
-    const uint64_t row = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (row >= rows) return;
-    float accumulator = 0.0f;
-    for (uint64_t block = 0; block < scale_columns; ++block) {
+                                        uint64_t columns, uint64_t rows, uint64_t scale_columns,
+                                        bool staged, float* y) {
+    __shared__ uint4 stage[ATLAS_DOT_THREADS * STAGED_STRIDE / 16u];
+    __shared__ float decoded[256];
+    decoded[threadIdx.x] = decode_e4m3(threadIdx.x);
+    const uint64_t first_row = static_cast<uint64_t>(blockIdx.x) * atlas_rows_per_group(scale_columns);
+    if (staged) {
+        // scale_columns <= ATLAS_DOT_THREADS here, so the group is whole rows of full blocks.
+        const uint64_t group_rows = atlas_rows_per_group(scale_columns);
+        const uint64_t present = rows - first_row < group_rows ? rows - first_row : group_rows;
+        const uint64_t chunks = present * scale_columns * 8u;
+        const uint4* source = reinterpret_cast<const uint4*>(w + first_row * columns);
+        for (uint64_t chunk = threadIdx.x; chunk < chunks; chunk += ATLAS_DOT_THREADS) {
+            stage[(chunk / 8u) * (STAGED_STRIDE / 16u) + chunk % 8u] = source[chunk];
+        }
+    }
+    __syncthreads();
+    atlas_row_block_dot(rows, scale_columns, [&](uint64_t row, uint64_t block) {
         const uint64_t low = block * 128u;
         const uint64_t high = low + 128u < columns ? low + 128u : columns;
         float partial = 0.0f;
-        for (uint64_t k = low; k < high; ++k) {
-            partial = __fadd_rn(partial, __fmul_rn(x[k], decode_e4m3(w[row * columns + k])));
+        if (staged) {
+            const uint4* wv = stage + ((row - first_row) * scale_columns + block) * (STAGED_STRIDE / 16u);
+            const float4* xv = reinterpret_cast<const float4*>(x + low);
+#pragma unroll
+            for (uint32_t chunk = 0; chunk < 8u; ++chunk) {
+                const uint4 q = wv[chunk];
+                const uint32_t words[4] = {q.x, q.y, q.z, q.w};
+#pragma unroll
+                for (uint32_t word = 0; word < 4u; ++word) {
+                    const float4 xs = xv[chunk * 4u + word];
+                    const float xk[4] = {xs.x, xs.y, xs.z, xs.w};
+#pragma unroll
+                    for (uint32_t byte = 0; byte < 4u; ++byte) {
+                        const unsigned code = (words[word] >> (8u * byte)) & 0xffu;
+                        partial = __fadd_rn(partial, __fmul_rn(xk[byte], decoded[code]));
+                    }
+                }
+            }
+        } else {
+            for (uint64_t k = low; k < high; ++k) {
+                partial = __fadd_rn(partial, __fmul_rn(x[k], decoded[w[row * columns + k]]));
+            }
         }
         const float scale = decode_ue8m0(s[(row / 128u) * scale_columns + block]);
-        if (activation_scales == nullptr) {
-            accumulator = __fadd_rn(accumulator, __fmul_rn(partial, scale));
-        } else {
-            accumulator = __fadd_rn(accumulator,
-                                    __fmul_rn(partial, __fmul_rn(activation_scales[block], scale)));
-        }
-    }
-    y[row] = accumulator;
+        if (activation_scales == nullptr) return __fmul_rn(partial, scale);
+        return __fmul_rn(partial, __fmul_rn(activation_scales[block], scale));
+    }, y);
 }
 
 int32_t launch(const void* input, uint64_t input_offset, const void* activation_scales,
@@ -73,17 +117,21 @@ int32_t launch(const void* input, uint64_t input_offset, const void* activation_
     if (activation_scales != nullptr && scale_columns > (max_size - activation_scale_offset) / 4u) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    constexpr uint32_t block = 64u;
-    const uint64_t grid = rows / block + (rows % block != 0u);
+    const uint64_t per_group = atlas_rows_per_group(scale_columns);
+    const uint64_t grid = rows / per_group + (rows % per_group != 0u);
     if (grid > UINT32_MAX) return static_cast<int32_t>(hipErrorInvalidConfiguration);
-    hipLaunchKernelGGL(block_scaled_fp8_linear, dim3(static_cast<uint32_t>(grid)), dim3(block), 0, nullptr,
-        reinterpret_cast<const float*>(static_cast<const unsigned char*>(input) + input_offset),
+    const float* x = reinterpret_cast<const float*>(static_cast<const unsigned char*>(input) + input_offset);
+    const unsigned char* w = static_cast<const unsigned char*>(weights) + weight_offset;
+    const bool staged = reinterpret_cast<uintptr_t>(x) % 16u == 0u &&
+                        reinterpret_cast<uintptr_t>(w) % 16u == 0u && columns % 128u == 0u &&
+                        scale_columns <= ATLAS_DOT_THREADS;
+    hipLaunchKernelGGL(block_scaled_fp8_linear, dim3(static_cast<uint32_t>(grid)), dim3(ATLAS_DOT_THREADS), 0,
+        nullptr, x,
         activation_scales == nullptr
             ? nullptr
             : reinterpret_cast<const float*>(static_cast<const unsigned char*>(activation_scales) +
                                              activation_scale_offset),
-        static_cast<const unsigned char*>(weights) + weight_offset,
-        static_cast<const unsigned char*>(scales) + scale_offset, columns, rows, scale_columns,
+        w, static_cast<const unsigned char*>(scales) + scale_offset, columns, rows, scale_columns, staged,
         reinterpret_cast<float*>(static_cast<unsigned char*>(output) + output_offset));
     return static_cast<int32_t>(hipGetLastError());
 }
