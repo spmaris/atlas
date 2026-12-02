@@ -1,4 +1,6 @@
 use super::*;
+use atlas_core::CompressorGeometry;
+
 use crate::{CompressorCaches, GenerationError, KvCacheGeometry, KvCacheRole};
 
 #[derive(Clone, Copy)]
@@ -38,6 +40,43 @@ pub(super) struct CompressorGeometries {
     compressed: Option<KvCacheGeometry>,
 }
 
+/// The cache geometries of one compressor: a pre-pool cache `head_dim *
+/// coefficient` wide, `tokens` rows deep, and a compressed cache `head_dim`
+/// wide with one row per complete group (absent while there is none).
+fn compressor_geometries(
+    layer: u32,
+    tokens: u64,
+    ratio: u32,
+    compressor: CompressorGeometry,
+) -> Result<CompressorGeometries, GenerationError> {
+    let make =
+        |role, rows, width| KvCacheGeometry::new(layer, role, rows, 1, width, StoredDType::F32);
+    let pre_pool_width = match compressor
+        .head_dim()
+        .checked_mul(u64::from(compressor.coefficient()))
+    {
+        Some(value) => value,
+        None => {
+            return Err(GenerationError::AccountingOverflow {
+                quantity: "KV cache bytes",
+            });
+        }
+    };
+    let groups = match u64::from(ratio) {
+        0 => 0,
+        ratio => tokens / ratio,
+    };
+    let compressed = if groups == 0 {
+        None
+    } else {
+        Some(make(KvCacheRole::KeyValue, groups, compressor.head_dim()))
+    };
+    Ok(CompressorGeometries {
+        pre_pool: make(KvCacheRole::KeyAndValuePlanes, tokens, pre_pool_width),
+        compressed,
+    })
+}
+
 pub(super) struct LayerPlan {
     layer: u32,
     primary: KvCacheGeometry,
@@ -65,68 +104,58 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     pub(super) fn plan_generation_caches(&self, tokens: u64) -> Result<CachePlan, GenerationError> {
         let mut layers = Vec::new();
         let mut bytes = 0_u64;
-        for (operation, planned) in self.plan.operations().iter().enumerate() {
+        for planned in self.plan.operations() {
             let layer = match planned.kind() {
                 OperationKind::Attention { layer } => *layer,
                 _ => continue,
             };
+            // A dense layer keeps key and value planes; a latent layer keeps one
+            // shared key row per position, a compressor-only layer adds the pre-pool
+            // rows and the compressed rows, and an indexed layer adds the same pair
+            // for its indexer.
             let (role, heads, head_dimension) = match planned.attention() {
                 Some(AttentionPlan::DensePrefix(dense)) => (
                     KvCacheRole::KeyAndValuePlanes,
                     dense.heads(),
                     dense.head_dimension(),
                 ),
-                Some(AttentionPlan::LatentSink(latent))
-                    if latent.is_window_only() || latent.compressor_only().is_some() =>
-                {
+                Some(AttentionPlan::LatentSink(latent)) => {
                     (KvCacheRole::KeyValue, 1, latent.head_dimension())
-                }
-                Some(AttentionPlan::LatentSink(_)) if tokens > 1 => {
-                    return Err(GenerationError::LatentSinkSequence { operation });
                 }
                 _ => continue,
             };
-            let make = |role, rows, heads, head_dimension| {
-                KvCacheGeometry::new(layer, role, rows, heads, head_dimension, StoredDType::F32)
-            };
-            let primary = make(role, tokens, heads, head_dimension);
-            let main = match planned.attention() {
-                Some(AttentionPlan::LatentSink(latent)) => match latent.compressor_only() {
-                    Some((ratio, compressor)) => {
-                        let width = match compressor
-                            .head_dim()
-                            .checked_mul(u64::from(compressor.coefficient()))
-                        {
-                            Some(value) => value,
-                            None => {
-                                return Err(GenerationError::AccountingOverflow {
-                                    quantity: "KV cache bytes",
-                                });
+            let primary =
+                KvCacheGeometry::new(layer, role, tokens, heads, head_dimension, StoredDType::F32);
+            let (main, indexer) = match planned.attention() {
+                Some(AttentionPlan::LatentSink(latent)) => {
+                    match (latent.compressor_only(), latent.indexed_compressor()) {
+                        (Some((ratio, compressor)), _) => {
+                            match compressor_geometries(layer, tokens, ratio, compressor) {
+                                Ok(main) => (Some(main), None),
+                                Err(error) => return Err(error),
                             }
-                        };
-                        let groups = match u64::from(ratio) {
-                            0 => 0,
-                            ratio => tokens / ratio,
-                        };
-                        let compressed = if groups == 0 {
-                            None
-                        } else {
-                            Some(make(KvCacheRole::KeyValue, groups, 1, width))
-                        };
-                        Some(CompressorGeometries {
-                            pre_pool: make(KvCacheRole::KeyAndValuePlanes, tokens, 1, width),
-                            compressed,
-                        })
+                        }
+                        (None, Some((ratio, compressor, index))) => {
+                            let main = match compressor_geometries(layer, tokens, ratio, compressor)
+                            {
+                                Ok(main) => main,
+                                Err(error) => return Err(error),
+                            };
+                            match compressor_geometries(layer, tokens, ratio, index.compressor()) {
+                                Ok(indexer) => (Some(main), Some(indexer)),
+                                Err(error) => return Err(error),
+                            }
+                        }
+                        (None, None) => (None, None),
                     }
-                    None => None,
-                },
-                _ => None,
+                }
+                _ => (None, None),
             };
             let entry = LayerPlan {
                 layer,
                 primary,
                 main,
-                indexer: None,
+                indexer,
             };
             for geometry in entry.geometries() {
                 let geometry_bytes = match geometry.total_bytes() {

@@ -18,10 +18,6 @@ pub enum GenerationError {
         #[source]
         source: std::collections::TryReserveError,
     },
-    #[error(
-        "operation {operation} uses latent-sink attention, which cannot run more than one forward position"
-    )]
-    LatentSinkSequence { operation: usize },
     #[error("KV-cache geometry of layer {layer} is invalid")]
     KvGeometry {
         layer: u32,

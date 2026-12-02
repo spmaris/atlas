@@ -201,7 +201,7 @@ fn chat_refuses_zero_new_tokens_and_a_missing_checkpoint_directory() {
 
 #[test]
 #[ignore = "needs the real DeepSeek-V4-Flash checkpoint and a ROCm device"]
-fn real_model_one_turn_answers_or_reports_the_latent_sink_refusal() {
+fn real_model_one_turn_answers_or_reports_the_device_capacity_refusal() {
     let (Ok(root), Ok(ordinal)) = (
         std::env::var("ATLAS_DEEPSEEK_V4_ROOT"),
         std::env::var("ATLAS_ROCM_TEST_ORDINAL"),
@@ -226,7 +226,8 @@ fn real_model_one_turn_answers_or_reports_the_latent_sink_refusal() {
     if output.status.success() {
         assert!(!output.stdout.is_empty());
     } else {
-        assert!(stderr.contains("latent-sink attention"), "{stderr}");
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("bytes are available"), "{stderr}");
         assert!(output.stdout.is_empty());
     }
 }

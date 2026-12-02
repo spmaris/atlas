@@ -34,6 +34,7 @@ use atlas_runtime::{
 };
 
 mod consistency;
+mod generation;
 mod stepped;
 mod stepped_slots;
 #[cfg(feature = "rocm")]

@@ -11,9 +11,8 @@ use atlas_core::{
 use atlas_oracle::config::NumericsMode;
 use atlas_oracle::sequence::{ForwardSequenceOptions, forward_sequence};
 use atlas_runtime::{
-    ActivationStoreCapacity, DeviceStoreCapacity, GenerationError, GenerationOutcome,
-    GenerationRequest, HostStoreCapacity, KvCacheStoreCapacity, Runtime, RuntimeDeviceCapacity,
-    RuntimeError, logits_digest,
+    ActivationStoreCapacity, DeviceStoreCapacity, GenerationOutcome, GenerationRequest,
+    HostStoreCapacity, KvCacheStoreCapacity, Runtime, RuntimeDeviceCapacity, logits_digest,
 };
 use fixture::ok;
 
@@ -134,40 +133,4 @@ fn window_only_generation_is_deterministic_and_its_first_position_matches_one_to
     );
     let again = generate(&t, None, POSITIONS);
     assert_eq!(long.tokens(), again.tokens());
-}
-
-#[test]
-fn a_compressed_latent_layer_refuses_more_than_one_token_before_any_reservation() {
-    let t = adapter_fixture::adapter_tiny(SEED);
-    let index = t.index();
-    let plan = t.plan(&index);
-    let capacity = ok(ok(RuntimeDeviceCapacity::new(
-        DeviceStoreCapacity::new(1 << 26),
-        ActivationStoreCapacity::new(1 << 20),
-    ))
-    .with_kv_caches(KvCacheStoreCapacity::new(1 << 20)));
-    let mut runtime = ok(Runtime::new(
-        plan,
-        index,
-        HostStoreCapacity::new(1 << 26),
-        capacity,
-        ReferenceDeviceMemory::with_reported_capacity(1 << 28),
-    ));
-    let result = runtime.generate(GenerationRequest::new(
-        ExecutionTraceId::new(6291),
-        TokenId::new(INITIAL),
-        TokenPosition::new(0),
-        2,
-    ));
-    assert!(
-        matches!(
-            &result,
-            Err(RuntimeError::Generation(error))
-                if matches!(**error, GenerationError::LatentSinkSequence { .. })
-        ),
-        "{result:?}"
-    );
-    assert_eq!(runtime.kv_cache_store().resident_bytes(), 0);
-    assert_eq!(runtime.kv_cache_store().reserved_bytes(), 0);
-    assert_eq!(runtime.host_store().resident_bytes(), 0);
 }

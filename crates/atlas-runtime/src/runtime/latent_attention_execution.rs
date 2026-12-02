@@ -54,6 +54,8 @@ mod compressor_tests;
 #[cfg(test)]
 mod indexed_attention_tests;
 #[cfg(test)]
+mod indexed_score_tests;
+#[cfg(test)]
 mod tests;
 
 /// One ownership slot per intermediate. A slot is filled right after the

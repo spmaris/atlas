@@ -11,9 +11,9 @@ use atlas_core::{
 use atlas_oracle::config::NumericsMode;
 use atlas_oracle::sequence::{ForwardSequenceOptions, forward_sequence};
 use atlas_runtime::{
-    ActivationStoreCapacity, DeviceStoreCapacity, GenerationError, GenerationOutcome,
-    GenerationRequest, GenerationStopReason, HostStoreCapacity, KvCacheStoreCapacity, Runtime,
-    RuntimeDeviceCapacity, RuntimeError, logits_digest,
+    ActivationStoreCapacity, DeviceStoreCapacity, GenerationOutcome, GenerationRequest,
+    GenerationStopReason, HostStoreCapacity, KvCacheStoreCapacity, Runtime, RuntimeDeviceCapacity,
+    logits_digest,
 };
 use fixture::ok;
 
@@ -151,30 +151,6 @@ fn a_five_token_prompt_is_bit_exact_with_the_teacher_forced_oracle_in_f32() {
 #[test]
 fn a_five_token_prompt_is_bit_exact_with_the_teacher_forced_oracle_under_upstream_qat() {
     compare_prompt_with_the_oracle(Some(qat_policy()), NumericsMode::UpstreamQat);
-}
-
-#[test]
-fn a_compressed_latent_layer_refuses_a_multi_token_prompt_before_any_reservation() {
-    let t = adapter_fixture::adapter_tiny(SEED);
-    let mut runtime = runtime_for(&t, None);
-    let result = runtime.generate(GenerationRequest::from_prompt(
-        ExecutionTraceId::new(6312),
-        prompt_of(&[3, 4]),
-        1,
-    ));
-    assert!(
-        matches!(
-            &result,
-            Err(RuntimeError::Generation(error))
-                if matches!(**error, GenerationError::LatentSinkSequence { .. })
-        ),
-        "{result:?}"
-    );
-    assert_eq!(runtime.kv_cache_store().resident_bytes(), 0);
-    assert_eq!(runtime.kv_cache_store().reserved_bytes(), 0);
-    assert_eq!(runtime.activation_store().resident_bytes(), 0);
-    assert_eq!(runtime.activation_store().reserved_bytes(), 0);
-    assert_eq!(runtime.host_store().resident_bytes(), 0);
 }
 
 #[test]

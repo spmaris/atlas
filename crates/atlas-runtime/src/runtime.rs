@@ -233,7 +233,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     Some(atlas_core::AttentionPlan::LatentSink(latent)),
                 ) if (latent.is_window_only()
                     && matches!(input, OperationInput::ActivationWithKvCache { .. }))
-                    || (latent.compressor_only().is_some()
+                    || ((latent.compressor_only().is_some()
+                        || latent.indexed_compressor().is_some())
                         && matches!(input, OperationInput::ActivationWithKvCaches { .. })) =>
                 {
                     false

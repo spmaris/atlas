@@ -177,17 +177,28 @@ pub(crate) fn attention_sequence(
     for position in 0..xs.len() {
         let window = window_keys(args.window_size, position);
         let compressed = match &indexer {
-            Some(indexer) => indexer.select(
-                args,
-                &IndexerQuery {
-                    x: &xs[position],
-                    qr: &qrs[position],
-                    position,
-                },
-                &rows.indexer,
-                &inv_freqs,
-                mode,
-            )?,
+            Some(indexer) => {
+                let scores = indexer.scores(
+                    args,
+                    &IndexerQuery {
+                        x: &xs[position],
+                        qr: &qrs[position],
+                        position,
+                    },
+                    &rows.indexer,
+                    &inv_freqs,
+                    mode,
+                )?;
+                let selected = IndexerWeights::top_k(args, &scores);
+                if !scores.is_empty() {
+                    stages[position].push(Stage::tensor(
+                        format!("layer_{layer}_indexer_scores"),
+                        vec![scores.len()],
+                        scores,
+                    ));
+                }
+                selected
+            }
             None if ratio != 0 => (0..(position + 1) / ratio).collect(),
             None => Vec::new(),
         };

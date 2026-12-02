@@ -67,6 +67,18 @@ impl IndexerWeights {
         inv_freqs: &[f32],
         mode: NumericsMode,
     ) -> Result<Vec<usize>, OracleError> {
+        let scores = self.scores(args, query, rows, inv_freqs, mode)?;
+        Ok(Self::top_k(args, &scores))
+    }
+
+    pub fn scores(
+        &self,
+        args: &ModelArgs,
+        query: &IndexerQuery<'_>,
+        rows: &[Vec<f32>],
+        inv_freqs: &[f32],
+        mode: NumericsMode,
+    ) -> Result<Vec<f32>, OracleError> {
         let IndexerQuery { x, qr, position } = *query;
         let (heads, head_dim, rope_dim) =
             (args.index_n_heads, args.index_head_dim, args.rope_head_dim);
@@ -105,22 +117,29 @@ impl IndexerWeights {
         for weight in weights.iter_mut() {
             *weight = ops::bf(mode, ops::bf(mode, *weight) * scale);
         }
-        let mut scores: Vec<(usize, f32)> = Vec::with_capacity(visible);
-        for (row_index, row) in rows[..visible].iter().enumerate() {
+        let mut scores = Vec::with_capacity(visible);
+        for row in &rows[..visible] {
             let mut total = 0.0_f32;
             for (head, q_head) in q.chunks(head_dim).enumerate() {
                 let dot = ops::bf(mode, ops::dot_blocked(q_head, row));
                 total += ops::bf(mode, dot.max(0.0) * weights[head]);
             }
-            scores.push((row_index, ops::bf(mode, total)));
+            scores.push(ops::bf(mode, total));
         }
+        Ok(scores)
+    }
+
+    /// The `min(index_topk, scores.len())` highest-scoring rows of `scores`
+    /// (one per visible row), score-descending, ties to the lower row index.
+    pub fn top_k(args: &ModelArgs, scores: &[f32]) -> Vec<usize> {
+        let mut scores: Vec<(usize, f32)> = scores.iter().copied().enumerate().collect();
         // partial_cmp: +0.0 and -0.0 are one tie, as in torch.
         scores.sort_by(|a, b| {
             b.1.partial_cmp(&a.1)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| a.0.cmp(&b.0))
         });
-        scores.truncate(args.index_topk.min(visible));
-        Ok(scores.into_iter().map(|(row, _)| row).collect())
+        scores.truncate(args.index_topk);
+        scores.into_iter().map(|(row, _)| row).collect()
     }
 }

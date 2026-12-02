@@ -7,6 +7,7 @@ mod forward_hyper_connection;
 mod forward_scored_routing;
 mod generation_prompt;
 mod generation_synthetic;
+mod indexed_generation;
 mod kv_cache_planes;
 mod kv_cache_store;
 mod memory_only_execution_boundary;

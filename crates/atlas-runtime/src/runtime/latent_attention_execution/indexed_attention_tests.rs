@@ -20,20 +20,22 @@ use std::collections::BTreeMap;
 use crate::fixture::{self, ok};
 
 const SEED: u64 = 0x5eed_adab;
-const RATIO: u64 = 4;
-const POSITIONS: usize = 24;
+pub(super) const RATIO: u64 = 4;
+pub(super) const POSITIONS: usize = 24;
 const ROWS: u64 = 32;
 const TOP_K: usize = 4;
 
 type Reference = Runtime<ReferenceDeviceMemory>;
 
-struct Oracle {
+pub(super) struct Oracle {
     xs: Vec<Vec<f32>>,
     expected: Vec<Vec<f32>>,
     selected: Vec<usize>,
+    pub(super) scores: Vec<Vec<f32>>,
+    pub(super) indices: Vec<Vec<usize>>,
 }
 
-struct Set {
+pub(super) struct Set {
     r: Reference,
     inputs: Vec<ActivationId>,
     window: KvCacheId,
@@ -58,7 +60,7 @@ fn tensor(stages: &[atlas_oracle::summary::Stage], name: &str) -> Vec<f32> {
     panic!("the oracle recorded no stage {name}");
 }
 
-fn oracle(mode: NumericsMode) -> Oracle {
+pub(super) fn oracle(mode: NumericsMode) -> Oracle {
     let t = adapter_fixture::adapter_tiny(SEED);
     let tokens: Vec<u32> = (0..POSITIONS as u32).map(|p| (p * 5 + 3) % 16).collect();
     let sequence = ok(forward_sequence(
@@ -75,23 +77,37 @@ fn oracle(mode: NumericsMode) -> Oracle {
         xs: Vec::new(),
         expected: Vec::new(),
         selected: Vec::new(),
+        scores: Vec::new(),
+        indices: Vec::new(),
     };
     for (position, output) in sequence.positions.iter().enumerate() {
         found.xs.push(tensor(&output.stages, "layer_1_attn_norm"));
         found
             .expected
             .push(tensor(&output.stages, "layer_1_attn_out"));
-        found.selected.push(
-            sequence.selections[position]
+        let chosen = sequence.selections[position]
+            .iter()
+            .find(|s| s.layer == 1)
+            .map_or_else(Vec::new, |s| s.compressed.clone());
+        found.selected.push(chosen.len());
+        found.indices.push(chosen);
+        found.scores.push(
+            output
+                .stages
                 .iter()
-                .find(|s| s.layer == 1)
-                .map_or(0, |s| s.compressed.len()),
+                .find_map(|stage| match (&stage.value, stage.name.as_str()) {
+                    (StageValue::Tensor { values, .. }, "layer_1_indexer_scores") => {
+                        Some(values.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default(),
         );
     }
     found
 }
 
-fn setup(mode: NumericsMode, oracle: &Oracle, faults: ReferenceFaultPlan) -> Set {
+pub(super) fn setup(mode: NumericsMode, oracle: &Oracle, faults: ReferenceFaultPlan) -> Set {
     let t = adapter_fixture::adapter_tiny(SEED);
     let index = t.index();
     let (tensors, group, latent) = fixture::latent_group(&index, &t.args, 1, WeightGroupId::new(1));
@@ -177,7 +193,7 @@ fn setup(mode: NumericsMode, oracle: &Oracle, faults: ReferenceFaultPlan) -> Set
     }
 }
 
-fn step(s: &mut Set, position: usize) -> Result<Vec<f32>, RuntimeError> {
+pub(super) fn step(s: &mut Set, position: usize) -> Result<Vec<f32>, RuntimeError> {
     let outcome =
         s.r.execute_attention_scheduler_action(SchedulerAction::Execute {
             operation_index: 1,

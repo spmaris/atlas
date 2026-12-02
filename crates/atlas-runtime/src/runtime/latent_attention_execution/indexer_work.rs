@@ -10,6 +10,19 @@
 use super::compressor_work::row_view;
 use super::*;
 
+#[cfg(test)]
+pub(super) struct CapturedSelection {
+    pub(super) position: u64,
+    pub(super) scores: Vec<f32>,
+    pub(super) selected: Vec<u32>,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static CAPTURED: std::cell::RefCell<Vec<CapturedSelection>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 pub(super) fn executed(
     measurements: &mut crate::observability::ExecutionMeasurements,
     started: Instant,
@@ -221,6 +234,14 @@ where
                 }));
             }
         };
+        #[cfg(test)]
+        CAPTURED.with(|captured| {
+            captured.borrow_mut().push(CapturedSelection {
+                position: execution.token_position().value(),
+                scores: host.clone(),
+                selected: selected.clone(),
+            });
+        });
         let width = match main.keys.checked_mul(c.plan.head_dimension()) {
             Some(v) => v,
             None => return Err(contract(operation)),
@@ -276,7 +297,10 @@ where
             Err(e) => return Err(kv_view_error(operation, run.window, e)),
         };
         let window_bytes = window.length();
-        let count = selected.len() as u64;
+        let count = match u64::try_from(selected.len()) {
+            Ok(v) => v,
+            Err(_) => return Err(contract(operation)),
+        };
         let total = match count
             .checked_mul(row_bytes)
             .and_then(|v| v.checked_add(window_bytes))
