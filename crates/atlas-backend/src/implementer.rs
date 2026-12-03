@@ -19,7 +19,7 @@ pub mod embedding {
 }
 
 pub mod expert {
-    pub use crate::expert::validate;
+    pub use crate::expert::{validate, validate_gated_product};
 }
 
 pub mod normalization {

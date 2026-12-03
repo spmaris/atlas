@@ -8,6 +8,7 @@ extern "C" {
 #endif
 
 int32_t atlas_hip_expert_pointwise_v1(uint32_t kind,const void* input,uint64_t input_offset,const void* right,uint64_t right_offset,uint64_t features,float scalar,void* output,uint64_t output_offset);
+int32_t atlas_hip_expert_gated_product_v1(const void* gate,uint64_t gate_offset,const void* up,uint64_t up_offset,uint64_t features,float limit,uint32_t has_scale,float scale,void* output,uint64_t output_offset);
 int32_t atlas_hip_packed_f4_v1(const void* input,uint64_t input_offset,const void* weights,uint64_t weight_offset,const void* scales,uint64_t scale_offset,uint64_t columns,uint64_t rows,void* output,uint64_t output_offset);
 /* FP8 E4M3 weights [rows, columns] with UE8M0 128x128 block scales; F32 in/out. Checked by safe Rust. */
 int32_t atlas_hip_block_scaled_fp8_linear_v1(const void* input,uint64_t input_offset,const void* weights,uint64_t weight_offset,const void* scales,uint64_t scale_offset,uint64_t columns,uint64_t rows,void* output,uint64_t output_offset);

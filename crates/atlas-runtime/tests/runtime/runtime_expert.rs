@@ -15,7 +15,7 @@ fn explicit_output_eviction_and_shutdown_drop_never_double_release() {
         let (_d, mut r, input, decision) = fixture(
             80,
             if fail {
-                ReferenceFaultPlan::new().fail_release_on_call(14)
+                ReferenceFaultPlan::new().fail_release_on_call(12)
             } else {
                 ReferenceFaultPlan::new()
             },
@@ -289,7 +289,7 @@ fn rocm_selected_experts_match_runtime_cpu_oracle() {
 }
 #[test]
 fn allocation_linear_and_release_faults_remain_bounded_and_preserve_valid_residency() {
-    for call in 9..=22 {
+    for call in 9..=20 {
         let (_d, mut r, input, decision) =
             fixture(80, ReferenceFaultPlan::new().fail_allocate_on_call(call));
         assert!(run(&mut r, input, decision).is_err(), "allocation {call}");
@@ -316,7 +316,7 @@ fn allocation_linear_and_release_faults_remain_bounded_and_preserve_valid_reside
             assert_eq!(r.device_store().resident_bytes(), 152);
         }
     }
-    for call in 1..=13 {
+    for call in 1..=11 {
         let (_d, mut r, input, decision) =
             fixture(80, ReferenceFaultPlan::new().fail_release_on_call(call));
         assert!(run(&mut r, input, decision).is_err(), "release {call}");
@@ -380,8 +380,7 @@ fn selected_experts_produce_literal_weighted_output_and_never_touch_unselected()
 #[test]
 fn every_numerical_fault_cleans_intermediates_without_publishing_or_damaging_input() {
     for p in [
-        NumericalPrimitive::Silu,
-        NumericalPrimitive::Multiply,
+        NumericalPrimitive::GatedProduct,
         NumericalPrimitive::Scale,
         NumericalPrimitive::Residual,
     ] {
@@ -506,8 +505,7 @@ fn shared_expert_runs_after_every_routed_expert_with_no_routing_scale() {
                 operation: NumericalExecutionOperation::Execute,
             } => sequence.push(match primitive {
                 NumericalPrimitive::BlockScaledFp8Linear => "fp8",
-                NumericalPrimitive::Silu => "silu",
-                NumericalPrimitive::Multiply => "multiply",
+                NumericalPrimitive::GatedProduct => "gated_product",
                 NumericalPrimitive::Scale => "scale",
                 NumericalPrimitive::Residual => "residual",
                 other => panic!("unexpected primitive {other:?}"),
@@ -515,14 +513,15 @@ fn shared_expert_runs_after_every_routed_expert_with_no_routing_scale() {
             _ => {}
         }
     }
-    let routed = ["linear", "linear", "silu", "multiply", "linear", "scale"];
+    let routed = ["linear", "linear", "gated_product", "linear", "scale"];
     let mut expected_sequence = vec![];
     expected_sequence.extend(routed);
     expected_sequence.extend(routed);
     expected_sequence.push("residual");
     expected_sequence.extend(routed);
     expected_sequence.push("residual");
-    expected_sequence.extend(["fp8", "fp8", "silu", "multiply", "fp8", "residual"]);
+    // Gate, up, fused SiLU and product, down: no routing scale. Then the one residual add.
+    expected_sequence.extend(["fp8", "fp8", "gated_product", "fp8", "residual"]);
     // The final staging copy of the combined row.
     expected_sequence.push("scale");
     assert_eq!(sequence, expected_sequence);

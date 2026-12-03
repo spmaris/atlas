@@ -23,8 +23,8 @@ mod shared_fixtures {
 use shared_fixtures::*;
 use std::collections::BTreeSet;
 
-const PUBLICATIONS: u64 = 27;
-const RELEASES: u64 = 26;
+const PUBLICATIONS: u64 = 23;
+const RELEASES: u64 = 22;
 
 struct Case {
     _directory: tempfile::TempDir,
@@ -129,7 +129,7 @@ fn has_numerical_fault(error: &RuntimeError) -> bool {
     }
 }
 #[test]
-fn a_clean_shared_run_publishes_twenty_seven_activations_and_releases_all_but_the_output() {
+fn a_clean_shared_run_publishes_twenty_three_activations_and_releases_all_but_the_output() {
     let c = case(Spec::lifecycle(), None, ReferenceFaultPlan::new());
     assert!(c.result.is_ok(), "{:?}", c.result);
     assert_eq!(
@@ -277,12 +277,16 @@ fn every_allocation_failure_cleans_up_and_publishes_nothing() {
 #[test]
 fn every_backend_call_of_the_shared_expert_fails_typed_and_cleans_up() {
     use NumericalExecutionOperation as Stage;
+    // Call ordinals are per primitive: the routed experts use no FP8 calls, so
+    // the shared gate, up and down are FP8 calls 1..=3; the fused SiLU and
+    // product belong to the shared expert as call 4 (after the three routed ones); the residual additions of the
+    // routed experts are calls 1 and 2 and the shared one is call 3; the
+    // scale calls are the three routed weights and then the final copy.
     for (primitive, call, last) in [
         (NumericalPrimitive::BlockScaledFp8Linear, 1, 3),
         (NumericalPrimitive::BlockScaledFp8Linear, 2, 3),
         (NumericalPrimitive::BlockScaledFp8Linear, 3, 3),
-        (NumericalPrimitive::Silu, 4, 4),
-        (NumericalPrimitive::Multiply, 4, 4),
+        (NumericalPrimitive::GatedProduct, 4, 4),
         (NumericalPrimitive::Residual, 3, 3),
         (NumericalPrimitive::Scale, 4, 4),
     ] {
@@ -342,8 +346,8 @@ fn a_shared_expert_failure_keeps_the_primary_and_every_cleanup_failure_and_quara
         baseline.result.as_ref().expect_err("fault")
     ));
     let released = baseline.events(DeviceMemoryOperation::Release);
-    assert_eq!(released.len(), 25);
-    for call in 23..=25_u64 {
+    assert_eq!(released.len(), 21);
+    for call in 19..=21_u64 {
         let c = case(Spec::lifecycle(), None, faults.fail_release_on_call(call));
         let label = format!("release {call}");
         let error = c.result.as_ref().expect_err("primary");
@@ -472,7 +476,7 @@ fn invalid_selected_metadata_refuses_before_backend_work() {
 }
 #[test]
 fn all_intermediate_and_final_commit_failures_preserve_input_and_publish_no_output() {
-    for successful in 0..14 {
+    for successful in 0..12 {
         let (_d, mut r, input, decision) = fixture(80, ReferenceFaultPlan::new());
         r.activation_store.fail_commit_after_for_test(successful);
         assert!(run(&mut r, input, decision).is_err(), "commit {successful}");

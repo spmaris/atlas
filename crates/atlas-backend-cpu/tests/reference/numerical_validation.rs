@@ -28,7 +28,8 @@ fn execute(
         | NumericalPrimitive::OverlappedCompressorPool
         | NumericalPrimitive::HadamardFp4
         | NumericalPrimitive::IndexerScore
-        | NumericalPrimitive::RowGather => {
+        | NumericalPrimitive::RowGather
+        | NumericalPrimitive::GatedProduct => {
             panic!("packed, block-scaled and hyper-connection spans have their own geometry probes")
         }
         NumericalPrimitive::RmsNormalization => {
@@ -151,7 +152,8 @@ fn aligned_nonzero_spans_preserve_guards_and_all_input_bytes() {
             | NumericalPrimitive::OverlappedCompressorPool
             | NumericalPrimitive::HadamardFp4
             | NumericalPrimitive::IndexerScore
-            | NumericalPrimitive::RowGather => {
+            | NumericalPrimitive::RowGather
+            | NumericalPrimitive::GatedProduct => {
                 panic!(
                     "packed, block-scaled and hyper-connection spans have their own geometry probes"
                 )

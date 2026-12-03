@@ -1060,6 +1060,7 @@ pub(crate) trait ForwardBackend:
     + SiluExecutionBackend
     + MultiplyExecutionBackend
     + ScaleExecutionBackend
+    + atlas_backend::GatedProductExecutionBackend
     + PackedF4ExecutionBackend
     + HyperConnectionExecutionBackend
     + BlockScaledFp8LinearBackend
@@ -1092,6 +1093,7 @@ impl<T> ForwardBackend for T where
         + SiluExecutionBackend
         + MultiplyExecutionBackend
         + ScaleExecutionBackend
+        + atlas_backend::GatedProductExecutionBackend
         + PackedF4ExecutionBackend
         + HyperConnectionExecutionBackend
         + BlockScaledFp8LinearBackend

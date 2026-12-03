@@ -160,6 +160,7 @@ pub(super) trait PrefixBackend:
     + atlas_backend::IndexerScoreExecutionBackend
     + atlas_backend::RowGatherExecutionBackend
     + atlas_backend::ScaleExecutionBackend
+    + atlas_backend::GatedProductExecutionBackend
     + atlas_backend::BoundedF32ReadbackBackend
 {
 }
@@ -185,6 +186,7 @@ impl<
         + atlas_backend::IndexerScoreExecutionBackend
         + atlas_backend::RowGatherExecutionBackend
         + atlas_backend::ScaleExecutionBackend
+        + atlas_backend::GatedProductExecutionBackend
         + atlas_backend::BoundedF32ReadbackBackend,
 > PrefixBackend for T
 {

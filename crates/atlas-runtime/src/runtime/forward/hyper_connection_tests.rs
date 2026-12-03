@@ -54,7 +54,7 @@ fn allocations_per_publication() -> Vec<u64> {
         counts.push(1);
         counts.extend([1; 3]);
         counts.push(1);
-        counts.extend([1; 14]);
+        counts.extend([1; 12]);
         counts.push(1);
     }
     counts.extend([1, 1, 1]);
@@ -96,11 +96,11 @@ fn owners(
 #[test]
 fn the_hyper_connection_forward_has_the_documented_publication_count() {
     let counts = allocations_per_publication();
-    assert_eq!(counts.len(), 68);
+    assert_eq!(counts.len(), 64);
     let (_directory, mut runtime) = fixture(ReferenceFaultPlan::new());
     let probe = runtime.device_memory.probe();
     let outcome = ok(runtime.execute_single_token_forward(context()));
-    assert_eq!(outcome.logits().value(), 68);
+    assert_eq!(outcome.logits().value(), 64);
     let events = ok(probe.events());
     assert_eq!(
         activation_serials(&events).len() as u64,
@@ -116,7 +116,7 @@ fn the_hyper_connection_forward_has_the_documented_publication_count() {
 #[test]
 fn every_hyper_connection_activation_commit_failure_leaves_no_output() {
     let counts = allocations_per_publication();
-    for successful_commits in 0..68_u64 {
+    for successful_commits in 0..64_u64 {
         let (_directory, mut runtime) = fixture(ReferenceFaultPlan::new());
         let probe = runtime.device_memory.probe();
         runtime

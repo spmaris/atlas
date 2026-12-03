@@ -14,6 +14,18 @@ template<unsigned Kind> __global__ void pointwise(const float* x,const float* r,
         if constexpr(Kind==2){y[i]=__fmul_rn(x[i],scalar);}
     }
 }
+// silu, multiply and the optional scale as one pass: each step is the single rounded operation of the
+// `pointwise` kinds above, held in a `float` local; an absent scale performs no multiplication.
+__global__ void gated_product(const float* x,const float* r,uint64_t n,float limit,bool has_scale,float scale,float* y){
+    const uint64_t stride=static_cast<uint64_t>(gridDim.x)*blockDim.x;
+    for(uint64_t i=static_cast<uint64_t>(blockIdx.x)*blockDim.x+threadIdx.x;i<n;i+=stride){
+        const float g=limit>0.0f && x[i]>limit?limit:x[i];
+        const float silu=g/(1.0f+atlas_exp_rounded(-g));
+        const float v=limit>0.0f?(r[i]>limit?limit:(r[i]<-limit?-limit:r[i])):r[i];
+        const float product=__fmul_rn(silu,v);
+        y[i]=has_scale?__fmul_rn(product,scale):product;
+    }
+}
 bool span(const void* p,uint64_t offset,uint64_t n){const uint64_t max=static_cast<uint64_t>(std::numeric_limits<size_t>::max());return p!=nullptr && n!=0u && offset<=max && n<=(max-offset)/4u;}
 // Per row: each 32-column scale block is summed from zero over the unscaled E2M1
 // values in ascending column order, multiplied by its E8M0 scale, then added to
@@ -95,5 +107,15 @@ extern "C" int32_t atlas_hip_expert_pointwise_v1(uint32_t kind,const void* input
     if(kind==0u)hipLaunchKernelGGL(pointwise<0>,dim3(grid),dim3(threads),0,nullptr,x,r,n,scalar,y);
     if(kind==1u)hipLaunchKernelGGL(pointwise<1>,dim3(grid),dim3(threads),0,nullptr,x,r,n,scalar,y);
     if(kind==2u)hipLaunchKernelGGL(pointwise<2>,dim3(grid),dim3(threads),0,nullptr,x,r,n,scalar,y);
+    return static_cast<int32_t>(hipGetLastError());
+}
+extern "C" int32_t atlas_hip_expert_gated_product_v1(const void* gate,uint64_t go,const void* up,uint64_t uo,uint64_t n,float limit,uint32_t has_scale,float scale,void* output,uint64_t oo){
+    if(has_scale>1u || !std::isfinite(limit) || limit<0.0f || !std::isfinite(scale) || !span(gate,go,n) || !span(up,uo,n) || !span(output,oo,n))return static_cast<int32_t>(hipErrorInvalidValue);
+    const float* x=reinterpret_cast<const float*>(static_cast<const unsigned char*>(gate)+go);
+    const float* r=reinterpret_cast<const float*>(static_cast<const unsigned char*>(up)+uo);
+    float* y=reinterpret_cast<float*>(static_cast<unsigned char*>(output)+oo);
+    constexpr uint32_t threads=256u;const uint64_t wanted=n/threads+(n%threads!=0u);
+    const uint32_t grid=static_cast<uint32_t>(wanted<65535u?wanted:65535u);
+    hipLaunchKernelGGL(gated_product,dim3(grid),dim3(threads),0,nullptr,x,r,n,limit,has_scale!=0u,scale,y);
     return static_cast<int32_t>(hipGetLastError());
 }

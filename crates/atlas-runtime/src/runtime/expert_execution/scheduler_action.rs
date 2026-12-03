@@ -7,6 +7,7 @@ where
         + SiluExecutionBackend
         + MultiplyExecutionBackend
         + ScaleExecutionBackend
+        + GatedProductExecutionBackend
         + ResidualExecutionBackend
         + ActivationQuantizationExecutionBackend
         + Bf16RoundingExecutionBackend,

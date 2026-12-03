@@ -60,8 +60,9 @@ pub enum NumericalPrimitive {
     HadamardFp4,
     IndexerScore,
     RowGather,
+    GatedProduct,
 }
-pub const NUMERICAL_PRIMITIVE_COUNT: usize = 26;
+pub const NUMERICAL_PRIMITIVE_COUNT: usize = 27;
 impl NumericalPrimitive {
     pub const fn index(self) -> usize {
         match self {
@@ -91,6 +92,7 @@ impl NumericalPrimitive {
             Self::HadamardFp4 => 23,
             Self::IndexerScore => 24,
             Self::RowGather => 25,
+            Self::GatedProduct => 26,
         }
     }
 }

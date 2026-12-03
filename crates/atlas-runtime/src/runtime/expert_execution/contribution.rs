@@ -7,6 +7,7 @@ where
         + SiluExecutionBackend
         + MultiplyExecutionBackend
         + ScaleExecutionBackend
+        + GatedProductExecutionBackend
         + ResidualExecutionBackend
         + ActivationQuantizationExecutionBackend
         + Bf16RoundingExecutionBackend,
@@ -132,27 +133,19 @@ where
             Some(v) => v,
             None => return Err(contract(op)),
         };
-        let silu = match self.expert_intermediate(
-            op,
-            e,
-            Work::Silu(gate, n, p.clamp_limit()),
-            false,
-            slots,
-            2,
-            m,
-        ) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        match self.retire_expert(slots, 0) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        };
+        // Silu, multiply and the before-down routing weight are one launch: each is the
+        // same rounded `f32` operation as its staged primitive and nothing (no bf16
+        // rounding, no quantization) sits between them, so the bits are unchanged. Only
+        // the fused result is rounded, as the last of the staged three was (the
+        // product itself stays unrounded when the weight follows the down projection). The shared
+        // expert has no routing weight: its product is the weighted activation.
+        let before_down =
+            scale.filter(|_| p.weight_placement() == RoutingWeightPlacement::BeforeDown);
         let product = match self.expert_intermediate(
             op,
             e,
-            Work::Multiply(silu, up, n, p.clamp_limit()),
-            rounds && scale.is_none(),
+            Work::GatedProduct(gate, up, n, p.clamp_limit(), before_down),
+            rounds && (before_down.is_some() || scale.is_none()),
             slots,
             3,
             m,
@@ -160,7 +153,7 @@ where
             Ok(v) => v,
             Err(e) => return Err(e),
         };
-        for i in [1, 2] {
+        for i in [0, 1] {
             match self.retire_expert(slots, i) {
                 Ok(()) => {}
                 Err(e) => return Err(e),
@@ -174,48 +167,49 @@ where
             rows: h,
             quantized,
         };
-        let scale = match scale {
-            Some(v) => v,
-            None => {
-                let down_input = quantize!(product, n);
-                let result =
-                    match self.expert_intermediate(op, e, down(down_input), rounds, slots, 0, m) {
-                        Ok(v) => v,
-                        Err(e) => return Err(e),
-                    };
-                for i in [3, QUANTIZED_SLOT] {
-                    match self.retire_expert(slots, i) {
-                        Ok(()) => {}
-                        Err(e) => return Err(e),
-                    }
-                }
-                return Ok(result);
-            }
+        let after_down = match scale {
+            Some(v) if p.weight_placement() == RoutingWeightPlacement::AfterDown => Some(v),
+            _ => None,
         };
-        let first = match p.weight_placement() {
-            RoutingWeightPlacement::BeforeDown => Work::Scale(product, n, scale),
-            RoutingWeightPlacement::AfterDown => down(product),
+        let down_input = match after_down {
+            Some(_) => product,
+            None => quantize!(product, n),
         };
-        let mid = match self.expert_intermediate(op, e, first, rounds, slots, 4, m) {
+        let projected = match self.expert_intermediate(
+            op,
+            e,
+            down(down_input),
+            rounds,
+            slots,
+            if after_down.is_some() { 4 } else { 0 },
+            m,
+        ) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
-        match self.retire_expert(slots, 3) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        };
-        let (last, last_rounds) = match p.weight_placement() {
-            RoutingWeightPlacement::BeforeDown => {
-                let down_input = quantize!(mid, n);
-                (down(down_input), rounds)
+        let result = match after_down {
+            Some(scale) => {
+                let result = match self.expert_intermediate(
+                    op,
+                    e,
+                    Work::Scale(projected, h, scale),
+                    false,
+                    slots,
+                    0,
+                    m,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                match self.retire_expert(slots, 4) {
+                    Ok(()) => {}
+                    Err(e) => return Err(e),
+                };
+                result
             }
-            RoutingWeightPlacement::AfterDown => (Work::Scale(mid, h, scale), false),
+            None => projected,
         };
-        let result = match self.expert_intermediate(op, e, last, last_rounds, slots, 0, m) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        for i in [4, QUANTIZED_SLOT] {
+        for i in [3, QUANTIZED_SLOT] {
             match self.retire_expert(slots, i) {
                 Ok(()) => {}
                 Err(e) => return Err(e),

@@ -81,6 +81,7 @@ trait Backend:
     + SiluExecutionBackend
     + MultiplyExecutionBackend
     + ScaleExecutionBackend
+    + atlas_backend::GatedProductExecutionBackend
     + PackedF4ExecutionBackend
     + HyperConnectionExecutionBackend
     + BlockScaledFp8LinearBackend
@@ -113,6 +114,7 @@ impl<T> Backend for T where
         + SiluExecutionBackend
         + MultiplyExecutionBackend
         + ScaleExecutionBackend
+        + atlas_backend::GatedProductExecutionBackend
         + PackedF4ExecutionBackend
         + HyperConnectionExecutionBackend
         + BlockScaledFp8LinearBackend

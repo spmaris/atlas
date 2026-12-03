@@ -46,7 +46,10 @@ pub use embedding::{
     EmbeddingExecutionOperation,
 };
 pub use error::BackendError;
-pub use expert::{MultiplyExecutionBackend, ScaleExecutionBackend, SiluExecutionBackend};
+pub use expert::{
+    GatedProductExecutionBackend, MultiplyExecutionBackend, ScaleExecutionBackend,
+    SiluExecutionBackend,
+};
 pub use hadamard_fp4::{
     FP4_QUANT_BLOCK, HadamardFp4ExecutionBackend, HadamardFp4Geometry, IndexerNumerics,
     MAX_HADAMARD_ROW,

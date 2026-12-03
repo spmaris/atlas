@@ -7,6 +7,7 @@ where
         + SiluExecutionBackend
         + MultiplyExecutionBackend
         + ScaleExecutionBackend
+        + GatedProductExecutionBackend
         + ResidualExecutionBackend
         + ActivationQuantizationExecutionBackend
         + Bf16RoundingExecutionBackend,
@@ -295,23 +296,17 @@ where
                     )
                 }
             }
-            Work::Silu(id, n, limit) => {
-                let x = match av(id, n) {
+            Work::GatedProduct(gate, up, n, limit, scale) => {
+                let gate = match av(gate, n) {
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                self.device_memory.execute_silu(x, n, limit, output)
-            }
-            Work::Multiply(l, r, n, limit) => {
-                let l = match av(l, n) {
+                let up = match av(up, n) {
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                let r = match av(r, n) {
-                    Ok(v) => v,
-                    Err(e) => return Err(e),
-                };
-                self.device_memory.execute_multiply(l, r, n, limit, output)
+                self.device_memory
+                    .execute_gated_product(gate, up, n, limit, scale, output)
             }
             Work::Scale(id, n, scale) => {
                 let x = match av(id, n) {
@@ -353,8 +348,7 @@ where
                 }
                 ProjectionKind::Dense => self.device_memory.synchronize_linear_execution(),
             },
-            Work::Silu(..) => self.device_memory.synchronize_silu(),
-            Work::Multiply(..) => self.device_memory.synchronize_multiply(),
+            Work::GatedProduct(..) => self.device_memory.synchronize_gated_product(),
             Work::Scale(..) => self.device_memory.synchronize_scale(),
             Work::Add(..) => self.device_memory.synchronize_residual(),
         };

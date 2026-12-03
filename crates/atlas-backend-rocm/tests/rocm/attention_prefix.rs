@@ -78,7 +78,8 @@ fn evaluate<B: TestMemory>(
         | NumericalPrimitive::OverlappedCompressorPool
         | NumericalPrimitive::HadamardFp4
         | NumericalPrimitive::IndexerScore
-        | NumericalPrimitive::RowGather => {
+        | NumericalPrimitive::RowGather
+        | NumericalPrimitive::GatedProduct => {
             panic!(
                 "packed, block-scaled and hyper-connection primitives have their own comparison target"
             )

@@ -109,6 +109,7 @@ where
         + SiluExecutionBackend
         + MultiplyExecutionBackend
         + ScaleExecutionBackend
+        + atlas_backend::GatedProductExecutionBackend
         + PackedF4ExecutionBackend
         + atlas_backend::OverlappedCompressorPoolExecutionBackend
         + atlas_backend::HadamardFp4ExecutionBackend

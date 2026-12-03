@@ -13,6 +13,7 @@ where
         + SiluExecutionBackend
         + MultiplyExecutionBackend
         + ScaleExecutionBackend
+        + GatedProductExecutionBackend
         + PackedF4ExecutionBackend
         + HyperConnectionExecutionBackend
         + BlockScaledFp8LinearBackend

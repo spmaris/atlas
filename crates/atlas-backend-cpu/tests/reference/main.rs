@@ -9,6 +9,7 @@ mod device_selection;
 mod elementwise;
 mod embedding;
 mod expert;
+mod gated_product;
 mod hadamard_fp4;
 mod hyper_connection;
 mod indexer_score;

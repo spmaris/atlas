@@ -16,7 +16,11 @@ struct Projection {
     scales: Vec<u8>,
 }
 trait TestBackend:
-    PackedF4ExecutionBackend + SiluExecutionBackend + MultiplyExecutionBackend + ScaleExecutionBackend
+    PackedF4ExecutionBackend
+    + SiluExecutionBackend
+    + MultiplyExecutionBackend
+    + ScaleExecutionBackend
+    + atlas_backend::GatedProductExecutionBackend
 {
     fn read(&self, a: &Self::Allocation) -> Vec<u8>;
 }

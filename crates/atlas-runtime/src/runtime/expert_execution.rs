@@ -18,6 +18,7 @@ impl crate::TokenExecution {
             + SiluExecutionBackend
             + MultiplyExecutionBackend
             + ScaleExecutionBackend
+            + GatedProductExecutionBackend
             + ResidualExecutionBackend
             + ActivationQuantizationExecutionBackend
             + Bf16RoundingExecutionBackend,
@@ -80,9 +81,9 @@ use super::quantization_execution::{
 use atlas_backend::DeviceId;
 use atlas_backend::{
     ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend, BlockScaledFp8Geometry,
-    BlockScaledFp8LinearBackend, LinearExecutionBackend, MultiplyExecutionBackend,
-    NumericalExecutionOperation as Phase, ResidualExecutionBackend, ScaleExecutionBackend,
-    SiluExecutionBackend,
+    BlockScaledFp8LinearBackend, GatedProductExecutionBackend, LinearExecutionBackend,
+    MultiplyExecutionBackend, NumericalExecutionOperation as Phase, ResidualExecutionBackend,
+    ScaleExecutionBackend, SiluExecutionBackend,
 };
 use atlas_core::{
     ExecutionContext, ExpertPlan, ExpertSelection, RoutingDecision, RoutingWeightPlacement,
@@ -113,8 +114,7 @@ enum Work {
         rows: u64,
         quantized: bool,
     },
-    Silu(ActivationId, u64, f32),
-    Multiply(ActivationId, ActivationId, u64, f32),
+    GatedProduct(ActivationId, ActivationId, u64, f32, Option<f32>),
     Scale(ActivationId, u64, f32),
     Add(ActivationId, ActivationId, u64),
 }
@@ -123,10 +123,7 @@ impl Work {
         match self {
             Self::Quantize(_, columns, block) => columns + columns / block,
             Self::Project { rows, .. } => rows,
-            Self::Silu(_, n, _)
-            | Self::Multiply(_, _, n, _)
-            | Self::Scale(_, n, _)
-            | Self::Add(_, _, n) => n,
+            Self::GatedProduct(_, _, n, _, _) | Self::Scale(_, n, _) | Self::Add(_, _, n) => n,
         }
     }
 }

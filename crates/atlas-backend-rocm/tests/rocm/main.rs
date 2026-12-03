@@ -7,6 +7,7 @@ mod device_copy;
 mod device_memory;
 mod embedding;
 mod expert;
+mod gated_product;
 mod hyper_connection;
 mod indexer_ops;
 mod latent_attention;

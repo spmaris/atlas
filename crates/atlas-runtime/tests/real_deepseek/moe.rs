@@ -54,6 +54,7 @@ trait Backend:
     + SiluExecutionBackend
     + MultiplyExecutionBackend
     + ScaleExecutionBackend
+    + atlas_backend::GatedProductExecutionBackend
     + ResidualExecutionBackend
     + atlas_backend::ActivationQuantizationExecutionBackend
     + atlas_backend::Bf16RoundingExecutionBackend

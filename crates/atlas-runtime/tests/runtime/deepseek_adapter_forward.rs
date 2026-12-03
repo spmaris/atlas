@@ -13,7 +13,8 @@ use atlas_testkit::latent_fixture as fixture;
 
 use std::collections::BTreeMap;
 
-use atlas_backend_cpu::ReferenceDeviceMemory;
+use atlas_backend::{NumericalExecutionOperation, NumericalPrimitive};
+use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceOperation};
 use atlas_core::{
     DynamicBlockFp8Ue8m0Policy, ExecutionContext, ExecutionTraceId, OperationKind, OutputRounding,
     QuantizedInputPolicy, TokenId, TokenPosition,
@@ -230,5 +231,53 @@ fn qat_routing_follows_the_oracle_on_every_layer_when_pinned_to_its_selection() 
         ));
         let (logits, _) = run_token(&t, token, Some(qat_policy()));
         same_bits(&logits, &pinned.logits, &format!("token {token} pinned"));
+    }
+}
+
+/// Under the BF16 rounding policy the silu, multiply and routing-weight stages are still one
+/// launch, and its result is the value that is rounded: a rounding launch follows every fused
+/// launch directly, and no unfused silu or multiply is left.
+#[test]
+fn qat_experts_round_the_fused_gated_product_and_launch_no_unfused_silu_or_multiply() {
+    let t = adapter_fixture::adapter_tiny(SEED);
+    let index = t.index();
+    let plan = t.plan(&index).with_quantized_input_policy(qat_policy());
+    let mut runtime = ok(Runtime::new(
+        plan,
+        index,
+        HostStoreCapacity::new(1 << 26),
+        ok(RuntimeDeviceCapacity::new(
+            DeviceStoreCapacity::new(1 << 26),
+            ActivationStoreCapacity::new(1 << 20),
+        )),
+        ReferenceDeviceMemory::with_reported_capacity(1 << 28),
+    ));
+    let probe = runtime.device_memory().probe();
+    ok(runtime.execute_single_token_forward(context(0)));
+    let sequence: Vec<NumericalPrimitive> = ok(probe.timeline())
+        .iter()
+        .filter_map(|event| match event.operation() {
+            ReferenceOperation::Numerical {
+                primitive,
+                operation: NumericalExecutionOperation::Execute,
+            } => Some(primitive),
+            _ => None,
+        })
+        .collect();
+    assert!(!sequence.contains(&NumericalPrimitive::Silu));
+    assert!(!sequence.contains(&NumericalPrimitive::Multiply));
+    let fused: Vec<usize> = (0..sequence.len())
+        .filter(|i| sequence[*i] == NumericalPrimitive::GatedProduct)
+        .collect();
+    assert!(
+        !fused.is_empty(),
+        "the tiny checkpoint routes through experts"
+    );
+    for i in fused {
+        assert_eq!(
+            sequence.get(i + 1),
+            Some(&NumericalPrimitive::Bf16Rounding),
+            "fused launch {i}"
+        );
     }
 }

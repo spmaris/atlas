@@ -106,8 +106,8 @@ fn weight_contents(runtime: &Runtime<ReferenceDeviceMemory>) -> Vec<(WeightGroup
 fn every_forward_activation_commit_failure_is_injected_at_commit_and_leaves_no_output() {
     let (_directory, mut baseline) = fixture(ReferenceFaultPlan::new());
     let baseline_outcome = ok(baseline.execute_single_token_forward(context()));
-    assert_eq!(baseline_outcome.logits().value(), 53);
-    for successful_commits in 0..53 {
+    assert_eq!(baseline_outcome.logits().value(), 49);
+    for successful_commits in 0..49 {
         let (_directory, mut runtime) = fixture(ReferenceFaultPlan::new());
         let probe = runtime.device_memory.probe();
         runtime

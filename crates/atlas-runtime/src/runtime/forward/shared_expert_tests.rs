@@ -37,7 +37,7 @@ const TOP_K: usize = 3;
 const SCALE: f32 = 1.5;
 const CLAMP: f32 = 0.9;
 const TOKEN: u64 = 3;
-const PUBLICATIONS: u64 = 79;
+const PUBLICATIONS: u64 = 71;
 
 fn fp8_code(index: usize, salt: usize) -> u8 {
     let code = 0x28 + ((index * 7 + salt * 5 + 3) % 24) as u8;
@@ -724,8 +724,7 @@ fn every_backend_and_allocation_fault_of_the_forward_leaves_no_activation_behind
     ];
     for primitive in [
         NumericalPrimitive::BlockScaledFp8Linear,
-        NumericalPrimitive::Silu,
-        NumericalPrimitive::Multiply,
+        NumericalPrimitive::GatedProduct,
         NumericalPrimitive::Scale,
         NumericalPrimitive::Residual,
     ] {

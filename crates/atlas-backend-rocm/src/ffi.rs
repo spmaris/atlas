@@ -209,6 +209,18 @@ unsafe extern "C" {
         output: *mut c_void,
         output_offset: u64,
     ) -> i32;
+    pub(crate) fn atlas_hip_expert_gated_product_v1(
+        gate: *const c_void,
+        gate_offset: u64,
+        up: *const c_void,
+        up_offset: u64,
+        features: u64,
+        limit: f32,
+        has_scale: u32,
+        scale: f32,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
     pub(crate) fn atlas_hip_rms_v1(
         input: *const c_void,
         input_offset: u64,
