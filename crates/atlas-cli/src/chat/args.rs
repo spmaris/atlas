@@ -1,6 +1,9 @@
-use std::path::PathBuf;
+use std::{num::NonZeroUsize, path::PathBuf};
 
+use atlas_runtime::{SamplingConfig, TokenSelection};
 use clap::{Args, ValueEnum};
+
+use crate::error::CliError;
 
 /// The backend a chat runs on. `all` is a diagnostics notion of `devices` and
 /// has no meaning for a model run.
@@ -41,4 +44,40 @@ pub struct ChatArgs {
     pub prompt: Option<String>,
     #[arg(long, value_enum, default_value_t = ChatNumerics::F32)]
     pub numerics: ChatNumerics,
+    /// Sample the next token with this temperature (default 1.0 once any
+    /// sampling flag is given). Without a sampling flag the chat is greedy.
+    #[arg(long)]
+    pub temperature: Option<f32>,
+    /// Sample only among the K most likely tokens.
+    #[arg(long)]
+    pub top_k: Option<NonZeroUsize>,
+    /// Sample only among the smallest set of tokens whose probability reaches
+    /// P, in (0, 1].
+    #[arg(long)]
+    pub top_p: Option<f32>,
+    /// Seed of the sampler (default 0, so a sampled chat is reproducible).
+    /// Needs --temperature, --top-k or --top-p.
+    #[arg(long)]
+    pub seed: Option<u64>,
+}
+
+impl ChatArgs {
+    /// Greedy unless `--temperature`, `--top-k` or `--top-p` is given.
+    pub fn selection(&self) -> Result<TokenSelection, CliError> {
+        if self.temperature.is_none() && self.top_k.is_none() && self.top_p.is_none() {
+            if self.seed.is_some() {
+                return Err(CliError::SeedWithoutSampling);
+            }
+            return Ok(TokenSelection::Greedy);
+        }
+        match SamplingConfig::new(
+            self.temperature.unwrap_or(1.0),
+            self.top_k,
+            self.top_p,
+            self.seed.unwrap_or(0),
+        ) {
+            Ok(config) => Ok(TokenSelection::Sample(config)),
+            Err(source) => Err(CliError::Sampling(source)),
+        }
+    }
 }

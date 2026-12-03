@@ -51,6 +51,10 @@ pub enum CliError {
     TokenIdOutOfRange { id: u64 },
     #[error("the tokenizer has no end-of-sentence token")]
     MissingStopToken,
+    #[error("sampling parameters are invalid")]
+    Sampling(#[source] atlas_runtime::SamplingError),
+    #[error("--seed needs --temperature, --top-k or --top-p; without them the chat is greedy")]
+    SeedWithoutSampling,
     #[error("generation failed")]
     Generation(#[source] atlas_runtime::RuntimeError),
     #[error("reading chat input failed")]

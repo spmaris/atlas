@@ -1,8 +1,12 @@
+use std::num::NonZeroUsize;
+
+use atlas_runtime::TokenSelection;
 use clap::Parser;
 
 use crate::{
     chat::args::{ChatBackend, ChatNumerics},
     cli::Cli,
+    error::CliError,
 };
 
 fn parse(arguments: &[&str]) -> Result<Cli, clap::Error> {
@@ -71,4 +75,81 @@ fn zero_new_tokens_a_missing_checkpoint_and_a_missing_backend_are_refused() {
     assert!(parse(&["--backend", "cpu"]).is_err());
     assert!(parse(&["--checkpoint", "/m"]).is_err());
     assert!(parse(&["--checkpoint", "/m", "--backend", "all"]).is_err());
+}
+
+fn selection(arguments: &[&str]) -> Result<TokenSelection, CliError> {
+    let mut full = vec!["--checkpoint", "/m", "--backend", "cpu"];
+    full.extend_from_slice(arguments);
+    match parse(&full) {
+        Ok(cli) => cli.chat_args().selection(),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[test]
+fn no_sampling_flag_is_greedy() {
+    assert_eq!(selection(&[]).ok(), Some(TokenSelection::Greedy));
+}
+
+#[test]
+fn any_sampling_flag_samples_with_temperature_one_and_seed_zero_by_default() {
+    for flags in [
+        &["--temperature", "1"][..],
+        &["--top-k", "5"],
+        &["--top-p", "0.9"],
+    ] {
+        match selection(flags) {
+            Ok(TokenSelection::Sample(config)) => {
+                assert_eq!(config.seed(), 0, "{flags:?}");
+                if flags[0] != "--temperature" {
+                    assert!(
+                        (config.temperature() - 1.0).abs() < f32::EPSILON,
+                        "{flags:?}"
+                    );
+                }
+            }
+            other => panic!("{flags:?}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn every_sampling_flag_is_read() {
+    match selection(&[
+        "--temperature",
+        "0.7",
+        "--top-k",
+        "40",
+        "--top-p",
+        "0.95",
+        "--seed",
+        "9",
+    ]) {
+        Ok(TokenSelection::Sample(config)) => {
+            assert!((config.temperature() - 0.7).abs() < f32::EPSILON);
+            assert_eq!(config.top_k().map(NonZeroUsize::get), Some(40));
+            assert_eq!(config.top_p(), Some(0.95));
+            assert_eq!(config.seed(), 9);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_seed_alone_and_invalid_sampling_values_are_refused() {
+    assert!(matches!(
+        selection(&["--seed", "3"]),
+        Err(CliError::SeedWithoutSampling)
+    ));
+    assert!(matches!(
+        selection(&["--temperature", "0"]),
+        Err(CliError::Sampling(_))
+    ));
+    assert!(matches!(
+        selection(&["--top-p", "1.5"]),
+        Err(CliError::Sampling(_))
+    ));
+    // Zero top-k and a non-numeric seed never reach the selection.
+    assert!(parse(&["--checkpoint", "/m", "--backend", "cpu", "--top-k", "0"]).is_err());
+    assert!(parse(&["--checkpoint", "/m", "--backend", "cpu", "--seed", "x"]).is_err());
 }

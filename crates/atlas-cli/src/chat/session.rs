@@ -1,7 +1,7 @@
 use std::io::{BufRead, Write};
 
 use atlas_core::{ExecutionTraceId, TokenId};
-use atlas_runtime::{GenerationRequest, GenerationStopReason};
+use atlas_runtime::{GenerationRequest, GenerationStopReason, TokenSelection};
 use atlas_tokenizer::Tokenizer;
 
 use super::{
@@ -42,6 +42,7 @@ pub struct Settings {
     pub max_new_tokens: u64,
     pub stop_token: u32,
     pub context_rows: u64,
+    pub selection: TokenSelection,
 }
 
 pub struct Session<'a> {
@@ -49,6 +50,7 @@ pub struct Session<'a> {
     max_new_tokens: u64,
     stop_token: u32,
     context_rows: u64,
+    selection: TokenSelection,
     conversation: Conversation,
     turn: u64,
 }
@@ -60,6 +62,7 @@ impl<'a> Session<'a> {
             max_new_tokens: settings.max_new_tokens,
             stop_token: settings.stop_token,
             context_rows: settings.context_rows,
+            selection: settings.selection,
             conversation: Conversation::new(settings.system.as_deref()),
             turn: 0,
         }
@@ -114,7 +117,8 @@ impl<'a> Session<'a> {
             prompt,
             self.max_new_tokens,
         )
-        .with_stop_token(TokenId::new(u64::from(self.stop_token)));
+        .with_stop_token(TokenId::new(u64::from(self.stop_token)))
+        .with_selection(self.selection);
         let mut stream = TokenStream::new(self.tokenizer, self.stop_token, output);
         let outcome = generate(request, &mut stream);
         let reply = stream.finish();

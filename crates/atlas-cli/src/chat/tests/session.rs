@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use atlas_runtime::{GenerationControl, GenerationRequest, GenerationStopReason};
+use atlas_runtime::{GenerationControl, GenerationRequest, GenerationStopReason, TokenSelection};
 
 use super::support::{STOP, ok, tokenizer};
 use crate::{
@@ -18,6 +18,7 @@ fn settings(prompt: Option<&str>) -> Settings {
         max_new_tokens: 8,
         stop_token: STOP,
         context_rows: 4096,
+        selection: TokenSelection::Greedy,
     }
 }
 
@@ -134,4 +135,28 @@ fn milliseconds_per_token_counts_only_the_time_after_the_prompt() {
         ..stats
     };
     assert_eq!(none.milliseconds_per_token(), None);
+}
+
+#[test]
+fn every_request_carries_the_chat_selection() {
+    let tokenizer = tokenizer();
+    let selection =
+        TokenSelection::Sample(ok(atlas_runtime::SamplingConfig::new(0.5, None, None, 3)));
+    let mut settings = settings(Some("hi"));
+    settings.selection = selection;
+    let mut seen = Vec::new();
+    let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| {
+        seen.push(request.selection());
+        Ok(answer(&request, sink))
+    };
+    let mut input = Cursor::new(Vec::new());
+    let mut output = Vec::new();
+    ok(run_plain(
+        &settings,
+        &tokenizer,
+        &mut generate,
+        &mut input,
+        &mut output,
+    ));
+    assert_eq!(seen, [selection]);
 }

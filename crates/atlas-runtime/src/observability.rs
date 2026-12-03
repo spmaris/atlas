@@ -149,6 +149,7 @@ pub struct TokenSummary {
 pub struct TokenExecution {
     pub(crate) summary: TokenSummary,
     pub(crate) logits: Option<(f32, u64)>,
+    pub(crate) choice: crate::TokenChoice,
 }
 impl TokenExecution {
     pub fn new(execution: ExecutionContext) -> Self {
@@ -184,6 +185,7 @@ impl TokenExecution {
                 measurement_saturated: false,
             },
             logits: None,
+            choice: crate::TokenChoice::Greedy,
         }
     }
     #[must_use]

@@ -118,6 +118,10 @@ fn select(
 }
 
 pub fn run(args: &ChatArgs) -> Result<(), CliError> {
+    let selection = match args.selection() {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
     let tokenizer = match Tokenizer::from_file(&args.checkpoint.join("tokenizer.json")) {
         Ok(value) => value,
         Err(source) => return Err(CliError::Tokenizer(source)),
@@ -140,6 +144,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         max_new_tokens: args.max_new_tokens,
         stop_token,
         context_rows: capacity::CONTEXT_ROWS,
+        selection,
     };
     match args.backend {
         ChatBackend::Cpu => {

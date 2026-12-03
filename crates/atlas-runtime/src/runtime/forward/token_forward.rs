@@ -106,15 +106,17 @@ where
         &mut self,
         execution: ExecutionContext,
     ) -> Result<ForwardOutcome, RuntimeError> {
-        self.execute_forward(execution, None)
+        self.execute_forward(execution, None, crate::TokenChoice::Greedy)
     }
 
     pub(super) fn execute_forward(
         &mut self,
         execution: ExecutionContext,
         caches: Option<&[LayerCaches]>,
+        choice: crate::TokenChoice,
     ) -> Result<ForwardOutcome, RuntimeError> {
         let mut token = TokenExecution::new(execution);
+        token.choice = choice;
         let before_activation_quarantine = self.activation_store.quarantined_bytes();
         let before_weight_quarantine = self.device_store.quarantined_bytes();
         // Four fixed ownership slots. Single-stream plans use three: current,
@@ -449,7 +451,7 @@ where
                 return Err(RuntimeError::LogitsReadback { operation, source });
             }
         }
-        let selected = match select_next_token(&host_logits) {
+        let selected = match token.choice.select(&host_logits) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };

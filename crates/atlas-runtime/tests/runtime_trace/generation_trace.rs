@@ -40,7 +40,9 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
 
 const KV_ROW_BYTES: u64 = 128;
 
-fn runtime(faults: ReferenceFaultPlan) -> (tempfile::TempDir, Runtime<ReferenceDeviceMemory>) {
+pub(crate) fn runtime(
+    faults: ReferenceFaultPlan,
+) -> (tempfile::TempDir, Runtime<ReferenceDeviceMemory>) {
     let config = SyntheticMoeConfig::tiny();
     let (dir, checkpoint, _) = build_synthetic_checkpoint(&config);
     let plan = ok(SyntheticMoeAdapter.build_plan(&config, &checkpoint));
@@ -76,7 +78,7 @@ fn message<'a>(events: &'a [Event], text: &str) -> Vec<&'a Event> {
         .collect()
 }
 
-fn request(count: u64) -> GenerationRequest {
+pub(crate) fn request(count: u64) -> GenerationRequest {
     GenerationRequest::new(
         ExecutionTraceId::new(7301),
         TokenId::new(3),

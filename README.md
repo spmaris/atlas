@@ -22,6 +22,10 @@ Routed expert weights do not all fit in device memory, so the chat evicts the
 least recently used ones; this makes it slow today (about one second per token
 on a 24 GB GPU).
 
+Generation is greedy by default. `--temperature`, `--top-k` and `--top-p`
+switch the chat to seeded sampling (temperature defaults to 1.0); `--seed`
+(default 0, so a sampled chat is reproducible) needs one of them.
+
 Single-position execution is checked against the oracle on real weights: under
 the upstream-QAT numerics policy the CPU reference backend and ROCm are both
 bit-identical to it. Real-model generation is checked against the oracle over

@@ -263,7 +263,13 @@ where
         };
         let prefill_started = Instant::now();
         for (position, token) in (0_u64..).zip(earlier) {
-            match self.forward_position(request, caches, *token, position) {
+            match self.forward_position(
+                request,
+                caches,
+                *token,
+                position,
+                crate::TokenChoice::Greedy,
+            ) {
                 Ok((outcome, _)) => match self.evict_activation(outcome.logits()) {
                     Ok(_) => {}
                     Err(error) => return Err((position, error)),
@@ -277,13 +283,19 @@ where
             Err(_) => return Err((0, RuntimeError::ForwardContract)),
         };
         let mut input_token = *last;
+        let mut sampler = crate::TokenSampler::new(request.selection());
         for position in first..first.saturating_add(request.max_generated_tokens()) {
             let at = TokenPosition::new(position);
-            let (outcome, latency_nanoseconds) =
-                match self.forward_position(request, caches, input_token, position) {
-                    Ok(value) => value,
-                    Err(error) => return Err((position, error)),
-                };
+            let (outcome, latency_nanoseconds) = match self.forward_position(
+                request,
+                caches,
+                input_token,
+                position,
+                sampler.next_choice(),
+            ) {
+                Ok(value) => value,
+                Err(error) => return Err((position, error)),
+            };
             // The logits stay resident after a forward; release them so one
             // token's activation capacity serves any count.
             match self.evict_activation(outcome.logits()) {
@@ -330,10 +342,11 @@ where
         caches: &[LayerCaches],
         token: TokenId,
         position: u64,
+        choice: crate::TokenChoice,
     ) -> Result<(ForwardOutcome, u128), RuntimeError> {
         let execution = ExecutionContext::new(request.trace(), token, TokenPosition::new(position));
         let started = Instant::now();
-        let forward = self.execute_forward(execution, Some(caches));
+        let forward = self.execute_forward(execution, Some(caches), choice);
         let latency_nanoseconds = started.elapsed().as_nanos();
         match forward {
             Ok(outcome) => Ok((outcome, latency_nanoseconds)),

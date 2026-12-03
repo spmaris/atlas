@@ -19,6 +19,7 @@ pub(crate) use atlas_oracle as oracle;
 pub use observability::ExpertMeasurements;
 mod residency;
 mod runtime;
+mod sampling;
 mod scheduler;
 pub use atlas_core::RoutingDecision;
 pub use observability::RoutingMeasurements;
@@ -64,6 +65,9 @@ pub use runtime::forward::{
 pub use runtime::{
     ActivationEvictionOutcome, DeviceEvictionOutcome, HostEvictionOutcome, KvCacheEvictionOutcome,
     Runtime, RuntimeDeviceCapacity, SchedulerActionOutcome,
+};
+pub use sampling::{
+    SamplingConfig, SamplingError, TokenChoice, TokenSampler, TokenSelection, sample_token,
 };
 pub use scheduler::SelectedWeightWork;
 pub use scheduler::{CompressorCaches, OperationInput, Scheduler, SchedulerAction};

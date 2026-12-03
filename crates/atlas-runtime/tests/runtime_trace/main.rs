@@ -10,5 +10,7 @@ mod runtime_attention;
 mod runtime_embedding;
 mod runtime_linear;
 mod runtime_path;
+mod sampling;
+mod sampling_generation;
 mod synthetic_linear_path;
 mod weight_eviction;

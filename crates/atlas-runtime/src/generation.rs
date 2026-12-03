@@ -1,6 +1,6 @@
 use atlas_core::{ExecutionTraceId, TokenId, TokenPosition};
 
-use crate::TokenSummary;
+use crate::{TokenSelection, TokenSummary};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GenerationRequest {
@@ -9,6 +9,7 @@ pub struct GenerationRequest {
     start_position: TokenPosition,
     max_generated_tokens: u64,
     stop_token: Option<TokenId>,
+    selection: TokenSelection,
 }
 
 impl GenerationRequest {
@@ -25,6 +26,7 @@ impl GenerationRequest {
             start_position,
             max_generated_tokens,
             stop_token: None,
+            selection: TokenSelection::Greedy,
         }
     }
 
@@ -40,6 +42,7 @@ impl GenerationRequest {
             start_position: TokenPosition::new(0),
             max_generated_tokens,
             stop_token: None,
+            selection: TokenSelection::Greedy,
         }
     }
 
@@ -47,6 +50,17 @@ impl GenerationRequest {
     pub const fn with_stop_token(mut self, token: TokenId) -> Self {
         self.stop_token = Some(token);
         self
+    }
+
+    #[must_use]
+    pub const fn with_selection(mut self, selection: TokenSelection) -> Self {
+        self.selection = selection;
+        self
+    }
+
+    #[must_use]
+    pub const fn selection(&self) -> TokenSelection {
+        self.selection
     }
 
     #[must_use]
