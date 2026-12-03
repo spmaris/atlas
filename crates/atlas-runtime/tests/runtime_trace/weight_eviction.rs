@@ -295,3 +295,74 @@ fn a_decision_larger_than_the_host_tier_is_refused_and_evicts_none_of_its_groups
     assert!(host_resident(&r, 2) && host_resident(&r, 3));
     assert_eq!(token.finish().host_evictions, 0);
 }
+
+fn residents(r: &Rt, tier: fn(&Rt, u64) -> bool) -> Vec<u64> {
+    (2..=4).filter(|group| tier(r, *group)).collect()
+}
+
+type Step = (u64, u64, u64, &'static [u64], &'static [u64]);
+
+#[test]
+fn a_long_interleaved_sequence_evicts_in_the_exact_recency_order() {
+    let _guard = ok(TEST_LOCK.lock());
+    let (_d, r, _input) = fixture_with_host(BASE + 12, BASE + 24, ReferenceFaultPlan::new(), 3);
+    let mut r = lru(r);
+    // (group, host evictions, device evictions, host-resident, device-resident)
+    // after the step. Each successful tier preparation stamps the group with
+    // the next clock value, so the stamps worked out by hand are noted per step.
+    let steps: [Step; 10] = [
+        // stamps 2:2
+        (2, 0, 0, &[2], &[2]),
+        // 2:2 3:4; the device drops 2 but its host copy stays
+        (3, 0, 1, &[2, 3], &[3]),
+        // 2:2 3:4 4:6; host victim 2 (oldest), device victim 3
+        (4, 1, 1, &[3, 4], &[4]),
+        // host hit; device victim 4; 3:7 4:6
+        (3, 0, 1, &[3, 4], &[3]),
+        // host victim 4 (6 < 7); device victim 3; 2:9
+        (2, 1, 1, &[2, 3], &[2]),
+        // host victim 3 (7 < 9); device victim 2; 4:11
+        (4, 1, 1, &[2, 4], &[4]),
+        // device hit only, 4:12
+        (4, 0, 0, &[2, 4], &[4]),
+        // host hit; device victim 4; 2:13
+        (2, 0, 1, &[2, 4], &[2]),
+        // host victim 4 (12 < 13); device victim 2; 3:15
+        (3, 1, 1, &[2, 3], &[3]),
+        // host victim 2 (13 < 15); device victim 3; 4:17
+        (4, 1, 1, &[3, 4], &[4]),
+    ];
+    for (index, (group, host_evictions, device_evictions, host, device)) in
+        steps.into_iter().enumerate()
+    {
+        let outcome = resolve(&mut r, group);
+        ok(outcome.result);
+        let measurements = outcome.observation.measurements;
+        assert_eq!(measurements.host_evictions, host_evictions, "step {index}");
+        assert_eq!(
+            measurements.device_evictions, device_evictions,
+            "step {index}"
+        );
+        assert_eq!(residents(&r, host_resident), host, "step {index}");
+        assert_eq!(residents(&r, device_resident), device, "step {index}");
+    }
+}
+
+#[test]
+fn a_protected_group_is_skipped_even_when_it_is_the_least_recently_used() {
+    let _guard = ok(TEST_LOCK.lock());
+    let (_d, r, input) = host_fixture(BASE + 24, 2);
+    let mut r = lru(r);
+    warm(&mut r, 4, false);
+    warm(&mut r, 3, false);
+    let mut token = TokenExecution::new(context(1));
+    let decision = ok(token.route_and_prepare(&mut r, 1, 2, input));
+    let selected: Vec<u64> = decision.selections().map(|s| s.group().value()).collect();
+    assert!(
+        selected.contains(&4) && selected.contains(&2),
+        "{selected:?}"
+    );
+    // Group 2 was refused; 4 belongs to the decision, so 3 is the victim.
+    assert_eq!(residents(&r, host_resident), [2, 4]);
+    assert_eq!(token.finish().host_evictions, 1);
+}

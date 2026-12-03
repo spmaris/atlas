@@ -19,6 +19,28 @@ pub(super) struct WeightEvictionState {
     protected: BTreeSet<WeightGroupId>,
     stamps: BTreeMap<WeightGroupId, u64>,
     clock: u64,
+    device_recency: BTreeSet<(u64, WeightGroupId)>,
+    host_recency: BTreeSet<(u64, WeightGroupId)>,
+}
+
+impl WeightEvictionState {
+    fn recency(&self, tier: Tier) -> &BTreeSet<(u64, WeightGroupId)> {
+        match tier {
+            Tier::Device => &self.device_recency,
+            Tier::Host => &self.host_recency,
+        }
+    }
+
+    fn index_resident(&mut self, tier: Tier, group: WeightGroupId) {
+        if !self.routed.contains(&group) {
+            return;
+        }
+        let key = (self.stamps.get(&group).copied().unwrap_or(0), group);
+        match tier {
+            Tier::Device => self.device_recency.insert(key),
+            Tier::Host => self.host_recency.insert(key),
+        };
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -40,6 +62,19 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         }
         self.weight_eviction.policy = policy;
         self.weight_eviction.routed = candidates.difference(&required).copied().collect();
+        self.weight_eviction.device_recency.clear();
+        self.weight_eviction.host_recency.clear();
+        let routed: Vec<WeightGroupId> = self.weight_eviction.routed.iter().copied().collect();
+        for group in routed {
+            if let Some(state) = self.residency.state(group) {
+                if state.device() == TierState::Resident {
+                    self.weight_eviction.index_resident(Tier::Device, group);
+                }
+                if state.host() == TierState::Resident {
+                    self.weight_eviction.index_resident(Tier::Host, group);
+                }
+            }
+        }
         self
     }
 
@@ -81,7 +116,12 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             return;
         }
         state.clock = state.clock.saturating_add(1);
-        state.stamps.insert(group, state.clock);
+        let old = state.stamps.insert(group, state.clock).unwrap_or(0);
+        for set in [&mut state.device_recency, &mut state.host_recency] {
+            if set.remove(&(old, group)) {
+                set.insert((state.clock, group));
+            }
+        }
     }
 
     pub(super) fn ensure_device_group_measured(
@@ -107,6 +147,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 other => {
                     if other.is_ok() {
                         self.touch_weight_group(group);
+                        if self.weight_eviction.policy == WeightEvictionPolicy::LeastRecentlyUsed {
+                            self.weight_eviction.index_resident(Tier::Device, group);
+                        }
                     }
                     return other;
                 }
@@ -157,6 +200,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 other => {
                     if other.is_ok() {
                         self.touch_weight_group(group);
+                        if self.weight_eviction.policy == WeightEvictionPolicy::LeastRecentlyUsed {
+                            self.weight_eviction.index_resident(Tier::Host, group);
+                        }
                     }
                     return other;
                 }
@@ -184,7 +230,53 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         }
     }
 
-    fn choose_victim(&self, tier: Tier, wanted: WeightGroupId) -> Option<WeightGroupId> {
+    fn choose_victim(&mut self, tier: Tier, wanted: WeightGroupId) -> Option<WeightGroupId> {
+        let state = &self.weight_eviction;
+        let mut stale = Vec::new();
+        let mut found = None;
+        for &(stamp, group) in state.recency(tier) {
+            if group == wanted || state.protected.contains(&group) {
+                continue;
+            }
+            let Some(residency) = self.residency.state(group) else {
+                continue;
+            };
+            let tier_state = match tier {
+                Tier::Device => residency.device(),
+                Tier::Host => residency.host(),
+            };
+            match tier_state {
+                TierState::Resident => {}
+                TierState::Absent | TierState::Failed(_) => {
+                    stale.push((stamp, group));
+                    continue;
+                }
+                TierState::Loading | TierState::Evicting => continue,
+            }
+            if tier == Tier::Host
+                && matches!(residency.device(), TierState::Loading | TierState::Evicting)
+            {
+                continue;
+            }
+            found = Some(group);
+            break;
+        }
+        for key in stale {
+            match tier {
+                Tier::Device => self.weight_eviction.device_recency.remove(&key),
+                Tier::Host => self.weight_eviction.host_recency.remove(&key),
+            };
+        }
+        if found.is_some() {
+            return found;
+        }
+        let scanned = self.scan_for_victim(tier, wanted)?;
+        self.weight_eviction.index_resident(tier, scanned);
+        Some(scanned)
+    }
+
+    /// Reference selection over every routed group; the index must agree.
+    fn scan_for_victim(&self, tier: Tier, wanted: WeightGroupId) -> Option<WeightGroupId> {
         let state = &self.weight_eviction;
         let mut best: Option<(u64, WeightGroupId)> = None;
         for &group in &state.routed {
