@@ -106,6 +106,7 @@ version = "0.1.0"
 dependencies = [
  "atlas-core",
  "atlas-testkit",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",

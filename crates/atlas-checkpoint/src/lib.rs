@@ -6,13 +6,15 @@
 mod error;
 mod index;
 mod manifest;
+mod payload;
 mod payload_buffer;
+mod payload_read;
 mod safetensors_header;
 mod unique_map;
 
 pub use error::CheckpointError;
 pub use index::{
-    CheckpointIndex, CheckpointSource, IndexedTensor, OwnedTensorPayload, ShardId, ShardInfo,
-    TensorLocation,
+    CheckpointIndex, CheckpointSource, IndexedTensor, ShardId, ShardInfo, TensorLocation,
 };
-pub use payload_buffer::PayloadReadTiming;
+pub use payload::OwnedTensorPayload;
+pub use payload_buffer::{PayloadBuffer, PayloadReadTiming};

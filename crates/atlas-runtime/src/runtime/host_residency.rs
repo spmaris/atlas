@@ -145,9 +145,12 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 Some(value) => value,
                 None => {
                     let wait_started = Instant::now();
-                    let serial = self
-                        .checkpoint
-                        .read_tensor_payload_exact_timed(&tensor.logical_name, tensor.byte_len);
+                    let recycled = self.payload_pool.take(tensor.byte_len);
+                    let serial = self.checkpoint.read_tensor_payload_exact_into(
+                        &tensor.logical_name,
+                        tensor.byte_len,
+                        recycled,
+                    );
                     crate::observability::add_elapsed(
                         &mut measurements.payload_wait_nanoseconds,
                         wait_started,

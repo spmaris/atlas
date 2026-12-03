@@ -1,10 +1,15 @@
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Instant,
 };
 
-use atlas_checkpoint::{CheckpointError, CheckpointIndex, OwnedTensorPayload, PayloadReadTiming};
+use atlas_checkpoint::{
+    CheckpointError, CheckpointIndex, OwnedTensorPayload, PayloadBuffer, PayloadReadTiming,
+};
 use atlas_core::WeightGroupId;
 
 use super::*;
@@ -59,7 +64,16 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             return;
         }
         let started = Instant::now();
-        let mut results = read_concurrently(&self.checkpoint, &tasks).into_iter();
+        let buffers: Vec<Mutex<Option<PayloadBuffer>>> = tasks
+            .iter()
+            .map(|(_, byte_len)| Mutex::new(self.payload_pool.take(*byte_len)))
+            .collect();
+        let mut results = read_concurrently(&self.checkpoint, &tasks, &buffers).into_iter();
+        for slot in buffers {
+            if let Ok(Some(buffer)) = slot.into_inner() {
+                self.payload_pool.give(buffer);
+            }
+        }
         let mut parked = BTreeMap::new();
         for group in selected {
             let count = self
@@ -81,6 +95,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
 fn read_concurrently(
     checkpoint: &CheckpointIndex,
     tasks: &[(&str, u64)],
+    buffers: &[Mutex<Option<PayloadBuffer>>],
 ) -> Vec<Option<PayloadRead>> {
     let next = AtomicUsize::new(0);
     let mut results: Vec<Option<PayloadRead>> = (0..tasks.len()).map(|_| None).collect();
@@ -97,9 +112,16 @@ fn read_concurrently(
                         let Some((name, byte_len)) = tasks.get(index) else {
                             return done;
                         };
+                        let recycled = match buffers.get(index) {
+                            Some(slot) => match slot.lock() {
+                                Ok(mut guard) => guard.take(),
+                                Err(_) => None,
+                            },
+                            None => None,
+                        };
                         done.push((
                             index,
-                            checkpoint.read_tensor_payload_exact_timed(name, *byte_len),
+                            checkpoint.read_tensor_payload_exact_into(name, *byte_len, recycled),
                         ));
                     }
                 });

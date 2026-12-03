@@ -38,6 +38,7 @@ tempfile = "3.23"
 cc = "1.2"
 clap = { version = "4.5", features = ["derive"] }
 tracing = "0.1"
+libc = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 crossterm = "0.29"

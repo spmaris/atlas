@@ -2,7 +2,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
     ops::Range,
-    os::unix::fs::FileExt,
     path::{Component, Path, PathBuf},
     time::Instant,
 };
@@ -12,7 +11,9 @@ use atlas_core::StoredDType;
 use crate::{
     CheckpointError,
     manifest::read_weight_map,
-    payload_buffer::{PayloadReadTiming, allocate_payload_bytes_timed},
+    payload::OwnedTensorPayload,
+    payload_buffer::{PayloadBuffer, PayloadReadTiming, obtain_payload_buffer},
+    payload_read::{PayloadSpan, ShardFiles, open_direct_descriptor, read_payload_into},
     safetensors_header::{HeaderTensor, read_header},
 };
 
@@ -76,51 +77,6 @@ pub struct IndexedTensor {
     location: TensorLocation,
 }
 
-pub struct OwnedTensorPayload {
-    logical_name: String,
-    shard_id: ShardId,
-    absolute_range: Range<u64>,
-    stored_dtype: StoredDType,
-    shape: Vec<u64>,
-    bytes: Box<[u8]>,
-}
-
-impl OwnedTensorPayload {
-    #[must_use]
-    pub fn logical_name(&self) -> &str {
-        &self.logical_name
-    }
-
-    #[must_use]
-    pub const fn shard_id(&self) -> ShardId {
-        self.shard_id
-    }
-
-    #[must_use]
-    pub const fn absolute_range(&self) -> &Range<u64> {
-        &self.absolute_range
-    }
-
-    #[must_use]
-    pub const fn stored_dtype(&self) -> StoredDType {
-        self.stored_dtype
-    }
-
-    #[must_use]
-    pub fn shape(&self) -> &[u64] {
-        &self.shape
-    }
-
-    #[must_use]
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    #[must_use]
-    pub fn byte_len(&self) -> u64 {
-        self.absolute_range.end - self.absolute_range.start
-    }
-}
 impl IndexedTensor {
     #[must_use]
     pub fn name(&self) -> &str {
@@ -146,6 +102,7 @@ impl IndexedTensor {
 struct RetainedShard {
     id: ShardId,
     file: File,
+    direct: Option<File>,
 }
 
 pub struct CheckpointIndex {
@@ -288,6 +245,21 @@ impl CheckpointIndex {
         logical_name: &str,
         expected_byte_len: u64,
     ) -> Result<(OwnedTensorPayload, PayloadReadTiming), CheckpointError> {
+        self.read_tensor_payload_exact_into(logical_name, expected_byte_len, None)
+    }
+
+    /// `read_tensor_payload_exact_timed` that fills `recycled`, a buffer taken
+    /// from an earlier payload with `OwnedTensorPayload::into_buffer`, instead
+    /// of allocating when its window is large enough (otherwise it is dropped
+    /// and a fresh buffer is allocated). A recycled buffer is not zero-filled
+    /// again; every returned byte is overwritten by the read. Identical bytes
+    /// and errors; the buffer is not returned on error.
+    pub fn read_tensor_payload_exact_into(
+        &self,
+        logical_name: &str,
+        expected_byte_len: u64,
+        recycled: Option<PayloadBuffer>,
+    ) -> Result<(OwnedTensorPayload, PayloadReadTiming), CheckpointError> {
         let mut timing = PayloadReadTiming::default();
         let indexed = match self.tensors_by_name.get(logical_name) {
             Some(value) => value,
@@ -331,11 +303,20 @@ impl CheckpointIndex {
                 });
             }
         };
-        let mut bytes =
-            match allocate_payload_bytes_timed(logical_name, indexed_byte_len, &mut timing) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+        let span = match PayloadSpan::new(logical_name, absolute_range.start, indexed_byte_len) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let mut buffer = match obtain_payload_buffer(
+            logical_name,
+            indexed_byte_len,
+            span.window_len,
+            recycled,
+            &mut timing,
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
         tracing::trace!(
             tensor = logical_name,
             retained_shard_id = retained.id.value(),
@@ -343,93 +324,44 @@ impl CheckpointIndex {
             requested_bytes = indexed_byte_len,
             "starting exact checkpoint tensor payload read"
         );
+        let files = ShardFiles {
+            buffered: &retained.file,
+            direct: retained.direct.as_ref(),
+            path: &shard.path,
+            shard: retained.id,
+        };
         let read_started = Instant::now();
-        let read_result = read_payload_exact_at(
-            &retained.file,
-            &shard.path,
+        let read_result = read_payload_into(
+            &files,
             logical_name,
-            retained.id,
             absolute_range.start,
             indexed_byte_len,
-            &mut bytes,
+            &span,
+            &mut buffer,
         );
         timing.read_nanoseconds = read_started.elapsed().as_nanos();
-        match read_result {
-            Ok(()) => {}
+        let data_offset = match read_result {
+            Ok(value) => value,
             Err(error) => return Err(error),
-        }
+        };
         tracing::trace!(
             tensor = logical_name,
             retained_shard_id = retained.id.value(),
             requested_bytes = indexed_byte_len,
-            payload_read_bytes = bytes.len(),
+            payload_read_bytes = indexed_byte_len,
             "completed exact checkpoint tensor payload read"
         );
-        let payload = OwnedTensorPayload {
-            logical_name: logical_name.to_owned(),
-            shard_id: shard.id,
+        let payload = OwnedTensorPayload::new(
+            logical_name.to_owned(),
+            shard.id,
             absolute_range,
-            stored_dtype: indexed.dtype,
-            shape: indexed.shape.clone(),
-            bytes: bytes.into_boxed_slice(),
-        };
+            indexed.dtype,
+            indexed.shape.clone(),
+            buffer,
+            data_offset..data_offset + indexed_byte_len as usize,
+        );
         Ok((payload, timing))
     }
-}
-
-fn read_payload_exact_at(
-    file: &File,
-    path: &Path,
-    logical_name: &str,
-    shard: ShardId,
-    start: u64,
-    requested: u64,
-    bytes: &mut [u8],
-) -> Result<(), CheckpointError> {
-    let length = bytes.len();
-    let mut bytes_read = 0_usize;
-    while bytes_read < length {
-        let offset = match next_payload_offset(logical_name, start, bytes_read) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        match file.read_at(&mut bytes[bytes_read..], offset) {
-            Ok(0) => {
-                return Err(CheckpointError::PayloadShortRead {
-                    path: path.to_path_buf(),
-                    tensor: logical_name.to_owned(),
-                    shard,
-                    requested,
-                    read: bytes_read as u64,
-                });
-            }
-            Ok(read) => {
-                bytes_read = match bytes_read.checked_add(read) {
-                    Some(value) => value,
-                    None => {
-                        return Err(CheckpointError::PayloadOffsetOverflow {
-                            tensor: logical_name.to_owned(),
-                            offset,
-                            read: read as u64,
-                        });
-                    }
-                };
-            }
-            Err(source) if source.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(source) => {
-                return Err(CheckpointError::PayloadRead {
-                    path: path.to_path_buf(),
-                    tensor: logical_name.to_owned(),
-                    shard,
-                    offset,
-                    requested,
-                    read: bytes_read as u64,
-                    source,
-                });
-            }
-        }
-    }
-    Ok(())
 }
 
 fn payload_range_length(logical_name: &str, range: &Range<u64>) -> Result<u64, CheckpointError> {
@@ -439,31 +371,6 @@ fn payload_range_length(logical_name: &str, range: &Range<u64>) -> Result<u64, C
             tensor: logical_name.to_owned(),
             start: range.start,
             end: range.end,
-        }),
-    }
-}
-
-fn next_payload_offset(
-    logical_name: &str,
-    start: u64,
-    bytes_read: usize,
-) -> Result<u64, CheckpointError> {
-    let read: u64 = match bytes_read.try_into() {
-        Ok(value) => value,
-        Err(_) => {
-            return Err(CheckpointError::PayloadOffsetOverflow {
-                tensor: logical_name.to_owned(),
-                offset: start,
-                read: u64::MAX,
-            });
-        }
-    };
-    match start.checked_add(read) {
-        Some(value) => Ok(value),
-        None => Err(CheckpointError::PayloadOffsetOverflow {
-            tensor: logical_name.to_owned(),
-            offset: start,
-            read,
         }),
     }
 }
@@ -550,8 +457,9 @@ fn assemble(
     let mut retained_shards = BTreeMap::new();
     for (shard, file, _, _) in parsed_shards {
         let id = shard.id;
+        let direct = open_direct_descriptor(&file);
         if retained_shards
-            .insert(id, RetainedShard { id, file })
+            .insert(id, RetainedShard { id, file, direct })
             .is_some()
         {
             return Err(CheckpointError::DuplicateShardDescriptor { shard: id });
@@ -620,12 +528,37 @@ fn escapes_root(path: &Path) -> bool {
 mod tests {
     use std::ops::Range;
 
-    use super::{
-        ShardId, next_payload_offset, next_tensor_count, payload_range_length,
-        read_payload_exact_at, shard_id_from_index,
-    };
+    use super::{ShardId, next_tensor_count, payload_range_length, shard_id_from_index};
     use crate::CheckpointError;
-    use crate::payload_buffer::{allocate_payload_bytes, payload_length_to_usize};
+    use crate::payload_buffer::{allocate_payload_buffer, payload_length_to_usize};
+    use crate::payload_read::{PayloadSpan, ShardFiles, next_payload_offset, read_payload_into};
+
+    fn read_buffered(
+        file: &std::fs::File,
+        path: &std::path::Path,
+        shard: ShardId,
+        start: u64,
+        length: u64,
+    ) -> Result<(), CheckpointError> {
+        let files = ShardFiles {
+            buffered: file,
+            direct: None,
+            path,
+            shard,
+        };
+        let span = match PayloadSpan::new("weight", start, length) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let mut buffer = match allocate_payload_buffer("weight", length) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        match read_payload_into(&files, "weight", start, length, &span, &mut buffer) {
+            Ok(_) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
 
     /// Linux permits opening a directory read-only but rejects `read_at` on it,
     /// which yields a genuine positioned-read failure without any descriptor
@@ -641,17 +574,8 @@ mod tests {
             Ok(value) => value,
             Err(error) => panic!("cannot open directory descriptor: {error:?}"),
         };
-        let mut bytes = [0_u8; 4];
 
-        let result = read_payload_exact_at(
-            &file,
-            directory.path(),
-            "weight",
-            ShardId(3),
-            17,
-            4,
-            &mut bytes,
-        );
+        let result = read_buffered(&file, directory.path(), ShardId(3), 17, 4);
 
         match result {
             Ok(()) => panic!("directory read unexpectedly succeeded"),
@@ -690,9 +614,8 @@ mod tests {
             Ok(value) => value,
             Err(error) => panic!("cannot open fixture: {error:?}"),
         };
-        let mut bytes = [0_u8; 5];
 
-        let result = read_payload_exact_at(&file, &path, "weight", ShardId(0), 0, 5, &mut bytes);
+        let result = read_buffered(&file, &path, ShardId(0), 0, 5);
 
         assert!(matches!(
             result,
@@ -760,7 +683,7 @@ mod tests {
     #[test]
     fn payload_allocation_failure_is_typed() {
         assert!(matches!(
-            allocate_payload_bytes("weight", u64::MAX),
+            allocate_payload_buffer("weight", u64::MAX),
             Err(CheckpointError::PayloadAllocation {
                 length: u64::MAX,
                 ..

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use atlas_checkpoint::{OwnedTensorPayload, ShardId};
+use atlas_checkpoint::{OwnedTensorPayload, PayloadBuffer, ShardId};
 use atlas_core::{StoredDType, TensorId, WeightGroupId};
 
 use crate::HostStoreError;
@@ -70,6 +70,10 @@ impl HostTensorBuffer {
     pub fn byte_len(&self) -> u64 {
         self.payload.byte_len()
     }
+
+    pub(crate) fn into_payload_buffer(self) -> PayloadBuffer {
+        self.payload.into_buffer()
+    }
 }
 
 pub struct HostWeightGroup {
@@ -96,6 +100,12 @@ impl HostWeightGroup {
 
     pub fn tensors(&self) -> impl ExactSizeIterator<Item = &HostTensorBuffer> {
         self.tensors.values()
+    }
+
+    pub(crate) fn into_payload_buffers(self) -> impl Iterator<Item = PayloadBuffer> {
+        self.tensors
+            .into_values()
+            .map(HostTensorBuffer::into_payload_buffer)
     }
 }
 

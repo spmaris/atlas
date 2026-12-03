@@ -1,0 +1,55 @@
+use atlas_checkpoint::{CheckpointIndex, CheckpointSource, PayloadBuffer};
+
+use super::payload_buffer_pool::PayloadBufferPool;
+
+fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("unexpected error: {error:?}"),
+    }
+}
+
+fn buffer_of(length: usize) -> PayloadBuffer {
+    let directory = require_ok(tempfile::tempdir());
+    let bytes = vec![7_u8; length];
+    let header = format!(
+        "{{\"t\":{{\"dtype\":\"U8\",\"shape\":[{length}],\"data_offsets\":[0,{length}]}}}}"
+    );
+    let mut file = (header.len() as u64).to_le_bytes().to_vec();
+    file.extend_from_slice(header.as_bytes());
+    file.extend_from_slice(&bytes);
+    let path = directory.path().join("m.safetensors");
+    require_ok(std::fs::write(&path, file));
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(path)));
+    let (payload, _) = require_ok(index.read_tensor_payload_exact_timed("t", length as u64));
+    payload.into_buffer()
+}
+
+#[test]
+fn the_pool_never_holds_more_than_its_cap_and_drops_the_excess() {
+    let first = buffer_of(100);
+    let capacity = first.capacity();
+    let mut pool = PayloadBufferPool::with_cap(2 * capacity);
+    pool.give(first);
+    pool.give(buffer_of(100));
+    assert_eq!(pool.bytes(), 2 * capacity);
+    pool.give(buffer_of(100));
+    assert_eq!(pool.bytes(), 2 * capacity);
+}
+
+#[test]
+fn take_returns_the_smallest_sufficient_buffer_and_releases_its_bytes() {
+    let small = buffer_of(100);
+    let large = buffer_of(10_000);
+    let (small_capacity, large_capacity) = (small.capacity(), large.capacity());
+    let mut pool = PayloadBufferPool::with_cap(small_capacity + large_capacity);
+    pool.give(large);
+    pool.give(small);
+
+    let taken = pool.take(100);
+    assert_eq!(taken.map(|buffer| buffer.capacity()), Some(small_capacity));
+    assert_eq!(pool.bytes(), large_capacity);
+    assert_eq!(pool.recycled(), 1);
+    assert!(pool.take(1_000_000).is_none());
+    assert_eq!(pool.recycled(), 1);
+}

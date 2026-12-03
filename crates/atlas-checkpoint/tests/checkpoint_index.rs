@@ -55,7 +55,7 @@ fn retained_shard_descriptor_survives_rename_and_unlink() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn index_retains_exactly_one_descriptor_per_shard_until_drop() {
+fn index_retains_a_bounded_descriptor_set_per_shard_until_drop() {
     let fixture = two_shard_checkpoint();
     let index = require_ok(CheckpointIndex::open(CheckpointSource::Manifest(
         fixture.manifest.clone(),
@@ -72,8 +72,14 @@ fn index_retains_exactly_one_descriptor_per_shard_until_drop() {
         require_ok(index.read_tensor_payload_exact("model.layers.0.experts.0.down.weight", 4));
     }
 
+    // One buffered descriptor per shard, plus its `O_DIRECT` twin where the
+    // filesystem allows one. Repeated reads never open more.
     for inode in &shard_inodes {
-        assert_eq!(open_descriptor_count_for_inode(*inode), 1);
+        let count = open_descriptor_count_for_inode(*inode);
+        assert!(
+            (1..=2).contains(&count),
+            "unexpected descriptor count {count}"
+        );
     }
 
     drop(index);

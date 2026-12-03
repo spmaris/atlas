@@ -36,6 +36,7 @@ mod hyper_connection_execution;
 mod kv_cache;
 mod linear_execution;
 mod operation;
+mod payload_buffer_pool;
 mod payload_prefetch;
 mod weight_eviction;
 pub use self::weight_eviction::WeightEvictionPolicy;
@@ -118,6 +119,7 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     expected_groups: BTreeMap<WeightGroupId, ExpectedWeightGroup>,
     weight_eviction: weight_eviction::WeightEvictionState,
     payload_prefetch: payload_prefetch::PayloadPrefetch,
+    payload_pool: payload_buffer_pool::PayloadBufferPool,
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
@@ -192,6 +194,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             expected_groups,
             weight_eviction: weight_eviction::WeightEvictionState::default(),
             payload_prefetch: payload_prefetch::PayloadPrefetch::default(),
+            payload_pool: payload_buffer_pool::PayloadBufferPool::default(),
         })
     }
 
@@ -457,3 +460,6 @@ mod tests;
 
 #[cfg(test)]
 mod device_invariant_tests;
+
+#[cfg(test)]
+mod payload_buffer_pool_tests;

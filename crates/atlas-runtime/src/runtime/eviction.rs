@@ -120,6 +120,18 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         }
     }
 
+    /// Bytes of payload buffer windows retained for reuse by later host loads.
+    /// Bounded by a fixed cap and not part of the host store's accounting.
+    #[must_use]
+    pub fn payload_pool_bytes(&self) -> usize {
+        self.payload_pool.bytes()
+    }
+
+    #[must_use]
+    pub fn payload_buffers_recycled(&self) -> u64 {
+        self.payload_pool.recycled()
+    }
+
     pub fn evict_host_group(
         &mut self,
         group: WeightGroupId,
@@ -166,6 +178,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 return Err(fail_host_eviction(&mut self.residency, group, primary));
             }
         };
+        let removed_bytes = removed.byte_len();
+        for buffer in removed.into_payload_buffers() {
+            self.payload_pool.give(buffer);
+        }
         match self
             .residency
             .apply(group, ResidencyTransition::CompleteHostEviction)
@@ -173,13 +189,13 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(()) => {
                 tracing::info!(
                     group_id = group.value(),
-                    evicted_bytes = removed.byte_len(),
+                    evicted_bytes = removed_bytes,
                     resident_bytes = self.host_store.resident_bytes(),
                     "completed host weight-group eviction"
                 );
                 Ok(HostEvictionOutcome {
                     group,
-                    bytes: removed.byte_len(),
+                    bytes: removed_bytes,
                 })
             }
             Err(source) => {
