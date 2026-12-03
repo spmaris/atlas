@@ -12,6 +12,7 @@ explain why the current foundation has its particular shape.
 - [Single-token dense linear design](design/single-token-linear-design.md)
 - [Forward-execution progress and continuation](design/single-token-forward-progress.md)
 - [Task 6.2: DeepSeek-V4-Flash position-0 contracts plan](design/real-deepseek-position-zero-plan.md)
+- [Workspace reorganisation plan (draft; carried out, see ADR 0016)](design/atlas-reorganisation-plan.md)
 
 ## Runbooks
 
@@ -23,6 +24,19 @@ explain why the current foundation has its particular shape.
 - [Architecture review, workstation roofline, and 2025–2026 ROCm/Linux techniques](research/atlas-research-and-optimization-techniques.md)
 - [Cross-backend architecture (Apple Silicon, CUDA, Unified APUs) and niche techniques](research/atlas-cross-backend-and-niche-techniques.md)
 - [Sparse-MoE architecture physics, multi-tier caching, and split execution](research/atlas-moe-caching-and-split-execution.md)
+- [Research review: cache policy, MoE offloading and Rust storage I/O against the local documents](research/atlas-research-review.md)
+  - Sources: [cache policy](research/atlas-research-cache-policy-sources.md),
+    [MoE offloading](research/atlas-research-moe-offloading-sources.md),
+    [Rust storage I/O](research/atlas-research-rust-storage-io-sources.md)
+- [Optimization review: ranked per-token latency candidates at 338 ms](research/atlas-optimizations-review.md)
+  - [Raw hunter findings](research/atlas-optimization-hunt-raw-findings.md)
+- [General performance techniques, raw research notes](research/atlas-general-performance-techniques-raw.md)
+- [Device allocation pool patch (measured, no gain, not applied)](research/atlas-allocation-pool.patch)
+
+## Implementation briefs
+
+[`briefs/`](briefs/) holds the briefs handed to implementers, one per task.
+They record the design as specified at the time and are left as written.
 
 ## Architecture decisions
 
