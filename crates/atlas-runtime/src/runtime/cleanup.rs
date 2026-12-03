@@ -371,5 +371,6 @@ impl<B: DeviceMemoryBackend> Drop for Runtime<B> {
                 ),
             }
         }
+        self.release_spares_at_shutdown();
     }
 }

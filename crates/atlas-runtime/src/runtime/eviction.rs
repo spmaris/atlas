@@ -209,6 +209,24 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         &mut self,
         group: WeightGroupId,
     ) -> Result<DeviceEvictionOutcome, RuntimeError> {
+        self.evict_device_group_inner(group, false)
+    }
+
+    /// Eviction for the capacity-pressure loop: the victim's allocations become
+    /// spares for the next upload instead of being released (bounded; the
+    /// excess is released here).
+    pub(super) fn evict_device_group_for_reuse(
+        &mut self,
+        group: WeightGroupId,
+    ) -> Result<DeviceEvictionOutcome, RuntimeError> {
+        self.evict_device_group_inner(group, true)
+    }
+
+    fn evict_device_group_inner(
+        &mut self,
+        group: WeightGroupId,
+        hand_over: bool,
+    ) -> Result<DeviceEvictionOutcome, RuntimeError> {
         let started = Instant::now();
         let backend_kind = self.device_memory.device().backend().name();
         let device_ordinal = self.device_memory.device().ordinal();
@@ -256,6 +274,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         };
         let evicted_bytes = removed.allocation_bytes();
         let mut allocations = removed.into_allocations();
+        if hand_over {
+            allocations = self.keep_spares(allocations);
+        }
         let mut failures = ReleaseFailures::none();
         release_all(&mut self.device_memory, &mut allocations, &mut failures);
         // Any allocation whose explicit release failed is still live here and

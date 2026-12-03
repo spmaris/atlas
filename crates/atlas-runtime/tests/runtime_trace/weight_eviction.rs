@@ -159,18 +159,18 @@ fn a_router_decision_evicts_only_groups_outside_it() {
 }
 
 #[test]
-fn a_failed_victim_release_propagates_and_quarantines() {
+fn a_failed_direct_eviction_release_propagates_and_quarantines() {
     let _guard = ok(TEST_LOCK.lock());
     let (_d, r, _input) = fixture(BASE + 12, ReferenceFaultPlan::new().fail_release_on_call(1));
     let mut r = lru(r);
     ok(resolve(&mut r, 2).result);
-    let outcome = resolve(&mut r, 3);
+    let result = r.evict_device_group(WeightGroupId::new(2));
     assert!(matches!(
-        outcome.result,
+        result,
         Err(RuntimeError::DeviceRelease { group, .. }) if group == WeightGroupId::new(2)
     ));
-    assert!(!device_resident(&r, 3));
-    assert!(outcome.observation.quarantined_bytes > 0);
+    assert!(!device_resident(&r, 2));
+    assert!(r.device_store().quarantined_bytes() > 0);
 }
 
 fn host_fixture(host: u64, top_k: usize) -> (tempfile::TempDir, Rt, ActivationId) {

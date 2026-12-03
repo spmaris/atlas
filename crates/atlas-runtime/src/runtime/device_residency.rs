@@ -1,3 +1,4 @@
+use super::device_spares::obtain_device_allocation;
 use super::*;
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
@@ -189,7 +190,18 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 }
             };
             let allocation_started = Instant::now();
-            let allocation_result = self.device_memory.allocate_device_bytes(tensor.byte_len);
+            // A spare still holds its previous group's bytes, so it is taken
+            // only when the copy below overwrites its full length.
+            let reusable = u64::try_from(bytes.len()).is_ok_and(|len| len == tensor.byte_len);
+            let allocation_result = obtain_device_allocation(
+                &mut self.device_spares,
+                &mut self.device_memory,
+                &mut self.device_store,
+                group,
+                tensor.id,
+                tensor.byte_len,
+                reusable,
+            );
             crate::observability::add_elapsed(
                 &mut measurements.device_allocation_nanoseconds,
                 allocation_started,
@@ -197,12 +209,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             );
             let mut allocation = match allocation_result {
                 Ok(value) => value,
-                Err(source) => {
-                    let primary = RuntimeError::DeviceAllocation {
-                        group,
-                        tensor: tensor.id,
-                        source,
-                    };
+                Err(primary) => {
                     return Err(fail_device_staging(
                         &mut self.device_store,
                         &mut self.device_memory,

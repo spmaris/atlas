@@ -159,7 +159,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 Some(value) => value,
                 None => return Err(error),
             };
-            let evicted = self.evict_device_group(victim);
+            let evicted = self.evict_device_group_for_reuse(victim);
             crate::observability::add_elapsed(
                 &mut measurements.eviction_nanoseconds,
                 eviction_started,

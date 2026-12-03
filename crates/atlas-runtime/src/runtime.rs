@@ -43,6 +43,7 @@ pub use self::weight_eviction::WeightEvictionPolicy;
 mod quantization_execution;
 use self::host_residency::stored_byte_len;
 mod device_residency;
+mod device_spares;
 #[cfg(test)]
 use self::device_residency::{fail_committed_device_group, fail_device_staging};
 mod cleanup;
@@ -120,6 +121,7 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     weight_eviction: weight_eviction::WeightEvictionState,
     payload_prefetch: payload_prefetch::PayloadPrefetch,
     payload_pool: payload_buffer_pool::PayloadBufferPool,
+    device_spares: Vec<OwnedDeviceAllocation<B::Allocation>>,
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
@@ -195,6 +197,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             weight_eviction: weight_eviction::WeightEvictionState::default(),
             payload_prefetch: payload_prefetch::PayloadPrefetch::default(),
             payload_pool: payload_buffer_pool::PayloadBufferPool::default(),
+            device_spares: Vec::new(),
         })
     }
 
