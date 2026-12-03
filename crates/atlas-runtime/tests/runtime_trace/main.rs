@@ -1,6 +1,7 @@
 pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 mod deferred_synchronization;
+mod deferred_token_synchronization;
 mod device_spares;
 mod expert_failure_trace;
 mod forward_synthetic;

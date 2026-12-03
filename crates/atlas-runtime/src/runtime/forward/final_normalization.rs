@@ -184,20 +184,9 @@ impl<B: RmsNormalizationExecutionBackend + Bf16RoundingExecutionBackend> Runtime
             Err(error) => return Err(error),
         };
         let execution = input.execution();
-        let activation = match self.activation_store.reserve(checked.output_bytes) {
+        let activation = match self.reserve_activation(operation, checked.output_bytes) {
             Ok(value) => value,
-            Err(ActivationStoreError::CapacityExceeded { .. }) => {
-                return Err(RuntimeError::InsufficientActivationCapacity {
-                    required: checked.output_bytes,
-                    available: self.activation_store.available_bytes(),
-                });
-            }
-            Err(source) => {
-                return Err(RuntimeError::ActivationStore {
-                    activation: ActivationId::new(0),
-                    source,
-                });
-            }
+            Err(error) => return Err(error),
         };
         let allocation = match self
             .device_memory
@@ -338,7 +327,9 @@ impl<B: RmsNormalizationExecutionBackend + Bf16RoundingExecutionBackend> Runtime
             }
         }
         let started = Instant::now();
-        let sync = self.device_memory.synchronize_rms_normalization();
+        let defer = self.defers_wait(operation);
+        let sync =
+            wait_unless_deferred(defer, || self.device_memory.synchronize_rms_normalization());
         crate::observability::add_time(
             synchronization_nanoseconds,
             started.elapsed().as_nanos(),
@@ -362,10 +353,12 @@ impl<B: RmsNormalizationExecutionBackend + Bf16RoundingExecutionBackend> Runtime
             Some(value) => value,
             None => return Err(RuntimeError::NormalizationContract { operation }),
         };
+        let defer = self.defers_wait(operation);
         let mut timing = Timing {
             execution: execution_nanoseconds,
             synchronization: synchronization_nanoseconds,
             saturated: measurement_saturated,
+            defer,
         };
         match round_bf16_in_place(
             &mut self.device_memory,

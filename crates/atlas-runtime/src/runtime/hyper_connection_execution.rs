@@ -21,11 +21,11 @@ use atlas_core::{
 
 use super::forward::activation_view_1d;
 use super::quantization_execution::{Timing, round_bf16_in_place};
+use super::wait_unless_deferred;
 use super::{cancel_activation_reservation, cleanup_staged_activation};
 use crate::{
-    ActivationStoreError, DeviceActivationSpan, DeviceActivationStore, DeviceStore, OperationInput,
-    Runtime, RuntimeError, SchedulerAction, SchedulerActionOutcome, StagedDeviceActivation,
-    TierState,
+    DeviceActivationSpan, DeviceActivationStore, DeviceStore, OperationInput, Runtime,
+    RuntimeError, SchedulerAction, SchedulerActionOutcome, StagedDeviceActivation, TierState,
 };
 mod mix_execution;
 mod stream_collapse;
@@ -255,23 +255,13 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     /// reservation through the shared cleanup.
     fn stage_stream_activation(
         &mut self,
+        operation: usize,
         shape: [u64; 2],
         bytes: u64,
     ) -> Result<(ActivationId, StagedDeviceActivation<B::Allocation>), RuntimeError> {
-        let activation = match self.activation_store.reserve(bytes) {
+        let activation = match self.reserve_activation(operation, bytes) {
             Ok(value) => value,
-            Err(ActivationStoreError::CapacityExceeded { .. }) => {
-                return Err(RuntimeError::InsufficientActivationCapacity {
-                    required: bytes,
-                    available: self.activation_store.available_bytes(),
-                });
-            }
-            Err(source) => {
-                return Err(RuntimeError::ActivationStore {
-                    activation: ActivationId::new(0),
-                    source,
-                });
-            }
+            Err(error) => return Err(error),
         };
         let device = self.device_memory.device().id();
         let mut staged = StagedDeviceActivation::new(

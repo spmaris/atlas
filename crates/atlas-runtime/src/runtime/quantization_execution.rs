@@ -118,6 +118,8 @@ pub(crate) struct Timing<'a> {
     pub(crate) execution: &'a mut u128,
     pub(crate) synchronization: &'a mut u128,
     pub(crate) saturated: &'a mut bool,
+    /// The plain variants skip their wait: the caller owns it (token window).
+    pub(crate) defer: bool,
 }
 
 impl Timing<'_> {
@@ -145,7 +147,8 @@ pub(crate) fn round_bf16_in_place<B: Bf16RoundingExecutionBackend>(
     elements: u64,
     timing: &mut Timing<'_>,
 ) -> Result<(), NumericalFailure> {
-    round_bf16(memory, allocation, byte_offset, elements, timing, true)
+    let wait = !timing.defer;
+    round_bf16(memory, allocation, byte_offset, elements, timing, wait)
 }
 
 pub(crate) fn round_bf16_unsynchronized<B: Bf16RoundingExecutionBackend>(
@@ -201,7 +204,8 @@ pub(crate) fn quantize_activation<B: ActivationQuantizationExecutionBackend>(
     output: &mut B::Allocation,
     timing: &mut Timing<'_>,
 ) -> Result<(), NumericalFailure> {
-    quantize(memory, input, elements, block, output, timing, true)
+    let wait = !timing.defer;
+    quantize(memory, input, elements, block, output, timing, wait)
 }
 
 pub(crate) fn quantize_activation_unsynchronized<B: ActivationQuantizationExecutionBackend>(

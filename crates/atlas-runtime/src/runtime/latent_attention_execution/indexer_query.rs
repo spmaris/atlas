@@ -116,6 +116,7 @@ fn round_row<B: Bf16RoundingExecutionBackend>(
         execution: &mut measurements.execution_nanoseconds,
         synchronization: &mut measurements.synchronization_nanoseconds,
         saturated: &mut measurements.measurement_saturated,
+        defer: measurements.defer,
     };
     match round_bf16_in_place(memory, output, 0, elements, &mut timing) {
         Ok(()) => Ok(()),
@@ -229,7 +230,9 @@ where
                     Err(e) => return Err(e),
                 }
                 let started = Instant::now();
-                let synced = this.device_memory.synchronize_block_scaled_fp8_linear();
+                let synced = wait_unless_deferred(measurements.defer, || {
+                    this.device_memory.synchronize_block_scaled_fp8_linear()
+                });
                 match synchronized(measurements, started, synced, operation) {
                     Ok(()) => {}
                     Err(e) => return Err(e),
@@ -279,7 +282,9 @@ where
                     Err(e) => return Err(e),
                 }
                 let started = Instant::now();
-                let synced = this.device_memory.synchronize_tail_rotary();
+                let synced = wait_unless_deferred(measurements.defer, || {
+                    this.device_memory.synchronize_tail_rotary()
+                });
                 match synchronized(measurements, started, synced, operation) {
                     Ok(()) => {}
                     Err(e) => return Err(e),
@@ -309,7 +314,9 @@ where
                     Err(e) => return Err(e),
                 }
                 let started = Instant::now();
-                let synced = this.device_memory.synchronize_hadamard_fp4();
+                let synced = wait_unless_deferred(measurements.defer, || {
+                    this.device_memory.synchronize_hadamard_fp4()
+                });
                 synchronized(measurements, started, synced, operation)
             },
         ) {
@@ -379,7 +386,9 @@ where
                     Err(e) => return Err(e),
                 }
                 let started = Instant::now();
-                let synced = this.device_memory.synchronize_linear_execution();
+                let synced = wait_unless_deferred(measurements.defer, || {
+                    this.device_memory.synchronize_linear_execution()
+                });
                 match synchronized(measurements, started, synced, operation) {
                     Ok(()) => {}
                     Err(e) => return Err(e),
@@ -430,7 +439,9 @@ where
                     Err(e) => return Err(e),
                 }
                 let started = Instant::now();
-                let synced = this.device_memory.synchronize_scale();
+                let synced = wait_unless_deferred(measurements.defer, || {
+                    this.device_memory.synchronize_scale()
+                });
                 match synchronized(measurements, started, synced, operation) {
                     Ok(()) => {}
                     Err(e) => return Err(e),

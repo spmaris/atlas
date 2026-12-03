@@ -41,6 +41,7 @@ mod payload_prefetch;
 mod stage_synchronization;
 mod weight_eviction;
 pub use self::stage_synchronization::StageSynchronization;
+pub(crate) use self::stage_synchronization::wait_unless_deferred;
 pub use self::weight_eviction::WeightEvictionPolicy;
 mod quantization_execution;
 use self::host_residency::stored_byte_len;

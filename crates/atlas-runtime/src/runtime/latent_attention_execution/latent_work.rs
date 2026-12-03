@@ -107,6 +107,7 @@ where
                     execution: &mut measurements.execution_nanoseconds,
                     synchronization: &mut measurements.synchronization_nanoseconds,
                     saturated: &mut measurements.measurement_saturated,
+                    defer: measurements.defer,
                 };
                 return match quantize_activation(
                     backend_memory,
@@ -320,7 +321,7 @@ where
             Err(e) => return Err(e),
         }
         let started = Instant::now();
-        let sync = match work {
+        let sync = wait_unless_deferred(measurements.defer, || match work {
             LatentWork::Quantize(..) => backend_memory.synchronize_activation_quantization(),
             LatentWork::QueryDown(_)
             | LatentWork::QueryUp(_)
@@ -337,8 +338,8 @@ where
             LatentWork::Attend(..) | LatentWork::AttendWindow(..) => {
                 backend_memory.synchronize_sink_attention()
             }
-            LatentWork::Compressed(_) => return Err(contract(operation)),
-        };
+            LatentWork::Compressed(_) => Ok(()),
+        });
         crate::observability::add_time(
             &mut measurements.synchronization_nanoseconds,
             started.elapsed().as_nanos(),

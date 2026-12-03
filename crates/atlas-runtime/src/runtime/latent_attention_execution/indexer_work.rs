@@ -182,7 +182,9 @@ where
                     Err(e) => return Err(e),
                 }
                 let started = Instant::now();
-                let synced = this.device_memory.synchronize_indexer_score();
+                let synced = wait_unless_deferred(measurements.defer, || {
+                    this.device_memory.synchronize_indexer_score()
+                });
                 synchronized(measurements, started, synced, operation)
             },
         ) {
@@ -214,6 +216,11 @@ where
         let started = Instant::now();
         let synced = self.device_memory.synchronize_f32_readback();
         match synchronized(measurements, started, synced, operation) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        // The readback wait doubles as the barrier of a token window.
+        match self.release_after_wait() {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -328,7 +335,9 @@ where
             Err(e) => return Err(e),
         }
         let started = Instant::now();
-        let synced = self.device_memory.synchronize_device_copy();
+        let synced = wait_unless_deferred(measurements.defer, || {
+            self.device_memory.synchronize_device_copy()
+        });
         match synchronized(measurements, started, synced, operation) {
             Ok(()) => {}
             Err(e) => return Err(e),
@@ -349,7 +358,9 @@ where
             Err(e) => return Err(e),
         }
         let started = Instant::now();
-        let synced = self.device_memory.synchronize_row_gather();
+        let synced = wait_unless_deferred(measurements.defer, || {
+            self.device_memory.synchronize_row_gather()
+        });
         synchronized(measurements, started, synced, operation)
     }
 }

@@ -385,7 +385,9 @@ impl<B: LinearExecutionBackend> Runtime<B> {
             Err(source) => return Err(backend_error(source)),
         }
         let synchronization_started = Instant::now();
-        let synchronization_result = self.device_memory.synchronize_linear_execution();
+        let synchronization_result = wait_unless_deferred(measurements.defer, || {
+            self.device_memory.synchronize_linear_execution()
+        });
         crate::observability::add_time(
             &mut measurements.synchronization_nanoseconds,
             synchronization_started.elapsed().as_nanos(),

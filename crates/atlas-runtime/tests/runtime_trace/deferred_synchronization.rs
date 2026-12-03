@@ -12,7 +12,10 @@ use fixtures::*;
 type Rt = Runtime<ReferenceDeviceMemory>;
 
 const ROOMY: u64 = 400;
-const DEFERRED: StageSynchronization = StageSynchronization::Deferred { experts: true };
+const DEFERRED: StageSynchronization = StageSynchronization::Deferred {
+    experts: true,
+    rest: false,
+};
 
 fn count(r: &Rt, operation: DeviceMemoryOperation) -> u64 {
     let events = ok(r.device_memory().probe().events());

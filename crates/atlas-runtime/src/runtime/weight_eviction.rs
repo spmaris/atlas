@@ -131,6 +131,14 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         execution: atlas_core::ExecutionContext,
         measurements: &mut crate::PreparationMeasurements,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
+        if self.device_store.group(group).is_none() {
+            // Staging overwrites or frees device weights: every deferred
+            // launch must have finished first.
+            match self.flush_before_staging(operation_index) {
+                Ok(()) => {}
+                Err(error) => return Err(error),
+            }
+        }
         loop {
             let error = match self.ensure_device_group_once(
                 group,

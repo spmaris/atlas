@@ -74,20 +74,9 @@ where
             Some(v) => v,
             None => return Err(contract(operation)),
         };
-        let id = match self.activation_store.reserve(bytes) {
-            Ok(v) => v,
-            Err(ActivationStoreError::CapacityExceeded { .. }) => {
-                return Err(RuntimeError::InsufficientActivationCapacity {
-                    required: bytes,
-                    available: self.activation_store.available_bytes(),
-                });
-            }
-            Err(source) => {
-                return Err(RuntimeError::ActivationStore {
-                    activation: ActivationId::new(0),
-                    source,
-                });
-            }
+        let id = match self.reserve_activation(operation, bytes) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
         };
         let allocation = match self.device_memory.allocate_device_bytes(bytes) {
             Ok(v) => v,

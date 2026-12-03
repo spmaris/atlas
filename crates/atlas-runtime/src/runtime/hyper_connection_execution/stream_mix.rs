@@ -138,9 +138,11 @@ where
         }
 
         let coefficient_bytes = geometry.coefficient_bytes();
-        let (coefficients, mut staged) = match self
-            .stage_stream_activation([1, geometry.coefficient_features()], coefficient_bytes)
-        {
+        let (coefficients, mut staged) = match self.stage_stream_activation(
+            operation,
+            [1, geometry.coefficient_features()],
+            coefficient_bytes,
+        ) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
@@ -266,10 +268,12 @@ where
             Some(value) => value,
             None => return Err(RuntimeError::StreamContract { operation }),
         };
+        let defer = self.defers_wait(operation);
         let mut timing = Timing {
             execution: exec_ns,
             synchronization: sync_ns,
             saturated,
+            defer,
         };
         match round_bf16_in_place(
             &mut self.device_memory,
@@ -298,11 +302,14 @@ where
         sync_ns: &mut u128,
         saturated: &mut bool,
     ) -> Result<ActivationId, RuntimeError> {
-        let (y, mut staged) =
-            match self.stage_stream_activation([1, geometry.hidden()], geometry.hidden_bytes()) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+        let (y, mut staged) = match self.stage_stream_activation(
+            operation,
+            [1, geometry.hidden()],
+            geometry.hidden_bytes(),
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
         let step = self.run_hyper_connection_mix(
             operation,
             streams_id,

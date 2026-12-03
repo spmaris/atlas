@@ -38,10 +38,13 @@ use atlas_core::{
 };
 
 use super::quantization_execution::{Timing, round_bf16_in_place};
+use super::wait_unless_deferred;
+#[cfg(test)]
+use crate::ActivationStoreError;
 use crate::{
-    ActivationStoreError, CleanupStatus, DeviceActivationSpan, DeviceActivationStore, DeviceStore,
-    OperationInput, PreparationMeasurements, Runtime, RuntimeError, SchedulerAction,
-    SchedulerActionOutcome, StagedDeviceActivation, TierState, TokenExecution, TokenSummary,
+    CleanupStatus, DeviceActivationSpan, DeviceActivationStore, DeviceStore, OperationInput,
+    PreparationMeasurements, Runtime, RuntimeError, SchedulerAction, SchedulerActionOutcome,
+    StagedDeviceActivation, TierState, TokenExecution, TokenSummary,
     runtime::{cancel_activation_reservation, cleanup_staged_activation},
 };
 mod views;
@@ -53,5 +56,6 @@ use self::generation::LayerCaches;
 pub use self::generation::{generation_kv_bytes, generation_kv_geometries};
 mod residual;
 mod token_forward;
+mod token_window;
 pub use self::token_forward::{ForwardOutcome, select_next_token};
 pub(crate) use self::views::activation_view_1d;

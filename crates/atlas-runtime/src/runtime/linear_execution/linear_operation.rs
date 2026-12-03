@@ -12,20 +12,9 @@ impl<B: LinearExecutionBackend> Runtime<B> {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        let activation = match self.activation_store.reserve(checked.output_bytes) {
+        let activation = match self.reserve_activation(operation_index, checked.output_bytes) {
             Ok(value) => value,
-            Err(ActivationStoreError::CapacityExceeded { .. }) => {
-                return Err(RuntimeError::InsufficientActivationCapacity {
-                    required: checked.output_bytes,
-                    available: self.activation_store.available_bytes(),
-                });
-            }
-            Err(source) => {
-                return Err(RuntimeError::ActivationStore {
-                    activation: ActivationId::new(0),
-                    source,
-                });
-            }
+            Err(error) => return Err(error),
         };
         let allocation = match self
             .device_memory

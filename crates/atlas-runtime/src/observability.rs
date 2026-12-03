@@ -53,6 +53,8 @@ pub(crate) struct ExecutionMeasurements {
     pub execution_nanoseconds: u128,
     pub synchronization_nanoseconds: u128,
     pub measurement_saturated: bool,
+    /// The operation's per-launch waits are skipped: a token window covers them.
+    pub defer: bool,
 }
 impl ExecutionMeasurements {
     pub(crate) fn accumulate(

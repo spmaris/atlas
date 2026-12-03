@@ -127,7 +127,14 @@ where
         // Every live activation enters exactly one slot before retirement can
         // fail, so the outer failure drain remains the sole cleanup owner.
         let mut slots = [None; 4];
-        let result = self.run_forward_plan(execution, &mut token, &mut slots, caches);
+        self.open_token_deferral();
+        // Bytes a failed barrier of an earlier token left retiring are
+        // released before the walk starts, while nothing is in flight.
+        let result = match self.flush_before_staging(0) {
+            Ok(()) => self.run_forward_plan(execution, &mut token, &mut slots, caches),
+            Err(error) => Err(error),
+        };
+        let result = self.settle_token_window(result, &mut slots, &mut token);
         match result {
             Ok((logits, selected_token)) => {
                 let (selected_logit, logits_digest) = match token.logits {
@@ -174,32 +181,6 @@ where
                 Err(error)
             }
         }
-    }
-
-    fn drain_forward_slots(
-        &mut self,
-        slots: &mut [Option<ActivationId>; 4],
-        mut primary: Option<RuntimeError>,
-        token: &mut TokenExecution,
-    ) -> Option<RuntimeError> {
-        for slot in slots {
-            if let Some(id) = slot.take() {
-                match self.evict_activation(id) {
-                    Ok(_) => token.cleanup(CleanupStatus::Released),
-                    Err(secondary) => {
-                        token.cleanup(CleanupStatus::Failed);
-                        primary = Some(match primary {
-                            Some(first) => RuntimeError::ForwardCleanup {
-                                primary: Box::new(first),
-                                secondary: Box::new(secondary),
-                            },
-                            None => secondary,
-                        });
-                    }
-                }
-            }
-        }
-        primary
     }
 
     pub(super) fn retire_forward_slot(
@@ -319,7 +300,7 @@ where
                     }
                 }
                 SchedulerAction::Execute { .. } => {
-                    let mut measurements = crate::observability::ExecutionMeasurements::default();
+                    let mut measurements = self.numerical_measurements(index);
                     let res =
                         self.execute_attention_scheduler_action_measured(action, &mut measurements);
                     token.record_execution(measurements);
@@ -437,11 +418,18 @@ where
             &mut token.summary.measurement_saturated,
         );
         match sync {
-            Ok(()) => crate::observability::add(
-                &mut token.summary.logits_readback_bytes,
-                bytes,
-                &mut token.summary.measurement_saturated,
-            ),
+            Ok(()) => {
+                crate::observability::add(
+                    &mut token.summary.logits_readback_bytes,
+                    bytes,
+                    &mut token.summary.measurement_saturated,
+                );
+                // The readback wait doubles as the barrier of a token window.
+                match self.release_after_wait() {
+                    Ok(()) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             Err(source) => {
                 crate::observability::add(
                     &mut token.summary.logits_readback_bytes_uncertain,

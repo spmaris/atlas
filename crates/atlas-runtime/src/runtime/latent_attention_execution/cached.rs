@@ -61,6 +61,7 @@ where
                 execution: &mut measurements.execution_nanoseconds,
                 synchronization: &mut measurements.synchronization_nanoseconds,
                 saturated: &mut measurements.measurement_saturated,
+                defer: measurements.defer,
             };
             match round_bf16_in_place(
                 backend_memory,
@@ -90,7 +91,9 @@ where
                 Err(e) => return Err(execution_error(e)),
             }
             let started = Instant::now();
-            let synchronized = backend_memory.synchronize_kv_fake_quantization();
+            let synchronized = wait_unless_deferred(measurements.defer, || {
+                backend_memory.synchronize_kv_fake_quantization()
+            });
             crate::observability::add_time(
                 &mut measurements.synchronization_nanoseconds,
                 started.elapsed().as_nanos(),
@@ -153,7 +156,9 @@ where
             Err(e) => return Err(backend(operation, NumericalExecutionOperation::Execute, e)),
         }
         let started = Instant::now();
-        let synchronized = self.device_memory.synchronize_tail_rotary();
+        let synchronized = wait_unless_deferred(measurements.defer, || {
+            self.device_memory.synchronize_tail_rotary()
+        });
         crate::observability::add_time(
             &mut measurements.synchronization_nanoseconds,
             started.elapsed().as_nanos(),

@@ -354,10 +354,10 @@ where
             Err(e) => return Err(backend(operation, NumericalExecutionOperation::Execute, e)),
         }
         let synchronization_started = Instant::now();
-        let sync = match plane {
+        let sync = wait_unless_deferred(measurements.defer, || match plane {
             KvPlane::Key => self.device_memory.synchronize_rotary(),
             KvPlane::Value => self.device_memory.synchronize_linear_execution(),
-        };
+        });
         crate::observability::add_time(
             &mut measurements.synchronization_nanoseconds,
             synchronization_started.elapsed().as_nanos(),

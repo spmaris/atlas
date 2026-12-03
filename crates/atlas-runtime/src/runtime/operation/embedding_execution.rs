@@ -1,5 +1,6 @@
 use super::embedding_validation::EmbeddingContext;
 use super::*;
+use crate::runtime::wait_unless_deferred;
 
 pub(super) fn execute_embedding_rows<B: DeviceMemoryBackend + EmbeddingExecutionBackend>(
     device: &mut EmbeddingDevice<'_, B>,
@@ -220,7 +221,9 @@ pub(super) fn synchronize_embedding<B: DeviceMemoryBackend + EmbeddingExecutionB
         ..
     } = *context;
     let synchronization_started = Instant::now();
-    let result = device_memory.synchronize_embedding_execution();
+    let result = wait_unless_deferred(measurements.defer, || {
+        device_memory.synchronize_embedding_execution()
+    });
     crate::observability::add_time(
         &mut measurements.synchronization_nanoseconds,
         synchronization_started.elapsed().as_nanos(),

@@ -72,8 +72,7 @@ where
                                 }
                             }
                             SchedulerAction::Execute { .. } => {
-                                let mut measurements =
-                                    crate::observability::ExecutionMeasurements::default();
+                                let mut measurements = self.numerical_measurements(index);
                                 let res = self.execute_embedding_scheduler_action_measured(
                                     action,
                                     &mut measurements,
@@ -439,8 +438,7 @@ where
                                 }
                             }
                             SchedulerAction::Execute { .. } => {
-                                let mut measurements =
-                                    crate::observability::ExecutionMeasurements::default();
+                                let mut measurements = self.numerical_measurements(index);
                                 let res = self.execute_linear_scheduler_action_measured(
                                     action,
                                     &mut measurements,

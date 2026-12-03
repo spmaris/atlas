@@ -138,6 +138,7 @@ where
             execution: &mut m.execution_nanoseconds,
             synchronization: &mut m.synchronization_nanoseconds,
             saturated: &mut m.measurement_saturated,
+            defer: false,
         };
         let quantized = if defer {
             quantize_activation_unsynchronized(
@@ -373,6 +374,7 @@ where
             execution: &mut m.execution_nanoseconds,
             synchronization: &mut m.synchronization_nanoseconds,
             saturated: &mut m.measurement_saturated,
+            defer: false,
         };
         let rounded = if defer {
             round_bf16_unsynchronized(

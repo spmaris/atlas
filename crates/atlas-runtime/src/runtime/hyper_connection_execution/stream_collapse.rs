@@ -101,7 +101,7 @@ where
             }
         }
         let (activation, mut staged) =
-            match self.stage_stream_activation([1, hidden], geometry.output_bytes()) {
+            match self.stage_stream_activation(operation, [1, hidden], geometry.output_bytes()) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
@@ -231,7 +231,10 @@ where
             }
         }
         let started = Instant::now();
-        let result = self.device_memory.synchronize_hyper_connection_head();
+        let defer = self.defers_wait(operation);
+        let result = wait_unless_deferred(defer, || {
+            self.device_memory.synchronize_hyper_connection_head()
+        });
         timed(sync_ns, saturated, started);
         match result {
             Ok(()) => self.round_stream_output(

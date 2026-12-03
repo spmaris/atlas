@@ -1,3 +1,16 @@
+//! Opt-in deferral of the per-launch waits of the expert stage and, with
+//! `rest`, of the rest of a token's forward pass.
+//!
+//! Every launch of a stream is ordered after the previous one, so waiting after
+//! each launch is not needed for correctness. With
+//! `StageSynchronization::Deferred { experts: true, .. }` the expert stage skips
+//! those waits and the activations it retires are held back (their bytes still
+//! counted against capacity) until one barrier has confirmed every launch
+//! finished. With `rest: true` a token-wide window does the same for every
+//! other launch of the token; a host readback is a real wait that also ends the
+//! deferral. A device free may itself wait for the device, so releases must
+//! not run earlier than a barrier.
+
 use super::*;
 use crate::{DeviceActivation, ExpertMeasurements};
 
@@ -8,7 +21,7 @@ pub enum StageSynchronization {
     PerStage,
     /// Skip the per-launch waits of the selected stages and wait once at the
     /// end of the stage instead.
-    Deferred { experts: bool },
+    Deferred { experts: bool, rest: bool },
 }
 
 struct RetiringActivation<A> {
@@ -20,6 +33,8 @@ struct RetiringActivation<A> {
 pub(super) struct StageSynchronizationState<A> {
     policy: StageSynchronization,
     window_open: bool,
+    token_window: bool,
+    token_barrier_nanoseconds: u128,
     /// The barrier of this window failed: nothing may be released any more.
     barrier_failed: bool,
     range: Option<(usize, usize)>,
@@ -31,11 +46,20 @@ impl<A> StageSynchronizationState<A> {
         Self {
             policy: StageSynchronization::PerStage,
             window_open: false,
+            token_window: false,
+            token_barrier_nanoseconds: 0,
             barrier_failed: false,
             range: None,
             retiring: Vec::new(),
         }
     }
+}
+
+pub(crate) fn wait_unless_deferred(
+    defer: bool,
+    wait: impl FnOnce() -> Result<(), BackendError>,
+) -> Result<(), BackendError> {
+    if defer { Ok(()) } else { wait() }
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
@@ -53,9 +77,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     pub(super) fn open_expert_deferral(&mut self) {
         self.stage_sync.window_open = matches!(
             self.stage_sync.policy,
-            StageSynchronization::Deferred { experts: true }
+            StageSynchronization::Deferred { experts: true, .. }
         );
-        self.stage_sync.barrier_failed = false;
+        if !self.stage_sync.token_window {
+            self.stage_sync.barrier_failed = false;
+        }
     }
 
     pub(super) fn close_expert_deferral(&mut self) {
@@ -68,11 +94,119 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         if !self.stage_sync.window_open {
             return false;
         }
+        self.record_skipped_wait(op);
+        true
+    }
+
+    fn record_skipped_wait(&mut self, op: usize) {
         self.stage_sync.range = match self.stage_sync.range {
             Some((first, last)) => Some((first.min(op), last.max(op))),
             None => Some((op, op)),
         };
+    }
+
+    pub(super) fn open_token_deferral(&mut self) {
+        self.stage_sync.token_window = matches!(
+            self.stage_sync.policy,
+            StageSynchronization::Deferred { rest: true, .. }
+        );
+        self.stage_sync.barrier_failed = false;
+        self.stage_sync.token_barrier_nanoseconds = 0;
+    }
+
+    pub(super) const fn token_deferral_open(&self) -> bool {
+        self.stage_sync.token_window
+    }
+
+    pub(super) fn close_token_deferral(&mut self) -> u128 {
+        self.stage_sync.token_window = false;
+        std::mem::take(&mut self.stage_sync.token_barrier_nanoseconds)
+    }
+
+    pub(super) fn numerical_measurements(
+        &mut self,
+        op: usize,
+    ) -> crate::observability::ExecutionMeasurements {
+        crate::observability::ExecutionMeasurements {
+            defer: self.defers_wait(op),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn defers_wait(&mut self, op: usize) -> bool {
+        if !self.stage_sync.token_window {
+            return false;
+        }
+        self.record_skipped_wait(op);
         true
+    }
+
+    pub(super) fn flush_into_token(&mut self, op: usize) -> Result<(), RuntimeError> {
+        let start = Instant::now();
+        let outcome = self.flush_outstanding(op);
+        self.stage_sync.token_barrier_nanoseconds = self
+            .stage_sync
+            .token_barrier_nanoseconds
+            .saturating_add(start.elapsed().as_nanos());
+        outcome
+    }
+
+    /// One barrier before device weights are staged or evicted, when a token
+    /// window has something deferred. Does nothing otherwise.
+    pub(super) fn flush_before_staging(&mut self, op: usize) -> Result<(), RuntimeError> {
+        if !self.stage_sync.token_window {
+            return Ok(());
+        }
+        self.flush_into_token(op)
+    }
+
+    /// A real wait (a host readback) just succeeded: the device is idle, so
+    /// what is retiring can be released without another barrier.
+    pub(super) fn release_after_wait(&mut self) -> Result<(), RuntimeError> {
+        if self.stage_sync.barrier_failed
+            || (self.stage_sync.range.is_none() && self.stage_sync.retiring.is_empty())
+        {
+            return Ok(());
+        }
+        let start = Instant::now();
+        let outcome = self.release_retiring();
+        self.stage_sync.token_barrier_nanoseconds = self
+            .stage_sync
+            .token_barrier_nanoseconds
+            .saturating_add(start.elapsed().as_nanos());
+        outcome
+    }
+
+    /// Reserves an activation; when capacity is short only because retired
+    /// activations still count, one barrier releases them and the reservation
+    /// is retried.
+    pub(super) fn reserve_activation(
+        &mut self,
+        op: usize,
+        bytes: u64,
+    ) -> Result<ActivationId, RuntimeError> {
+        let mut reserved = self.activation_store.reserve(bytes);
+        if matches!(reserved, Err(ActivationStoreError::CapacityExceeded { .. }))
+            && self.activation_store.retiring_bytes() > 0
+        {
+            match self.flush_into_token(op) {
+                Ok(()) => reserved = self.activation_store.reserve(bytes),
+                Err(error) => return Err(error),
+            }
+        }
+        match reserved {
+            Ok(value) => Ok(value),
+            Err(ActivationStoreError::CapacityExceeded { .. }) => {
+                Err(RuntimeError::InsufficientActivationCapacity {
+                    required: bytes,
+                    available: self.activation_store.available_bytes(),
+                })
+            }
+            Err(source) => Err(RuntimeError::ActivationStore {
+                activation: ActivationId::new(0),
+                source,
+            }),
+        }
     }
 
     /// Holds a removed activation back until the barrier when deferral is
@@ -83,7 +217,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         removed: DeviceActivation<B::Allocation>,
         bytes: u64,
     ) -> Option<DeviceActivation<B::Allocation>> {
-        if !self.stage_sync.window_open {
+        if !self.stage_sync.window_open && !self.stage_sync.token_window {
             return Some(removed);
         }
         match self.activation_store.retire_bytes(bytes) {
@@ -104,13 +238,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         op: usize,
         m: &mut ExpertMeasurements,
     ) -> Result<(), RuntimeError> {
-        if self.stage_sync.barrier_failed
-            || (self.stage_sync.range.is_none() && self.stage_sync.retiring.is_empty())
-        {
-            return Ok(());
-        }
         let start = Instant::now();
-        let outcome = self.flush_barrier_and_release(op);
+        let outcome = self.flush_outstanding(op);
         crate::observability::add_time(
             &mut m.barrier_nanoseconds,
             start.elapsed().as_nanos(),
@@ -132,6 +261,15 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         }
     }
 
+    pub(super) fn flush_outstanding(&mut self, op: usize) -> Result<(), RuntimeError> {
+        if self.stage_sync.barrier_failed
+            || (self.stage_sync.range.is_none() && self.stage_sync.retiring.is_empty())
+        {
+            return Ok(());
+        }
+        self.flush_barrier_and_release(op)
+    }
+
     fn flush_barrier_and_release(&mut self, op: usize) -> Result<(), RuntimeError> {
         match self.device_memory.synchronize_device_transfers() {
             Ok(()) => {}
@@ -148,6 +286,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 ));
             }
         }
+        self.release_retiring()
+    }
+
+    pub(super) fn release_retiring(&mut self) -> Result<(), RuntimeError> {
         self.stage_sync.range = None;
         let mut first: Option<RuntimeError> = None;
         for item in std::mem::take(&mut self.stage_sync.retiring) {

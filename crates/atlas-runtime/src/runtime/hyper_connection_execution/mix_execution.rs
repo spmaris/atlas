@@ -102,9 +102,11 @@ where
             }
         }
         let started = Instant::now();
-        let result = self
-            .device_memory
-            .synchronize_hyper_connection_coefficients();
+        let defer = self.defers_wait(operation);
+        let result = wait_unless_deferred(defer, || {
+            self.device_memory
+                .synchronize_hyper_connection_coefficients()
+        });
         timed(sync_ns, saturated, started);
         match result {
             Ok(()) => Ok(()),
@@ -179,7 +181,10 @@ where
             }
         }
         let started = Instant::now();
-        let result = self.device_memory.synchronize_hyper_connection_mix();
+        let defer = self.defers_wait(operation);
+        let result = wait_unless_deferred(defer, || {
+            self.device_memory.synchronize_hyper_connection_mix()
+        });
         timed(sync_ns, saturated, started);
         match result {
             Ok(()) => self.round_stream_output(
@@ -220,10 +225,11 @@ where
             Some(value) => value,
             None => return Err(RuntimeError::StreamContract { operation }),
         };
-        let (mixed, mut staged) = match self.stage_stream_activation([1, hidden], hidden_bytes) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let (mixed, mut staged) =
+            match self.stage_stream_activation(operation, [1, hidden], hidden_bytes) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
         let device = self.device_memory.device().id();
         let (norm_bytes, alignment) = if norm_dtype == StoredDType::Bf16 {
             (hidden * 2, 2)
@@ -280,7 +286,10 @@ where
                         match result {
                             Ok(()) => {
                                 let started = Instant::now();
-                                let result = self.device_memory.synchronize_rms_normalization();
+                                let defer = self.defers_wait(operation);
+                                let result = wait_unless_deferred(defer, || {
+                                    self.device_memory.synchronize_rms_normalization()
+                                });
                                 timed(sync_ns, saturated, started);
                                 match result {
                                     Ok(()) => Ok(()),

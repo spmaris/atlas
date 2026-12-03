@@ -35,20 +35,9 @@ where
         measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<Pending<B::Allocation>, RuntimeError> {
         let bytes = c.plan.hidden_size() * 4;
-        let id = match self.activation_store.reserve(bytes) {
-            Ok(v) => v,
-            Err(ActivationStoreError::CapacityExceeded { .. }) => {
-                return Err(RuntimeError::InsufficientActivationCapacity {
-                    required: bytes,
-                    available: self.activation_store.available_bytes(),
-                });
-            }
-            Err(source) => {
-                return Err(RuntimeError::ActivationStore {
-                    activation: ActivationId::new(0),
-                    source,
-                });
-            }
+        let id = match self.reserve_activation(operation, bytes) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
         };
         let allocation = match self.device_memory.allocate_device_bytes(bytes) {
             Ok(v) => v,
@@ -245,14 +234,14 @@ where
             Err(e) => return Err(backend(operation, NumericalExecutionOperation::Execute, e)),
         }
         let synchronization_started = Instant::now();
-        let sync = match work {
+        let sync = wait_unless_deferred(measurements.defer, || match work {
             Work::Normalize(_) => self.device_memory.synchronize_rms_normalization(),
             Work::Project(..) => self.device_memory.synchronize_linear_execution(),
             Work::Rotate(_) => self.device_memory.synchronize_rotary(),
             Work::Attend(..) => self.device_memory.synchronize_attention(),
             Work::AttendPrefix(..) => self.device_memory.synchronize_prefix_attention(),
             Work::Residual(..) => self.device_memory.synchronize_residual(),
-        };
+        });
         crate::observability::add_time(
             &mut measurements.synchronization_nanoseconds,
             synchronization_started.elapsed().as_nanos(),

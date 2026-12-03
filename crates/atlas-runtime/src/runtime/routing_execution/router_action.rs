@@ -100,20 +100,9 @@ impl<B: LinearExecutionBackend + RouterScoreReadbackBackend> Runtime<B> {
             Ok(v) => v,
             Err(_) => return Err(RuntimeError::RoutingContract { operation }),
         };
-        let activation = match self.activation_store.reserve(checked.output_bytes) {
+        let activation = match self.reserve_activation(operation, checked.output_bytes) {
             Ok(v) => v,
-            Err(ActivationStoreError::CapacityExceeded { .. }) => {
-                return Err(RuntimeError::InsufficientActivationCapacity {
-                    required: checked.output_bytes,
-                    available: self.activation_store.available_bytes(),
-                });
-            }
-            Err(source) => {
-                return Err(RuntimeError::ActivationStore {
-                    activation: ActivationId::new(0),
-                    source,
-                });
-            }
+            Err(error) => return Err(error),
         };
         let mut scores = Vec::new();
         match scores.try_reserve_exact(count) {
@@ -149,7 +138,7 @@ impl<B: LinearExecutionBackend + RouterScoreReadbackBackend> Runtime<B> {
             DeviceActivationSpan::new(0, 0, checked.output_bytes),
         );
         staged.push_allocation(allocation, checked.output_bytes);
-        let mut numerical = crate::observability::ExecutionMeasurements::default();
+        let mut numerical = self.numerical_measurements(operation);
         let result = self.execute_staged_linear(operation, &checked, &mut staged, &mut numerical);
         numerical.accumulate(
             &mut measurements.execution_nanoseconds,
@@ -421,7 +410,8 @@ impl<B: LinearExecutionBackend + RouterScoreReadbackBackend> Runtime<B> {
             &mut measurements.measurement_saturated,
         );
         match sync {
-            Ok(()) => Ok(()),
+            // The readback wait doubles as the barrier of a token window.
+            Ok(()) => self.release_after_wait(),
             Err(source) => Err(RuntimeError::RouterReadback { operation, source }),
         }
     }
