@@ -172,7 +172,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
 
     fn choose_victim(&self, tier: Tier, wanted: WeightGroupId) -> Option<WeightGroupId> {
         let state = &self.weight_eviction;
-        let mut best: Option<(bool, u64, WeightGroupId)> = None;
+        let mut best: Option<(u64, WeightGroupId)> = None;
         for &group in &state.routed {
             if group == wanted || state.protected.contains(&group) {
                 continue;
@@ -180,30 +180,26 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             let Some(residency) = self.residency.state(group) else {
                 continue;
             };
-            let prefers_device_resident = match tier {
+            match tier {
                 Tier::Device => {
                     if residency.device() != TierState::Resident {
                         continue;
                     }
-                    false
                 }
                 Tier::Host => {
                     if residency.host() != TierState::Resident {
                         continue;
                     }
-                    match residency.device() {
-                        TierState::Resident => true,
-                        TierState::Absent | TierState::Failed(_) => false,
-                        TierState::Loading | TierState::Evicting => continue,
+                    if matches!(residency.device(), TierState::Loading | TierState::Evicting) {
+                        continue;
                     }
                 }
-            };
-            let stamp = state.stamps.get(&group).copied().unwrap_or(0);
-            let key = (!prefers_device_resident, stamp, group);
+            }
+            let key = (state.stamps.get(&group).copied().unwrap_or(0), group);
             if best.is_none_or(|current| key < current) {
                 best = Some(key);
             }
         }
-        best.map(|(_, _, group)| group)
+        best.map(|(_, group)| group)
     }
 }

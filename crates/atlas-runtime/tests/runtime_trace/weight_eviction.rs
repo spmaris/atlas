@@ -195,11 +195,13 @@ fn host_lru_serves_many_changing_selections_within_one_expert_of_capacity() {
         assert!(device_resident(&r, group));
         assert!(r.host_store().resident_bytes() <= BASE + 12);
     }
+    // The device tier keeps every expert, so a later use is a device hit and
+    // only the first load of groups 3 and 4 evicts a host copy.
     assert_eq!(evictions, 2);
 }
 
 #[test]
-fn a_redundant_host_copy_is_evicted_before_a_less_recent_host_only_group() {
+fn host_eviction_ignores_device_residency_and_takes_the_least_recently_used() {
     let _guard = ok(TEST_LOCK.lock());
     let (_d, r, _input) = host_fixture(BASE + 24, 3);
     let mut r = lru(r);
@@ -209,10 +211,35 @@ fn a_redundant_host_copy_is_evicted_before_a_less_recent_host_only_group() {
     let outcome = resolve(&mut r, 4);
     ok(outcome.result);
     assert_eq!(outcome.observation.measurements.host_evictions, 1);
-    assert!(!host_resident(&r, 2));
+    assert!(!host_resident(&r, 3));
+    assert!(host_resident(&r, 2));
     assert!(device_resident(&r, 2));
-    assert!(host_resident(&r, 3));
     assert!(host_resident(&r, 4));
+}
+
+#[test]
+fn a_device_evicted_group_with_a_recent_host_copy_is_not_reloaded_from_the_checkpoint() {
+    let _guard = ok(TEST_LOCK.lock());
+    let (_d, r, _input) = fixture_with_host(BASE + 12, BASE + 24, ReferenceFaultPlan::new(), 3);
+    let mut r = lru(r);
+    ok(resolve(&mut r, 2).result);
+    ok(resolve(&mut r, 3).result);
+    // Group 3 is on the device and newer than group 2. Admitting group 4
+    // evicts the older host copy (2); the device tier then drops group 3.
+    let loaded = resolve(&mut r, 4);
+    ok(loaded.result);
+    assert_eq!(loaded.observation.measurements.host_evictions, 1);
+    assert!(!device_resident(&r, 3));
+    assert!(host_resident(&r, 3));
+    let again = resolve(&mut r, 3);
+    ok(again.result);
+    assert_eq!(again.observation.measurements.checkpoint_bytes, 0);
+    assert_eq!(again.observation.measurements.checkpoint_bytes_attempted, 0);
+    assert_eq!(
+        again.observation.initial_source,
+        WeightSource::HostResidentHit
+    );
+    assert!(device_resident(&r, 3));
 }
 
 #[test]
