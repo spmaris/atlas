@@ -26,7 +26,7 @@ pub struct Budget {
 /// Splits the memory the machine offers into the four budgets.
 pub fn budget(
     plan: &ModelPlan,
-    device_total: u64,
+    device_free: u64,
     host_available: u64,
     shared: bool,
 ) -> Result<Budget, CliError> {
@@ -41,9 +41,9 @@ pub fn budget(
         }
     };
     let (host_bytes, device_bytes) = if shared {
-        (host_usable / 2, (host_usable / 2).min(device_total))
+        (host_usable / 2, (host_usable / 2).min(device_free))
     } else {
-        (host_usable, device_total)
+        (host_usable, device_free)
     };
     // Compressed and indexed layers cache pre-pool and compressed rows as well;
     // the runtime sizes them, so the budget asks it.

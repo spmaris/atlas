@@ -221,7 +221,11 @@ fn run_rocm(
         Err(error) => return Err(error),
     };
     let shared = device.kind() != DeviceKind::Discrete;
-    let budget = match capacity::budget(&plan, device.total_memory(), host_available, shared) {
+    // Memory other processes held at start (the desktop) is not ours to size the store from.
+    let device_free = device
+        .total_memory()
+        .saturating_sub(device.used_memory().unwrap_or(0));
+    let budget = match capacity::budget(&plan, device_free, host_available, shared) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };

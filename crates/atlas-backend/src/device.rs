@@ -50,6 +50,7 @@ pub struct DeviceInfo {
     name: String,
     architecture: Option<String>,
     total_memory: u64,
+    used_memory: Option<u64>,
     kind: DeviceKind,
 }
 
@@ -67,8 +68,14 @@ impl DeviceInfo {
             name,
             architecture,
             total_memory,
+            used_memory: None,
             kind,
         }
+    }
+    #[must_use]
+    pub const fn with_used_memory(mut self, used_memory: Option<u64>) -> Self {
+        self.used_memory = used_memory;
+        self
     }
     #[must_use]
     pub const fn id(&self) -> DeviceId {
@@ -93,6 +100,12 @@ impl DeviceInfo {
     #[must_use]
     pub const fn total_memory(&self) -> u64 {
         self.total_memory
+    }
+    /// Bytes in use by all processes when the device was enumerated, or `None` when the
+    /// backend cannot tell. Memory taken later is not tracked.
+    #[must_use]
+    pub const fn used_memory(&self) -> Option<u64> {
+        self.used_memory
     }
     #[must_use]
     pub const fn kind(&self) -> DeviceKind {

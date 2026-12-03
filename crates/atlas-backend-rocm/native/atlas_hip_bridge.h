@@ -41,6 +41,7 @@ int32_t atlas_hip_sink_attention_v1(const void* query,uint64_t query_offset,cons
 
 #define ATLAS_HIP_DEVICE_INFO_ABI_V1 1u
 #define ATLAS_HIP_TEXT_CAPACITY 256u
+#define ATLAS_HIP_PCI_ADDRESS_CAPACITY 32u
 
 typedef struct AtlasHipDeviceInfoV1 {
     uint32_t abi_version;
@@ -51,6 +52,8 @@ typedef struct AtlasHipDeviceInfoV1 {
     uint64_t total_memory;
     char name[ATLAS_HIP_TEXT_CAPACITY];
     char architecture[ATLAS_HIP_TEXT_CAPACITY];
+    /* "domain:bus:device.function" as hipDeviceGetPCIBusId writes it; empty when unknown. */
+    char pci_address[ATLAS_HIP_PCI_ADDRESS_CAPACITY];
 } AtlasHipDeviceInfoV1;
 
 int32_t atlas_hip_device_count_v1(uint32_t* count);

@@ -174,13 +174,17 @@ fn run_devices(choice: Option<BackendChoice>, selection: Option<String>) -> Resu
 
 fn emit_device(device: &DeviceInfo) -> Result<(), CliError> {
     let architecture = device.architecture().unwrap_or("-");
+    let used = match device.used_memory() {
+        Some(bytes) => bytes.to_string(),
+        None => "-".to_owned(),
+    };
     let kind = match device.kind() {
         DeviceKind::Cpu => "cpu",
         DeviceKind::Integrated => "integrated",
         DeviceKind::Discrete => "discrete",
     };
     emit_line(&format!(
-        "device backend={} ordinal={} name={} architecture={} memory={} kind={kind}",
+        "device backend={} ordinal={} name={} architecture={} memory={} used={used} kind={kind}",
         device.backend().name(),
         device.ordinal(),
         device.name(),

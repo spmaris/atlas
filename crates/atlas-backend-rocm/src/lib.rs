@@ -6,14 +6,16 @@
 
 mod ffi;
 mod memory;
+mod sysfs;
 
 pub use memory::{RocmAllocation, RocmDeviceMemory};
 
 use std::os::raw::c_char;
+use std::path::Path;
 
 use atlas_backend::{BackendError, BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceKind};
 use ffi::{
-    ABI_VERSION, RawRocmDeviceV1, TEXT_CAPACITY, atlas_hip_device_count_v1,
+    ABI_VERSION, PCI_ADDRESS_CAPACITY, RawRocmDeviceV1, TEXT_CAPACITY, atlas_hip_device_count_v1,
     atlas_hip_device_info_v1, atlas_hip_error_details_v1,
 };
 
@@ -128,6 +130,10 @@ pub(crate) fn convert_raw_rocm_device(raw: RawRocmDeviceV1) -> Result<DeviceInfo
         Ok(value) => value,
         Err(error) => return Err(error),
     };
+    let used_memory = match decode_pci_address(&raw.pci_address) {
+        Some(address) => sysfs::vram_used_bytes(Path::new(sysfs::PCI_DEVICES_ROOT), &address),
+        None => None,
+    };
     Ok(DeviceInfo::new(
         DeviceId::new(BackendKind::Rocm, raw.ordinal),
         name,
@@ -138,7 +144,20 @@ pub(crate) fn convert_raw_rocm_device(raw: RawRocmDeviceV1) -> Result<DeviceInfo
         } else {
             DeviceKind::Integrated
         },
-    ))
+    )
+    .with_used_memory(used_memory))
+}
+
+fn decode_pci_address(value: &[c_char; PCI_ADDRESS_CAPACITY]) -> Option<String> {
+    let end = match value.iter().position(|byte| *byte == 0) {
+        Some(value) => value,
+        None => PCI_ADDRESS_CAPACITY,
+    };
+    if end == 0 {
+        return None;
+    }
+    let bytes: Vec<u8> = value[..end].iter().map(|byte| *byte as u8).collect();
+    String::from_utf8(bytes).ok()
 }
 
 fn decode_text(

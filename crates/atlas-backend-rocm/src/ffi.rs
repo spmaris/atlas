@@ -2,6 +2,7 @@ use std::os::raw::{c_char, c_void};
 
 pub(crate) const ABI_VERSION: u32 = 1;
 pub(crate) const TEXT_CAPACITY: usize = 256;
+pub(crate) const PCI_ADDRESS_CAPACITY: usize = 32;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -14,6 +15,7 @@ pub(crate) struct RawRocmDeviceV1 {
     pub(crate) total_memory: u64,
     pub(crate) name: [c_char; TEXT_CAPACITY],
     pub(crate) architecture: [c_char; TEXT_CAPACITY],
+    pub(crate) pci_address: [c_char; PCI_ADDRESS_CAPACITY],
 }
 
 impl RawRocmDeviceV1 {
@@ -28,6 +30,7 @@ impl RawRocmDeviceV1 {
             total_memory: 0,
             name: [0; TEXT_CAPACITY],
             architecture: [0; TEXT_CAPACITY],
+            pci_address: [0; PCI_ADDRESS_CAPACITY],
         }
     }
 }

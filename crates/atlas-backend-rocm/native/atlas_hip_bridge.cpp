@@ -55,6 +55,13 @@ extern "C" int32_t atlas_hip_device_info_v1(uint32_t ordinal, AtlasHipDeviceInfo
     output->total_memory = static_cast<uint64_t>(properties.totalGlobalMem);
     copy_text(output->name, ATLAS_HIP_TEXT_CAPACITY, properties.name);
     copy_text(output->architecture, ATLAS_HIP_TEXT_CAPACITY, properties.gcnArchName);
+    // A missing address is reported as empty text; it must not fail enumeration.
+    output->pci_address[0] = '\0';
+    char pci_address[ATLAS_HIP_PCI_ADDRESS_CAPACITY] = {};
+    if (hipDeviceGetPCIBusId(pci_address, static_cast<int>(ATLAS_HIP_PCI_ADDRESS_CAPACITY),
+                             static_cast<int>(ordinal)) == hipSuccess) {
+        copy_text(output->pci_address, ATLAS_HIP_PCI_ADDRESS_CAPACITY, pci_address);
+    }
     return static_cast<int32_t>(hipSuccess);
 }
 
