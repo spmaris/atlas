@@ -13,6 +13,7 @@ explain why the current foundation has its particular shape.
 - [Forward-execution progress and continuation](design/single-token-forward-progress.md)
 - [Task 6.2: DeepSeek-V4-Flash position-0 contracts plan](design/real-deepseek-position-zero-plan.md)
 - [Workspace reorganisation plan (draft; carried out, see ADR 0016)](design/atlas-reorganisation-plan.md)
+- [Next steps: gaps to close, comparison, and DeepSeek-V4.1-Flash-1017](design/atlas-next-steps.md)
 
 ## Runbooks
 
@@ -30,7 +31,13 @@ explain why the current foundation has its particular shape.
     [Rust storage I/O](research/atlas-research-rust-storage-io-sources.md)
 - [Optimization review: ranked per-token latency candidates at 338 ms](research/atlas-optimizations-review.md)
   - [Raw hunter findings](research/atlas-optimization-hunt-raw-findings.md)
-- [General performance techniques, raw research notes](research/atlas-general-performance-techniques-raw.md)
+- [General performance techniques: 93 techniques judged against this runtime](research/atlas-general-performance-techniques.md)
+  - [Raw research notes](research/atlas-general-performance-techniques-raw.md)
+- [Competitive position: speed and features against comparable systems](research/atlas-competitive-position.md)
+  - Sources: [mainstream runtimes](research/comparison-mainstream-runtimes.md),
+    [expert-aware systems](research/comparison-expert-aware-systems.md),
+    [AMD and Rust engines](research/comparison-amd-and-rust-engines.md)
+- [DeepSeek-V4.1-Flash facts (unverified researcher notes)](research/model-deepseek-v4-1-facts.md)
 - [Device allocation pool patch (measured, no gain, not applied)](research/atlas-allocation-pool.patch)
 
 ## Implementation briefs
