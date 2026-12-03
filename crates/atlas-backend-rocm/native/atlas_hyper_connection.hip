@@ -41,12 +41,20 @@ __device__ void accumulate_stream(float* y, const float* x, uint64_t h, uint64_t
     }
 }
 
-__device__ void normalise_columns(float* comb, uint64_t streams, float eps) {
-    for (uint64_t k = 0; k < streams; ++k) {
-        float column_sum = 0.0f;
-        for (uint64_t j = 0; j < streams; ++j) column_sum = __fadd_rn(column_sum, comb[j * streams + k]);
-        for (uint64_t j = 0; j < streams; ++j) comb[j * streams + k] = __fdiv_rn(comb[j * streams + k], __fadd_rn(column_sum, eps));
-    }
+// Column k of the row-major comb matrix: sum over j ascending, then each element divided by
+// (sum + eps). Columns are independent, so thread k owns column k; the caller synchronises.
+__device__ void normalise_column(float* comb, uint64_t streams, uint64_t k, float eps) {
+    float column_sum = 0.0f;
+    for (uint64_t j = 0; j < streams; ++j) column_sum = __fadd_rn(column_sum, comb[j * streams + k]);
+    for (uint64_t j = 0; j < streams; ++j) comb[j * streams + k] = __fdiv_rn(comb[j * streams + k], __fadd_rn(column_sum, eps));
+}
+
+// Row j: sum over k ascending, then each element divided by (sum + eps). Rows are independent.
+__device__ void normalise_row(float* comb, uint64_t streams, uint64_t j, float eps) {
+    float* values = comb + j * streams;
+    float row_sum = 0.0f;
+    for (uint64_t k = 0; k < streams; ++k) row_sum = __fadd_rn(row_sum, values[k]);
+    for (uint64_t k = 0; k < streams; ++k) values[k] = __fdiv_rn(values[k], __fadd_rn(row_sum, eps));
 }
 
 // Pass 1, one GPU block per mixing row (`2*streams + streams^2` rows, row r of `w` against the
@@ -62,6 +70,9 @@ __global__ void hyper_connection_mixes(const float* x, const float* w, uint64_t 
     if (threadIdx.x == 0u) coefficients[blockIdx.x] = mix;
 }
 
+// Pass 2, one block: pre[h], post[k] and the comb logits are finished independently per slot (the
+// raw mix is read from and written back to the same slot), then the threads run the small Sinkhorn
+// one row or column per thread. pre at 0, post at `streams`, comb at `2 * streams`.
 __global__ void hyper_connection_finish(const float* base, const float* scale, uint64_t streams,
                                         uint32_t iterations, float hc_eps, float* coefficients) {
     const uint64_t mixes = (streams + 2u) * streams;
@@ -76,9 +87,10 @@ __global__ void hyper_connection_finish(const float* base, const float* scale, u
         }
     }
     __syncthreads();
-    if (threadIdx.x != 0u) return;
+    // The small Sinkhorn: every row (then every column) is independent within a pass and keeps its
+    // sequential ascending order; passes are separated by barriers, in the original pass order.
     float* comb = coefficients + 2u * streams;
-    for (uint64_t j = 0; j < streams; ++j) {
+    for (uint64_t j = threadIdx.x; j < streams; j += blockDim.x) {
         float* values = comb + j * streams;
         float row_max = -INFINITY;
         for (uint64_t k = 0; k < streams; ++k) row_max = fmaxf(row_max, values[k]);
@@ -87,15 +99,14 @@ __global__ void hyper_connection_finish(const float* base, const float* scale, u
         for (uint64_t k = 0; k < streams; ++k) row_sum = __fadd_rn(row_sum, values[k]);
         for (uint64_t k = 0; k < streams; ++k) values[k] = __fadd_rn(__fdiv_rn(values[k], row_sum), hc_eps);
     }
-    normalise_columns(comb, streams, hc_eps);
+    __syncthreads();
+    for (uint64_t k = threadIdx.x; k < streams; k += blockDim.x) normalise_column(comb, streams, k, hc_eps);
+    __syncthreads();
     for (uint32_t iteration = 1; iteration < iterations; ++iteration) {
-        for (uint64_t j = 0; j < streams; ++j) {
-            float* values = comb + j * streams;
-            float row_sum = 0.0f;
-            for (uint64_t k = 0; k < streams; ++k) row_sum = __fadd_rn(row_sum, values[k]);
-            for (uint64_t k = 0; k < streams; ++k) values[k] = __fdiv_rn(values[k], __fadd_rn(row_sum, hc_eps));
-        }
-        normalise_columns(comb, streams, hc_eps);
+        for (uint64_t j = threadIdx.x; j < streams; j += blockDim.x) normalise_row(comb, streams, j, hc_eps);
+        __syncthreads();
+        for (uint64_t k = threadIdx.x; k < streams; k += blockDim.x) normalise_column(comb, streams, k, hc_eps);
+        __syncthreads();
     }
 }
 

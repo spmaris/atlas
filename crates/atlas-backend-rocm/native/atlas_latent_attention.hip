@@ -91,39 +91,86 @@ __global__ void tail_rotary(const float* x, uint64_t rows, uint64_t width, uint6
     }
 }
 
-__device__ float score_of(const float* q, const float* key, uint64_t head_dim, float scale) {
-    return __fmul_rn(dot_blocked(q, key, head_dim), scale);
+// The score of one key: the reference blocked dot (128-element sequential partials, added to the
+// total in ascending order) computed by a single thread, then scaled. Bit-identical to
+// `atlas_block_dot` and to the CPU reference; it lets each thread own one key.
+__device__ float score_serial(const float* q, const float* key, uint64_t head_dim, float scale) {
+    float total = 0.0f;
+    for (uint64_t low = 0; low < head_dim; low += ATLAS_DOT_BLOCK) {
+        const uint64_t high = low + ATLAS_DOT_BLOCK < head_dim ? low + ATLAS_DOT_BLOCK : head_dim;
+        float partial = 0.0f;
+        for (uint64_t k = low; k < high; ++k) partial = __fadd_rn(partial, __fmul_rn(q[k], key[k]));
+        total = __fadd_rn(total, partial);
+    }
+    return __fmul_rn(total, scale);
 }
 
+// One GPU block per head (grid-stride over heads). No global scratch: keys are processed in tiles of
+// blockDim.x, one thread per key. Pass 1 finds the maximum score (fmaxf is order independent). Pass 2
+// recomputes each score, so a tile's weights land in shared memory; thread 0 then adds them to the
+// denominator in ascending key order while every thread owns some output elements d and accumulates
+// the tile's keys into them in ascending key order, exactly the CPU reference's per-element order.
+// The sink is not scaled.
 __global__ void sink_attention(const float* q, const float* keys, const unsigned char* sinks,
                                uint32_t sink_dtype, uint64_t heads, uint64_t head_dim,
                                uint64_t key_count, float scale, uint32_t bf16_rounding, float* y) {
+    __shared__ float scratch[ATLAS_DOT_THREADS];
+    __shared__ float shared_maximum;
+    __shared__ float shared_denominator;
     for (uint64_t head = blockIdx.x; head < heads; head += gridDim.x) {
         const float* query = q + head * head_dim;
         float maximum = -INFINITY;
-        for (uint64_t j = 0; j < key_count; ++j) {
-            maximum = fmaxf(maximum, score_of(query, keys + j * head_dim, head_dim, scale));
+        for (uint64_t j = threadIdx.x; j < key_count; j += blockDim.x) {
+            maximum = fmaxf(maximum, score_serial(query, keys + j * head_dim, head_dim, scale));
         }
+        scratch[threadIdx.x] = maximum;
+        __syncthreads();
+        if (threadIdx.x == 0u) {
+            float reduced = -INFINITY;
+            for (uint32_t i = 0; i < blockDim.x; ++i) reduced = fmaxf(reduced, scratch[i]);
+            shared_maximum = reduced;
+        }
+        __syncthreads();
+        maximum = shared_maximum;
         float denominator = 0.0f;
         float* out = y + head * head_dim;
         for (uint64_t d = threadIdx.x; d < head_dim; d += blockDim.x) out[d] = 0.0f;
-        for (uint64_t j = 0; j < key_count; ++j) {
-            const float* key = keys + j * head_dim;
-            const float weight = atlas_exp_rounded(__fsub_rn(score_of(query, key, head_dim, scale), maximum));
-            denominator = __fadd_rn(denominator, weight);
-            const float probability = bf16_rounding != 0u ? atlas_bf16_round(weight) : weight;
-            for (uint64_t d = threadIdx.x; d < head_dim; d += blockDim.x) {
-                out[d] = __fadd_rn(out[d], __fmul_rn(probability, key[d]));
+        for (uint64_t first = 0; first < key_count; first += blockDim.x) {
+            const uint64_t left = key_count - first;
+            const uint64_t count = left < blockDim.x ? left : blockDim.x;
+            if (threadIdx.x < count) {
+                const uint64_t j = first + threadIdx.x;
+                scratch[threadIdx.x] =
+                    atlas_exp_rounded(__fsub_rn(score_serial(query, keys + j * head_dim, head_dim, scale), maximum));
             }
+            __syncthreads();
+            if (threadIdx.x == 0u) {
+                for (uint64_t i = 0; i < count; ++i) denominator = __fadd_rn(denominator, scratch[i]);
+            }
+            for (uint64_t d = threadIdx.x; d < head_dim; d += blockDim.x) {
+                float accumulator = out[d];
+                for (uint64_t i = 0; i < count; ++i) {
+                    const float weight = scratch[i];
+                    const float probability = bf16_rounding != 0u ? atlas_bf16_round(weight) : weight;
+                    accumulator = __fadd_rn(accumulator, __fmul_rn(probability, keys[(first + i) * head_dim + d]));
+                }
+                out[d] = accumulator;
+            }
+            __syncthreads();
         }
-        const float sink = sink_dtype == 1u
-            ? reinterpret_cast<const float*>(sinks)[head]
-            : __uint_as_float(static_cast<uint32_t>(reinterpret_cast<const uint16_t*>(sinks)[head]) << 16u);
-        denominator = __fadd_rn(denominator, atlas_exp_rounded(__fsub_rn(sink, maximum)));
+        if (threadIdx.x == 0u) {
+            const float sink = sink_dtype == 1u
+                ? reinterpret_cast<const float*>(sinks)[head]
+                : __uint_as_float(static_cast<uint32_t>(reinterpret_cast<const uint16_t*>(sinks)[head]) << 16u);
+            shared_denominator = __fadd_rn(denominator, atlas_exp_rounded(__fsub_rn(sink, maximum)));
+        }
+        __syncthreads();
+        denominator = shared_denominator;
         for (uint64_t d = threadIdx.x; d < head_dim; d += blockDim.x) {
             const float result = __fdiv_rn(out[d], denominator);
             out[d] = bf16_rounding != 0u ? atlas_bf16_round(result) : result;
         }
+        __syncthreads();
     }
 }
 

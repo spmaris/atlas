@@ -232,3 +232,48 @@ fn rocm_blocked_dots_beyond_one_round_of_partials_match_cpu() {
     }
     sink.report("long sink_attention");
 }
+
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_sink_attention_across_key_tiles_matches_cpu() {
+    let ordinal = std::env::var("ATLAS_ROCM_TEST_ORDINAL")
+        .map(|s| ok(s.parse()))
+        .unwrap_or(0);
+    let device = ok(select_device(
+        &ok(RocmBackend::new().enumerate_devices()),
+        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+    ));
+    let mut gpu = ok(RocmDeviceMemory::open(device));
+    let mut cpu = ReferenceDeviceMemory::new();
+    let mut sink = Stats::default();
+    for (name, heads, head_dim, keys) in [
+        ("h64_d512_k130", 64_usize, 512_usize, 130_usize),
+        ("h4_d512_k256", 4, 512, 256),
+        ("h4_d512_k257", 4, 512, 257),
+        ("h3_d300_k700", 3, 300, 700),
+    ] {
+        let f = sink_fixture(name, heads, head_dim, keys);
+        for dtype in [StoredDType::F32, StoredDType::Bf16] {
+            let g = run_sink(
+                &mut gpu,
+                &f.q,
+                &f.key_rows,
+                &f.sinks,
+                heads as u64,
+                head_dim as u64,
+                dtype,
+            );
+            let c = run_sink(
+                &mut cpu,
+                &f.q,
+                &f.key_rows,
+                &f.sinks,
+                heads as u64,
+                head_dim as u64,
+                dtype,
+            );
+            sink.record(&format!("sink {name} {dtype:?}"), &g, &c);
+        }
+    }
+    sink.report("tiled sink_attention");
+}
