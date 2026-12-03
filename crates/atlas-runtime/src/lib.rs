@@ -38,10 +38,10 @@ pub use device_store::{
     DeviceTensorBuffer, DeviceWeightGroup, OwnedDeviceAllocation, StagedDeviceWeightGroup,
 };
 pub use error::{
-    ActivationRowsViewError, ActivationStoreError, DeviceCleanupFailure, DeviceStoreError,
-    GenerationError, HostStoreError, KvAttentionError, KvCacheFailure, KvCacheStoreError,
-    KvCacheViewError, LinearContract, ResidencyError, RuntimeDeviceCapacityError, RuntimeError,
-    SchedulerError,
+    ActivationRowsViewError, ActivationStoreError, DeferredSynchronizeFailure,
+    DeviceCleanupFailure, DeviceStoreError, GenerationError, HostStoreError, KvAttentionError,
+    KvCacheFailure, KvCacheStoreError, KvCacheViewError, LinearContract, ResidencyError,
+    RuntimeDeviceCapacityError, RuntimeError, SchedulerError,
 };
 pub use generation::{
     GenerationControl, GenerationObserver, GenerationOutcome, GenerationRequest, GenerationStep,
@@ -58,6 +58,7 @@ pub use residency::{
     ResidencyTransition, TierFailure, TierState,
 };
 pub use runtime::RouterActionOutcome;
+pub use runtime::StageSynchronization;
 pub use runtime::WeightEvictionPolicy;
 pub use runtime::forward::{
     ForwardOutcome, generation_kv_bytes, generation_kv_geometries, select_next_token,

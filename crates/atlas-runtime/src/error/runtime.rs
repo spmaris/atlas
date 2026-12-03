@@ -492,4 +492,6 @@ pub enum RuntimeError {
         #[source]
         cleanup: ResidencyError,
     },
+    #[error(transparent)]
+    DeferredSynchronize(DeferredSynchronizeFailure),
 }

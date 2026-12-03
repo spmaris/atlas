@@ -52,7 +52,18 @@ where
             Some(v) => v,
             None => return Err(contract(op)),
         };
-        let id = match self.activation_store.reserve(bytes) {
+        let mut reserved = self.activation_store.reserve(bytes);
+        if matches!(reserved, Err(ActivationStoreError::CapacityExceeded { .. }))
+            && self.activation_store.retiring_bytes() > 0
+        {
+            // Retiring bytes still count against capacity: one barrier frees
+            // them, then the reservation is retried once.
+            match self.flush_deferred(op, m) {
+                Ok(()) => reserved = self.activation_store.reserve(bytes),
+                Err(error) => return Err(error),
+            }
+        }
+        let id = match reserved {
             Ok(v) => v,
             Err(ActivationStoreError::CapacityExceeded { .. }) => {
                 return Err(RuntimeError::InsufficientActivationCapacity {
@@ -113,6 +124,7 @@ where
         staged: &mut StagedDeviceActivation<B::Allocation>,
         m: &mut ExpertMeasurements,
     ) -> Result<(), RuntimeError> {
+        let defer = self.defers_expert_wait(op);
         let device = self.device_memory.device().id();
         let x = match view(&self.activation_store, input, columns, device, op) {
             Ok(v) => v,
@@ -127,14 +139,26 @@ where
             synchronization: &mut m.synchronization_nanoseconds,
             saturated: &mut m.measurement_saturated,
         };
-        match quantize_activation(
-            &mut self.device_memory,
-            x,
-            columns,
-            block,
-            allocation,
-            &mut timing,
-        ) {
+        let quantized = if defer {
+            quantize_activation_unsynchronized(
+                &mut self.device_memory,
+                x,
+                columns,
+                block,
+                allocation,
+                &mut timing,
+            )
+        } else {
+            quantize_activation(
+                &mut self.device_memory,
+                x,
+                columns,
+                block,
+                allocation,
+                &mut timing,
+            )
+        };
+        match quantized {
             Ok(()) => Ok(()),
             Err(failure) => {
                 let (phase, source) = failure.into_parts();
@@ -316,8 +340,10 @@ where
             Ok(()) => {}
             Err(err) => return Err(backend(op, Phase::Execute, err)),
         };
+        let defer = self.defers_expert_wait(op);
         let start = Instant::now();
         let sync = match work {
+            _ if defer => Ok(()),
             Work::Quantize(..) => self.device_memory.synchronize_activation_quantization(),
             Work::Project { .. } => match projection {
                 ProjectionKind::PackedF4 => self.device_memory.synchronize_packed_f4(),
@@ -348,13 +374,24 @@ where
             synchronization: &mut m.synchronization_nanoseconds,
             saturated: &mut m.measurement_saturated,
         };
-        match round_bf16_in_place(
-            &mut self.device_memory,
-            allocation,
-            0,
-            work.width(),
-            &mut timing,
-        ) {
+        let rounded = if defer {
+            round_bf16_unsynchronized(
+                &mut self.device_memory,
+                allocation,
+                0,
+                work.width(),
+                &mut timing,
+            )
+        } else {
+            round_bf16_in_place(
+                &mut self.device_memory,
+                allocation,
+                0,
+                work.width(),
+                &mut timing,
+            )
+        };
+        match rounded {
             Ok(()) => Ok(()),
             Err(failure) => {
                 let (phase, source) = failure.into_parts();

@@ -11,6 +11,7 @@ impl<A: DeviceAllocation> DeviceActivationStore<A> {
         let used = match self
             .resident_bytes
             .checked_add(self.quarantined_bytes)
+            .and_then(|value| value.checked_add(self.retiring_bytes))
             .and_then(|value| value.checked_add(bytes))
         {
             Some(value) => value,

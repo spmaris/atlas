@@ -38,6 +38,7 @@ where
                         return Err(e);
                     }
                 };
+                self.open_expert_deferral();
                 let result = self.build_experts(
                     operation_index,
                     execution,
@@ -49,32 +50,54 @@ where
                     m,
                 );
                 let result = match result {
-                    Err(primary) => Err(match self.drain_experts(&mut slots, Some(primary)) {
-                        Some(e) => e,
-                        None => contract(operation_index),
-                    }),
-                    Ok(pending) => match self.drain_experts(&mut slots, None) {
-                        Some(primary) => Err(cleanup_staged_activation(
-                            &mut self.activation_store,
-                            &mut self.device_memory,
-                            pending.id,
-                            pending.staged,
-                            primary,
-                            execution,
-                            operation_index,
-                        )),
-                        None => match self.publish_expert(operation_index, execution, pending) {
-                            Ok(activation) => Ok(SchedulerActionOutcome::Executed {
+                    Err(primary) => {
+                        let drained = self.drain_experts(&mut slots, Some(primary));
+                        self.flush_after_failure(operation_index, m);
+                        Err(match drained {
+                            Some(e) => e,
+                            None => contract(operation_index),
+                        })
+                    }
+                    Ok(pending) => {
+                        let drained = self.drain_experts(&mut slots, None);
+                        // The final output was launched without a wait: the
+                        // barrier must pass before it is published.
+                        let flushed = self.flush_deferred(operation_index, m);
+                        let primary = match (drained, flushed) {
+                            (Some(primary), Ok(())) => Some(primary),
+                            (Some(primary), Err(flush)) => {
+                                tracing::error!(error = %flush, "deferred barrier failed after an expert cleanup failure");
+                                Some(primary)
+                            }
+                            (None, Err(flush)) => Some(flush),
+                            (None, Ok(())) => None,
+                        };
+                        match primary {
+                            Some(primary) => Err(cleanup_staged_activation(
+                                &mut self.activation_store,
+                                &mut self.device_memory,
+                                pending.id,
+                                pending.staged,
+                                primary,
+                                execution,
                                 operation_index,
-                                activation,
-                                logical_dtype: StoredDType::F32,
-                                shape: [1, p.hidden_size()],
-                                byte_len: p.hidden_size() * 4,
-                            }),
-                            Err(e) => Err(e),
-                        },
-                    },
+                            )),
+                            None => {
+                                match self.publish_expert(operation_index, execution, pending) {
+                                    Ok(activation) => Ok(SchedulerActionOutcome::Executed {
+                                        operation_index,
+                                        activation,
+                                        logical_dtype: StoredDType::F32,
+                                        shape: [1, p.hidden_size()],
+                                        byte_len: p.hidden_size() * 4,
+                                    }),
+                                    Err(e) => Err(e),
+                                }
+                            }
+                        }
+                    }
                 };
+                self.close_expert_deferral();
                 m.quarantined_bytes = self
                     .activation_store
                     .quarantined_bytes()

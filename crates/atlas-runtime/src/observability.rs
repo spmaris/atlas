@@ -97,6 +97,7 @@ pub struct ExpertMeasurements {
     pub allocated_outputs: u64,
     pub execution_nanoseconds: u128,
     pub synchronization_nanoseconds: u128,
+    pub barrier_nanoseconds: u128,
     pub measurement_saturated: bool,
     pub executed_experts: u64,
     pub quarantined_bytes: u64,
@@ -150,6 +151,7 @@ pub struct TokenSummary {
     pub eviction_nanoseconds: u128,
     pub execution_nanoseconds: u128,
     pub synchronization_nanoseconds: u128,
+    pub barrier_nanoseconds: u128,
     pub score_readback_bytes: u64,
     pub score_readback_bytes_attempted: u64,
     pub score_readback_nanoseconds: u128,
@@ -196,6 +198,7 @@ impl TokenExecution {
                 eviction_nanoseconds: 0,
                 execution_nanoseconds: 0,
                 synchronization_nanoseconds: 0,
+                barrier_nanoseconds: 0,
                 score_readback_bytes: 0,
                 score_readback_bytes_attempted: 0,
                 score_readback_nanoseconds: 0,
@@ -215,7 +218,7 @@ impl TokenExecution {
     #[must_use]
     pub fn finish(self) -> TokenSummary {
         let s = self.summary;
-        tracing::info!(execution_trace_id=s.execution.execution_trace_id().value(),token_id=s.execution.token_id().value(),token_position=s.execution.token_position().value(),selected_expert_count=s.selected_expert_count,vram_hit_count=s.vram_hits,ram_hit_count=s.ram_hits,storage_hit_count=s.storage_hits,checkpoint_bytes=s.checkpoint_bytes,checkpoint_bytes_attempted=s.checkpoint_bytes_attempted,h2d_bytes=s.h2d_bytes,h2d_bytes_attempted=s.h2d_bytes_attempted,h2d_bytes_uncertain=s.h2d_bytes_uncertain,device_evictions=s.device_evictions,host_evictions=s.host_evictions,preparation_nanoseconds=s.preparation_nanoseconds,payload_allocation_nanoseconds=s.payload_allocation_nanoseconds,payload_read_nanoseconds=s.payload_read_nanoseconds,payload_wait_nanoseconds=s.payload_wait_nanoseconds,device_allocation_nanoseconds=s.device_allocation_nanoseconds,h2d_copy_nanoseconds=s.h2d_copy_nanoseconds,eviction_nanoseconds=s.eviction_nanoseconds,execution_nanoseconds=s.execution_nanoseconds,synchronization_nanoseconds=s.synchronization_nanoseconds,score_readback_bytes=s.score_readback_bytes,score_readback_bytes_attempted=s.score_readback_bytes_attempted,score_readback_nanoseconds=s.score_readback_nanoseconds,logits_readback_bytes_attempted=s.logits_readback_bytes_attempted,logits_readback_bytes=s.logits_readback_bytes,logits_readback_bytes_uncertain=s.logits_readback_bytes_uncertain,logits_readback_nanoseconds=s.logits_readback_nanoseconds,quarantined_bytes=s.quarantined_bytes,cleanup=?s.cleanup,failed=s.failed,measurement_saturated=s.measurement_saturated,executed_expert_count=s.executed_expert_count,expert_execution_attempted=s.expert_execution_attempted,scope=if s.expert_execution_attempted{"routing_and_selected_experts"}else{"routing_and_preparation"},expert_execution=s.executed_expert_count>0,"token routing summary");
+        tracing::info!(execution_trace_id=s.execution.execution_trace_id().value(),token_id=s.execution.token_id().value(),token_position=s.execution.token_position().value(),selected_expert_count=s.selected_expert_count,vram_hit_count=s.vram_hits,ram_hit_count=s.ram_hits,storage_hit_count=s.storage_hits,checkpoint_bytes=s.checkpoint_bytes,checkpoint_bytes_attempted=s.checkpoint_bytes_attempted,h2d_bytes=s.h2d_bytes,h2d_bytes_attempted=s.h2d_bytes_attempted,h2d_bytes_uncertain=s.h2d_bytes_uncertain,device_evictions=s.device_evictions,host_evictions=s.host_evictions,preparation_nanoseconds=s.preparation_nanoseconds,payload_allocation_nanoseconds=s.payload_allocation_nanoseconds,payload_read_nanoseconds=s.payload_read_nanoseconds,payload_wait_nanoseconds=s.payload_wait_nanoseconds,device_allocation_nanoseconds=s.device_allocation_nanoseconds,h2d_copy_nanoseconds=s.h2d_copy_nanoseconds,eviction_nanoseconds=s.eviction_nanoseconds,execution_nanoseconds=s.execution_nanoseconds,synchronization_nanoseconds=s.synchronization_nanoseconds,barrier_nanoseconds=s.barrier_nanoseconds,score_readback_bytes=s.score_readback_bytes,score_readback_bytes_attempted=s.score_readback_bytes_attempted,score_readback_nanoseconds=s.score_readback_nanoseconds,logits_readback_bytes_attempted=s.logits_readback_bytes_attempted,logits_readback_bytes=s.logits_readback_bytes,logits_readback_bytes_uncertain=s.logits_readback_bytes_uncertain,logits_readback_nanoseconds=s.logits_readback_nanoseconds,quarantined_bytes=s.quarantined_bytes,cleanup=?s.cleanup,failed=s.failed,measurement_saturated=s.measurement_saturated,executed_expert_count=s.executed_expert_count,expert_execution_attempted=s.expert_execution_attempted,scope=if s.expert_execution_attempted{"routing_and_selected_experts"}else{"routing_and_preparation"},expert_execution=s.executed_expert_count>0,"token routing summary");
         s
     }
     pub(crate) fn record_preparation(&mut self, m: PreparationMeasurements) {

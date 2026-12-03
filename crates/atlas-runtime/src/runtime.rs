@@ -38,7 +38,9 @@ mod linear_execution;
 mod operation;
 mod payload_buffer_pool;
 mod payload_prefetch;
+mod stage_synchronization;
 mod weight_eviction;
+pub use self::stage_synchronization::StageSynchronization;
 pub use self::weight_eviction::WeightEvictionPolicy;
 mod quantization_execution;
 use self::host_residency::stored_byte_len;
@@ -119,6 +121,7 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     device_memory: B,
     expected_groups: BTreeMap<WeightGroupId, ExpectedWeightGroup>,
     weight_eviction: weight_eviction::WeightEvictionState,
+    stage_sync: stage_synchronization::StageSynchronizationState<B::Allocation>,
     payload_prefetch: payload_prefetch::PayloadPrefetch,
     payload_pool: payload_buffer_pool::PayloadBufferPool,
     device_spares: Vec<OwnedDeviceAllocation<B::Allocation>>,
@@ -195,6 +198,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             device_memory,
             expected_groups,
             weight_eviction: weight_eviction::WeightEvictionState::default(),
+            stage_sync: stage_synchronization::StageSynchronizationState::new(),
             payload_prefetch: payload_prefetch::PayloadPrefetch::default(),
             payload_pool: payload_buffer_pool::PayloadBufferPool::default(),
             device_spares: Vec::new(),

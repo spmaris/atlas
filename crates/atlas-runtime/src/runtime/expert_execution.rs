@@ -51,6 +51,11 @@ impl crate::TokenExecution {
             m.synchronization_nanoseconds,
             &mut self.summary.measurement_saturated,
         );
+        crate::observability::add_time(
+            &mut self.summary.barrier_nanoseconds,
+            m.barrier_nanoseconds,
+            &mut self.summary.measurement_saturated,
+        );
         crate::observability::add(
             &mut self.summary.executed_expert_count,
             m.executed_experts,
@@ -68,7 +73,10 @@ impl crate::TokenExecution {
         }
     }
 }
-use super::quantization_execution::{Timing, quantize_activation, round_bf16_in_place};
+use super::quantization_execution::{
+    Timing, quantize_activation, quantize_activation_unsynchronized, round_bf16_in_place,
+    round_bf16_unsynchronized,
+};
 use atlas_backend::DeviceId;
 use atlas_backend::{
     ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend, BlockScaledFp8Geometry,
@@ -283,7 +291,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Some(_) => "selected_and_shared_experts",
             None => "selected_experts",
         };
-        tracing::info!(execution_trace_id=execution.execution_trace_id().value(),token_id=execution.token_id().value(),token_position=execution.token_position().value(),operation_index,layer,backend_kind=self.device_memory.device().backend().name(),device_ordinal=self.device_memory.device().ordinal(),result=if success{"completed"}else{"failed"},expert_execution=true,scope=scope,execution_nanoseconds=m.execution_nanoseconds,synchronization_nanoseconds=m.synchronization_nanoseconds,quarantined_bytes=m.quarantined_bytes,cleanup=?m.cleanup,"selected expert operation finished");
+        tracing::info!(execution_trace_id=execution.execution_trace_id().value(),token_id=execution.token_id().value(),token_position=execution.token_position().value(),operation_index,layer,backend_kind=self.device_memory.device().backend().name(),device_ordinal=self.device_memory.device().ordinal(),result=if success{"completed"}else{"failed"},expert_execution=true,scope=scope,execution_nanoseconds=m.execution_nanoseconds,synchronization_nanoseconds=m.synchronization_nanoseconds,barrier_nanoseconds=m.barrier_nanoseconds,quarantined_bytes=m.quarantined_bytes,cleanup=?m.cleanup,"selected expert operation finished");
     }
     fn drain_experts(
         &mut self,

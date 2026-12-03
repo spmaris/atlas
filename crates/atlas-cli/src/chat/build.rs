@@ -175,7 +175,9 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
                 memory,
             );
             let mut runtime = match runtime {
-                Ok(value) => value.with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed),
+                Ok(value) => value
+                    .with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed)
+                    .with_stage_synchronization(args.stage_synchronization()),
                 Err(source) => return Err(CliError::Runtime(source)),
             };
             let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| match runtime
@@ -238,7 +240,9 @@ fn run_rocm(
         capacity,
         memory,
     ) {
-        Ok(value) => value.with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed),
+        Ok(value) => value
+            .with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed)
+            .with_stage_synchronization(args.stage_synchronization()),
         Err(source) => return Err(CliError::Runtime(source)),
     };
     let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| match runtime

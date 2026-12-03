@@ -253,6 +253,7 @@ pub struct DeviceActivationStore<A> {
     capacity: ActivationStoreCapacity,
     resident_bytes: u64,
     quarantined_bytes: u64,
+    retiring_bytes: u64,
     reservation: Option<ActivationReservation>,
     next_id: u64,
     activations: BTreeMap<ActivationId, DeviceActivation<A>>,
@@ -268,6 +269,7 @@ impl<A: DeviceAllocation> DeviceActivationStore<A> {
             capacity,
             resident_bytes: 0,
             quarantined_bytes: 0,
+            retiring_bytes: 0,
             reservation: None,
             next_id: 0,
             activations: BTreeMap::new(),
@@ -300,11 +302,17 @@ impl<A: DeviceAllocation> DeviceActivationStore<A> {
     }
 
     #[must_use]
+    pub const fn retiring_bytes(&self) -> u64 {
+        self.retiring_bytes
+    }
+
+    #[must_use]
     pub const fn available_bytes(&self) -> u64 {
         self.capacity.bytes().saturating_sub(
             self.resident_bytes
                 .saturating_add(self.reserved_bytes())
-                .saturating_add(self.quarantined_bytes),
+                .saturating_add(self.quarantined_bytes)
+                .saturating_add(self.retiring_bytes),
         )
     }
 
@@ -403,6 +411,28 @@ impl<A: DeviceAllocation> DeviceActivationStore<A> {
                 Ok(())
             }
             None => Err(ActivationStoreError::QuarantineOverflow),
+        }
+    }
+
+    /// Counts bytes of an already removed activation against capacity until
+    /// `release_retiring_bytes` is called.
+    pub fn retire_bytes(&mut self, bytes: u64) -> Result<(), ActivationStoreError> {
+        match self.retiring_bytes.checked_add(bytes) {
+            Some(value) => {
+                self.retiring_bytes = value;
+                Ok(())
+            }
+            None => Err(ActivationStoreError::AccountingOverflow),
+        }
+    }
+
+    pub fn release_retiring_bytes(&mut self, bytes: u64) -> Result<(), ActivationStoreError> {
+        match self.retiring_bytes.checked_sub(bytes) {
+            Some(value) => {
+                self.retiring_bytes = value;
+                Ok(())
+            }
+            None => Err(ActivationStoreError::AccountingOverflow),
         }
     }
 

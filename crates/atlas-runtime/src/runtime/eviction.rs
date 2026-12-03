@@ -69,6 +69,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             .fold(0_u64, |total, allocation| {
                 total.saturating_add(allocation.byte_len())
             });
+        let removed = match self.retire_if_deferred(activation, removed, bytes) {
+            Some(value) => value,
+            None => return Ok(ActivationEvictionOutcome { activation, bytes }),
+        };
         let mut allocations = removed.into_allocations();
         let mut failures = ReleaseFailures::none();
         release_activation_allocations(&mut self.device_memory, &mut allocations, &mut failures);

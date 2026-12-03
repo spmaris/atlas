@@ -145,6 +145,27 @@ pub(crate) fn round_bf16_in_place<B: Bf16RoundingExecutionBackend>(
     elements: u64,
     timing: &mut Timing<'_>,
 ) -> Result<(), NumericalFailure> {
+    round_bf16(memory, allocation, byte_offset, elements, timing, true)
+}
+
+pub(crate) fn round_bf16_unsynchronized<B: Bf16RoundingExecutionBackend>(
+    memory: &mut B,
+    allocation: &mut B::Allocation,
+    byte_offset: u64,
+    elements: u64,
+    timing: &mut Timing<'_>,
+) -> Result<(), NumericalFailure> {
+    round_bf16(memory, allocation, byte_offset, elements, timing, false)
+}
+
+fn round_bf16<B: Bf16RoundingExecutionBackend>(
+    memory: &mut B,
+    allocation: &mut B::Allocation,
+    byte_offset: u64,
+    elements: u64,
+    timing: &mut Timing<'_>,
+    wait: bool,
+) -> Result<(), NumericalFailure> {
     let geometry = match Bf16RoundingGeometry::new(elements) {
         Ok(value) => value,
         Err(source) => return Err(NumericalFailure::Execute(source)),
@@ -159,6 +180,9 @@ pub(crate) fn round_bf16_in_place<B: Bf16RoundingExecutionBackend>(
     match executed {
         Ok(()) => {}
         Err(source) => return Err(NumericalFailure::Execute(source)),
+    }
+    if !wait {
+        return Ok(());
     }
     let started = Instant::now();
     let synchronized = memory.synchronize_bf16_rounding();
@@ -177,6 +201,29 @@ pub(crate) fn quantize_activation<B: ActivationQuantizationExecutionBackend>(
     output: &mut B::Allocation,
     timing: &mut Timing<'_>,
 ) -> Result<(), NumericalFailure> {
+    quantize(memory, input, elements, block, output, timing, true)
+}
+
+pub(crate) fn quantize_activation_unsynchronized<B: ActivationQuantizationExecutionBackend>(
+    memory: &mut B,
+    input: DeviceAllocationView<'_, B::Allocation>,
+    elements: u64,
+    block: u64,
+    output: &mut B::Allocation,
+    timing: &mut Timing<'_>,
+) -> Result<(), NumericalFailure> {
+    quantize(memory, input, elements, block, output, timing, false)
+}
+
+fn quantize<B: ActivationQuantizationExecutionBackend>(
+    memory: &mut B,
+    input: DeviceAllocationView<'_, B::Allocation>,
+    elements: u64,
+    block: u64,
+    output: &mut B::Allocation,
+    timing: &mut Timing<'_>,
+    wait: bool,
+) -> Result<(), NumericalFailure> {
     let geometry = match ActivationQuantizationGeometry::new(elements, block) {
         Ok(value) => value,
         Err(source) => return Err(NumericalFailure::Execute(source)),
@@ -191,6 +238,9 @@ pub(crate) fn quantize_activation<B: ActivationQuantizationExecutionBackend>(
     match executed {
         Ok(()) => {}
         Err(source) => return Err(NumericalFailure::Execute(source)),
+    }
+    if !wait {
+        return Ok(());
     }
     let started = Instant::now();
     let synchronized = memory.synchronize_activation_quantization();
