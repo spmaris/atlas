@@ -59,21 +59,21 @@ pub struct ChatArgs {
     /// Needs --temperature, --top-k or --top-p.
     #[arg(long)]
     pub seed: Option<u64>,
-    #[arg(long, hide = true, conflicts_with = "deferred_sync_experts_only")]
-    pub deferred_sync: bool,
+    #[arg(long, conflicts_with = "deferred_sync_experts_only")]
+    pub per_stage_sync: bool,
     #[arg(long, hide = true)]
     pub deferred_sync_experts_only: bool,
 }
 
 impl ChatArgs {
     pub const fn stage_synchronization(&self) -> StageSynchronization {
-        if self.deferred_sync || self.deferred_sync_experts_only {
+        if self.per_stage_sync {
+            StageSynchronization::PerStage
+        } else {
             StageSynchronization::Deferred {
                 experts: true,
-                rest: self.deferred_sync,
+                rest: !self.deferred_sync_experts_only,
             }
-        } else {
-            StageSynchronization::PerStage
         }
     }
 
