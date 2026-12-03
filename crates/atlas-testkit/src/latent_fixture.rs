@@ -426,7 +426,9 @@ pub fn embedding_row(oracle: &Checkpoint, args: &ModelArgs, token: usize) -> Vec
     let row_bytes = args.dim * 2;
     let bytes = ok(oracle.read("embed.weight", (token * row_bytes) as u64, row_bytes));
     bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|b| bf16_to_f32(u16::from_le_bytes([b[0], b[1]])))
         .collect()
 }
@@ -437,14 +439,14 @@ pub fn floats_of(oracle: &Checkpoint, name: &str) -> Vec<f32> {
     let bytes = ok(oracle.read_all(name));
     if bf16 {
         bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| bf16_to_f32(u16::from_le_bytes([b[0], b[1]])))
             .collect()
     } else {
-        bytes
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            .collect()
+        let (chunks, _) = bytes.as_chunks::<4>();
+        chunks.iter().map(|b| f32::from_le_bytes(*b)).collect()
     }
 }
 
@@ -453,10 +455,8 @@ pub fn f32_bytes(values: &[f32]) -> Vec<u8> {
 }
 
 pub fn f32_values(bytes: &[u8]) -> Vec<f32> {
-    bytes
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect()
+    let (chunks, _) = bytes.as_chunks::<4>();
+    chunks.iter().map(|c| f32::from_le_bytes(*c)).collect()
 }
 
 pub fn same_bits(actual: &[f32], expected: &[f32], name: &str) {

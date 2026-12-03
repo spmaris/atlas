@@ -356,7 +356,9 @@ fn forward_logits(runtime: &Rt, id: atlas_core::ActivationId) -> Vec<f32> {
         span.length(),
     ));
     bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect()
 }

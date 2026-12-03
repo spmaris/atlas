@@ -65,12 +65,14 @@ fn every_nibble_and_scale_endpoint_has_an_explicit_numeric_interpretation() {
         ok(DeviceAllocationViewMut::new(&mut out, 0, 64)),
     ));
     for (v, e) in ok(b.read_allocation_bytes(&out, 0, 64))
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .zip([
             0_f32, 0.5, 1., 1.5, 2., 3., 4., 6., 0., -0.5, -1., -1.5, -2., -3., -4., -6.,
         ])
     {
-        assert_eq!(f32::from_le_bytes(ok(v.try_into())), e);
+        assert_eq!(f32::from_le_bytes(*v), e);
     }
     for scale in [0, 254, 255] {
         ok(b.populate_device_allocation_from_host(&mut w, 0, &[2; 16]));

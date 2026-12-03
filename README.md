@@ -33,7 +33,7 @@ short sequences only.
 
 ## Requirements
 
-* A Rust toolchain at or above the `rust-version` in `Cargo.toml` (1.87).
+* A Rust toolchain at or above the `rust-version` in `Cargo.toml` (1.88).
   `rust-toolchain.toml` pins the version CI and development use (1.100.1), so
   lints match between a local run and CI.
 * For the `rocm` feature only: ROCm with `hipcc`. Without the feature the

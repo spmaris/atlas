@@ -82,7 +82,12 @@ fn rocm_prefix_attention_matches_cpu() {
         if keys == 1 {
             assert_eq!(actual, expected, "one key is bit exact");
         }
-        for (x, y) in actual.chunks_exact(4).zip(expected.chunks_exact(4)) {
+        for (x, y) in actual
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(expected.as_chunks::<4>().0.iter())
+        {
             let x = f32::from_le_bytes([x[0], x[1], x[2], x[3]]);
             let y = f32::from_le_bytes([y[0], y[1], y[2], y[3]]);
             // NaN fails: only a true `<=` passes.

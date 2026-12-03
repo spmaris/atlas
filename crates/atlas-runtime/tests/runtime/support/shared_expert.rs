@@ -422,7 +422,7 @@ pub(super) fn output_words(
 ) -> Vec<f32> {
     match outcome {
         SchedulerActionOutcome::Executed { activation, .. } => read(r, activation)
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect(),
         other => panic!("{other:?}"),

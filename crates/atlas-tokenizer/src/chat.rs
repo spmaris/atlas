@@ -198,14 +198,13 @@ fn lower_turns<'a>(
                 return Err(ChatTemplateError::UnsupportedRole { role: message.role });
             }
         };
-        if kind == TurnKind::User {
-            if let Some(last) = turns.last_mut() {
-                if last.kind == TurnKind::User {
-                    last.content.push_str(MERGED_USER_SEPARATOR);
-                    last.content.push_str(&message.content);
-                    continue;
-                }
-            }
+        if kind == TurnKind::User
+            && let Some(last) = turns.last_mut()
+            && last.kind == TurnKind::User
+        {
+            last.content.push_str(MERGED_USER_SEPARATOR);
+            last.content.push_str(&message.content);
+            continue;
         }
         let reasoning = match &message.reasoning {
             Some(text) => text.as_str(),

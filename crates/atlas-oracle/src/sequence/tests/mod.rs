@@ -99,10 +99,10 @@ fn assert_outputs_identical(actual: &ForwardOutput, expected: &ForwardOutput, co
 
 fn tensor<'a>(stages: &'a [Stage], name: &str) -> &'a [f32] {
     for stage in stages {
-        if stage.name == name {
-            if let StageValue::Tensor { values, .. } = &stage.value {
-                return values;
-            }
+        if stage.name == name
+            && let StageValue::Tensor { values, .. } = &stage.value
+        {
+            return values;
         }
     }
     panic!("no tensor stage {name}");

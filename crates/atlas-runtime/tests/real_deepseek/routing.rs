@@ -546,7 +546,9 @@ fn check_real_routing(numerics: NumericsMode) {
         let gate_name = weight_name(layer);
         let gate_bytes = args.n_routed_experts * args.dim * 2;
         let gate_f32: Vec<f32> = ok(oracle_checkpoint.read(&gate_name, 0, gate_bytes))
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| oracle::formats::bf16_to_f32(u16::from_le_bytes([c[0], c[1]])))
             .collect();
         let logits = ok(ops::matvec_dense(

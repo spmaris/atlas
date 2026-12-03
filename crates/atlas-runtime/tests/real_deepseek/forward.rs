@@ -1157,7 +1157,9 @@ pub(crate) fn read_logits<B: Readable>(
         Err(source) => return Err(HarnessError::DeviceUnavailable { source }),
     };
     Ok(bytes
-        .chunks_exact(LOGIT_BYTES_PER_ELEMENT)
+        .as_chunks::<LOGIT_BYTES_PER_ELEMENT>()
+        .0
+        .iter()
         .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
         .collect())
 }

@@ -262,9 +262,14 @@ fn rocm_selected_experts_match_runtime_cpu_oracle() {
         0,
         a.byte_len(),
     ));
-    for (a, e) in actual.chunks_exact(4).zip(expected.chunks_exact(4)) {
-        let a = f32::from_le_bytes(ok(a.try_into()));
-        let e = f32::from_le_bytes(ok(e.try_into()));
+    for (a, e) in actual
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(expected.as_chunks::<4>().0.iter())
+    {
+        let a = f32::from_le_bytes(*a);
+        let e = f32::from_le_bytes(*e);
         assert!((a - e).abs() <= 2e-6 * (1. + e.abs()));
     }
     assert_eq!(r.device_store().resident_bytes(), 152);
@@ -358,8 +363,13 @@ fn selected_experts_produce_literal_weighted_output_and_never_touch_unselected()
             SchedulerActionOutcome::Executed { activation, .. } => activation,
             _ => panic!("output"),
         };
-        for (a, e) in read(&r, output).chunks_exact(4).zip([2.010411, 4.020822]) {
-            assert!((f32::from_le_bytes(ok(a.try_into())) - e).abs() < 1e-6);
+        for (a, e) in read(&r, output)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip([2.010411, 4.020822])
+        {
+            assert!((f32::from_le_bytes(*a) - e).abs() < 1e-6);
         }
         assert_eq!(read(&r, input), bytes(&[1., 2.]));
         assert!(r.device_store().group(WeightGroupId::new(3)).is_none());

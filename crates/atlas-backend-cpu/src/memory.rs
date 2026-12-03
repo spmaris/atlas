@@ -823,11 +823,11 @@ impl EmbeddingExecutionBackend for ReferenceDeviceMemory {
                 });
             }
         };
-        let destination = &mut output_resource[output_start..output_end];
         match stored_dtype {
-            StoredDType::F32 => destination.copy_from_slice(row),
+            StoredDType::F32 => output_resource[output_start..output_end].copy_from_slice(row),
             StoredDType::Bf16 => {
-                for (source, target) in row.chunks_exact(2).zip(destination.chunks_exact_mut(4)) {
+                let (targets, _) = output_resource[output_start..output_end].as_chunks_mut::<4>();
+                for (source, target) in row.as_chunks::<2>().0.iter().zip(targets.iter_mut()) {
                     let bits = u16::from_le_bytes([source[0], source[1]]);
                     target.copy_from_slice(&f32::from_bits(u32::from(bits) << 16).to_le_bytes());
                 }

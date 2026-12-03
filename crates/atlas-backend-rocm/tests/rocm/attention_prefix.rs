@@ -152,9 +152,14 @@ fn rocm_attention_primitives_match_cpu() {
         let (expected, _) = evaluate(&mut cpu, p, dtype, position);
         let (actual, n) = evaluate(&mut gpu, p, dtype, position);
         count += n;
-        for (a, b) in actual.chunks_exact(4).zip(expected.chunks_exact(4)) {
-            let a = f32::from_le_bytes(ok(a.try_into()));
-            let b = f32::from_le_bytes(ok(b.try_into()));
+        for (a, b) in actual
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(expected.as_chunks::<4>().0.iter())
+        {
+            let a = f32::from_le_bytes(*a);
+            let b = f32::from_le_bytes(*b);
             assert!(
                 (a - b).abs() <= 2e-6 * (1. + b.abs()),
                 "{p:?} {dtype:?} position={position}: {a} vs {b}"

@@ -28,7 +28,9 @@ fn intended_device() -> DeviceId {
 
 fn bf16_prefix_to_f32(bytes: &[u8]) -> Vec<u8> {
     bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .flat_map(|pair| {
             let bits = u32::from(u16::from_le_bytes([pair[0], pair[1]])) << 16;
             f32::from_bits(bits).to_le_bytes()

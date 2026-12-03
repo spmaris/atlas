@@ -87,10 +87,12 @@ fn selected_intermediates_match_independent_prefix_oracle() {
     ok(r.retire_attention(&mut slots, 2));
     for id in [rq, rk] {
         for (actual, expected) in read(&r, id)
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .zip([-1.1426396, 1.9220755, -1.744977, 4.6856217])
         {
-            assert!((f32::from_le_bytes(ok(actual.try_into())) - expected).abs() < 1e-6);
+            assert!((f32::from_le_bytes(*actual) - expected).abs() < 1e-6);
         }
     }
     let context = ok(r.attention_intermediate(

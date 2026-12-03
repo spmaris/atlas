@@ -15,14 +15,18 @@ impl CompressorPoolExecutionBackend for ReferenceDeviceMemory {
         }
         let v = match source(&values) {
             Ok(v) => v
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                 .collect::<Vec<f32>>(),
             Err(e) => return Err(e),
         };
         let s = match source(&scores) {
             Ok(v) => v
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                 .collect::<Vec<f32>>(),
             Err(e) => return Err(e),
@@ -31,12 +35,16 @@ impl CompressorPoolExecutionBackend for ReferenceDeviceMemory {
             Ok(bytes) => {
                 if g.bias_dtype() == StoredDType::Bf16 {
                     bytes
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|c| f32::from_bits(u32::from(u16::from_le_bytes([c[0], c[1]])) << 16))
                         .collect()
                 } else {
                     bytes
-                        .chunks_exact(4)
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
                         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                         .collect()
                 }

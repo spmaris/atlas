@@ -62,7 +62,9 @@ fn step(
 
 fn floats(r: &Rt, id: ActivationId) -> Vec<f32> {
     read(r, id)
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect()
 }

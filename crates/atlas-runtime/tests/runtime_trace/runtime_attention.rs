@@ -444,9 +444,14 @@ fn rocm_whole_prefix_matches_cpu_and_retains_only_input_and_final_output() {
             a.span().offset(),
             a.span().length(),
         ));
-        for (a, b) in actual.chunks_exact(4).zip(expected.chunks_exact(4)) {
-            let a = f32::from_le_bytes(ok(a.try_into()));
-            let b = f32::from_le_bytes(ok(b.try_into()));
+        for (a, b) in actual
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(expected.as_chunks::<4>().0.iter())
+        {
+            let a = f32::from_le_bytes(*a);
+            let b = f32::from_le_bytes(*b);
             assert!((a - b).abs() <= 2e-6 * (1. + b.abs()), "{a} vs {b}");
         }
         assert_eq!(gpu.activation_store().resident_bytes(), 32);

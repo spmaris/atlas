@@ -24,10 +24,12 @@ fn silu_multiply_and_scale_match_literal_outputs_without_fusion() {
     ok(b.synchronize_silu());
     let v = ok(b.read_allocation_bytes(&y, 0, 16));
     for (a, e) in v
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .zip([0., 0.7310586, -0.26894143, 9.999546])
     {
-        assert!((f32::from_le_bytes(ok(a.try_into())) - e).abs() < 1e-6);
+        assert!((f32::from_le_bytes(*a) - e).abs() < 1e-6);
     }
     let mut z = allocation(&mut b, &[99.; 4]);
     ok(b.execute_multiply(
@@ -46,10 +48,12 @@ fn silu_multiply_and_scale_match_literal_outputs_without_fusion() {
     ));
     ok(b.synchronize_scale());
     for (a, e) in ok(b.read_allocation_bytes(&y, 0, 16))
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .zip([0., 1.0965879, 0.53788286, -49.99773])
     {
-        assert!((f32::from_le_bytes(ok(a.try_into())) - e).abs() < 1e-5);
+        assert!((f32::from_le_bytes(*a) - e).abs() < 1e-5);
     }
     for a in [&mut x, &mut up, &mut y, &mut z] {
         ok(b.release_device_allocation(a));

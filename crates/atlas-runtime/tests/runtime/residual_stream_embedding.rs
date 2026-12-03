@@ -138,7 +138,12 @@ fn multi_stream_embedding_replicates_the_row_bit_identically() {
         assert_eq!(runtime.activation_store().reserved_bytes(), 0);
         let bytes = read_activation(&runtime, activation);
         assert_eq!(bytes.len() as u64, rows * ROW_BYTES);
-        for (index, row) in bytes.chunks_exact(ROW_BYTES as usize).enumerate() {
+        for (index, row) in bytes
+            .as_chunks::<{ ROW_BYTES as usize }>()
+            .0
+            .iter()
+            .enumerate()
+        {
             assert_eq!(row, expected_row.as_slice(), "stream row {index}");
         }
         let timeline = ok(probe.timeline());

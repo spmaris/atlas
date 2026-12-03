@@ -73,9 +73,14 @@ fn rocm_linear_f32_bf16_matches_cpu_oracle() {
         ));
         ok(gpu.synchronize_linear_execution());
         let actual = ok(gpu.read_allocation_bytes(&go, 0, 8));
-        for (a, b) in actual.chunks_exact(4).zip(expected.chunks_exact(4)) {
-            let a = f32::from_le_bytes(ok(a.try_into()));
-            let b = f32::from_le_bytes(ok(b.try_into()));
+        for (a, b) in actual
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(expected.as_chunks::<4>().0.iter())
+        {
+            let a = f32::from_le_bytes(*a);
+            let b = f32::from_le_bytes(*b);
             assert!((a - b).abs() <= 1e-6, "{a} vs {b}");
         }
         total_bytes += 12 + w.len() + 8;
@@ -201,8 +206,10 @@ fn rocm_linear_blocked_accumulation_is_bit_identical_to_the_cpu_reference() {
             let expected = run_linear(&mut cpu, &input, &weight_bytes, columns, rows, dtype);
             let actual = run_linear(&mut gpu, &input, &weight_bytes, columns, rows, dtype);
             let mismatches = actual
-                .chunks_exact(4)
-                .zip(expected.chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(expected.as_chunks::<4>().0.iter())
                 .filter(|(a, b)| a != b)
                 .count();
             println!("columns={columns} rows={rows} dtype={dtype:?} bit_mismatches={mismatches}");

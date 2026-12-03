@@ -222,9 +222,9 @@ fn one_real_packed_expert_matches_f32_storage_oracle() {
     let gpu_start = std::time::Instant::now();
     let actual = evaluate(&mut ok(RocmDeviceMemory::open(device)), p, &projections);
     for (stage, (a, e)) in actual.iter().zip(&expected).enumerate() {
-        for (a, e) in a.chunks_exact(4).zip(e.chunks_exact(4)) {
-            let a = f32::from_le_bytes(ok(a.try_into()));
-            let e = f32::from_le_bytes(ok(e.try_into()));
+        for (a, e) in a.as_chunks::<4>().0.iter().zip(e.as_chunks::<4>().0.iter()) {
+            let a = f32::from_le_bytes(*a);
+            let e = f32::from_le_bytes(*e);
             assert!(
                 a.is_finite() && e.is_finite() && (a - e).abs() <= 2e-5 * (1. + e.abs()),
                 "stage {stage}: {a} vs {e}"

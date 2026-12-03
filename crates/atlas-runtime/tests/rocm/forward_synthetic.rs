@@ -39,7 +39,9 @@ fn read_logits_cpu(runtime: &Runtime<ReferenceDeviceMemory>, id: ActivationId) -
         span.length(),
     ));
     bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
         .collect()
 }
@@ -56,7 +58,9 @@ fn read_logits_rocm(runtime: &Runtime<RocmDeviceMemory>, id: ActivationId) -> Ve
         span.length(),
     ));
     bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
         .collect()
 }

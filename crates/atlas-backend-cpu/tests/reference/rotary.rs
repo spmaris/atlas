@@ -29,8 +29,8 @@ fn rotary_uses_adjacent_pairs_per_head_and_copies_the_unrotated_suffix() {
             ]
         };
         let actual = ok(b.read_allocation_bytes(&y, 0, 32));
-        for (a, e) in actual.chunks_exact(4).zip(expected) {
-            assert!((f32::from_le_bytes(ok(a.try_into())) - e).abs() < 1e-6);
+        for (a, e) in actual.as_chunks::<4>().0.iter().zip(expected) {
+            assert!((f32::from_le_bytes(*a) - e).abs() < 1e-6);
         }
     }
 }

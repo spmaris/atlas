@@ -198,7 +198,9 @@ fn route<B: Backend>(
         assert_eq!(dtype, StoredDType::I64);
         let width = args.n_activated_experts * 8;
         let row: Vec<i64> = table[token as usize * width..(token as usize + 1) * width]
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|c| i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
             .collect();
         ok(RoutingDecision::from_hashed(

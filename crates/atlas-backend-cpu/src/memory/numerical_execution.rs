@@ -899,10 +899,8 @@ impl ResidualExecutionBackend for ReferenceDeviceMemory {
 }
 
 fn f32_vec(bytes: &[u8]) -> Vec<f32> {
-    bytes
-        .chunks_exact(4)
-        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-        .collect()
+    let (chunks, _) = bytes.as_chunks::<4>();
+    chunks.iter().map(|c| f32::from_le_bytes(*c)).collect()
 }
 
 fn put_all(bytes: &mut [u8], values: &[f32]) {
@@ -1265,7 +1263,9 @@ impl SinkAttentionExecutionBackend for ReferenceDeviceMemory {
             Ok(bytes) => {
                 if g.sink_dtype() == StoredDType::Bf16 {
                     bytes
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|c| f32::from_bits(u32::from(u16::from_le_bytes([c[0], c[1]])) << 16))
                         .collect()
                 } else {

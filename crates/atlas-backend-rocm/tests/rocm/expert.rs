@@ -123,9 +123,9 @@ fn rocm_expert_stages_match_cpu() {
     let mut b = ok(RocmDeviceMemory::open(device));
     let (actual, count) = evaluate(&mut b);
     for (index, (a, e)) in actual.iter().zip(expected).enumerate() {
-        for (a, e) in a.chunks_exact(4).zip(e.chunks_exact(4)) {
-            let a = f32::from_le_bytes(ok(a.try_into()));
-            let e = f32::from_le_bytes(ok(e.try_into()));
+        for (a, e) in a.as_chunks::<4>().0.iter().zip(e.as_chunks::<4>().0.iter()) {
+            let a = f32::from_le_bytes(*a);
+            let e = f32::from_le_bytes(*e);
             assert!(
                 (a - e).abs() <= 2e-6 * (1. + e.abs()),
                 "stage {index}: {a} vs {e}"
@@ -225,7 +225,9 @@ fn pointwise<B: TestBackend>(b: &mut B, left: &[f32], right: &[f32]) -> Vec<Vec<
     for a in outputs.iter_mut() {
         results.push(
             b.read(a)
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                 .collect(),
         );

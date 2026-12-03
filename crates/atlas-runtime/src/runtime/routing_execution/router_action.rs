@@ -261,7 +261,7 @@ impl<B: LinearExecutionBackend + RouterScoreReadbackBackend> Runtime<B> {
                     Ok(()) => {}
                     Err(source) => return Err(RuntimeError::RouterHostAllocation { source }),
                 }
-                for c in bytes.chunks_exact(4) {
+                for c in bytes.as_chunks::<4>().0.iter() {
                     bias.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
                 }
                 Ok(SelectionData::Bias(bias))
@@ -306,7 +306,7 @@ impl<B: LinearExecutionBackend + RouterScoreReadbackBackend> Runtime<B> {
                     Ok(()) => {}
                     Err(source) => return Err(RuntimeError::RouterHostAllocation { source }),
                 }
-                for c in row.chunks_exact(8) {
+                for c in row.as_chunks::<8>().0.iter() {
                     ids.push(i64::from_le_bytes([
                         c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7],
                     ]));

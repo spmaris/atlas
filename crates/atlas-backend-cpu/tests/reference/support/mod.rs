@@ -20,7 +20,9 @@ pub fn data(seed: u32, count: usize) -> Vec<f32> {
         .collect()
 }
 pub fn floats(raw: &[u8]) -> Vec<f32> {
-    raw.chunks_exact(4)
+    raw.as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect()
 }

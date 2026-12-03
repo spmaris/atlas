@@ -143,14 +143,14 @@ pub fn load_model_args(checkpoint: &Checkpoint) -> Result<ModelArgs, OracleError
 pub(crate) fn decode_float_tensor(dtype: &str, bytes: &[u8]) -> Vec<f32> {
     if dtype == "BF16" {
         bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| bf16_to_f32(u16::from_le_bytes([b[0], b[1]])))
             .collect()
     } else {
-        bytes
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            .collect()
+        let (chunks, _) = bytes.as_chunks::<4>();
+        chunks.iter().map(|b| f32::from_le_bytes(*b)).collect()
     }
 }
 
