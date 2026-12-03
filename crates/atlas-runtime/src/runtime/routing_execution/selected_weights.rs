@@ -22,12 +22,15 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             work,
             &mut measurements,
         );
-        let prefetch_nanoseconds = self.payload_prefetch.take_nanoseconds();
+        let prefetch_nanoseconds = if work == crate::SelectedWeightWork::LoadAndTransfer {
+            self.payload_prefetch.take_nanoseconds()
+        } else {
+            0
+        };
         measurements.preparation_nanoseconds = started
             .elapsed()
             .as_nanos()
-            .saturating_sub(measurements.synchronization_nanoseconds)
-            .saturating_add(prefetch_nanoseconds);
+            .saturating_sub(measurements.synchronization_nanoseconds);
         crate::observability::add_time(
             &mut measurements.payload_wait_nanoseconds,
             prefetch_nanoseconds,

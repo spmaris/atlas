@@ -12,6 +12,7 @@ use atlas_core::{
     ActivationId, KvCacheId, ModelPlan, OperationKind, StoredDType, TensorId, TensorRole,
     WeightGroupId, WeightGroupKind,
 };
+use std::sync::Arc;
 
 use crate::{
     ActivationStoreCapacity, ActivationStoreError, DeviceActivationSpan, DeviceActivationStore,
@@ -38,6 +39,7 @@ mod linear_execution;
 mod operation;
 mod payload_buffer_pool;
 mod payload_prefetch;
+mod payload_readers;
 mod stage_synchronization;
 mod weight_eviction;
 pub use self::stage_synchronization::StageSynchronization;
@@ -113,7 +115,7 @@ struct ExpectedWeightGroup {
 
 pub struct Runtime<B: DeviceMemoryBackend> {
     plan: ModelPlan,
-    checkpoint: CheckpointIndex,
+    checkpoint: Arc<CheckpointIndex>,
     residency: ResidencyManager,
     host_store: HostStore,
     device_store: DeviceStore<B::Allocation>,
@@ -124,6 +126,7 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     weight_eviction: weight_eviction::WeightEvictionState,
     stage_sync: stage_synchronization::StageSynchronizationState<B::Allocation>,
     payload_prefetch: payload_prefetch::PayloadPrefetch,
+    payload_readers: payload_readers::PayloadReaders,
     payload_pool: payload_buffer_pool::PayloadBufferPool,
     device_spares: Vec<OwnedDeviceAllocation<B::Allocation>>,
 }
@@ -188,6 +191,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         }
         let residency = ResidencyManager::new(plan.weight_groups().map(|group| group.id()));
         let device_id = device_memory.device().id();
+        let checkpoint = Arc::new(checkpoint);
+        let payload_readers = payload_readers::PayloadReaders::new(Arc::clone(&checkpoint));
         Ok(Self {
             plan,
             checkpoint,
@@ -201,6 +206,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             weight_eviction: weight_eviction::WeightEvictionState::default(),
             stage_sync: stage_synchronization::StageSynchronizationState::new(),
             payload_prefetch: payload_prefetch::PayloadPrefetch::default(),
+            payload_readers,
             payload_pool: payload_buffer_pool::PayloadBufferPool::default(),
             device_spares: Vec::new(),
         })

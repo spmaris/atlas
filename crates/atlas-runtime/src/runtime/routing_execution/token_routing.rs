@@ -213,6 +213,7 @@ impl crate::TokenExecution {
             })
             .collect::<Vec<_>>();
         runtime.prefetch_group_payloads(&load_groups);
+        let actions = resolution_order(actions);
         let mut primary = None;
         for action in actions {
             match action {
@@ -279,4 +280,47 @@ impl crate::TokenExecution {
             None => Ok(decision),
         }
     }
+}
+
+/// Moves the `PrepareSelectedGroup` actions into resolution order within the
+/// slots they occupy: groups that need no storage load first (their uploads
+/// overlap the read-ahead), then `LoadAndTransfer` groups, each in the
+/// original rank order. Every other action keeps its position.
+fn resolution_order(actions: Vec<SchedulerAction>) -> Vec<SchedulerAction> {
+    let is_prepare =
+        |action: &SchedulerAction| matches!(action, SchedulerAction::PrepareSelectedGroup { .. });
+    let layout: Vec<bool> = actions.iter().map(is_prepare).collect();
+    let mut prepares = Vec::new();
+    let mut others = Vec::new();
+    for action in actions {
+        if is_prepare(&action) {
+            prepares.push(action);
+        } else {
+            others.push(action);
+        }
+    }
+    // Stable: `false` (no storage load) sorts first.
+    prepares.sort_by_key(|action| {
+        matches!(
+            action,
+            SchedulerAction::PrepareSelectedGroup {
+                work: crate::SelectedWeightWork::LoadAndTransfer,
+                ..
+            }
+        )
+    });
+    let mut prepares = prepares.into_iter();
+    let mut others = others.into_iter();
+    let mut ordered = Vec::with_capacity(layout.len());
+    for prepare in layout {
+        let next = if prepare {
+            prepares.next()
+        } else {
+            others.next()
+        };
+        if let Some(action) = next {
+            ordered.push(action);
+        }
+    }
+    ordered
 }

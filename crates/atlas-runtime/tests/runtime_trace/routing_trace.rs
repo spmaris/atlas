@@ -129,16 +129,6 @@ fn exact_tier_events_and_counts_do_not_invent_probabilities_or_expert_execution(
     for (event, (group, rank, score, source, movement, storage, h2d, host)) in
         resolutions.iter().zip([
             (
-                "4",
-                "0",
-                "5.0",
-                "StorageLoad",
-                "StorageToHostToDevice",
-                "12",
-                "12",
-                "12",
-            ),
-            (
                 "2",
                 "1",
                 "2.0",
@@ -155,6 +145,16 @@ fn exact_tier_events_and_counts_do_not_invent_probabilities_or_expert_execution(
                 "HostResidentHit",
                 "HostToDevice",
                 "0",
+                "12",
+                "12",
+            ),
+            (
+                "4",
+                "0",
+                "5.0",
+                "StorageLoad",
+                "StorageToHostToDevice",
+                "12",
                 "12",
                 "12",
             ),
@@ -225,7 +225,7 @@ fn capacity_refusal_reports_real_read_bytes_and_unattempted_remaining_groups() {
         (result, token.finish())
     });
     assert!(
-        matches!(result,Err(RuntimeError::InsufficientDeviceCapacity{group,required:12,available:11})if group==WeightGroupId::new(4))
+        matches!(result,Err(RuntimeError::InsufficientDeviceCapacity{group,required:12,available:11})if group==WeightGroupId::new(3))
     );
     assert_eq!(
         (
@@ -233,13 +233,13 @@ fn capacity_refusal_reports_real_read_bytes_and_unattempted_remaining_groups() {
             summary.h2d_bytes,
             summary.h2d_bytes_attempted
         ),
-        (12, 0, 0)
+        (0, 0, 0)
     );
     assert!(summary.failed);
     let resolution = named(&events, "selected weight resolution");
     assert_eq!(resolution.len(), 3);
-    assert_eq!(field(resolution[0], "result"), "CapacityRefused");
-    assert_eq!(field(resolution[1], "result"), "NotAttempted");
+    assert_eq!(field(resolution[0], "result"), "Ready");
+    assert_eq!(field(resolution[1], "result"), "CapacityRefused");
     assert_eq!(field(resolution[2], "result"), "NotAttempted");
     assert_eq!(
         field(named(&events, "routing prefix finished")[0], "result"),
@@ -272,20 +272,20 @@ fn failed_copy_and_cleanup_report_uncertain_bytes_without_false_completion() {
             summary.h2d_bytes_uncertain,
             summary.quarantined_bytes
         ),
-        (12, 4, 0, 4, 4)
+        (0, 4, 0, 4, 4)
     );
     assert_eq!(summary.cleanup, CleanupStatus::Quarantined);
     let resolution = named(&events, "selected weight resolution");
-    assert_eq!(field(resolution[0], "result"), "Failed");
-    assert_eq!(field(resolution[0], "cleanup"), "Quarantined");
-    assert_eq!(field(resolution[0], "device_ready"), "false");
+    assert_eq!(field(resolution[1], "result"), "Failed");
+    assert_eq!(field(resolution[1], "cleanup"), "Quarantined");
+    assert_eq!(field(resolution[1], "device_ready"), "false");
     assert_eq!(
         field(named(&events, "routing prefix finished")[0], "result"),
         "failed"
     );
     assert_eq!(r.device_store().quarantined_bytes(), 4);
     assert_eq!(r.device_store().resident_bytes(), 44);
-    assert!(r.host_store().group(WeightGroupId::new(4)).is_some());
+    assert!(r.host_store().group(WeightGroupId::new(4)).is_none());
     input_preserved(&r, input);
 }
 #[test]
@@ -313,9 +313,9 @@ fn partial_checkpoint_reads_remain_exact_and_valid_residency_survives() {
             summary.checkpoint_bytes_attempted,
             summary.h2d_bytes
         ),
-        (6, 8, 0)
+        (6, 8, 12)
     );
-    assert_eq!(r.device_store().resident_bytes(), 44);
+    assert_eq!(r.device_store().resident_bytes(), 56);
     assert!(r.host_store().group(WeightGroupId::new(4)).is_none());
     input_preserved(&r, input);
 }
@@ -503,7 +503,7 @@ fn transfer_synchronization_failure_keeps_confirmed_bytes_distinct_from_publicat
             summary.h2d_bytes_attempted,
             summary.h2d_bytes_uncertain
         ),
-        (12, 12, 12, 0)
+        (0, 12, 12, 0)
     );
     assert!(r.device_store().group(WeightGroupId::new(4)).is_none());
     assert_eq!(r.device_store().resident_bytes(), 44);

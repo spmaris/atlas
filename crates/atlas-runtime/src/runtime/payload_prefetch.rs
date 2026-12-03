@@ -1,35 +1,61 @@
+//! Read-ahead of the checkpoint payloads of one routed operation.
+
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::mpsc::Receiver,
     time::Instant,
 };
 
-use atlas_checkpoint::{
-    CheckpointError, CheckpointIndex, OwnedTensorPayload, PayloadBuffer, PayloadReadTiming,
-};
 use atlas_core::WeightGroupId;
 
+use super::payload_readers::{PayloadRead, ReadJob};
 use super::*;
 
-const MAX_READER_THREADS: usize = 8;
-
-/// Each payload carries the thread time its own read took; the consumer adds
-/// it to the measurements of the group the payload belongs to.
-type PayloadRead = Result<(OwnedTensorPayload, PayloadReadTiming), CheckpointError>;
+struct InFlight {
+    results: Receiver<(usize, PayloadRead)>,
+    groups: Vec<(WeightGroupId, usize)>,
+    reads: usize,
+}
 
 /// Read-ahead results keyed by group, one slot per tensor in group order. A
 /// `None` slot was not read ahead and is read serially by its consumer.
 #[derive(Default)]
 pub(super) struct PayloadPrefetch {
     groups: BTreeMap<WeightGroupId, VecDeque<Option<PayloadRead>>>,
+    in_flight: Option<InFlight>,
     nanoseconds: u128,
 }
 
 impl PayloadPrefetch {
+    pub(super) fn collect(&mut self) {
+        let Some(batch) = self.in_flight.take() else {
+            return;
+        };
+        let started = Instant::now();
+        let mut slots: Vec<Option<PayloadRead>> = (0..batch.reads).map(|_| None).collect();
+        while let Ok((index, read)) = batch.results.recv() {
+            if let Some(slot) = slots.get_mut(index) {
+                *slot = Some(read);
+            }
+        }
+        let mut slots = slots.into_iter();
+        for (group, count) in batch.groups {
+            self.groups
+                .insert(group, slots.by_ref().take(count).collect());
+        }
+        self.nanoseconds = self
+            .nanoseconds
+            .saturating_add(started.elapsed().as_nanos());
+    }
+
     pub(super) fn take_group(&mut self, group: WeightGroupId) -> VecDeque<Option<PayloadRead>> {
+        if self
+            .in_flight
+            .as_ref()
+            .is_some_and(|batch| batch.groups.iter().any(|(id, _)| *id == group))
+        {
+            self.collect();
+        }
         self.groups.remove(&group).unwrap_or_default()
     }
 
@@ -39,116 +65,83 @@ impl PayloadPrefetch {
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
+    /// Starts reading ahead the payloads of the longest prefix of `groups`
+    /// (storage misses, in action order) that the host store could admit, and
+    /// returns without waiting. Bytes beyond `host_admission_bound` are left
+    /// to the serial path, so no read-ahead holds bytes the store would
+    /// refuse.
     pub(super) fn prefetch_group_payloads(&mut self, groups: &[WeightGroupId]) {
-        self.payload_prefetch.groups.clear();
+        self.clear_payload_prefetch();
         let mut budget = self.host_admission_bound();
-        let mut selected: Vec<WeightGroupId> = Vec::new();
-        let mut tasks: Vec<(&str, u64)> = Vec::new();
+        let mut selected: Vec<(WeightGroupId, usize)> = Vec::new();
+        let mut tasks: Vec<(String, u64)> = Vec::new();
         for group in groups {
             let Some(expected) = self.expected_groups.get(group) else {
                 break;
             };
-            if self.host_store.group(*group).is_some() || selected.contains(group) {
+            if self.host_store.group(*group).is_some() || selected.iter().any(|(id, _)| id == group)
+            {
                 continue;
             }
             budget = match budget.checked_sub(expected.byte_len) {
                 Some(value) => value,
                 None => break,
             };
-            selected.push(*group);
+            selected.push((*group, expected.tensors.len()));
             for tensor in &expected.tensors {
-                tasks.push((tensor.logical_name.as_str(), tensor.byte_len));
+                tasks.push((tensor.logical_name.clone(), tensor.byte_len));
             }
         }
         if tasks.len() < 2 {
             return;
         }
         let started = Instant::now();
-        let buffers: Vec<Mutex<Option<PayloadBuffer>>> = tasks
-            .iter()
-            .map(|(_, byte_len)| Mutex::new(self.payload_pool.take(*byte_len)))
+        // Buffers are taken here, on the calling thread, and moved into the
+        // jobs; a read that fails returns none, which only costs a later fresh
+        // allocation.
+        let reads = tasks.len();
+        let jobs: Vec<ReadJob> = tasks
+            .into_iter()
+            .map(|(name, byte_len)| ReadJob {
+                buffer: self.payload_pool.take(byte_len),
+                name,
+                byte_len,
+            })
             .collect();
-        let mut results = read_concurrently(&self.checkpoint, &tasks, &buffers).into_iter();
-        for slot in buffers {
-            if let Ok(Some(buffer)) = slot.into_inner() {
-                self.payload_pool.give(buffer);
+        match self.payload_readers.submit(jobs) {
+            Ok(results) => {
+                self.payload_prefetch.in_flight = Some(InFlight {
+                    results,
+                    groups: selected,
+                    reads,
+                });
+            }
+            Err(returned) => {
+                for job in returned {
+                    if let Some(buffer) = job.buffer {
+                        self.payload_pool.give(buffer);
+                    }
+                }
             }
         }
-        let mut parked = BTreeMap::new();
-        for group in selected {
-            let count = self
-                .expected_groups
-                .get(&group)
-                .map_or(0, |expected| expected.tensors.len());
-            parked.insert(group, results.by_ref().take(count).collect());
-        }
-        self.payload_prefetch.groups = parked;
         self.payload_prefetch.nanoseconds = started.elapsed().as_nanos();
     }
 
+    /// Waits for any in-flight batch, so no reader is writing into a buffer
+    /// that is about to be dropped or reused, then discards unclaimed results;
+    /// buffers of successful unclaimed reads go back to the pool.
     pub(super) fn clear_payload_prefetch(&mut self) {
-        self.payload_prefetch.groups.clear();
+        self.payload_prefetch.collect();
+        for (_, slots) in std::mem::take(&mut self.payload_prefetch.groups) {
+            for (payload, _) in slots.into_iter().flatten().flatten() {
+                self.payload_pool.give(payload.into_buffer());
+            }
+        }
         self.payload_prefetch.nanoseconds = 0;
     }
-}
 
-fn read_concurrently(
-    checkpoint: &CheckpointIndex,
-    tasks: &[(&str, u64)],
-    buffers: &[Mutex<Option<PayloadBuffer>>],
-) -> Vec<Option<PayloadRead>> {
-    let next = AtomicUsize::new(0);
-    let mut results: Vec<Option<PayloadRead>> = (0..tasks.len()).map(|_| None).collect();
-    let mut panicked = false;
-    std::thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for _ in 0..tasks.len().min(MAX_READER_THREADS) {
-            let spawned = std::thread::Builder::new()
-                .name("atlas-payload-read".to_owned())
-                .spawn_scoped(scope, || {
-                    let mut done = Vec::new();
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some((name, byte_len)) = tasks.get(index) else {
-                            return done;
-                        };
-                        let recycled = match buffers.get(index) {
-                            Some(slot) => match slot.lock() {
-                                Ok(mut guard) => guard.take(),
-                                Err(_) => None,
-                            },
-                            None => None,
-                        };
-                        done.push((
-                            index,
-                            checkpoint.read_tensor_payload_exact_into(name, *byte_len, recycled),
-                        ));
-                    }
-                });
-            match spawned {
-                Ok(handle) => handles.push(handle),
-                Err(_) => break,
-            }
-        }
-        for handle in handles {
-            match handle.join() {
-                Ok(done) => {
-                    for (index, read) in done {
-                        results[index] = Some(read);
-                    }
-                }
-                Err(_) => panicked = true,
-            }
-        }
-    });
-    if panicked {
-        for (slot, (name, _)) in results.iter_mut().zip(tasks) {
-            if slot.is_none() {
-                *slot = Some(Err(CheckpointError::PayloadReaderPanicked {
-                    tensor: (*name).to_owned(),
-                }));
-            }
-        }
+    #[must_use]
+    pub fn payload_reader_threads(&self) -> usize {
+        self.payload_readers.thread_count()
     }
-    results
 }

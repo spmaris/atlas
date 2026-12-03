@@ -9,6 +9,7 @@ mod generation_trace;
 mod kv_cache_shutdown;
 mod payload_pool;
 mod payload_prefetch;
+mod payload_prefetch_order;
 mod routing_trace;
 mod runtime_attention;
 mod runtime_embedding;

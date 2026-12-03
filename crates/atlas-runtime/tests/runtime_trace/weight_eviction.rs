@@ -133,8 +133,10 @@ fn a_decision_larger_than_capacity_is_refused_and_evicts_none_of_its_groups() {
     assert!(matches!(
         result,
         Err(RuntimeError::InsufficientDeviceCapacity { group, required: 12, available: 11 })
-            if group == WeightGroupId::new(4)
+            if group == WeightGroupId::new(3)
     ));
+    // Resolution order puts the host-resident group 3 before the storage load
+    // of group 4, so group 3 is the first group refused.
     // Group 2 belongs to the refused decision, so it is protected.
     assert!(device_resident(&r, 2));
     assert_eq!(token.finish().device_evictions, 0);
