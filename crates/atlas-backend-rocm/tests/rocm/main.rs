@@ -12,6 +12,7 @@ mod indexer_ops;
 mod latent_attention;
 mod linear;
 mod linear_shapes;
+mod norm_residual_bits;
 mod packed_f4;
 mod prefix_attention;
 mod quantization;

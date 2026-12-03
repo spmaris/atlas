@@ -1,21 +1,22 @@
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_block_dot.h"
 #include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
 #include <cmath>
 #include <limits>
 
 namespace {
+// Reference-order kernels, no fusion. `rms` and `residual` are parallel but bit-identical to the
+// sequential form: `residual` is elementwise correctly rounded addition, so thread order is
+// irrelevant; `rms` takes its sum of squares from `atlas_block_dot`, which keeps the reference
+// 128-element sequential partials and ascending partial order, and only then writes elements
+// (elementwise), so the output may alias the input. `rotary` and `attention` stay scalar.
+// One block of ATLAS_DOT_THREADS threads, as `atlas_block_dot` requires.
 __global__ void rms(const float* x, const unsigned char* w, uint64_t n,
                     uint32_t dtype, float epsilon, float* y) {
-    float sum = 0.0f;
-    for (uint64_t low = 0; low < n; low += 128u) {
-        const uint64_t high = low + 128u < n ? low + 128u : n;
-        float partial = 0.0f;
-        for (uint64_t i = low; i < high; ++i) partial = __fadd_rn(partial, __fmul_rn(x[i], x[i]));
-        sum = __fadd_rn(sum, partial);
-    }
+    const float sum = atlas_block_dot(n, [&](uint64_t k) { return __fmul_rn(x[k], x[k]); });
     const float scale = 1.0f / sqrtf(sum / static_cast<float>(n) + epsilon);
-    for (uint64_t i = 0; i < n; ++i) {
+    for (uint64_t i = threadIdx.x; i < n; i += blockDim.x) {
         const float weight = dtype == 1u ? reinterpret_cast<const float*>(w)[i]
             : __uint_as_float(static_cast<uint32_t>(reinterpret_cast<const uint16_t*>(w)[i]) << 16u);
         y[i] = __fmul_rn(__fmul_rn(x[i], scale), weight);
@@ -49,7 +50,10 @@ __global__ void attention(const float* q, const float* k, const float* v,
     }
 }
 __global__ void residual(const float* l, const float* r, uint64_t n, float* y) {
-    for (uint64_t i = 0; i < n; ++i) y[i] = __fadd_rn(l[i], r[i]);
+    const uint64_t stride = static_cast<uint64_t>(gridDim.x) * blockDim.x;
+    for (uint64_t i = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += stride) {
+        y[i] = __fadd_rn(l[i], r[i]);
+    }
 }
 bool valid_span(const void* p, uint64_t offset, uint64_t count, uint64_t element) {
     const uint64_t max = static_cast<uint64_t>(std::numeric_limits<size_t>::max());
@@ -66,7 +70,7 @@ extern "C" int32_t atlas_hip_rms_v1(const void* input, uint64_t io, const void* 
     uint64_t wo, uint64_t n, uint32_t dtype, float epsilon, void* output, uint64_t oo) {
     if ((dtype != 1u && dtype != 2u) || !std::isfinite(epsilon) || epsilon <= 0.0f ||
         !valid_span(input,io,n,4u) || !valid_span(weights,wo,n,dtype == 1u ? 4u : 2u) || !valid_span(output,oo,n,4u)) return static_cast<int32_t>(hipErrorInvalidValue);
-    hipLaunchKernelGGL(rms,dim3(1),dim3(1),0,nullptr,input_at(input,io),static_cast<const unsigned char*>(weights)+wo,n,dtype,epsilon,output_at(output,oo));
+    hipLaunchKernelGGL(rms,dim3(1),dim3(ATLAS_DOT_THREADS),0,nullptr,input_at(input,io),static_cast<const unsigned char*>(weights)+wo,n,dtype,epsilon,output_at(output,oo));
     return static_cast<int32_t>(hipGetLastError());
 }
 extern "C" int32_t atlas_hip_rotary_v1(const void* input, uint64_t io, uint64_t heads,
@@ -89,7 +93,10 @@ extern "C" int32_t atlas_hip_attention_prefix_v1(const void* q, uint64_t qo,
 extern "C" int32_t atlas_hip_residual_v1(const void* left, uint64_t lo,
     const void* right, uint64_t ro, uint64_t n, void* output, uint64_t oo) {
     if (!valid_span(left,lo,n,4u) || !valid_span(right,ro,n,4u) || !valid_span(output,oo,n,4u)) return static_cast<int32_t>(hipErrorInvalidValue);
-    hipLaunchKernelGGL(residual,dim3(1),dim3(1),0,nullptr,input_at(left,lo),input_at(right,ro),n,output_at(output,oo));
+    constexpr uint32_t threads = 256u;
+    const uint64_t wanted = n / threads + (n % threads != 0u ? 1u : 0u);
+    const uint32_t grid = static_cast<uint32_t>(wanted < 65535u ? wanted : 65535u);
+    hipLaunchKernelGGL(residual,dim3(grid),dim3(threads),0,nullptr,input_at(left,lo),input_at(right,ro),n,output_at(output,oo));
     return static_cast<int32_t>(hipGetLastError());
 }
 extern "C" int32_t atlas_hip_synchronize_numerical_v1(void) {
