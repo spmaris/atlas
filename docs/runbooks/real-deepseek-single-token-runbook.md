@@ -552,6 +552,29 @@ estimate. The stores never evict, so the ROCm test gives the stores one extra to
 bytes (3,449,290,752 per store) of capacity; with the one-token derivation run 4 is refused with
 `InsufficientHostCapacity` (group 968, required 13,369,344, available 6,305,386).
 
+## Preparation stage timers
+
+`preparation_nanoseconds` (wall time of weight preparation, device synchronization excluded) is
+split into six measurement-only sub-timers, on `PreparationMeasurements`, `TokenSummary`, and the
+`selected weight resolution` and `token routing summary` events under the same names. They never
+change what is read, allocated or copied.
+
+| field | meaning |
+|---|---|
+| `payload_allocation_nanoseconds` | allocating and zero-filling host payload buffers |
+| `payload_read_nanoseconds` | the positioned-read loop of checkpoint payload reads |
+| `payload_wait_nanoseconds` | wall time the token thread spends obtaining payload bytes: the concurrent prefetch call plus any serial checkpoint read |
+| `device_allocation_nanoseconds` | device allocation calls |
+| `h2d_copy_nanoseconds` | host-to-device population calls |
+| `eviction_nanoseconds` | evicting other groups (both tiers) to make room for this one |
+
+`payload_allocation_nanoseconds` and `payload_read_nanoseconds` are thread time summed over every
+tensor, including those read on prefetch reader threads, so they can exceed wall time and are not
+expected to sum to anything. The other four are wall time on the token thread. A tensor whose read
+fails reports no allocation or read time. Each prefetched payload carries its own timing and it is
+added to the group that consumes the payload; the prefetch call's wall time goes to the first group
+resolved after it, as with `preparation_nanoseconds`.
+
 ## Warm token profile
 
 Where the 4.1 s of a warm ROCm token goes. Two ignored ROCm tests in the `real_deepseek` binary,

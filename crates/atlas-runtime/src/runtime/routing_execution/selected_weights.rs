@@ -22,11 +22,17 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             work,
             &mut measurements,
         );
+        let prefetch_nanoseconds = self.payload_prefetch.take_nanoseconds();
         measurements.preparation_nanoseconds = started
             .elapsed()
             .as_nanos()
             .saturating_sub(measurements.synchronization_nanoseconds)
-            .saturating_add(self.payload_prefetch.take_nanoseconds());
+            .saturating_add(prefetch_nanoseconds);
+        crate::observability::add_time(
+            &mut measurements.payload_wait_nanoseconds,
+            prefetch_nanoseconds,
+            &mut measurements.measurement_saturated,
+        );
         let quarantined_bytes = self.device_store.quarantined_bytes().saturating_sub(before);
         let resolution = match &result {
             Ok(()) => ResolutionResult::Ready,

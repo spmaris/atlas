@@ -188,7 +188,14 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     ));
                 }
             };
-            let mut allocation = match self.device_memory.allocate_device_bytes(tensor.byte_len) {
+            let allocation_started = Instant::now();
+            let allocation_result = self.device_memory.allocate_device_bytes(tensor.byte_len);
+            crate::observability::add_elapsed(
+                &mut measurements.device_allocation_nanoseconds,
+                allocation_started,
+                &mut measurements.measurement_saturated,
+            );
+            let mut allocation = match allocation_result {
                 Ok(value) => value,
                 Err(source) => {
                     let primary = RuntimeError::DeviceAllocation {
@@ -211,10 +218,16 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 tensor.byte_len,
                 &mut measurements.measurement_saturated,
             );
-            match self
-                .device_memory
-                .populate_device_allocation_from_host(&mut allocation, 0, bytes)
-            {
+            let copy_started = Instant::now();
+            let copy_result =
+                self.device_memory
+                    .populate_device_allocation_from_host(&mut allocation, 0, bytes);
+            crate::observability::add_elapsed(
+                &mut measurements.h2d_copy_nanoseconds,
+                copy_started,
+                &mut measurements.measurement_saturated,
+            );
+            match copy_result {
                 Ok(()) => {}
                 Err(source) => {
                     crate::observability::add(

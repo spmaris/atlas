@@ -4,6 +4,7 @@ use std::{
     ops::Range,
     os::unix::fs::FileExt,
     path::{Component, Path, PathBuf},
+    time::Instant,
 };
 
 use atlas_core::StoredDType;
@@ -11,6 +12,7 @@ use atlas_core::StoredDType;
 use crate::{
     CheckpointError,
     manifest::read_weight_map,
+    payload_buffer::{PayloadReadTiming, allocate_payload_bytes_timed},
     safetensors_header::{HeaderTensor, read_header},
 };
 
@@ -275,6 +277,18 @@ impl CheckpointIndex {
         logical_name: &str,
         expected_byte_len: u64,
     ) -> Result<OwnedTensorPayload, CheckpointError> {
+        match self.read_tensor_payload_exact_timed(logical_name, expected_byte_len) {
+            Ok((payload, _)) => Ok(payload),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn read_tensor_payload_exact_timed(
+        &self,
+        logical_name: &str,
+        expected_byte_len: u64,
+    ) -> Result<(OwnedTensorPayload, PayloadReadTiming), CheckpointError> {
+        let mut timing = PayloadReadTiming::default();
         let indexed = match self.tensors_by_name.get(logical_name) {
             Some(value) => value,
             None => {
@@ -317,10 +331,11 @@ impl CheckpointIndex {
                 });
             }
         };
-        let mut bytes = match allocate_payload_bytes(logical_name, indexed_byte_len) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let mut bytes =
+            match allocate_payload_bytes_timed(logical_name, indexed_byte_len, &mut timing) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
         tracing::trace!(
             tensor = logical_name,
             retained_shard_id = retained.id.value(),
@@ -328,7 +343,8 @@ impl CheckpointIndex {
             requested_bytes = indexed_byte_len,
             "starting exact checkpoint tensor payload read"
         );
-        match read_payload_exact_at(
+        let read_started = Instant::now();
+        let read_result = read_payload_exact_at(
             &retained.file,
             &shard.path,
             logical_name,
@@ -336,7 +352,9 @@ impl CheckpointIndex {
             absolute_range.start,
             indexed_byte_len,
             &mut bytes,
-        ) {
+        );
+        timing.read_nanoseconds = read_started.elapsed().as_nanos();
+        match read_result {
             Ok(()) => {}
             Err(error) => return Err(error),
         }
@@ -347,14 +365,15 @@ impl CheckpointIndex {
             payload_read_bytes = bytes.len(),
             "completed exact checkpoint tensor payload read"
         );
-        Ok(OwnedTensorPayload {
+        let payload = OwnedTensorPayload {
             logical_name: logical_name.to_owned(),
             shard_id: shard.id,
             absolute_range,
             stored_dtype: indexed.dtype,
             shape: indexed.shape.clone(),
             bytes: bytes.into_boxed_slice(),
-        })
+        };
+        Ok((payload, timing))
     }
 }
 
@@ -422,33 +441,6 @@ fn payload_range_length(logical_name: &str, range: &Range<u64>) -> Result<u64, C
             end: range.end,
         }),
     }
-}
-
-fn payload_length_to_usize(logical_name: &str, length: u64) -> Result<usize, CheckpointError> {
-    match length.try_into() {
-        Ok(value) => Ok(value),
-        Err(_) => Err(CheckpointError::PayloadLengthConversion {
-            tensor: logical_name.to_owned(),
-            length,
-        }),
-    }
-}
-
-fn allocate_payload_bytes(logical_name: &str, length: u64) -> Result<Vec<u8>, CheckpointError> {
-    let length_usize = match payload_length_to_usize(logical_name, length) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let mut bytes = Vec::new();
-    if let Err(source) = bytes.try_reserve_exact(length_usize) {
-        return Err(CheckpointError::PayloadAllocation {
-            tensor: logical_name.to_owned(),
-            length,
-            source,
-        });
-    }
-    bytes.resize(length_usize, 0);
-    Ok(bytes)
 }
 
 fn next_payload_offset(
@@ -629,10 +621,11 @@ mod tests {
     use std::ops::Range;
 
     use super::{
-        ShardId, allocate_payload_bytes, next_payload_offset, next_tensor_count,
-        payload_length_to_usize, payload_range_length, read_payload_exact_at, shard_id_from_index,
+        ShardId, next_payload_offset, next_tensor_count, payload_range_length,
+        read_payload_exact_at, shard_id_from_index,
     };
     use crate::CheckpointError;
+    use crate::payload_buffer::{allocate_payload_bytes, payload_length_to_usize};
 
     /// Linux permits opening a directory read-only but rejects `read_at` on it,
     /// which yields a genuine positioned-read failure without any descriptor

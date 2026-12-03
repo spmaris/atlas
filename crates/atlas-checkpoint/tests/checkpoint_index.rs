@@ -429,3 +429,22 @@ fn requested_and_indexed_payload_lengths_must_match() {
         }) if tensor == "weight"
     ));
 }
+
+#[test]
+fn timed_payload_read_returns_the_same_payload_as_the_untimed_read() {
+    let directory = require_ok(tempfile::tempdir());
+    let path = directory.path().join("timed.safetensors");
+    write_safetensors(&path, &[("weight", "U8", &[4_u64], &[9, 8, 7, 6])]);
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(path)));
+
+    let untimed = require_ok(index.read_tensor_payload_exact("weight", 4));
+    let (timed, _timing) = require_ok(index.read_tensor_payload_exact_timed("weight", 4));
+    assert_eq!(timed.bytes(), untimed.bytes());
+    assert_eq!(timed.absolute_range(), untimed.absolute_range());
+    assert_eq!(timed.shape(), untimed.shape());
+
+    assert!(matches!(
+        index.read_tensor_payload_exact_timed("weight", 5),
+        Err(CheckpointError::PayloadLengthMismatch { .. })
+    ));
+}

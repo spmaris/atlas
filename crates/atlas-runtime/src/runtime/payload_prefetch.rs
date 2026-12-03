@@ -4,14 +4,16 @@ use std::{
     time::Instant,
 };
 
-use atlas_checkpoint::{CheckpointError, CheckpointIndex, OwnedTensorPayload};
+use atlas_checkpoint::{CheckpointError, CheckpointIndex, OwnedTensorPayload, PayloadReadTiming};
 use atlas_core::WeightGroupId;
 
 use super::*;
 
 const MAX_READER_THREADS: usize = 8;
 
-type PayloadRead = Result<OwnedTensorPayload, CheckpointError>;
+/// Each payload carries the thread time its own read took; the consumer adds
+/// it to the measurements of the group the payload belongs to.
+type PayloadRead = Result<(OwnedTensorPayload, PayloadReadTiming), CheckpointError>;
 
 /// Read-ahead results keyed by group, one slot per tensor in group order. A
 /// `None` slot was not read ahead and is read serially by its consumer.
@@ -95,7 +97,10 @@ fn read_concurrently(
                         let Some((name, byte_len)) = tasks.get(index) else {
                             return done;
                         };
-                        done.push((index, checkpoint.read_tensor_payload_exact(name, *byte_len)));
+                        done.push((
+                            index,
+                            checkpoint.read_tensor_payload_exact_timed(name, *byte_len),
+                        ));
                     }
                 });
             match spawned {

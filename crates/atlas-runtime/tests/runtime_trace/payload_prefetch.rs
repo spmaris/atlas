@@ -90,3 +90,35 @@ fn a_failed_read_among_several_misses_fails_the_first_group_and_commits_nothing(
     assert_eq!(r.host_store().resident_bytes(), 32);
     input_preserved(&r, input);
 }
+
+#[test]
+fn per_stage_timers_split_a_storage_load_and_stay_zero_on_a_device_hit() {
+    let _guard = ok(TEST_LOCK.lock());
+    let (_d, mut r, input) = fixture(68, ReferenceFaultPlan::new());
+    let mut token = TokenExecution::new(context(1));
+    ok(token.route_and_prepare(&mut r, 1, 2, input));
+    let loaded = token.finish();
+    assert_eq!(loaded.storage_hits, 3);
+    assert!(loaded.payload_read_nanoseconds > 0);
+    assert!(loaded.payload_wait_nanoseconds > 0);
+    assert!(loaded.payload_allocation_nanoseconds > 0);
+    assert!(loaded.device_allocation_nanoseconds > 0);
+    assert!(loaded.h2d_copy_nanoseconds > 0);
+    assert_eq!(loaded.eviction_nanoseconds, 0);
+
+    let mut token = TokenExecution::new(context(2));
+    ok(token.route_and_prepare(&mut r, 1, 2, input));
+    let hit = token.finish();
+    assert_eq!((hit.vram_hits, hit.storage_hits), (3, 0));
+    assert_eq!(
+        [
+            hit.payload_allocation_nanoseconds,
+            hit.payload_read_nanoseconds,
+            hit.payload_wait_nanoseconds,
+            hit.device_allocation_nanoseconds,
+            hit.h2d_copy_nanoseconds,
+            hit.eviction_nanoseconds,
+        ],
+        [0; 6]
+    );
+}

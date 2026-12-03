@@ -111,11 +111,18 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     return other;
                 }
             };
+            let eviction_started = Instant::now();
             let victim = match self.choose_victim(Tier::Device, group) {
                 Some(value) => value,
                 None => return Err(error),
             };
-            match self.evict_device_group(victim) {
+            let evicted = self.evict_device_group(victim);
+            crate::observability::add_elapsed(
+                &mut measurements.eviction_nanoseconds,
+                eviction_started,
+                &mut measurements.measurement_saturated,
+            );
+            match evicted {
                 Ok(_) => {}
                 Err(source) => return Err(source),
             }
@@ -154,11 +161,18 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     return other;
                 }
             };
+            let eviction_started = Instant::now();
             let victim = match self.choose_victim(Tier::Host, group) {
                 Some(value) => value,
                 None => return Err(error),
             };
-            match self.evict_host_group(victim) {
+            let evicted = self.evict_host_group(victim);
+            crate::observability::add_elapsed(
+                &mut measurements.eviction_nanoseconds,
+                eviction_started,
+                &mut measurements.measurement_saturated,
+            );
+            match evicted {
                 Ok(_) => {}
                 Err(source) => return Err(source),
             }

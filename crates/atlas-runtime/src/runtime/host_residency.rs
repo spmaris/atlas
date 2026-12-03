@@ -143,12 +143,33 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             // read below would produce; absent entries are read here.
             let read = match prefetched.pop_front().flatten() {
                 Some(value) => value,
-                None => self
-                    .checkpoint
-                    .read_tensor_payload_exact(&tensor.logical_name, tensor.byte_len),
+                None => {
+                    let wait_started = Instant::now();
+                    let serial = self
+                        .checkpoint
+                        .read_tensor_payload_exact_timed(&tensor.logical_name, tensor.byte_len);
+                    crate::observability::add_elapsed(
+                        &mut measurements.payload_wait_nanoseconds,
+                        wait_started,
+                        &mut measurements.measurement_saturated,
+                    );
+                    serial
+                }
             };
             let payload = match read {
-                Ok(value) => value,
+                Ok((value, timing)) => {
+                    crate::observability::add_time(
+                        &mut measurements.payload_allocation_nanoseconds,
+                        timing.allocation_nanoseconds,
+                        &mut measurements.measurement_saturated,
+                    );
+                    crate::observability::add_time(
+                        &mut measurements.payload_read_nanoseconds,
+                        timing.read_nanoseconds,
+                        &mut measurements.measurement_saturated,
+                    );
+                    value
+                }
                 Err(source) => {
                     match &source {
                         atlas_checkpoint::CheckpointError::PayloadRead { read, .. }
