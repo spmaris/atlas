@@ -7,7 +7,6 @@ crates/atlas-backend-cpu/src/memory/numerical_execution.rs 1381
 crates/atlas-backend-rocm/src/hip/memory.rs 513
 crates/atlas-backend-rocm/src/hip/memory/numerical_execution.rs 1146
 crates/atlas-checkpoint/src/index.rs 695
-crates/atlas-core/src/latent_attention.rs 596
 crates/atlas-core/src/plan.rs 1468
 crates/atlas-models/src/deepseek_v4/mod.rs 1292
 crates/atlas-oracle/src/model.rs 1030
