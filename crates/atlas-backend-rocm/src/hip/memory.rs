@@ -1,22 +1,20 @@
 use std::os::raw::c_void;
 
 use crate::{
-    hip::ffi::{
-        atlas_hip_allocate_v1, atlas_hip_copy_d2h_v1, atlas_hip_copy_h2d_v1,
-        atlas_hip_embedding_to_f32_v1, atlas_hip_set_device_v1, atlas_hip_synchronize_v1,
-    },
+    hip::ffi::{atlas_hip_copy_d2h_v1, atlas_hip_embedding_to_f32_v1, atlas_hip_set_device_v1},
     hip_error_text,
 };
 use atlas_backend::{
     BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
-    DeviceInfo, DeviceMemoryBackend, DeviceMemoryOperation, EmbeddingExecutionBackend,
-    EmbeddingExecutionOperation, LinearExecutionBackend, LinearExecutionOperation, LinearGeometry,
+    DeviceInfo, DeviceMemoryOperation, EmbeddingExecutionBackend, EmbeddingExecutionOperation,
+    LinearExecutionBackend, LinearExecutionOperation, LinearGeometry,
     implementer::{
         device_memory::{checked_span_end, device_length_to_usize},
         embedding::validate_embedding_geometry,
     },
 };
 use atlas_core::{StoredDType, TokenId};
+mod device_memory_backend;
 mod numerical_execution;
 mod release;
 mod routing_readback;
@@ -197,151 +195,6 @@ impl RocmDeviceMemory {
             expected: self.device.id(),
             actual: allocation.device,
         })
-    }
-}
-
-impl DeviceMemoryBackend for RocmDeviceMemory {
-    type Allocation = RocmAllocation;
-
-    fn device(&self) -> &DeviceInfo {
-        &self.device
-    }
-
-    fn allocate_device_bytes(&mut self, byte_len: u64) -> Result<Self::Allocation, BackendError> {
-        if byte_len == 0 {
-            return Err(BackendError::ZeroByteDeviceAllocation);
-        }
-        match bind_device(self.ordinal) {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
-        let mut pointer: *mut c_void = std::ptr::null_mut();
-        // SAFETY: `pointer` is a valid, uniquely borrowed out-parameter for the
-        // duration of the call. The bridge writes it only after `hipMalloc`
-        // succeeds and rejects a null result, so a successful status implies a
-        // live, non-null device pointer of `byte_len` bytes.
-        let status = unsafe { atlas_hip_allocate_v1(byte_len, &mut pointer) };
-        if status != 0 {
-            return Err(hip_memory_status(DeviceMemoryOperation::Allocate, status));
-        }
-        if pointer.is_null() {
-            return Err(BackendError::NullDeviceAllocation { byte_len });
-        }
-        Ok(RocmAllocation {
-            device: self.device.id(),
-            byte_len,
-            resource: Some(RocmResource {
-                pointer,
-                ordinal: self.ordinal,
-            }),
-        })
-    }
-
-    fn populate_device_allocation_from_host(
-        &mut self,
-        allocation: &mut Self::Allocation,
-        destination_offset: u64,
-        source: &[u8],
-    ) -> Result<(), BackendError> {
-        match self.validate_allocation_device(allocation) {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
-        let source_len = match u64::try_from(source.len()) {
-            Ok(value) => value,
-            Err(_) => {
-                return Err(BackendError::DeviceLengthConversion { byte_len: u64::MAX });
-            }
-        };
-        if source_len == 0 {
-            return Ok(());
-        }
-        let resource = match allocation.resource.as_ref() {
-            Some(value) => value,
-            None => {
-                return Err(BackendError::AllocationAlreadyReleased {
-                    device: allocation.device,
-                });
-            }
-        };
-        match checked_span_end(destination_offset, source_len, allocation.byte_len) {
-            Ok(_) => {}
-            Err(error) => return Err(error),
-        }
-        match bind_device(self.ordinal) {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
-        // SAFETY: `source` is borrowed for the whole call and is readable for
-        // exactly `source_len` bytes. The destination span
-        // `destination_offset..destination_offset + source_len` was proven to
-        // lie inside the allocation by `checked_span_end`, and
-        // `resource.pointer` is live because the allocation still owns it. The
-        // copy is synchronous, so neither buffer moves during the transfer.
-        let status = unsafe {
-            atlas_hip_copy_h2d_v1(
-                resource.pointer,
-                destination_offset,
-                source.as_ptr(),
-                source_len,
-            )
-        };
-        if status != 0 {
-            return Err(hip_memory_status(
-                DeviceMemoryOperation::PopulateFromHost,
-                status,
-            ));
-        }
-        Ok(())
-    }
-
-    fn wait(&mut self) -> Result<(), BackendError> {
-        match bind_device(self.ordinal) {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
-        // SAFETY: `atlas_hip_synchronize_v1` takes no arguments and only waits
-        // for all work already submitted on the bound device (transfers and
-        // kernel launches of every operation) to complete.
-        let status = unsafe { atlas_hip_synchronize_v1() };
-        if status != 0 {
-            return Err(hip_memory_status(
-                DeviceMemoryOperation::Synchronize,
-                status,
-            ));
-        }
-        Ok(())
-    }
-
-    fn release_device_allocation(
-        &mut self,
-        allocation: &mut Self::Allocation,
-    ) -> Result<(), BackendError> {
-        match self.validate_allocation_device(allocation) {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
-        let resource = match allocation.resource.take() {
-            Some(value) => value,
-            None => {
-                return Err(BackendError::AllocationAlreadyReleased {
-                    device: allocation.device,
-                });
-            }
-        };
-        match release_resource(resource) {
-            Ok(()) => Ok(()),
-            // `hipFree` never ran, so the memory is still live and owned: hand
-            // it back so release can be retried and `Drop` still owes one try.
-            Err(ReleaseFailure::NotAttempted(resource, error)) => {
-                allocation.resource = Some(resource);
-                Err(error)
-            }
-            // `hipFree` ran and failed. The allocation now owns nothing, so it
-            // reports released and `Drop` never frees the pointer a second
-            // time; the error says the memory was leaked.
-            Err(ReleaseFailure::Leaked(error)) => Err(error),
-        }
     }
 }
 
