@@ -194,7 +194,6 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             // only when the copy below overwrites its full length.
             let reusable = u64::try_from(bytes.len()).is_ok_and(|len| len == tensor.byte_len);
             let allocation_result = obtain_device_allocation(
-                &mut self.device_spares,
                 &mut self.device_memory,
                 &mut self.device_store,
                 group,

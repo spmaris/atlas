@@ -1,5 +1,6 @@
 #include "atlas_hip_bf16.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_launch.h"
 #include <hip/hip_runtime.h>
 #include <limits>
 
@@ -142,10 +143,9 @@ extern "C" int32_t atlas_hip_activation_quant_v1(const void* input, uint64_t inp
     constexpr uint32_t threads = 64u;
     uint32_t grid = 0u;
     if (!grid_of(elements / block, threads, &grid)) return static_cast<int32_t>(hipErrorInvalidConfiguration);
-    hipLaunchKernelGGL(activation_quant, dim3(grid), dim3(threads), 0, nullptr,
+    return ATLAS_HIP_LAUNCH(activation_quant, dim3(grid), dim3(threads), 0, nullptr,
                        reinterpret_cast<const float*>(static_cast<const unsigned char*>(input) + input_offset),
                        elements, block, float_at(output, output_offset));
-    return static_cast<int32_t>(hipGetLastError());
 }
 
 extern "C" int32_t atlas_hip_kv_fake_quant_v1(void* span, uint64_t offset, uint64_t elements, uint64_t block) {
@@ -155,9 +155,8 @@ extern "C" int32_t atlas_hip_kv_fake_quant_v1(void* span, uint64_t offset, uint6
     constexpr uint32_t threads = 64u;
     uint32_t grid = 0u;
     if (!grid_of(elements / block, threads, &grid)) return static_cast<int32_t>(hipErrorInvalidConfiguration);
-    hipLaunchKernelGGL(kv_fake_quant, dim3(grid), dim3(threads), 0, nullptr, float_at(span, offset), elements,
+    return ATLAS_HIP_LAUNCH(kv_fake_quant, dim3(grid), dim3(threads), 0, nullptr, float_at(span, offset), elements,
                        block);
-    return static_cast<int32_t>(hipGetLastError());
 }
 
 extern "C" int32_t atlas_hip_bf16_round_v1(void* span, uint64_t offset, uint64_t elements) {
@@ -165,6 +164,5 @@ extern "C" int32_t atlas_hip_bf16_round_v1(void* span, uint64_t offset, uint64_t
     constexpr uint32_t threads = 256u;
     uint32_t grid = 0u;
     if (!grid_of(elements, threads, &grid)) return static_cast<int32_t>(hipErrorInvalidConfiguration);
-    hipLaunchKernelGGL(bf16_round, dim3(grid), dim3(threads), 0, nullptr, float_at(span, offset), elements);
-    return static_cast<int32_t>(hipGetLastError());
+    return ATLAS_HIP_LAUNCH(bf16_round, dim3(grid), dim3(threads), 0, nullptr, float_at(span, offset), elements);
 }

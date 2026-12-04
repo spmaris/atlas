@@ -1,11 +1,18 @@
+mod buffer;
+
 use std::{
     io::{self, Write},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use clap::ValueEnum;
 use thiserror::Error;
 use tracing_subscriber::EnvFilter;
+
+use buffer::{CAPACITY, LogBuffer};
 
 #[derive(Debug, Error)]
 pub(crate) enum LoggingError {
@@ -59,10 +66,31 @@ pub(crate) fn initialize(filter: &str) -> Result<(), LoggingError> {
     }
 }
 
+/// Whether diagnostics are held back because a full-screen interface owns the
+/// terminal and anything written to stderr would corrupt its screen. Only
+/// read or written while holding [`HELD`], so a line is either buffered before
+/// the buffer is flushed or written directly after it.
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
 
+static HELD: Mutex<LogBuffer> = Mutex::new(LogBuffer::new());
+
+fn held() -> MutexGuard<'static, LogBuffer> {
+    match HELD.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
 pub(crate) fn suspend(suspended: bool) {
+    let mut buffer = held();
     SUSPENDED.store(suspended, Ordering::SeqCst);
+    if suspended {
+        return;
+    }
+    match buffer.drain_to(&mut io::stderr()) {
+        // Stderr is the only place diagnostics go; a failure has nowhere to be reported.
+        Ok(()) | Err(_) => {}
+    }
 }
 
 struct GatedStderr;
@@ -79,13 +107,16 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for GatedStderr {
 
 impl Write for GatedWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut buffer = held();
         if SUSPENDED.load(Ordering::SeqCst) {
+            buffer.push(bytes, CAPACITY);
             return Ok(bytes.len());
         }
         io::stderr().write(bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        let _buffer = held();
         if SUSPENDED.load(Ordering::SeqCst) {
             return Ok(());
         }

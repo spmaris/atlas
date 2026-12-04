@@ -464,3 +464,91 @@ fn a_direct_device_eviction_still_releases_every_allocation() {
     let step = events(&probe)[before..].to_vec();
     assert_eq!(completed(&step, DeviceMemoryOperation::Allocate).len(), 3);
 }
+
+#[test]
+fn a_refusal_that_victims_cannot_cure_evicts_none_of_them() {
+    let _guard = ok(TEST_LOCK.lock());
+    // Groups 2, 3 and 4 are 12 bytes; group 5 is 40 bytes, the whole tier.
+    // A failed release of group 4 withholds 4 bytes, so even evicting both
+    // remaining groups (24 bytes) cannot make room for group 5.
+    let (_d, mut r, _probe) = lru_fixture(
+        40,
+        &[[1, 1, 1], [1, 1, 1], [1, 1, 1], [1, 1, 8]],
+        ReferenceFaultPlan::new().fail_release_on_call(1),
+    );
+    for group in [2, 3, 4] {
+        ok(resolve(&mut r, group).result);
+    }
+    assert!(r.evict_device_group(WeightGroupId::new(4)).is_err());
+    assert_eq!(r.device_store().quarantined_bytes(), 4);
+    let outcome = resolve(&mut r, 5);
+    assert!(matches!(
+        outcome.result,
+        Err(RuntimeError::InsufficientDeviceCapacity { group, required: 40, .. })
+            if group == WeightGroupId::new(5)
+    ));
+    assert_eq!(outcome.observation.measurements.device_evictions, 0);
+    for group in [2, 3] {
+        let state = ok(r.residency_state(WeightGroupId::new(group)).ok_or("group"));
+        assert_eq!(
+            state.device(),
+            atlas_runtime::TierState::Resident,
+            "{group}"
+        );
+    }
+    assert_eq!(r.device_store().resident_bytes(), 24);
+}
+
+#[test]
+fn held_spares_are_counted_against_capacity() {
+    let _guard = ok(TEST_LOCK.lock());
+    // Group 2 is 12 bytes and groups 3 and 4 are 40. Loading group 4 evicts
+    // both 2 and 3; group 4 reuses one 4-byte spare of group 2 and the 4- and
+    // 32-byte spares of group 3, so 12 bytes of spares stay held.
+    let (_d, mut r, probe) = lru_fixture(
+        52,
+        &[[1, 1, 1], [1, 1, 8], [1, 1, 8]],
+        ReferenceFaultPlan::new(),
+    );
+    ok(resolve(&mut r, 2).result);
+    ok(resolve(&mut r, 3).result);
+    let outcome = resolve(&mut r, 4);
+    ok(outcome.result);
+    assert_eq!(outcome.observation.measurements.device_evictions, 2);
+    let store = r.device_store();
+    assert_eq!(store.resident_bytes(), 40);
+    let live = live_bytes(&events(&probe));
+    assert_eq!(live, 52);
+    assert_eq!(store.available_bytes(), store.capacity().bytes() - live);
+}
+
+#[test]
+fn a_load_that_reuses_held_spares_is_not_refused_for_their_bytes() {
+    let _guard = ok(TEST_LOCK.lock());
+    // As above, then group 2 returns. The tier is full of resident and spare
+    // bytes, but group 2 fits in its own spares: it is admitted without an
+    // eviction and without a backend allocation.
+    let (_d, mut r, probe) = lru_fixture(
+        52,
+        &[[1, 1, 1], [1, 1, 8], [1, 1, 8]],
+        ReferenceFaultPlan::new(),
+    );
+    for group in [2, 3, 4] {
+        ok(resolve(&mut r, group).result);
+    }
+    let before = events(&probe).len();
+    let outcome = r.resolve_selected_weights(
+        2,
+        context(),
+        0,
+        ExpertSelection::new(WeightGroupId::new(2), 0, 1.0, None),
+        SelectedWeightWork::TransferHostToDevice,
+    );
+    ok(outcome.result);
+    assert_eq!(outcome.observation.measurements.device_evictions, 0);
+    let step = events(&probe)[before..].to_vec();
+    assert!(completed(&step, DeviceMemoryOperation::Allocate).is_empty());
+    assert!(completed(&step, DeviceMemoryOperation::Release).is_empty());
+    assert_eq!(r.device_store().resident_bytes(), 52);
+    assert_eq!(r.device_store().available_bytes(), 0);
+}

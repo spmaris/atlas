@@ -1,4 +1,5 @@
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_launch.h"
 
 #include <hip/hip_runtime.h>
 
@@ -40,9 +41,8 @@ extern "C" int32_t atlas_hip_embedding_to_f32_v1(
     if (grid > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max())) {
         return static_cast<int32_t>(hipErrorInvalidConfiguration);
     }
-    hipLaunchKernelGGL(embedding_to_f32_kernel, dim3(static_cast<uint32_t>(grid)),
+    return ATLAS_HIP_LAUNCH(embedding_to_f32_kernel, dim3(static_cast<uint32_t>(grid)),
                        dim3(block_size), 0, nullptr, input, hidden_size, dtype, destination);
-    return static_cast<int32_t>(hipGetLastError());
 }
 
 extern "C" int32_t atlas_hip_synchronize_embedding_v1(void) {

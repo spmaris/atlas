@@ -1,4 +1,5 @@
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_launch.h"
 #include <hip/hip_runtime.h>
 #include <limits>
 
@@ -50,7 +51,6 @@ extern "C" int32_t atlas_hip_row_gather_v1(const void* source, uint64_t source_o
     unsigned char* to = static_cast<unsigned char*>(destination) + destination_offset;
     const bool words = row_bytes % 4u == 0u && reinterpret_cast<uintptr_t>(from) % 4u == 0u &&
                        reinterpret_cast<uintptr_t>(to) % 4u == 0u;
-    hipLaunchKernelGGL(row_gather, dim3(static_cast<uint32_t>(count)), dim3(kThreads), 0, nullptr, from, batch,
+    return ATLAS_HIP_LAUNCH(row_gather, dim3(static_cast<uint32_t>(count)), dim3(kThreads), 0, nullptr, from, batch,
                        row_bytes, words, to);
-    return static_cast<int32_t>(hipGetLastError());
 }

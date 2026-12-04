@@ -233,6 +233,14 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         }
     }
 
+    /// One barrier over everything deferred, then the release of every
+    /// retiring allocation. On success the releases follow the barrier. A
+    /// failed barrier keeps them withheld, still counted, until a later barrier
+    /// or the drop of their allocations; those releases then rely on the
+    /// backend release waiting for outstanding device work, as no barrier
+    /// confirmed the device idle. A release failure after a successful barrier
+    /// quarantines the bytes like the immediate path does.
+    /// After a failed barrier the rest of the operation does not try again.
     pub(super) fn flush_deferred(
         &mut self,
         op: usize,

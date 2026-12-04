@@ -1,22 +1,26 @@
 //! Spare device allocations handed from an evicted group to the next upload.
+//!
+//!
+//! The device store holds the spares and counts their bytes, so
+//! `resident + reserved + quarantined + spare <= capacity` (see
+//! `device_store/spares.rs`). Eviction moves bytes from resident to spare,
+//! reuse moves them into the loading group's reservation, and a real
+//! `allocate_device_bytes` call happens only after every spare is released.
 
 use super::*;
 
-const SPARE_GROUPS: usize = 2;
-
 impl<B: DeviceMemoryBackend> Runtime<B> {
+    /// Hands an evicted group's allocations to the store as spares. Returns
+    /// the oldest ones beyond the store's byte bound; the caller releases them.
     pub(super) fn keep_spares(
         &mut self,
         evicted: Vec<OwnedDeviceAllocation<B::Allocation>>,
     ) -> Vec<OwnedDeviceAllocation<B::Allocation>> {
-        let limit = evicted.len().saturating_mul(SPARE_GROUPS);
-        self.device_spares.extend(evicted);
-        let excess = self.device_spares.len().saturating_sub(limit);
-        self.device_spares.drain(..excess).collect()
+        self.device_store.keep_spares(evicted)
     }
 
     pub(super) fn release_spares_at_shutdown(&mut self) {
-        let mut allocations = std::mem::take(&mut self.device_spares);
+        let mut allocations = self.device_store.take_all_spares();
         let mut failures = ReleaseFailures::none();
         release_all(&mut self.device_memory, &mut allocations, &mut failures);
         let uncertain_bytes = failures.uncertain_bytes();
@@ -38,7 +42,6 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
 /// `reusable` must hold only when the upload will overwrite all `byte_len`
 /// bytes, because a spare still holds its previous group's contents.
 pub(super) fn obtain_device_allocation<B: DeviceMemoryBackend>(
-    spares: &mut Vec<OwnedDeviceAllocation<B::Allocation>>,
     device_memory: &mut B,
     device_store: &mut DeviceStore<B::Allocation>,
     group: WeightGroupId,
@@ -46,10 +49,10 @@ pub(super) fn obtain_device_allocation<B: DeviceMemoryBackend>(
     byte_len: u64,
     reusable: bool,
 ) -> Result<B::Allocation, RuntimeError> {
-    if reusable && let Some(index) = spares.iter().position(|spare| spare.byte_len() == byte_len) {
-        return Ok(spares.remove(index).allocation);
+    if reusable && let Some(allocation) = device_store.take_spare(group, byte_len) {
+        return Ok(allocation);
     }
-    let mut allocations = std::mem::take(spares);
+    let mut allocations = device_store.take_all_spares();
     if !allocations.is_empty() {
         let mut failures = ReleaseFailures::none();
         release_all(device_memory, &mut allocations, &mut failures);

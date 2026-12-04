@@ -128,7 +128,6 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     payload_prefetch: payload_prefetch::PayloadPrefetch,
     payload_readers: payload_readers::PayloadReaders,
     payload_pool: payload_buffer_pool::PayloadBufferPool,
-    device_spares: Vec<OwnedDeviceAllocation<B::Allocation>>,
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
@@ -208,7 +207,6 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             payload_prefetch: payload_prefetch::PayloadPrefetch::default(),
             payload_readers,
             payload_pool: payload_buffer_pool::PayloadBufferPool::default(),
-            device_spares: Vec::new(),
         })
     }
 

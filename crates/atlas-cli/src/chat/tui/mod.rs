@@ -46,11 +46,15 @@ impl TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        // The terminal is restored first: held diagnostics written to the
+        // alternate screen would vanish with it.
+        let left_screen = execute!(io::stdout(), LeaveAlternateScreen);
+        let left_raw_mode = disable_raw_mode();
         crate::logging::suspend(false);
-        if let Err(error) = execute!(io::stdout(), LeaveAlternateScreen) {
+        if let Err(error) = left_screen {
             tracing::warn!(%error, "could not leave the alternate screen");
         }
-        if let Err(error) = disable_raw_mode() {
+        if let Err(error) = left_raw_mode {
             tracing::warn!(%error, "could not leave raw mode");
         }
     }
@@ -80,10 +84,22 @@ impl<B: Backend<Error = io::Error>> Write for ScreenWriter<'_, B> {
             Ok(value) => value,
             Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidData, error)),
         };
-        self.view.append_reply(piece);
-        if let Err(error) = self.terminal.draw(|frame| self.view.render(frame)) {
-            return Err(error);
+        if !piece.is_empty() {
+            self.view.append_reply(piece);
+            if let Err(error) = self.terminal.draw(|frame| self.view.render(frame)) {
+                return Err(error);
+            }
         }
+        self.poll_quit()
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.poll_quit()
+    }
+}
+
+impl<B: Backend<Error = io::Error>> ScreenWriter<'_, B> {
+    fn poll_quit(&mut self) -> io::Result<()> {
         match event::poll(Duration::ZERO) {
             Ok(true) => match event::read() {
                 Ok(Event::Key(key)) if key.kind == KeyEventKind::Press && is_quit(&key) => {
@@ -99,10 +115,6 @@ impl<B: Backend<Error = io::Error>> Write for ScreenWriter<'_, B> {
             Ok(false) => Ok(()),
             Err(error) => Err(error),
         }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 

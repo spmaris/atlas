@@ -35,6 +35,16 @@ impl RawRocmDeviceV1 {
     }
 }
 
+// SAFETY: every signature below must match its definition in
+// native/atlas_hip_bridge.h (and the .cpp/.hip files that implement it), which
+// build.rs compiles with hipcc and links into this crate: same symbol, same
+// argument order and C types (`uint64_t`/`uint32_t`/`int32_t`/`float` map to
+// `u64`/`u32`/`i32`/`f32`, `void*` to `*mut c_void`/`*const c_void`), and the
+// `int32_t` HIP status return. Declaring the block is not itself a promise
+// that calls are safe: each call site states why its pointers, offsets and
+// lengths are valid. Every kernel-launch wrapper reports the status of its own
+// launch only, never a stale error from an earlier HIP call
+// (native/atlas_hip_launch.h).
 unsafe extern "C" {
     pub(crate) fn atlas_hip_unweighted_rms_v1(
         input: *const c_void,

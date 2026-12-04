@@ -64,3 +64,77 @@ fn an_id_beyond_32_bits_stops_the_run_and_fails_the_stream() {
     ));
     assert!(stream.finish().is_err());
 }
+
+#[test]
+fn an_interrupt_raised_while_a_token_decodes_to_nothing_stops_the_run() {
+    struct Interrupting;
+    impl std::io::Write for Interrupting {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "chat interrupted",
+            ))
+        }
+    }
+    let tokenizer = tokenizer();
+    let mut sink = Interrupting;
+    let mut stream = TokenStream::new(&tokenizer, STOP, &mut sink);
+    // The first byte of a multi-byte character completes no text yet.
+    assert!(matches!(stream.accept(0xF0), GenerationControl::Stop));
+    assert!(stream.finish().is_err());
+}
+
+#[test]
+fn polling_between_prompt_tokens_writes_no_bytes() {
+    struct Counting {
+        written: usize,
+        flushes: usize,
+    }
+    impl std::io::Write for Counting {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.written += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flushes += 1;
+            Ok(())
+        }
+    }
+    let tokenizer = tokenizer();
+    let mut sink = Counting {
+        written: 0,
+        flushes: 0,
+    };
+    {
+        let mut stream = TokenStream::new(&tokenizer, STOP, &mut sink);
+        assert!(matches!(stream.poll(), GenerationControl::Continue));
+        assert!(matches!(stream.poll(), GenerationControl::Continue));
+        assert_eq!(ok(stream.finish()), "");
+    }
+    assert_eq!(sink.written, 0);
+    assert!(sink.flushes >= 2);
+}
+
+#[test]
+fn an_interrupt_raised_while_polling_the_prompt_stops_the_run_and_fails_the_stream() {
+    struct Interrupting;
+    impl std::io::Write for Interrupting {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "chat interrupted",
+            ))
+        }
+    }
+    let tokenizer = tokenizer();
+    let mut sink = Interrupting;
+    let mut stream = TokenStream::new(&tokenizer, STOP, &mut sink);
+    assert!(matches!(stream.poll(), GenerationControl::Stop));
+    assert!(stream.finish().is_err());
+}

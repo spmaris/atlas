@@ -19,6 +19,13 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     Ok(()) => Ok((logits, selected_token)),
                     Err(error) => {
                         token.summary.failed = true;
+                        // The window is closed: the logits release at once. The
+                        // failed wait left queued work unconfirmed, so this
+                        // release is safe only because a backend release waits
+                        // for outstanding device work (the contract of
+                        // `release_device_allocation`; ROCm meets it because
+                        // `hipFree` synchronizes). The failed wait's error is
+                        // the one returned.
                         match self.evict_activation(logits) {
                             Ok(_) => Err(error),
                             Err(secondary) => Err(RuntimeError::ForwardCleanup {

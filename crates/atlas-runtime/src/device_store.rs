@@ -5,6 +5,7 @@ use atlas_core::{StoredDType, TensorId, TensorRole, WeightGroupId};
 
 use crate::DeviceStoreError;
 mod lifecycle;
+mod spares;
 mod validation;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -229,6 +230,7 @@ impl<A> DeviceStoreCommitFailure<A> {
 struct DeviceReservation {
     group: WeightGroupId,
     bytes: u64,
+    reused: u64,
 }
 
 pub struct DeviceStore<A> {
@@ -244,6 +246,8 @@ pub struct DeviceStore<A> {
     quarantined_bytes: u64,
     reservation: Option<DeviceReservation>,
     groups: BTreeMap<WeightGroupId, DeviceWeightGroup<A>>,
+    spares: Vec<OwnedDeviceAllocation<A>>,
+    spare_bytes: u64,
 }
 
 impl<A: DeviceAllocation> DeviceStore<A> {
@@ -256,6 +260,8 @@ impl<A: DeviceAllocation> DeviceStore<A> {
             quarantined_bytes: 0,
             reservation: None,
             groups: BTreeMap::new(),
+            spares: Vec::new(),
+            spare_bytes: 0,
         }
     }
 
@@ -274,12 +280,27 @@ impl<A: DeviceAllocation> DeviceStore<A> {
         self.resident_bytes
     }
 
+    /// Bytes of the active reservation that held spares do not cover: the
+    /// part already backed by reused spares plus whatever of the rest exceeds
+    /// the spares still held. While no spare is held this is the whole
+    /// reservation. Spares can cover it because a staging load either reuses
+    /// a spare or releases every spare before its first new allocation.
     #[must_use]
     pub const fn reserved_bytes(&self) -> u64 {
         match self.reservation {
-            Some(reservation) => reservation.bytes,
+            Some(reservation) => {
+                let pending = reservation.bytes.saturating_sub(reservation.reused);
+                reservation
+                    .reused
+                    .saturating_add(pending.saturating_sub(self.spare_bytes))
+            }
             None => 0,
         }
+    }
+
+    #[must_use]
+    pub const fn spare_bytes(&self) -> u64 {
+        self.spare_bytes
     }
 
     #[must_use]
@@ -292,7 +313,8 @@ impl<A: DeviceAllocation> DeviceStore<A> {
         let used = self
             .resident_bytes
             .saturating_add(self.reserved_bytes())
-            .saturating_add(self.quarantined_bytes);
+            .saturating_add(self.quarantined_bytes)
+            .saturating_add(self.spare_bytes);
         self.capacity.bytes().saturating_sub(used)
     }
 

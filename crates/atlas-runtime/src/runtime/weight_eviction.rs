@@ -158,18 +158,21 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 Err(error) => return Err(error),
             }
         }
+        let mut evicted = false;
         loop {
-            let error = match self.ensure_device_group_once(
+            let (error, required) = match self.ensure_device_group_once(
                 group,
                 operation_index,
                 execution,
                 measurements,
             ) {
                 Err(error @ RuntimeError::InsufficientDeviceCapacity { required, .. })
-                    if self.weight_eviction.policy == WeightEvictionPolicy::LeastRecentlyUsed
+                    if !evicted
+                        && self.weight_eviction.policy
+                            == WeightEvictionPolicy::LeastRecentlyUsed
                         && required <= self.device_store.capacity().bytes() =>
                 {
-                    error
+                    (error, required)
                 }
                 other => {
                     if other.is_ok() {
@@ -177,34 +180,22 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                         if self.weight_eviction.policy == WeightEvictionPolicy::LeastRecentlyUsed {
                             self.weight_eviction.index_resident(Tier::Device, group);
                         }
-                        match self.release_host_copy_after_device(group, measurements) {
-                            Ok(()) => {}
-                            Err(source) => return Err(source),
-                        }
+                        self.release_host_copy_after_device(group, measurements);
                     }
                     return other;
                 }
             };
-            let eviction_started = Instant::now();
-            let victim = match self.choose_victim(Tier::Device, group) {
-                Some(value) => value,
-                None => return Err(error),
-            };
-            let evicted = self.evict_device_group_for_reuse(victim);
-            crate::observability::add_elapsed(
-                &mut measurements.eviction_nanoseconds,
-                eviction_started,
-                &mut measurements.measurement_saturated,
-            );
-            match evicted {
-                Ok(_) => {}
+            let store = &self.device_store;
+            let deficit = store
+                .resident_bytes()
+                .saturating_add(store.quarantined_bytes())
+                .saturating_add(required)
+                .saturating_sub(store.capacity().bytes());
+            match self.evict_victims(Tier::Device, group, deficit, measurements) {
+                Ok(true) => evicted = true,
+                Ok(false) => return Err(error),
                 Err(source) => return Err(source),
             }
-            crate::observability::add(
-                &mut measurements.device_evictions,
-                1,
-                &mut measurements.measurement_saturated,
-            );
         }
     }
 
@@ -212,16 +203,16 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         &mut self,
         group: WeightGroupId,
         measurements: &mut crate::PreparationMeasurements,
-    ) -> Result<(), RuntimeError> {
+    ) {
         if !self.weight_eviction.host_released.contains(&group) {
-            return Ok(());
+            return;
         }
         let releasable = self
             .residency
             .state(group)
             .is_some_and(|s| s.device() == TierState::Resident && s.host() == TierState::Resident);
         if !releasable {
-            return Ok(());
+            return;
         }
         let started = Instant::now();
         let released = self.release_host_group(group);
@@ -231,8 +222,13 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             &mut measurements.measurement_saturated,
         );
         match released {
-            Ok(_) => Ok(()),
-            Err(source) => Err(source),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(
+                group_id = group.value(),
+                host_state = ?self.residency.state(group).map(ResidencyState::host),
+                error = %error,
+                "host-copy release after the device transfer failed; the device load stands"
+            ),
         }
     }
 
@@ -243,18 +239,21 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         execution: atlas_core::ExecutionContext,
         measurements: &mut crate::PreparationMeasurements,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
+        let mut evicted = false;
         loop {
-            let error = match self.ensure_host_group_once(
+            let (error, required) = match self.ensure_host_group_once(
                 group,
                 operation_index,
                 execution,
                 measurements,
             ) {
                 Err(error @ RuntimeError::InsufficientHostCapacity { required, .. })
-                    if self.weight_eviction.policy == WeightEvictionPolicy::LeastRecentlyUsed
+                    if !evicted
+                        && self.weight_eviction.policy
+                            == WeightEvictionPolicy::LeastRecentlyUsed
                         && required <= self.host_store.capacity().bytes() =>
                 {
-                    error
+                    (error, required)
                 }
                 other => {
                     if other.is_ok() {
@@ -266,35 +265,87 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     return other;
                 }
             };
-            let eviction_started = Instant::now();
-            let victim = match self.choose_victim(Tier::Host, group) {
-                Some(value) => value,
-                None => return Err(error),
-            };
-            let evicted = self.evict_host_group(victim);
-            crate::observability::add_elapsed(
-                &mut measurements.eviction_nanoseconds,
-                eviction_started,
-                &mut measurements.measurement_saturated,
-            );
-            match evicted {
-                Ok(_) => {}
+            let deficit = self
+                .host_store
+                .resident_bytes()
+                .saturating_add(required)
+                .saturating_sub(self.host_store.capacity().bytes());
+            match self.evict_victims(Tier::Host, group, deficit, measurements) {
+                Ok(true) => evicted = true,
+                Ok(false) => return Err(error),
                 Err(source) => return Err(source),
             }
-            crate::observability::add(
-                &mut measurements.host_evictions,
-                1,
-                &mut measurements.measurement_saturated,
-            );
         }
     }
 
-    fn choose_victim(&mut self, tier: Tier, wanted: WeightGroupId) -> Option<WeightGroupId> {
+    fn evict_victims(
+        &mut self,
+        tier: Tier,
+        wanted: WeightGroupId,
+        deficit: u64,
+        measurements: &mut crate::PreparationMeasurements,
+    ) -> Result<bool, RuntimeError> {
+        let started = Instant::now();
+        let mut victims = Vec::new();
+        let mut freed = 0_u64;
+        while freed < deficit {
+            let Some(victim) = self.choose_victim(tier, wanted, &victims) else {
+                return Ok(false);
+            };
+            let bytes = match tier {
+                Tier::Device => self
+                    .device_store
+                    .group(victim)
+                    .map_or(0, crate::DeviceWeightGroup::allocation_bytes),
+                Tier::Host => self
+                    .host_store
+                    .group(victim)
+                    .map_or(0, crate::HostWeightGroup::byte_len),
+            };
+            freed = freed.saturating_add(bytes);
+            victims.push(victim);
+        }
+        for victim in victims {
+            let result = match tier {
+                Tier::Device => self.evict_device_group_for_reuse(victim).map(|_| ()),
+                Tier::Host => self.evict_host_group(victim).map(|_| ()),
+            };
+            match result {
+                Ok(()) => {}
+                Err(source) => {
+                    crate::observability::add_elapsed(
+                        &mut measurements.eviction_nanoseconds,
+                        started,
+                        &mut measurements.measurement_saturated,
+                    );
+                    return Err(source);
+                }
+            }
+            let counter = match tier {
+                Tier::Device => &mut measurements.device_evictions,
+                Tier::Host => &mut measurements.host_evictions,
+            };
+            crate::observability::add(counter, 1, &mut measurements.measurement_saturated);
+        }
+        crate::observability::add_elapsed(
+            &mut measurements.eviction_nanoseconds,
+            started,
+            &mut measurements.measurement_saturated,
+        );
+        Ok(true)
+    }
+
+    fn choose_victim(
+        &mut self,
+        tier: Tier,
+        wanted: WeightGroupId,
+        chosen: &[WeightGroupId],
+    ) -> Option<WeightGroupId> {
         let state = &self.weight_eviction;
         let mut stale = Vec::new();
         let mut found = None;
         for &(stamp, group) in state.recency(tier) {
-            if group == wanted || state.protected.contains(&group) {
+            if group == wanted || state.protected.contains(&group) || chosen.contains(&group) {
                 continue;
             }
             let Some(residency) = self.residency.state(group) else {
@@ -329,17 +380,22 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         if found.is_some() {
             return found;
         }
-        let scanned = self.scan_for_victim(tier, wanted)?;
+        let scanned = self.scan_for_victim(tier, wanted, chosen)?;
         self.weight_eviction.index_resident(tier, scanned);
         Some(scanned)
     }
 
     /// Reference selection over every routed group; the index must agree.
-    fn scan_for_victim(&self, tier: Tier, wanted: WeightGroupId) -> Option<WeightGroupId> {
+    fn scan_for_victim(
+        &self,
+        tier: Tier,
+        wanted: WeightGroupId,
+        chosen: &[WeightGroupId],
+    ) -> Option<WeightGroupId> {
         let state = &self.weight_eviction;
         let mut best: Option<(u64, WeightGroupId)> = None;
         for &group in &state.routed {
-            if group == wanted || state.protected.contains(&group) {
+            if group == wanted || state.protected.contains(&group) || chosen.contains(&group) {
                 continue;
             }
             let Some(residency) = self.residency.state(group) else {

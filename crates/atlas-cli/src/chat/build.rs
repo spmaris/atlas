@@ -41,6 +41,10 @@ impl GenerationObserver for SinkObserver<'_> {
     fn generated(&mut self, step: &GenerationStep) -> GenerationControl {
         self.sink.accept(step.selected_token().value())
     }
+
+    fn prompt_token(&mut self, _position: u64) -> GenerationControl {
+        self.sink.poll()
+    }
 }
 
 fn stats(outcome: &GenerationOutcome) -> TurnStats {
@@ -222,9 +226,16 @@ fn run_rocm(
     };
     let shared = device.kind() != DeviceKind::Discrete;
     // Memory other processes held at start (the desktop) is not ours to size the store from.
-    let device_free = device
-        .total_memory()
-        .saturating_sub(device.used_memory().unwrap_or(0));
+    let used = match device.used_memory() {
+        Some(value) => value,
+        None => {
+            tracing::warn!(
+                "device memory in use is unavailable; sizing the device budget as if nothing were in use"
+            );
+            0
+        }
+    };
+    let device_free = device.total_memory().saturating_sub(used);
     let budget = match capacity::budget(&plan, device_free, host_available, shared) {
         Ok(value) => value,
         Err(error) => return Err(error),

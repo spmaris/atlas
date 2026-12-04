@@ -542,3 +542,82 @@ fn multiple_tensors_may_share_disjoint_spans_of_one_group_allocation() {
     assert_eq!(second_span.offset(), 3);
     assert_eq!(second_span.length(), 5);
 }
+
+fn owned(byte_len: u64) -> super::OwnedDeviceAllocation<DummyAllocation> {
+    super::OwnedDeviceAllocation {
+        allocation: DummyAllocation::new(byte_len),
+        byte_len,
+    }
+}
+
+#[test]
+fn held_spares_count_against_capacity_and_are_bounded_in_bytes() {
+    let mut store = DeviceStore::<DummyAllocation>::new(DeviceStoreCapacity::new(100), device());
+
+    assert!(
+        store
+            .keep_spares(vec![owned(4), owned(4), owned(32)])
+            .is_empty()
+    );
+    assert_eq!(store.spare_bytes(), 40);
+    assert_eq!(store.available_bytes(), 60);
+
+    // The bound is twice the bytes of the group just handed over (2 x 12):
+    // the oldest spares go first until the rest fit.
+    let excess = store.keep_spares(vec![owned(4), owned(4), owned(4)]);
+    assert_eq!(
+        excess.iter().map(|a| a.byte_len()).collect::<Vec<_>>(),
+        [4, 4, 32]
+    );
+    assert_eq!(store.spare_bytes(), 12);
+    assert_eq!(store.available_bytes(), 88);
+
+    assert_eq!(store.take_all_spares().len(), 3);
+    assert_eq!(store.spare_bytes(), 0);
+    assert_eq!(store.available_bytes(), 100);
+}
+
+#[test]
+fn a_reservation_is_admitted_beside_spares_it_may_reuse() {
+    let group = WeightGroupId::new(1);
+    let mut store = DeviceStore::<DummyAllocation>::new(DeviceStoreCapacity::new(12), device());
+    assert!(
+        store
+            .keep_spares(vec![owned(4), owned(4), owned(4)])
+            .is_empty()
+    );
+    assert_eq!(store.available_bytes(), 0);
+
+    // Spares count once: the load reuses them or releases them all first.
+    require_ok(store.reserve_group(group, 12));
+    assert_eq!(store.reserved_bytes() + store.spare_bytes(), 12);
+    assert!(store.take_spare(WeightGroupId::new(2), 4).is_none());
+    assert!(store.take_spare(group, 8).is_none());
+    assert!(store.take_spare(group, 4).is_some());
+    assert_eq!(store.reserved_bytes(), 4);
+    assert_eq!(store.spare_bytes(), 8);
+    assert_eq!(store.available_bytes(), 0);
+
+    assert_eq!(store.take_all_spares().len(), 2);
+    assert_eq!(store.reserved_bytes(), 12);
+    assert_eq!(store.available_bytes(), 0);
+    require_ok(store.cancel_reservation(group));
+    assert_eq!(store.available_bytes(), 12);
+}
+
+#[test]
+fn a_reservation_cannot_take_more_spares_than_it_reserved() {
+    let group = WeightGroupId::new(1);
+    let mut store = DeviceStore::<DummyAllocation>::new(DeviceStoreCapacity::new(12), device());
+    assert!(
+        store
+            .keep_spares(vec![owned(4), owned(4), owned(4)])
+            .is_empty()
+    );
+    require_ok(store.reserve_group(group, 4));
+    assert!(store.take_spare(group, 4).is_some());
+    assert!(store.take_spare(group, 4).is_none());
+    assert_eq!(store.reserved_bytes() + store.spare_bytes(), 12);
+    assert_eq!(store.keep_spares(vec![owned(4)]).len(), 1);
+    assert_eq!(store.spare_bytes(), 8);
+}

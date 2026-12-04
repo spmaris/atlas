@@ -1,5 +1,6 @@
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_launch.h"
 #include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
 #include <cmath>
@@ -188,13 +189,11 @@ extern "C" int32_t atlas_hip_hyper_connection_coefficients_v1(
     }
     if (mixes > UINT32_MAX) return static_cast<int32_t>(hipErrorInvalidConfiguration);
     float* output = output_at(coefficients, coefficient_offset);
-    hipLaunchKernelGGL(hyper_connection_mixes, dim3(static_cast<uint32_t>(mixes)), dim3(kThreads), 0, nullptr,
+    const int32_t first = ATLAS_HIP_LAUNCH(hyper_connection_mixes, dim3(static_cast<uint32_t>(mixes)), dim3(kThreads), 0, nullptr,
         input_at(streams, streams_offset), input_at(hc_fn, fn_offset), stream_count, hidden, norm_eps, output);
-    const int32_t first = static_cast<int32_t>(hipGetLastError());
     if (first != static_cast<int32_t>(hipSuccess)) return first;
-    hipLaunchKernelGGL(hyper_connection_finish, dim3(1), dim3(kThreads), 0, nullptr,
+    return ATLAS_HIP_LAUNCH(hyper_connection_finish, dim3(1), dim3(kThreads), 0, nullptr,
         input_at(base, base_offset), input_at(scale, scale_offset), stream_count, iterations, hc_eps, output);
-    return static_cast<int32_t>(hipGetLastError());
 }
 
 extern "C" int32_t atlas_hip_hyper_connection_mix_v1(
@@ -210,10 +209,9 @@ extern "C" int32_t atlas_hip_hyper_connection_mix_v1(
     }
     const uint64_t grid = hidden / kThreads + (hidden % kThreads != 0u ? 1u : 0u);
     if (grid > UINT32_MAX) return static_cast<int32_t>(hipErrorInvalidConfiguration);
-    hipLaunchKernelGGL(hyper_connection_mix, dim3(static_cast<uint32_t>(grid)), dim3(kThreads), 0, nullptr,
+    return ATLAS_HIP_LAUNCH(hyper_connection_mix, dim3(static_cast<uint32_t>(grid)), dim3(kThreads), 0, nullptr,
         input_at(streams, streams_offset), input_at(coefficients, coefficient_offset), stream_count,
         hidden, output_at(mixed, mixed_offset));
-    return static_cast<int32_t>(hipGetLastError());
 }
 
 extern "C" int32_t atlas_hip_hyper_connection_post_v1(
@@ -229,11 +227,10 @@ extern "C" int32_t atlas_hip_hyper_connection_post_v1(
     }
     const uint64_t grid = flat / kThreads + (flat % kThreads != 0u ? 1u : 0u);
     if (grid > UINT32_MAX) return static_cast<int32_t>(hipErrorInvalidConfiguration);
-    hipLaunchKernelGGL(hyper_connection_post, dim3(static_cast<uint32_t>(grid)), dim3(kThreads), 0, nullptr,
+    return ATLAS_HIP_LAUNCH(hyper_connection_post, dim3(static_cast<uint32_t>(grid)), dim3(kThreads), 0, nullptr,
         input_at(sublayer, sublayer_offset), input_at(residual, residual_offset),
         input_at(coefficients, coefficient_offset), stream_count, hidden,
         output_at(output, output_offset));
-    return static_cast<int32_t>(hipGetLastError());
 }
 
 extern "C" int32_t atlas_hip_hyper_connection_head_v1(
@@ -250,9 +247,8 @@ extern "C" int32_t atlas_hip_hyper_connection_head_v1(
         !span(output, output_offset, hidden)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    hipLaunchKernelGGL(hyper_connection_head, dim3(1), dim3(kThreads), 0, nullptr,
+    return ATLAS_HIP_LAUNCH(hyper_connection_head, dim3(1), dim3(kThreads), 0, nullptr,
         input_at(streams, streams_offset), input_at(hc_fn, fn_offset), input_at(base, base_offset),
         input_at(scale, scale_offset), stream_count, hidden, norm_eps, hc_eps,
         output_at(output, output_offset));
-    return static_cast<int32_t>(hipGetLastError());
 }

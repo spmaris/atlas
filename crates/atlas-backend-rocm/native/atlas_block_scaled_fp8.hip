@@ -1,5 +1,6 @@
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_launch.h"
 #include <hip/hip_runtime.h>
 #include <limits>
 
@@ -125,7 +126,7 @@ int32_t launch(const void* input, uint64_t input_offset, const void* activation_
     const bool staged = reinterpret_cast<uintptr_t>(x) % 16u == 0u &&
                         reinterpret_cast<uintptr_t>(w) % 16u == 0u && columns % 128u == 0u &&
                         scale_columns <= ATLAS_DOT_THREADS;
-    hipLaunchKernelGGL(block_scaled_fp8_linear, dim3(static_cast<uint32_t>(grid)), dim3(ATLAS_DOT_THREADS), 0,
+    return ATLAS_HIP_LAUNCH(block_scaled_fp8_linear, dim3(static_cast<uint32_t>(grid)), dim3(ATLAS_DOT_THREADS), 0,
         nullptr, x,
         activation_scales == nullptr
             ? nullptr
@@ -133,7 +134,6 @@ int32_t launch(const void* input, uint64_t input_offset, const void* activation_
                                              activation_scale_offset),
         w, static_cast<const unsigned char*>(scales) + scale_offset, columns, rows, scale_columns, staged,
         reinterpret_cast<float*>(static_cast<unsigned char*>(output) + output_offset));
-    return static_cast<int32_t>(hipGetLastError());
 }
 }
 

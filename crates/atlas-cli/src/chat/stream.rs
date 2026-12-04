@@ -7,6 +7,10 @@ use crate::error::CliError;
 
 pub trait TokenSink {
     fn accept(&mut self, token: u64) -> GenerationControl;
+
+    fn poll(&mut self) -> GenerationControl {
+        GenerationControl::Continue
+    }
 }
 
 /// Feeds tokens to a [`DecodeStream`] and writes each completed piece,
@@ -32,9 +36,7 @@ impl<'a> TokenStream<'a> {
     }
 
     fn emit(&mut self, piece: &str) -> GenerationControl {
-        if piece.is_empty() {
-            return GenerationControl::Continue;
-        }
+        // An empty piece still flushes: the output polls for an interrupt there.
         let written = match self.output.write_all(piece.as_bytes()) {
             Ok(()) => self.output.flush(),
             Err(source) => Err(source),
@@ -71,6 +73,10 @@ impl<'a> TokenStream<'a> {
 /// After a failure the run is asked to stop and the failure is returned by
 /// [`TokenStream::finish`].
 impl TokenSink for TokenStream<'_> {
+    fn poll(&mut self) -> GenerationControl {
+        self.emit("")
+    }
+
     fn accept(&mut self, token: u64) -> GenerationControl {
         let id = match u32::try_from(token) {
             Ok(value) => value,
@@ -80,7 +86,7 @@ impl TokenSink for TokenStream<'_> {
             }
         };
         if id == self.stop_token {
-            return GenerationControl::Continue;
+            return self.emit("");
         }
         match self.decoder.step(id) {
             Ok(piece) => self.emit(&piece),

@@ -14,6 +14,7 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_hip_bf16.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_hip_math.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_hip_block_dot.h".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_hip_launch.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_embedding.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_linear.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_attention_prefix.hip".to_owned(),

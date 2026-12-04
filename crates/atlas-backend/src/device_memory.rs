@@ -26,6 +26,11 @@ pub trait DeviceMemoryBackend {
 
     fn synchronize_device_transfers(&mut self) -> Result<(), BackendError>;
 
+    /// Releases the allocation. A release must not return memory to the device
+    /// while previously launched work that may read or write it is
+    /// outstanding: a backend that executes asynchronously must wait for that
+    /// work inside the release. Callers rely on this after a failed
+    /// synchronization and in `Drop`, where no barrier can be trusted.
     fn release_device_allocation(
         &mut self,
         allocation: &mut Self::Allocation,

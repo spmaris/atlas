@@ -1,5 +1,6 @@
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_launch.h"
 #include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
 #include <cmath>
@@ -86,8 +87,7 @@ int32_t packed_f4_launch(const void* input,uint64_t io,const void* activation_sc
     const unsigned char* w=static_cast<const unsigned char*>(weights)+wo;
     // 16-byte loads need a 16-byte aligned input, weight base and row stride (32 columns).
     const bool vector=reinterpret_cast<uintptr_t>(x)%16u==0u && reinterpret_cast<uintptr_t>(w)%16u==0u && columns%32u==0u;
-    hipLaunchKernelGGL(packed_f4,dim3(static_cast<uint32_t>(grid)),dim3(ATLAS_DOT_THREADS),0,nullptr,x,activation_scales==nullptr?nullptr:reinterpret_cast<const float*>(static_cast<const unsigned char*>(activation_scales)+ao),activation_block,w,static_cast<const unsigned char*>(scales)+so,columns,rows,vector,reinterpret_cast<float*>(static_cast<unsigned char*>(output)+oo));
-    return static_cast<int32_t>(hipGetLastError());
+    return ATLAS_HIP_LAUNCH(packed_f4,dim3(static_cast<uint32_t>(grid)),dim3(ATLAS_DOT_THREADS),0,nullptr,x,activation_scales==nullptr?nullptr:reinterpret_cast<const float*>(static_cast<const unsigned char*>(activation_scales)+ao),activation_block,w,static_cast<const unsigned char*>(scales)+so,columns,rows,vector,reinterpret_cast<float*>(static_cast<unsigned char*>(output)+oo));
 }
 }
 extern "C" int32_t atlas_hip_packed_f4_v1(const void* input,uint64_t io,const void* weights,uint64_t wo,const void* scales,uint64_t so,uint64_t columns,uint64_t rows,void* output,uint64_t oo){
@@ -104,10 +104,9 @@ extern "C" int32_t atlas_hip_expert_pointwise_v1(uint32_t kind,const void* input
     float* y=reinterpret_cast<float*>(static_cast<unsigned char*>(output)+oo);
     constexpr uint32_t threads=256u;const uint64_t wanted=n/threads+(n%threads!=0u);
     const uint32_t grid=static_cast<uint32_t>(wanted<65535u?wanted:65535u);
-    if(kind==0u)hipLaunchKernelGGL(pointwise<0>,dim3(grid),dim3(threads),0,nullptr,x,r,n,scalar,y);
-    if(kind==1u)hipLaunchKernelGGL(pointwise<1>,dim3(grid),dim3(threads),0,nullptr,x,r,n,scalar,y);
-    if(kind==2u)hipLaunchKernelGGL(pointwise<2>,dim3(grid),dim3(threads),0,nullptr,x,r,n,scalar,y);
-    return static_cast<int32_t>(hipGetLastError());
+    if(kind==0u)return ATLAS_HIP_LAUNCH(pointwise<0>,dim3(grid),dim3(threads),0,nullptr,x,r,n,scalar,y);
+    if(kind==1u)return ATLAS_HIP_LAUNCH(pointwise<1>,dim3(grid),dim3(threads),0,nullptr,x,r,n,scalar,y);
+    return ATLAS_HIP_LAUNCH(pointwise<2>,dim3(grid),dim3(threads),0,nullptr,x,r,n,scalar,y);
 }
 extern "C" int32_t atlas_hip_expert_gated_product_v1(const void* gate,uint64_t go,const void* up,uint64_t uo,uint64_t n,float limit,uint32_t has_scale,float scale,void* output,uint64_t oo){
     if(has_scale>1u || !std::isfinite(limit) || limit<0.0f || !std::isfinite(scale) || !span(gate,go,n) || !span(up,uo,n) || !span(output,oo,n))return static_cast<int32_t>(hipErrorInvalidValue);
@@ -116,6 +115,5 @@ extern "C" int32_t atlas_hip_expert_gated_product_v1(const void* gate,uint64_t g
     float* y=reinterpret_cast<float*>(static_cast<unsigned char*>(output)+oo);
     constexpr uint32_t threads=256u;const uint64_t wanted=n/threads+(n%threads!=0u);
     const uint32_t grid=static_cast<uint32_t>(wanted<65535u?wanted:65535u);
-    hipLaunchKernelGGL(gated_product,dim3(grid),dim3(threads),0,nullptr,x,r,n,limit,has_scale!=0u,scale,y);
-    return static_cast<int32_t>(hipGetLastError());
+    return ATLAS_HIP_LAUNCH(gated_product,dim3(grid),dim3(threads),0,nullptr,x,r,n,limit,has_scale!=0u,scale,y);
 }

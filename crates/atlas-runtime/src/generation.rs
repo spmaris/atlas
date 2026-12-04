@@ -102,6 +102,10 @@ pub enum GenerationControl {
 
 pub trait GenerationObserver {
     fn generated(&mut self, step: &GenerationStep) -> GenerationControl;
+
+    fn prompt_token(&mut self, _position: u64) -> GenerationControl {
+        GenerationControl::Continue
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

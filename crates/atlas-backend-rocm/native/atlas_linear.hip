@@ -1,5 +1,6 @@
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_launch.h"
 #include <hip/hip_runtime.h>
 #include <limits>
 
@@ -79,9 +80,8 @@ extern "C" int32_t atlas_hip_linear_to_f32_v1(
     // a multiple of 16 bytes (four F32 or eight BF16 columns).
     const bool vector = reinterpret_cast<uintptr_t>(x) % 16u == 0u && reinterpret_cast<uintptr_t>(w) % 16u == 0u &&
                         columns % (dtype == 1u ? 4u : 8u) == 0u;
-    hipLaunchKernelGGL(linear_to_f32, dim3(static_cast<uint32_t>(grid)), dim3(ATLAS_DOT_THREADS), 0, nullptr, x, w, columns, rows,
+    return ATLAS_HIP_LAUNCH(linear_to_f32, dim3(static_cast<uint32_t>(grid)), dim3(ATLAS_DOT_THREADS), 0, nullptr, x, w, columns, rows,
         blocks, dtype, vector, y);
-    return static_cast<int32_t>(hipGetLastError());
 }
 
 extern "C" int32_t atlas_hip_synchronize_linear_v1(void) {

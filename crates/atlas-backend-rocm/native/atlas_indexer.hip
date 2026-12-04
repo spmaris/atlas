@@ -1,6 +1,7 @@
 #include "atlas_hip_bf16.h"
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_launch.h"
 #include <hip/hip_runtime.h>
 #include <limits>
 
@@ -136,9 +137,8 @@ extern "C" int32_t atlas_hip_hadamard_fp4_v1(void* span, uint64_t offset, uint64
         !valid_span(span, offset, rows * row_len)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    hipLaunchKernelGGL(hadamard_fp4, dim3(static_cast<uint32_t>(rows)), dim3(static_cast<uint32_t>(row_len)), 0,
+    return ATLAS_HIP_LAUNCH(hadamard_fp4, dim3(static_cast<uint32_t>(rows)), dim3(static_cast<uint32_t>(row_len)), 0,
                        nullptr, float_at(span, offset), static_cast<uint32_t>(row_len), scale, qat);
-    return static_cast<int32_t>(hipGetLastError());
 }
 
 extern "C" int32_t atlas_hip_indexer_score_v1(const void* query, uint64_t query_offset, const void* weights,
@@ -151,8 +151,7 @@ extern "C" int32_t atlas_hip_indexer_score_v1(const void* query, uint64_t query_
         !valid_span(rows, rows_offset, row_count * head_dim) || !valid_span(output, output_offset, row_count)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    hipLaunchKernelGGL(indexer_score, dim3(static_cast<uint32_t>(row_count)), dim3(kScoreThreads), 0, nullptr,
+    return ATLAS_HIP_LAUNCH(indexer_score, dim3(static_cast<uint32_t>(row_count)), dim3(kScoreThreads), 0, nullptr,
                        float_at(query, query_offset), float_at(weights, weight_offset), float_at(rows, rows_offset),
                        heads, head_dim, qat, float_at(output, output_offset));
-    return static_cast<int32_t>(hipGetLastError());
 }

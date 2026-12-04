@@ -264,6 +264,12 @@ where
         };
         let prefill_started = Instant::now();
         for (position, token) in (0_u64..).zip(earlier) {
+            if observer.prompt_token(position) == GenerationControl::Stop {
+                return Ok((
+                    GenerationStopReason::Observer,
+                    nanoseconds(prefill_started.elapsed()),
+                ));
+            }
             match self.forward_position(
                 request,
                 caches,
@@ -278,11 +284,19 @@ where
                 Err(error) => return Err((position, error)),
             }
         }
-        let prompt_nanoseconds = nanoseconds(prefill_started.elapsed());
         let first = match u64::try_from(earlier.len()) {
             Ok(value) => value,
             Err(_) => return Err((0, RuntimeError::ForwardContract)),
         };
+        // The last prompt token is the first generation step's input, so it
+        // is polled here, before its forward, like every earlier prompt token.
+        if observer.prompt_token(first) == GenerationControl::Stop {
+            return Ok((
+                GenerationStopReason::Observer,
+                nanoseconds(prefill_started.elapsed()),
+            ));
+        }
+        let prompt_nanoseconds = nanoseconds(prefill_started.elapsed());
         let mut input_token = *last;
         let mut sampler = crate::TokenSampler::new(request.selection());
         for position in first..first.saturating_add(request.max_generated_tokens()) {

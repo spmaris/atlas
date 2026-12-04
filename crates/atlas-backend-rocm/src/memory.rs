@@ -3,8 +3,8 @@ use std::os::raw::c_void;
 use crate::{
     ffi::{
         atlas_hip_allocate_v1, atlas_hip_copy_d2h_v1, atlas_hip_copy_h2d_v1,
-        atlas_hip_embedding_to_f32_v1, atlas_hip_release_v1, atlas_hip_set_device_v1,
-        atlas_hip_synchronize_embedding_v1, atlas_hip_synchronize_v1,
+        atlas_hip_embedding_to_f32_v1, atlas_hip_set_device_v1, atlas_hip_synchronize_embedding_v1,
+        atlas_hip_synchronize_v1,
     },
     hip_error_text,
 };
@@ -19,7 +19,10 @@ use atlas_backend::{
 };
 use atlas_core::{StoredDType, TokenId};
 mod numerical_execution;
+mod release;
 mod routing_readback;
+
+use release::{ReleaseFailure, release_resource};
 
 fn hip_memory_status(operation: DeviceMemoryOperation, status: i32) -> BackendError {
     let (name, message) = hip_error_text(status);
@@ -62,26 +65,13 @@ struct RocmResource {
     ordinal: u32,
 }
 
-fn release_resource(resource: &RocmResource) -> Result<(), BackendError> {
-    match bind_device(resource.ordinal) {
-        Ok(()) => {}
-        Err(error) => return Err(error),
-    }
-    // SAFETY: `resource.pointer` came from `atlas_hip_allocate_v1`, which
-    // returns only non-null pointers, and `RocmResource` is neither cloneable
-    // nor copyable, so this is the single owner of that pointer. The caller
-    // discards the resource only after this call reports success, so the
-    // pointer is never passed to `hipFree` twice.
-    let status = unsafe { atlas_hip_release_v1(resource.pointer) };
-    if status != 0 {
-        return Err(hip_memory_status(DeviceMemoryOperation::Release, status));
-    }
-    Ok(())
-}
-
 pub struct RocmAllocation {
     device: DeviceId,
     byte_len: u64,
+    /// `None` means the allocation owns nothing: it was released, or a failed
+    /// `hipFree` leaked it (see [`ReleaseFailure::Leaked`]). It is `Some` only
+    /// while `hipFree` has never been attempted on the pointer, which is the
+    /// one state in which explicit release or the `Drop` fallback may free it.
     resource: Option<RocmResource>,
 }
 
@@ -103,18 +93,24 @@ impl Drop for RocmAllocation {
     fn drop(&mut self) {
         // `take` runs before any release attempt, so a fallback can neither
         // repeat nor recurse: after this the allocation owns nothing.
-        match self.resource.take() {
-            None => {}
-            Some(resource) => match release_resource(&resource) {
-                Ok(()) => {}
-                Err(error) => tracing::error!(
-                    device_ordinal = resource.ordinal,
-                    byte_len = self.byte_len,
-                    error = %error,
-                    "ROCm device allocation drop fallback failed and leaked device memory"
-                ),
-            },
-        }
+        let resource = match self.resource.take() {
+            None => return,
+            Some(value) => value,
+        };
+        let ordinal = resource.ordinal;
+        // Either failure leaks: a resource that was never freed has no later
+        // owner to free it, and one whose `hipFree` failed must not be freed.
+        let error = match release_resource(resource) {
+            Ok(()) => return,
+            Err(ReleaseFailure::NotAttempted(_, error)) => error,
+            Err(ReleaseFailure::Leaked(error)) => error,
+        };
+        tracing::error!(
+            device_ordinal = ordinal,
+            byte_len = self.byte_len,
+            error = %error,
+            "ROCm device allocation drop fallback failed and leaked device memory"
+        );
     }
 }
 
@@ -325,19 +321,27 @@ impl DeviceMemoryBackend for RocmDeviceMemory {
             Ok(()) => {}
             Err(error) => return Err(error),
         }
-        match allocation.resource.as_ref() {
+        let resource = match allocation.resource.take() {
+            Some(value) => value,
             None => {
                 return Err(BackendError::AllocationAlreadyReleased {
                     device: allocation.device,
                 });
             }
-            Some(resource) => match release_resource(resource) {
-                Ok(()) => {}
-                Err(error) => return Err(error),
-            },
+        };
+        match release_resource(resource) {
+            Ok(()) => Ok(()),
+            // `hipFree` never ran, so the memory is still live and owned: hand
+            // it back so release can be retried and `Drop` still owes one try.
+            Err(ReleaseFailure::NotAttempted(resource, error)) => {
+                allocation.resource = Some(resource);
+                Err(error)
+            }
+            // `hipFree` ran and failed. The allocation now owns nothing, so it
+            // reports released and `Drop` never frees the pointer a second
+            // time; the error says the memory was leaked.
+            Err(ReleaseFailure::Leaked(error)) => Err(error),
         }
-        allocation.resource = None;
-        Ok(())
     }
 }
 

@@ -1,4 +1,5 @@
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_launch.h"
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
@@ -70,16 +71,14 @@ extern "C" int32_t atlas_hip_rms_v1(const void* input, uint64_t io, const void* 
     uint64_t wo, uint64_t n, uint32_t dtype, float epsilon, void* output, uint64_t oo) {
     if ((dtype != 1u && dtype != 2u) || !std::isfinite(epsilon) || epsilon <= 0.0f ||
         !valid_span(input,io,n,4u) || !valid_span(weights,wo,n,dtype == 1u ? 4u : 2u) || !valid_span(output,oo,n,4u)) return static_cast<int32_t>(hipErrorInvalidValue);
-    hipLaunchKernelGGL(rms,dim3(1),dim3(ATLAS_DOT_THREADS),0,nullptr,input_at(input,io),static_cast<const unsigned char*>(weights)+wo,n,dtype,epsilon,output_at(output,oo));
-    return static_cast<int32_t>(hipGetLastError());
+    return ATLAS_HIP_LAUNCH(rms,dim3(1),dim3(ATLAS_DOT_THREADS),0,nullptr,input_at(input,io),static_cast<const unsigned char*>(weights)+wo,n,dtype,epsilon,output_at(output,oo));
 }
 extern "C" int32_t atlas_hip_rotary_v1(const void* input, uint64_t io, uint64_t heads,
     uint64_t width, uint64_t dims, float base, uint64_t position, void* output, uint64_t oo) {
     if (heads == 0u || width == 0u || heads > UINT64_MAX / width || dims == 0u || dims % 2u != 0u || dims > width || !std::isfinite(base) || base <= 1.0f || position > 16777216u) return static_cast<int32_t>(hipErrorInvalidValue);
     const uint64_t n = heads * width;
     if (!valid_span(input,io,n,4u) || !valid_span(output,oo,n,4u)) return static_cast<int32_t>(hipErrorInvalidValue);
-    hipLaunchKernelGGL(rotary,dim3(1),dim3(1),0,nullptr,input_at(input,io),n,width,dims,base,position,output_at(output,oo));
-    return static_cast<int32_t>(hipGetLastError());
+    return ATLAS_HIP_LAUNCH(rotary,dim3(1),dim3(1),0,nullptr,input_at(input,io),n,width,dims,base,position,output_at(output,oo));
 }
 extern "C" int32_t atlas_hip_attention_prefix_v1(const void* q, uint64_t qo,
     const void* k, uint64_t ko, const void* v, uint64_t vo, uint64_t heads,
@@ -87,8 +86,7 @@ extern "C" int32_t atlas_hip_attention_prefix_v1(const void* q, uint64_t qo,
     if (heads == 0u || width == 0u || heads > UINT64_MAX / width) return static_cast<int32_t>(hipErrorInvalidValue);
     const uint64_t n = heads * width;
     if (!valid_span(q,qo,n,4u) || !valid_span(k,ko,n,4u) || !valid_span(v,vo,n,4u) || !valid_span(output,oo,n,4u)) return static_cast<int32_t>(hipErrorInvalidValue);
-    hipLaunchKernelGGL(attention,dim3(1),dim3(1),0,nullptr,input_at(q,qo),input_at(k,ko),input_at(v,vo),heads,width,output_at(output,oo));
-    return static_cast<int32_t>(hipGetLastError());
+    return ATLAS_HIP_LAUNCH(attention,dim3(1),dim3(1),0,nullptr,input_at(q,qo),input_at(k,ko),input_at(v,vo),heads,width,output_at(output,oo));
 }
 extern "C" int32_t atlas_hip_residual_v1(const void* left, uint64_t lo,
     const void* right, uint64_t ro, uint64_t n, void* output, uint64_t oo) {
@@ -96,8 +94,7 @@ extern "C" int32_t atlas_hip_residual_v1(const void* left, uint64_t lo,
     constexpr uint32_t threads = 256u;
     const uint64_t wanted = n / threads + (n % threads != 0u ? 1u : 0u);
     const uint32_t grid = static_cast<uint32_t>(wanted < 65535u ? wanted : 65535u);
-    hipLaunchKernelGGL(residual,dim3(grid),dim3(threads),0,nullptr,input_at(left,lo),input_at(right,ro),n,output_at(output,oo));
-    return static_cast<int32_t>(hipGetLastError());
+    return ATLAS_HIP_LAUNCH(residual,dim3(grid),dim3(threads),0,nullptr,input_at(left,lo),input_at(right,ro),n,output_at(output,oo));
 }
 extern "C" int32_t atlas_hip_synchronize_numerical_v1(void) {
     return static_cast<int32_t>(hipDeviceSynchronize());

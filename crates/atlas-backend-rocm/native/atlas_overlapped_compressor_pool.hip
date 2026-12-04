@@ -1,4 +1,5 @@
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_launch.h"
 #include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
 #include <cmath>
@@ -109,7 +110,6 @@ extern "C" int32_t atlas_hip_overlapped_compressor_pool_v1(
     planes.head_dim = head_dim;
     const uint64_t blocks = head_dim / kThreads + (head_dim % kThreads != 0u ? 1u : 0u);
     const uint32_t grid = static_cast<uint32_t>(blocks < kMaxGrid ? blocks : kMaxGrid);
-    hipLaunchKernelGGL(overlapped_compressor_pool, dim3(grid), dim3(kThreads), 0, nullptr, planes,
+    return ATLAS_HIP_LAUNCH(overlapped_compressor_pool, dim3(grid), dim3(kThreads), 0, nullptr, planes,
                        reinterpret_cast<float*>(static_cast<unsigned char*>(output) + output_offset));
-    return static_cast<int32_t>(hipGetLastError());
 }

@@ -1,6 +1,7 @@
 #include "atlas_hip_bf16.h"
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_launch.h"
 #include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
 #include <cmath>
@@ -198,9 +199,8 @@ extern "C" int32_t atlas_hip_unweighted_rms_v1(const void* input, uint64_t input
     if (!valid_span(input, input_offset, count, 4u) || !valid_span(output, output_offset, count, 4u)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    hipLaunchKernelGGL(unweighted_rms, dim3(static_cast<uint32_t>(rows < kMaxGrid ? rows : kMaxGrid)), dim3(kThreads), 0, nullptr, input_at(input, input_offset), rows,
+    return ATLAS_HIP_LAUNCH(unweighted_rms, dim3(static_cast<uint32_t>(rows < kMaxGrid ? rows : kMaxGrid)), dim3(kThreads), 0, nullptr, input_at(input, input_offset), rows,
                        features, epsilon, bf16_rounding, output_at(output, output_offset));
-    return static_cast<int32_t>(hipGetLastError());
 }
 
 extern "C" int32_t atlas_hip_tail_rotary_v1(const void* input, uint64_t input_offset, uint64_t rows,
@@ -218,10 +218,9 @@ extern "C" int32_t atlas_hip_tail_rotary_v1(const void* input, uint64_t input_of
     }
     Frequencies frequencies;
     for (uint64_t i = 0; i < kMaxPairs; ++i) frequencies.values[i] = i < pairs ? inverse_frequencies[i] : 0.0f;
-    hipLaunchKernelGGL(tail_rotary, dim3(grid_for(rows * (width - dims + pairs))), dim3(kThreads), 0, nullptr, input_at(input, input_offset), rows, width,
+    return ATLAS_HIP_LAUNCH(tail_rotary, dim3(grid_for(rows * (width - dims + pairs))), dim3(kThreads), 0, nullptr, input_at(input, input_offset), rows, width,
                        dims, pairs, static_cast<float>(position), inverse, frequencies,
                        output_at(output, output_offset));
-    return static_cast<int32_t>(hipGetLastError());
 }
 
 extern "C" int32_t atlas_hip_sink_attention_v1(const void* query, uint64_t query_offset, const void* keys,
@@ -240,9 +239,8 @@ extern "C" int32_t atlas_hip_sink_attention_v1(const void* query, uint64_t query
         !valid_span(output, output_offset, heads * head_dim, 4u)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    hipLaunchKernelGGL(sink_attention, dim3(static_cast<uint32_t>(heads < kMaxGrid ? heads : kMaxGrid)), dim3(kThreads), 0, nullptr, input_at(query, query_offset),
+    return ATLAS_HIP_LAUNCH(sink_attention, dim3(static_cast<uint32_t>(heads < kMaxGrid ? heads : kMaxGrid)), dim3(kThreads), 0, nullptr, input_at(query, query_offset),
                        input_at(keys, key_offset),
                        static_cast<const unsigned char*>(sinks) + sink_offset, sink_dtype, heads, head_dim,
                        key_count, scale, bf16_rounding, output_at(output, output_offset));
-    return static_cast<int32_t>(hipGetLastError());
 }

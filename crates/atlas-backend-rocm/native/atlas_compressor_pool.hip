@@ -1,4 +1,5 @@
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_launch.h"
 #include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
 #include <cmath>
@@ -71,11 +72,10 @@ extern "C" int32_t atlas_hip_compressor_pool_v1(const void* values, uint64_t val
     }
     const uint64_t blocks = width / kThreads + (width % kThreads != 0u ? 1u : 0u);
     const uint32_t grid = static_cast<uint32_t>(blocks < kMaxGrid ? blocks : kMaxGrid);
-    hipLaunchKernelGGL(compressor_pool, dim3(grid), dim3(kThreads), 0, nullptr,
+    return ATLAS_HIP_LAUNCH(compressor_pool, dim3(grid), dim3(kThreads), 0, nullptr,
                        reinterpret_cast<const float*>(bytes_at(values, value_offset)),
                        reinterpret_cast<const float*>(bytes_at(scores, score_offset)),
                        static_cast<const void*>(bytes_at(bias, bias_offset)), bias_bf16, ratio,
                        width,
                        reinterpret_cast<float*>(static_cast<unsigned char*>(output) + output_offset));
-    return static_cast<int32_t>(hipGetLastError());
 }

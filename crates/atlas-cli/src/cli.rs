@@ -27,7 +27,11 @@ use crate::{
 };
 
 #[derive(Parser)]
-#[command(name = "atlas-cli", version, about = "Atlas architecture diagnostics")]
+#[command(
+    name = "atlas-cli",
+    version,
+    about = "Atlas inference engine for DeepSeek-V4-Flash"
+)]
 pub struct Cli {
     /// Log verbosity on standard error; chat defaults to warn, other commands to info.
     #[arg(long, value_enum, global = true)]

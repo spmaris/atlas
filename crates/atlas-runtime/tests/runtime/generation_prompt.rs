@@ -239,3 +239,73 @@ fn the_new_refusals_precede_backend_work_and_leave_stores_untouched() {
     assert_eq!(outcome.kv_cache_bytes(), 4 * KV_ROW_BYTES);
     assert_clean(&runtime);
 }
+
+struct PromptStopper {
+    polled: Vec<u64>,
+    stop_at: u64,
+    generated: usize,
+}
+
+impl GenerationObserver for PromptStopper {
+    fn generated(&mut self, _step: &GenerationStep) -> GenerationControl {
+        self.generated += 1;
+        GenerationControl::Continue
+    }
+
+    fn prompt_token(&mut self, position: u64) -> GenerationControl {
+        self.polled.push(position);
+        if position == self.stop_at {
+            GenerationControl::Stop
+        } else {
+            GenerationControl::Continue
+        }
+    }
+}
+
+#[test]
+fn an_observer_stop_during_prefill_ends_the_run_before_any_generated_step() {
+    let weights = varied_head_weights();
+    // Positions 0..=3 are earlier prompt tokens, position 4 is the last one.
+    for stop_at in [0_u64, 2, 4] {
+        let (_dir, mut runtime) = runtime_with(
+            Some(&weights),
+            ACTIVATIONS,
+            8 * KV_ROW_BYTES,
+            ReferenceFaultPlan::new(),
+        );
+        let mut observer = PromptStopper {
+            polled: Vec::new(),
+            stop_at,
+            generated: 0,
+        };
+        let outcome =
+            ok(runtime.generate_observed(prompt_request(&[7, 2, 9, 4, 5], 3), &mut observer));
+        assert_eq!(outcome.stop_reason(), GenerationStopReason::Observer);
+        assert!(outcome.steps().is_empty());
+        assert!(outcome.tokens().is_empty());
+        assert_eq!(observer.generated, 0);
+        assert_eq!(observer.polled, (0..=stop_at).collect::<Vec<u64>>());
+        assert_clean(&runtime);
+    }
+}
+
+#[test]
+fn an_observer_that_never_stops_is_polled_for_every_prompt_token_once() {
+    let weights = varied_head_weights();
+    let (_dir, mut runtime) = runtime_with(
+        Some(&weights),
+        ACTIVATIONS,
+        8 * KV_ROW_BYTES,
+        ReferenceFaultPlan::new(),
+    );
+    let mut observer = PromptStopper {
+        polled: Vec::new(),
+        stop_at: u64::MAX,
+        generated: 0,
+    };
+    let outcome = ok(runtime.generate_observed(prompt_request(&[7, 2, 9], 2), &mut observer));
+    assert_eq!(observer.polled, vec![0, 1, 2]);
+    assert_eq!(observer.generated, 2);
+    assert_eq!(outcome.steps().len(), 2);
+    assert_eq!(outcome.stop_reason(), GenerationStopReason::TokenLimit);
+}

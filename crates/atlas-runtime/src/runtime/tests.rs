@@ -688,3 +688,42 @@ fn eviction_with_missing_buffers_fails_the_active_eviction() {
             if failure == TierFailure::new(ResidencyTier::Host, FailureKind::Eviction)
     ));
 }
+
+#[test]
+fn a_failed_host_copy_release_does_not_fail_the_device_load() {
+    let (_directory, runtime, group) = embedding_runtime_fixture(ReferenceFaultPlan::new());
+    let mut runtime = runtime;
+    stage_embedding_fixture(&mut runtime, group);
+    let mut runtime = runtime.with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed);
+    require_ok(runtime.host_store.rollback_group(group));
+    let execution = atlas_core::ExecutionContext::new(
+        atlas_core::ExecutionTraceId::new(1),
+        atlas_core::TokenId::new(0),
+        atlas_core::TokenPosition::new(0),
+    );
+    let device = SchedulerAction::EnsureDevice {
+        group,
+        operation_index: 0,
+        execution,
+    };
+    assert!(matches!(
+        runtime.execute_scheduler_action(device.clone()),
+        Ok(SchedulerActionOutcome::DeviceCacheHit { group: hit, .. }) if hit == group
+    ));
+    let state = require_ok(runtime.residency_state(group).ok_or("group"));
+    assert_eq!(state.device(), TierState::Resident);
+    assert_eq!(
+        state.host(),
+        TierState::Failed(TierFailure::new(ResidencyTier::Host, FailureKind::Eviction))
+    );
+    assert!(runtime.execute_scheduler_action(device).is_ok());
+    assert!(matches!(
+        runtime.execute_scheduler_action(SchedulerAction::EnsureHost {
+            group,
+            operation_index: 0,
+            execution,
+        }),
+        Err(RuntimeError::HostStateNotReady { .. })
+    ));
+    require_ok(runtime.recover_host_group(group));
+}

@@ -25,7 +25,9 @@ impl<A: DeviceAllocation> DeviceStore<A> {
                 });
             }
         };
-        let used = match committed.checked_add(bytes) {
+        // Held spares count once: the load reuses them or releases them all
+        // before its first new allocation, so they cover part of `bytes`.
+        let used = match committed.checked_add(bytes.max(self.spare_bytes)) {
             Some(value) => value,
             None => {
                 return Err(DeviceStoreError::AccountingOverflow {
@@ -45,7 +47,11 @@ impl<A: DeviceAllocation> DeviceStore<A> {
                 capacity: self.capacity.bytes(),
             });
         }
-        self.reservation = Some(DeviceReservation { group, bytes });
+        self.reservation = Some(DeviceReservation {
+            group,
+            bytes,
+            reused: 0,
+        });
         Ok(())
     }
 
