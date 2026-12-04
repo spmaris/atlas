@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::weight_eviction::Tier;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ForwardOutcome {
@@ -192,7 +193,8 @@ where
                 execution,
             } => {
                 let started = Instant::now();
-                let outcome = self.ensure_host_group_measured(
+                let outcome = self.ensure_weight_group(
+                    Tier::Host,
                     group,
                     operation_index,
                     execution,
@@ -212,7 +214,8 @@ where
             } => {
                 let started = Instant::now();
                 let before_sync = measurements.synchronization_nanoseconds;
-                let outcome = self.ensure_device_group_measured(
+                let outcome = self.ensure_weight_group(
+                    Tier::Device,
                     group,
                     operation_index,
                     execution,

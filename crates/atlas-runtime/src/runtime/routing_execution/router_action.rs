@@ -13,7 +13,8 @@ impl<B: LinearExecutionBackend + RouterScoreReadbackBackend> Runtime<B> {
                 execution,
             } => {
                 let started = Instant::now();
-                let result = self.ensure_host_group_measured(
+                let result = self.ensure_weight_group(
+                    Tier::Host,
                     group,
                     operation_index,
                     execution,
@@ -36,7 +37,8 @@ impl<B: LinearExecutionBackend + RouterScoreReadbackBackend> Runtime<B> {
             } => {
                 let started = Instant::now();
                 let before = measurements.preparation.synchronization_nanoseconds;
-                let result = self.ensure_device_group_measured(
+                let result = self.ensure_weight_group(
+                    Tier::Device,
                     group,
                     operation_index,
                     execution,

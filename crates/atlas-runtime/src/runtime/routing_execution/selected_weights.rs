@@ -133,12 +133,12 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             });
         }
         if work == crate::SelectedWeightWork::LoadAndTransfer {
-            match self.ensure_host_group_measured(group, operation, execution, measurements) {
+            match self.ensure_weight_group(Tier::Host, group, operation, execution, measurements) {
                 Ok(_) => {}
                 Err(e) => return Err(e),
             }
         }
-        match self.ensure_device_group_measured(group, operation, execution, measurements) {
+        match self.ensure_weight_group(Tier::Device, group, operation, execution, measurements) {
             Ok(_) => Ok(()),
             Err(e) => Err(e),
         }

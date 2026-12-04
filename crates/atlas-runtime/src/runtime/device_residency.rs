@@ -8,20 +8,6 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     /// touches residency state or the backend: device agreement, validated
     /// cache hit, host agreement, complete host source, capacity reservation,
     /// and only then `BeginDeviceTransfer`.
-    pub(super) fn ensure_device_group(
-        &mut self,
-        group: WeightGroupId,
-        operation_index: usize,
-        execution: atlas_core::ExecutionContext,
-    ) -> Result<SchedulerActionOutcome, RuntimeError> {
-        self.ensure_device_group_measured(
-            group,
-            operation_index,
-            execution,
-            &mut crate::PreparationMeasurements::default(),
-        )
-    }
-
     pub(super) fn ensure_device_group_once(
         &mut self,
         group: WeightGroupId,

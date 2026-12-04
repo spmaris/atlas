@@ -47,7 +47,10 @@ pub use self::stage_synchronization::StageSynchronization;
 pub(crate) use self::stage_synchronization::wait_unless_deferred;
 pub use self::weight_eviction::WeightEvictionPolicy;
 mod quantization_execution;
+use self::host_residency::build_expected_groups;
+#[cfg(test)]
 use self::host_residency::stored_byte_len;
+use self::weight_eviction::Tier;
 mod device_residency;
 mod device_spares;
 #[cfg(test)]
@@ -303,12 +306,24 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 group,
                 operation_index,
                 execution,
-            } => self.ensure_host_group(group, operation_index, execution),
+            } => self.ensure_weight_group(
+                Tier::Host,
+                group,
+                operation_index,
+                execution,
+                &mut crate::PreparationMeasurements::default(),
+            ),
             SchedulerAction::EnsureDevice {
                 group,
                 operation_index,
                 execution,
-            } => self.ensure_device_group(group, operation_index, execution),
+            } => self.ensure_weight_group(
+                Tier::Device,
+                group,
+                operation_index,
+                execution,
+                &mut crate::PreparationMeasurements::default(),
+            ),
             SchedulerAction::Execute {
                 operation_index, ..
             } => match self
@@ -404,71 +419,6 @@ fn elapsed_microseconds(started: Instant) -> u64 {
         return value;
     }
     u64::MAX
-}
-
-fn build_expected_groups(
-    plan: &ModelPlan,
-) -> Result<BTreeMap<WeightGroupId, ExpectedWeightGroup>, RuntimeError> {
-    let mut expected_groups = BTreeMap::new();
-    for group_id in plan.weight_groups().map(|group| group.id()) {
-        let plan_group = match plan.weight_group(group_id) {
-            Some(value) => value,
-            None => return Err(RuntimeError::UnknownWeightGroup { group: group_id }),
-        };
-        let mut tensors = Vec::with_capacity(plan_group.members().len());
-        let mut tensor_ids = BTreeSet::new();
-        let mut byte_len = 0_u64;
-        for member in plan_group.members() {
-            let tensor_id = member.tensor();
-            if !tensor_ids.insert(tensor_id) {
-                return Err(RuntimeError::DuplicateGroupTensor {
-                    group: group_id,
-                    tensor: tensor_id,
-                });
-            }
-            let tensor = match plan.tensor(tensor_id) {
-                Some(value) => value,
-                None => {
-                    return Err(RuntimeError::MissingPlanTensor {
-                        group: group_id,
-                        tensor: tensor_id,
-                    });
-                }
-            };
-            let tensor_bytes =
-                match stored_byte_len(tensor.id(), tensor.shape(), tensor.stored_dtype()) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-            byte_len = match byte_len.checked_add(tensor_bytes) {
-                Some(value) => value,
-                None => {
-                    return Err(RuntimeError::GroupByteLengthOverflow { group: group_id });
-                }
-            };
-            tensors.push(ExpectedWeightTensor {
-                id: tensor.id(),
-                logical_name: tensor.name().to_owned(),
-                byte_len: tensor_bytes,
-                role: member.role(),
-                stored_dtype: tensor.stored_dtype(),
-                shape: tensor.shape().to_vec(),
-            });
-        }
-        let previous = expected_groups.insert(
-            group_id,
-            ExpectedWeightGroup {
-                kind: plan_group.kind().clone(),
-                tensors,
-                tensor_ids,
-                byte_len,
-            },
-        );
-        if previous.is_some() {
-            return Err(RuntimeError::DuplicateGroupDescriptor { group: group_id });
-        }
-    }
-    Ok(expected_groups)
 }
 
 #[cfg(test)]

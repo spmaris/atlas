@@ -46,7 +46,7 @@ impl WeightEvictionState {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Tier {
+pub(super) enum Tier {
     Device,
     Host,
 }
@@ -98,14 +98,15 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         self.weights.weight_eviction_policy()
     }
 
-    pub(super) fn ensure_device_group_measured(
+    pub(super) fn ensure_weight_group(
         &mut self,
+        tier: Tier,
         group: WeightGroupId,
         operation_index: usize,
         execution: atlas_core::ExecutionContext,
         measurements: &mut crate::PreparationMeasurements,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
-        if self.weights.device_store.group(group).is_none() {
+        if tier == Tier::Device && self.weights.device_store.group(group).is_none() {
             // Staging overwrites or frees device weights: every deferred
             // launch must have finished first.
             match self.flush_before_staging(operation_index) {
@@ -115,41 +116,89 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         }
         let mut evicted = false;
         loop {
-            let (error, required) = match self.ensure_device_group_once(
-                group,
-                operation_index,
-                execution,
-                measurements,
-            ) {
-                Err(error @ RuntimeError::InsufficientDeviceCapacity { required, .. })
+            let result = match tier {
+                Tier::Device => {
+                    self.ensure_device_group_once(group, operation_index, execution, measurements)
+                }
+                Tier::Host => {
+                    self.ensure_host_group_once(group, operation_index, execution, measurements)
+                }
+            };
+            let retry = match &result {
+                Err(error)
                     if !evicted
                         && self.weights.eviction.policy
-                            == WeightEvictionPolicy::LeastRecentlyUsed
-                        && required <= self.weights.device_store.capacity().bytes() =>
+                            == WeightEvictionPolicy::LeastRecentlyUsed =>
                 {
-                    (error, required)
+                    self.retryable_refusal(tier, error)
                 }
-                other => {
+                _ => None,
+            };
+            let (error, required) = match (retry, result) {
+                (Some(required), Err(error)) => (error, required),
+                (_, other) => {
                     if other.is_ok() {
                         self.weights.touch_weight_group(group);
                         if self.weights.eviction.policy == WeightEvictionPolicy::LeastRecentlyUsed {
-                            self.weights.eviction.index_resident(Tier::Device, group);
+                            self.weights.eviction.index_resident(tier, group);
                         }
-                        self.release_host_copy_after_device(group, measurements);
+                        if tier == Tier::Device {
+                            self.release_host_copy_after_device(group, measurements);
+                        }
                     }
                     return other;
                 }
             };
-            let store = &self.weights.device_store;
-            let deficit = store
-                .resident_bytes()
-                .saturating_add(store.quarantined_bytes())
-                .saturating_add(required)
-                .saturating_sub(store.capacity().bytes());
-            match self.evict_victims(Tier::Device, group, deficit, measurements) {
+            let deficit = self.capacity_deficit(tier, required);
+            match self.evict_victims(tier, group, deficit, measurements) {
                 Ok(true) => evicted = true,
                 Ok(false) => return Err(error),
                 Err(source) => return Err(source),
+            }
+        }
+    }
+
+    /// The `required` bytes of a refusal of `tier`'s own capacity that eviction
+    /// could answer, that is one whose group fits the empty tier; `None` for
+    /// any other error, including the other tier's capacity refusal.
+    fn retryable_refusal(&self, tier: Tier, error: &RuntimeError) -> Option<u64> {
+        match (tier, error) {
+            (Tier::Device, RuntimeError::InsufficientDeviceCapacity { required, .. })
+                if *required <= self.weights.device_store.capacity().bytes() =>
+            {
+                Some(*required)
+            }
+            (Tier::Host, RuntimeError::InsufficientHostCapacity { required, .. })
+                if *required <= self.weights.host_store.capacity().bytes() =>
+            {
+                Some(*required)
+            }
+            _ => None,
+        }
+    }
+
+    fn capacity_deficit(&self, tier: Tier, required: u64) -> u64 {
+        match tier {
+            Tier::Device => {
+                // The refusal compared resident + quarantined + required with
+                // the capacity. Held spares never add to it: they fit beside
+                // the resident bytes, and a victim's bytes leave the resident
+                // count whether they become spares or are released.
+                let store = &self.weights.device_store;
+                store
+                    .resident_bytes()
+                    .saturating_add(store.quarantined_bytes())
+                    .saturating_add(required)
+                    .saturating_sub(store.capacity().bytes())
+            }
+            Tier::Host => {
+                // The host refusal compared resident + required with the
+                // capacity.
+                let store = &self.weights.host_store;
+                store
+                    .resident_bytes()
+                    .saturating_add(required)
+                    .saturating_sub(store.capacity().bytes())
             }
         }
     }
@@ -184,53 +233,6 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 error = %error,
                 "host-copy release after the device transfer failed; the device load stands"
             ),
-        }
-    }
-
-    pub(super) fn ensure_host_group_measured(
-        &mut self,
-        group: WeightGroupId,
-        operation_index: usize,
-        execution: atlas_core::ExecutionContext,
-        measurements: &mut crate::PreparationMeasurements,
-    ) -> Result<SchedulerActionOutcome, RuntimeError> {
-        let mut evicted = false;
-        loop {
-            let (error, required) = match self.ensure_host_group_once(
-                group,
-                operation_index,
-                execution,
-                measurements,
-            ) {
-                Err(error @ RuntimeError::InsufficientHostCapacity { required, .. })
-                    if !evicted
-                        && self.weights.eviction.policy
-                            == WeightEvictionPolicy::LeastRecentlyUsed
-                        && required <= self.weights.host_store.capacity().bytes() =>
-                {
-                    (error, required)
-                }
-                other => {
-                    if other.is_ok() {
-                        self.weights.touch_weight_group(group);
-                        if self.weights.eviction.policy == WeightEvictionPolicy::LeastRecentlyUsed {
-                            self.weights.eviction.index_resident(Tier::Host, group);
-                        }
-                    }
-                    return other;
-                }
-            };
-            let deficit = self
-                .weights
-                .host_store
-                .resident_bytes()
-                .saturating_add(required)
-                .saturating_sub(self.weights.host_store.capacity().bytes());
-            match self.evict_victims(Tier::Host, group, deficit, measurements) {
-                Ok(true) => evicted = true,
-                Ok(false) => return Err(error),
-                Err(source) => return Err(source),
-            }
         }
     }
 
