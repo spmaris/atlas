@@ -4,6 +4,7 @@ use std::fs;
 // creation: an uncaptured test can otherwise register a callsite concurrently
 // with a scoped subscriber's process-wide interest-cache rebuild.
 use crate::TEST_LOCK;
+use crate::capture::{CapturedEvent, capture_diagnostics};
 
 use atlas_backend::{DeviceMemoryBackend, DeviceMemoryOperation};
 use atlas_backend_cpu::{
@@ -2324,76 +2325,6 @@ fn runtime_drop_release_failure_uses_one_fallback() {
     for (_, releases) in grouped {
         assert_eq!(releases.len(), 1);
     }
-}
-
-struct CapturedEvent {
-    message: String,
-    fields: std::collections::BTreeMap<String, String>,
-}
-
-#[derive(Default)]
-struct FieldVisitor {
-    fields: std::collections::BTreeMap<String, String>,
-}
-
-impl tracing::field::Visit for FieldVisitor {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.fields
-            .insert(field.name().to_owned(), format!("{value:?}"));
-    }
-
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.fields
-            .insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.fields
-            .insert(field.name().to_owned(), value.to_string());
-    }
-}
-
-#[derive(Clone)]
-struct CaptureLayer {
-    sink: std::sync::Arc<std::sync::Mutex<Vec<CapturedEvent>>>,
-}
-
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureLayer {
-    fn on_event(
-        &self,
-        event: &tracing::Event<'_>,
-        _context: tracing_subscriber::layer::Context<'_, S>,
-    ) {
-        let mut visitor = FieldVisitor::default();
-        event.record(&mut visitor);
-        let message: String = visitor.fields.remove("message").unwrap_or_default();
-        match self.sink.lock() {
-            Ok(mut events) => events.push(CapturedEvent {
-                message,
-                fields: visitor.fields,
-            }),
-            Err(error) => panic!("diagnostic capture is poisoned: {error:?}"),
-        }
-    }
-}
-
-fn capture_diagnostics<T>(body: impl FnOnce() -> T) -> (T, Vec<CapturedEvent>) {
-    use tracing_subscriber::layer::SubscriberExt;
-
-    let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let layer = CaptureLayer {
-        sink: std::sync::Arc::clone(&sink),
-    };
-    let subscriber = tracing_subscriber::registry().with(layer);
-    let value = tracing::subscriber::with_default(subscriber, body);
-    let events = match std::sync::Arc::try_unwrap(sink) {
-        Ok(mutex) => match mutex.into_inner() {
-            Ok(events) => events,
-            Err(error) => panic!("diagnostic capture is poisoned: {error:?}"),
-        },
-        Err(_) => panic!("diagnostic capture outlived its subscriber"),
-    };
-    (value, events)
 }
 
 fn find_event<'a>(events: &'a [CapturedEvent], message: &str) -> &'a CapturedEvent {

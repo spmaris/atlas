@@ -7,26 +7,8 @@ mod fixtures {
     include!("../runtime/support/expert.rs");
 }
 use crate::TEST_LOCK;
+use crate::capture::{Event, capture};
 use fixtures::*;
-type Event = std::collections::BTreeMap<String, String>;
-#[derive(Default)]
-struct Fields(Event);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
-        self.0.insert(f.name().into(), format!("{v:?}"));
-    }
-    fn record_str(&mut self, f: &tracing::field::Field, v: &str) {
-        self.0.insert(f.name().into(), v.into());
-    }
-}
-struct Capture(std::sync::Arc<std::sync::Mutex<Vec<Event>>>);
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
-    fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        let mut f = Fields::default();
-        e.record(&mut f);
-        ok(self.0.lock()).push(f.0);
-    }
-}
 fn setup_waits() -> u64 {
     let (_d, r, ..) = fixture(80, ReferenceFaultPlan::new());
     ok(r.device_memory().probe().events())
@@ -37,7 +19,6 @@ fn setup_waits() -> u64 {
 #[test]
 fn every_attempt_has_exactly_one_terminal_result_and_cleanup_is_not_execution_status() {
     let _guard = ok(TEST_LOCK.lock());
-    use tracing_subscriber::layer::SubscriberExt;
     for mode in 0..5 {
         let faults = match mode {
             2 => ReferenceFaultPlan::new().fail_execute_linear_on_call(1),
@@ -46,10 +27,8 @@ fn every_attempt_has_exactly_one_terminal_result_and_cleanup_is_not_execution_st
             _ => ReferenceFaultPlan::new(),
         };
         let (_d, mut r, input, decision) = fixture(if mode == 1 { 8 } else { 80 }, faults);
-        let sink = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
-        let subscriber = tracing_subscriber::registry().with(Capture(std::sync::Arc::clone(&sink)));
         let mut m = ExpertMeasurements::default();
-        let result = tracing::subscriber::with_default(subscriber, || {
+        let (result, events) = capture(|| {
             r.execute_expert_scheduler_action(
                 SchedulerAction::ExecuteRouted {
                     operation_index: 1,
@@ -67,7 +46,6 @@ fn every_attempt_has_exactly_one_terminal_result_and_cleanup_is_not_execution_st
             )
         });
         assert!(result.is_err());
-        let events = ok(sink.lock());
         let terminal: Vec<_> = events
             .iter()
             .filter(|e| {
@@ -104,12 +82,8 @@ mod shared_fixtures {
 }
 use shared_fixtures::*;
 fn shared_events(faults: ReferenceFaultPlan) -> (Result<(), RuntimeError>, Vec<Event>) {
-    use tracing_subscriber::layer::SubscriberExt;
     let (_d, mut r, input, decision) = shared_fixture(Spec::lifecycle(), faults);
-    let sink = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
-    let subscriber = tracing_subscriber::registry().with(Capture(std::sync::Arc::clone(&sink)));
-    let result = tracing::subscriber::with_default(subscriber, || run(&mut r, input, decision));
-    let events = ok(sink.lock()).clone();
+    let (result, events) = capture(|| run(&mut r, input, decision));
     (result.map(|_| ()), events)
 }
 fn with_message<'a>(events: &'a [Event], message: &str) -> Vec<&'a Event> {

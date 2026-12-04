@@ -13,30 +13,7 @@ use atlas_testkit::forward_fixture::build_synthetic_checkpoint;
 use atlas_testkit::ok;
 
 use crate::TEST_LOCK;
-
-type Event = std::collections::BTreeMap<String, String>;
-
-#[derive(Default)]
-struct Fields(Event);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
-        self.0.insert(f.name().into(), format!("{v:?}"));
-    }
-    fn record_str(&mut self, f: &tracing::field::Field, v: &str) {
-        self.0.insert(f.name().into(), v.into());
-    }
-}
-
-struct Capture(std::sync::Arc<std::sync::Mutex<Vec<Event>>>);
-
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
-    fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        let mut f = Fields::default();
-        e.record(&mut f);
-        ok(self.0.lock()).push(f.0);
-    }
-}
+use crate::capture::{Event, capture};
 
 const KV_ROW_BYTES: u64 = 128;
 
@@ -60,15 +37,6 @@ pub(crate) fn runtime(
         backend,
     ));
     (dir, runtime)
-}
-
-fn capture<T>(body: impl FnOnce() -> T) -> (T, Vec<Event>) {
-    use tracing_subscriber::layer::SubscriberExt;
-    let sink = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
-    let subscriber = tracing_subscriber::registry().with(Capture(std::sync::Arc::clone(&sink)));
-    let value = tracing::subscriber::with_default(subscriber, body);
-    let events = ok(sink.lock()).clone();
-    (value, events)
 }
 
 fn message<'a>(events: &'a [Event], text: &str) -> Vec<&'a Event> {

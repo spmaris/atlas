@@ -1,4 +1,5 @@
 use crate::TEST_LOCK;
+use crate::capture::capture;
 use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{
@@ -12,25 +13,6 @@ use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, OperationInput, Runtime,
     RuntimeDeviceCapacity, SchedulerActionOutcome,
 };
-type Event = std::collections::BTreeMap<String, String>;
-#[derive(Default)]
-struct Fields(Event);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
-        self.0.insert(f.name().into(), format!("{v:?}"));
-    }
-    fn record_str(&mut self, f: &tracing::field::Field, v: &str) {
-        self.0.insert(f.name().into(), v.into());
-    }
-}
-struct Capture(std::sync::Arc<std::sync::Mutex<Vec<Event>>>);
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
-    fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        let mut f = Fields::default();
-        e.record(&mut f);
-        ok(self.0.lock()).push(f.0);
-    }
-}
 
 use atlas_testkit::ok;
 
@@ -52,11 +34,7 @@ fn synthetic_adapter_routes_and_prepares_only_selected_experts() {
 #[test]
 fn synthetic_adapter_routes_and_executes_selected_experts() {
     let _guard = ok(TEST_LOCK.lock());
-    use tracing_subscriber::layer::SubscriberExt;
-    let sink = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
-    let subscriber = tracing_subscriber::registry().with(Capture(std::sync::Arc::clone(&sink)));
-    tracing::subscriber::with_default(subscriber, exercise_expert_adapter);
-    let events = ok(sink.lock());
+    let ((), events) = capture(exercise_expert_adapter);
     for position in [8, 9, 10] {
         let named = |message: &str| {
             events

@@ -10,33 +10,8 @@ mod fixtures {
     include!("../runtime/support/attention.rs");
 }
 use crate::TEST_LOCK;
+use crate::capture::capture;
 use fixtures::*;
-#[derive(Default)]
-struct Fields(std::collections::BTreeMap<String, String>);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().to_owned(), format!("{value:?}"));
-    }
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-}
-struct Capture(std::sync::Arc<std::sync::Mutex<Vec<std::collections::BTreeMap<String, String>>>>);
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
-    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        ok(self.0.lock()).push(fields.0);
-    }
-}
-fn capture<T>(body: impl FnOnce() -> T) -> (T, Vec<std::collections::BTreeMap<String, String>>) {
-    use tracing_subscriber::layer::SubscriberExt;
-    let sink = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
-    let subscriber = tracing_subscriber::registry().with(Capture(std::sync::Arc::clone(&sink)));
-    let value = tracing::subscriber::with_default(subscriber, body);
-    let events = ok(sink.lock()).clone();
-    (value, events)
-}
 
 #[test]
 fn terminal_events_distinguish_token_positions_and_never_report_false_completion() {

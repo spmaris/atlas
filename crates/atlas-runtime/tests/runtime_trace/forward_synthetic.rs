@@ -1,7 +1,7 @@
 use std::fs;
-use std::sync::{Arc, Mutex};
 
 use crate::TEST_LOCK;
+use crate::capture::{Event, capture};
 
 use atlas_backend::{DeviceMemoryOperation, NumericalExecutionOperation, NumericalPrimitive};
 use atlas_backend_cpu::{
@@ -529,61 +529,24 @@ fn synthetic_forward_pass_matches_independent_cpu_oracle_at_every_stage_and_leav
     assert_eq!(summary2.h2d_bytes, 1536);
 }
 
-#[test]
-fn forward_pass_emits_correlated_structured_events_and_single_token_summary() {
-    use tracing_subscriber::layer::SubscriberExt;
-
-    let _guard = ok(TEST_LOCK.lock());
-    #[derive(Default, Clone)]
-    struct EventCapture {
-        events: Arc<Mutex<Vec<(String, String)>>>,
-    }
-    struct FieldVisitor(Vec<(String, String)>, String);
-    impl tracing::field::Visit for FieldVisitor {
-        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-            if field.name() == "message" {
-                self.1 = value.to_owned();
-            } else {
-                self.0.push((field.name().to_owned(), value.to_owned()));
-            }
-        }
-        fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-            self.0.push((field.name().to_owned(), value.to_string()));
-        }
-        fn record_u128(&mut self, field: &tracing::field::Field, value: u128) {
-            self.0.push((field.name().to_owned(), value.to_string()));
-        }
-        fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-            self.0.push((field.name().to_owned(), value.to_string()));
-        }
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            if field.name() == "message" {
-                self.1 = format!("{value:?}");
-            } else {
-                self.0.push((field.name().to_owned(), format!("{value:?}")));
-            }
-        }
-    }
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for EventCapture {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            let mut visitor = FieldVisitor(Vec::new(), String::new());
-            event.record(&mut visitor);
-            let joined = visitor
-                .0
+fn message_and_fields(events: Vec<Event>) -> Vec<(String, String)> {
+    events
+        .into_iter()
+        .map(|mut event| {
+            let message = event.remove("message").unwrap_or_default();
+            let joined = event
                 .into_iter()
-                .map(|(k, v)| format!("{k}={v}"))
+                .map(|(name, value)| format!("{name}={value}"))
                 .collect::<Vec<_>>()
                 .join(" ");
-            if let Ok(mut guard) = self.events.lock() {
-                guard.push((visitor.1, joined));
-            }
-        }
-    }
+            (message, joined)
+        })
+        .collect()
+}
 
+#[test]
+fn forward_pass_emits_correlated_structured_events_and_single_token_summary() {
+    let _guard = ok(TEST_LOCK.lock());
     let config = SyntheticMoeConfig::tiny();
     let (_dir, checkpoint, _) = build_synthetic_checkpoint(&config);
     let plan = ok(SyntheticMoeAdapter.build_plan(&config, &checkpoint));
@@ -597,19 +560,15 @@ fn forward_pass_emits_correlated_structured_events_and_single_token_summary() {
         )),
         ReferenceDeviceMemory::with_reported_capacity(131_072),
     ));
-    let capture = EventCapture::default();
-    let subscriber = tracing_subscriber::registry().with(capture.clone());
     let execution = ExecutionContext::new(
         ExecutionTraceId::new(8842),
         TokenId::new(3),
         TokenPosition::new(0),
     );
-    let outcome = tracing::subscriber::with_default(subscriber, || {
-        ok(runtime.execute_single_token_forward(execution))
-    });
+    let (outcome, events) = capture(|| ok(runtime.execute_single_token_forward(execution)));
     assert_eq!(outcome.selected_token(), TokenId::new(11));
 
-    let events = ok(capture.events.lock()).clone();
+    let events = message_and_fields(events);
     let summary_events: Vec<_> = events
         .iter()
         .filter(|(msg, _)| msg == "token routing summary")
@@ -678,21 +637,19 @@ fn forward_pass_emits_correlated_structured_events_and_single_token_summary() {
             )),
             ReferenceDeviceMemory::with_reported_capacity_and_fault_plan(131072, faults),
         ));
-        let capture = EventCapture::default();
-        let subscriber = tracing_subscriber::registry().with(capture.clone());
-        let error = tracing::subscriber::with_default(subscriber, || {
+        let (error, events) = capture(|| {
             failed_runtime.execute_single_token_forward(ExecutionContext::new(
                 ExecutionTraceId::new(8842),
                 TokenId::new(3),
                 TokenPosition::new(0),
             ))
-        })
-        .expect_err("logits readback failure");
+        });
+        let error = error.expect_err("logits readback failure");
         assert!(matches!(
             error,
             RuntimeError::LogitsReadback { operation: 10, .. }
         ));
-        let events = ok(capture.events.lock());
+        let events = message_and_fields(events);
         let summaries: Vec<_> = events
             .iter()
             .filter(|(msg, _)| msg == "token routing summary")
