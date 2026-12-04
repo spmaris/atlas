@@ -32,7 +32,7 @@ struct RetiringActivation<A> {
 
 pub(super) struct StageSynchronizationState<A> {
     policy: StageSynchronization,
-    window_open: bool,
+    expert_window: bool,
     token_window: bool,
     token_barrier_nanoseconds: u128,
     /// The barrier of this window failed: nothing may be released any more.
@@ -45,7 +45,7 @@ impl<A> StageSynchronizationState<A> {
     pub(super) const fn new() -> Self {
         Self {
             policy: StageSynchronization::PerStage,
-            window_open: false,
+            expert_window: false,
             token_window: false,
             token_barrier_nanoseconds: 0,
             barrier_failed: false,
@@ -75,7 +75,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     }
 
     pub(super) fn open_expert_deferral(&mut self) {
-        self.stage_sync.window_open = matches!(
+        self.stage_sync.expert_window = matches!(
             self.stage_sync.policy,
             StageSynchronization::Deferred { experts: true, .. }
         );
@@ -85,13 +85,13 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     }
 
     pub(super) fn close_expert_deferral(&mut self) {
-        self.stage_sync.window_open = false;
+        self.stage_sync.expert_window = false;
     }
 
     /// Whether the wait after the launch of operation `op` is skipped. A
     /// skipped wait is recorded so the barrier can name what it covers.
     pub(super) fn defers_expert_wait(&mut self, op: usize) -> bool {
-        if !self.stage_sync.window_open {
+        if !self.stage_sync.expert_window {
             return false;
         }
         self.record_skipped_wait(op);
@@ -217,7 +217,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         removed: DeviceActivation<B::Allocation>,
         bytes: u64,
     ) -> Option<DeviceActivation<B::Allocation>> {
-        if !self.stage_sync.window_open && !self.stage_sync.token_window {
+        if !self.stage_sync.expert_window && !self.stage_sync.token_window {
             return Some(removed);
         }
         match self.activation_store.retire_bytes(bytes) {
