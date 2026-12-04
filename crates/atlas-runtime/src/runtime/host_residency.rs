@@ -112,7 +112,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             "starting host weight-group load"
         );
         let mut buffers = Vec::with_capacity(expected.tensors.len());
-        let mut prefetched = self.payload_prefetch.take_group(group);
+        let mut prefetched = self.payloads.prefetch.take_group(group);
         for tensor in &expected.tensors {
             tracing::debug!(
                 execution_trace_id = execution.execution_trace_id().value(),
@@ -136,8 +136,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 Some(value) => value,
                 None => {
                     let wait_started = Instant::now();
-                    let recycled = self.payload_pool.take(tensor.byte_len);
-                    let serial = self.checkpoint.read_tensor_payload_exact_into(
+                    let recycled = self.payloads.pool.take(tensor.byte_len);
+                    let serial = self.payloads.checkpoint.read_tensor_payload_exact_into(
                         &tensor.logical_name,
                         tensor.byte_len,
                         recycled,

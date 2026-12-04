@@ -9,6 +9,7 @@ use std::{
 use atlas_core::WeightGroupId;
 
 use super::payload_readers::{PayloadRead, ReadJob};
+use super::payload_source::PayloadSource;
 use super::*;
 
 struct InFlight {
@@ -71,7 +72,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     /// to the serial path, so no read-ahead holds bytes the store would
     /// refuse.
     pub(super) fn prefetch_group_payloads(&mut self, groups: &[WeightGroupId]) {
-        self.clear_payload_prefetch();
+        self.payloads.clear_prefetch();
         // The selection below never spends more than this, so the bound only
         // needs to be exact up to it.
         let mut wanted: u64 = 0;
@@ -115,14 +116,14 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let jobs: Vec<ReadJob> = tasks
             .into_iter()
             .map(|(name, byte_len)| ReadJob {
-                buffer: self.payload_pool.take(byte_len),
+                buffer: self.payloads.pool.take(byte_len),
                 name,
                 byte_len,
             })
             .collect();
-        match self.payload_readers.submit(jobs) {
+        match self.payloads.readers.submit(jobs) {
             Ok(results) => {
-                self.payload_prefetch.in_flight = Some(InFlight {
+                self.payloads.prefetch.in_flight = Some(InFlight {
                     results,
                     groups: selected,
                     reads,
@@ -131,29 +132,31 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Err(returned) => {
                 for job in returned {
                     if let Some(buffer) = job.buffer {
-                        self.payload_pool.give(buffer);
+                        self.payloads.pool.give(buffer);
                     }
                 }
             }
         }
-        self.payload_prefetch.nanoseconds = started.elapsed().as_nanos();
-    }
-
-    /// Waits for any in-flight batch, so no reader is writing into a buffer
-    /// that is about to be dropped or reused, then discards unclaimed results;
-    /// buffers of successful unclaimed reads go back to the pool.
-    pub(super) fn clear_payload_prefetch(&mut self) {
-        self.payload_prefetch.collect();
-        for (_, slots) in std::mem::take(&mut self.payload_prefetch.groups) {
-            for (payload, _) in slots.into_iter().flatten().flatten() {
-                self.payload_pool.give(payload.into_buffer());
-            }
-        }
-        self.payload_prefetch.nanoseconds = 0;
+        self.payloads.prefetch.nanoseconds = started.elapsed().as_nanos();
     }
 
     #[must_use]
     pub fn payload_reader_threads(&self) -> usize {
-        self.payload_readers.thread_count()
+        self.payloads.reader_threads()
+    }
+}
+
+impl PayloadSource {
+    /// Waits for any in-flight batch, so no reader is writing into a buffer
+    /// that is about to be dropped or reused, then discards unclaimed results;
+    /// buffers of successful unclaimed reads go back to the pool.
+    pub(super) fn clear_prefetch(&mut self) {
+        self.prefetch.collect();
+        for (_, slots) in std::mem::take(&mut self.prefetch.groups) {
+            for (payload, _) in slots.into_iter().flatten().flatten() {
+                self.pool.give(payload.into_buffer());
+            }
+        }
+        self.prefetch.nanoseconds = 0;
     }
 }

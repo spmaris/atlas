@@ -40,6 +40,7 @@ mod operation;
 mod payload_buffer_pool;
 mod payload_prefetch;
 mod payload_readers;
+mod payload_source;
 mod stage_synchronization;
 mod weight_eviction;
 mod weight_residency;
@@ -119,15 +120,12 @@ struct ExpectedWeightGroup {
 
 pub struct Runtime<B: DeviceMemoryBackend> {
     plan: ModelPlan,
-    checkpoint: Arc<CheckpointIndex>,
     weights: weight_residency::WeightResidency<B::Allocation>,
     activation_store: DeviceActivationStore<B::Allocation>,
     kv_cache_store: KvCacheStore<B::Allocation>,
     device_memory: B,
     stage_sync: stage_synchronization::StageSynchronizationState<B::Allocation>,
-    payload_prefetch: payload_prefetch::PayloadPrefetch,
-    payload_readers: payload_readers::PayloadReaders,
-    payload_pool: payload_buffer_pool::PayloadBufferPool,
+    payloads: payload_source::PayloadSource,
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
@@ -194,7 +192,6 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let payload_readers = payload_readers::PayloadReaders::new(Arc::clone(&checkpoint));
         Ok(Self {
             plan,
-            checkpoint,
             weights: weight_residency::WeightResidency {
                 residency,
                 host_store: HostStore::new(host_store_capacity),
@@ -206,9 +203,12 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             kv_cache_store: KvCacheStore::new(device_capacity.kv_caches(), device_id),
             device_memory,
             stage_sync: stage_synchronization::StageSynchronizationState::new(),
-            payload_prefetch: payload_prefetch::PayloadPrefetch::default(),
-            payload_readers,
-            payload_pool: payload_buffer_pool::PayloadBufferPool::default(),
+            payloads: payload_source::PayloadSource {
+                checkpoint,
+                prefetch: payload_prefetch::PayloadPrefetch::default(),
+                readers: payload_readers,
+                pool: payload_buffer_pool::PayloadBufferPool::default(),
+            },
         })
     }
 
@@ -378,7 +378,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
 
     #[must_use]
     pub fn indexed_tensor(&self, logical_name: &str) -> Option<&IndexedTensor> {
-        self.checkpoint.tensor_by_name(logical_name)
+        self.payloads.indexed_tensor(logical_name)
     }
 }
 

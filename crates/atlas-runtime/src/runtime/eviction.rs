@@ -128,12 +128,12 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     /// Bounded by a fixed cap and not part of the host store's accounting.
     #[must_use]
     pub fn payload_pool_bytes(&self) -> usize {
-        self.payload_pool.bytes()
+        self.payloads.pool_bytes()
     }
 
     #[must_use]
     pub fn payload_buffers_recycled(&self) -> u64 {
-        self.payload_pool.recycled()
+        self.payloads.buffers_recycled()
     }
 
     pub fn evict_host_group(
@@ -211,7 +211,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         // release frees them.
         for buffer in removed.into_payload_buffers() {
             if pool_buffers {
-                self.payload_pool.give(buffer);
+                self.payloads.pool.give(buffer);
             }
         }
         match self

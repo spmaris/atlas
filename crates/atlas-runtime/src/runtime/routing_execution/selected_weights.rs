@@ -23,7 +23,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             &mut measurements,
         );
         let prefetch_nanoseconds = if work == crate::SelectedWeightWork::LoadAndTransfer {
-            self.payload_prefetch.take_nanoseconds()
+            self.payloads.prefetch.take_nanoseconds()
         } else {
             0
         };

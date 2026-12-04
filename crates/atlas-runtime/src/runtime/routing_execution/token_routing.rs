@@ -278,7 +278,7 @@ impl crate::TokenExecution {
                 }
             }
         }
-        runtime.clear_payload_prefetch();
+        runtime.payloads.clear_prefetch();
         runtime.weights.clear_weight_protection();
         match primary {
             Some(e) => Err(e),
