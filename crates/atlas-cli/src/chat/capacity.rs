@@ -2,8 +2,9 @@
 //! the stores may hold must be budgeted up front: the weight stores evict
 //! routed groups only under LRU pressure, never beyond their fixed capacity.
 
+use atlas_backend::MemoryModel;
 use atlas_core::ModelPlan;
-use atlas_runtime::generation_kv_bytes;
+use atlas_runtime::{generation_kv_bytes, host_staging_bytes};
 
 use crate::error::CliError;
 
@@ -24,11 +25,18 @@ pub struct Budget {
 }
 
 /// Splits the memory the machine offers into the four budgets.
+///
+/// `device_free` is what the device has free for this process (its total minus what other
+/// processes held at start); `host_available` is the host
+/// memory that may still be used. When the memory is `Unified` the device draws
+/// on host memory (CPU reference, integrated GPU): the host store then only
+/// stages weights (it is sized to `host_staging_bytes`, valid under the LRU
+/// policy chat runs with) and the device store gets all the rest.
 pub fn budget(
     plan: &ModelPlan,
     device_free: u64,
     host_available: u64,
-    shared: bool,
+    memory: MemoryModel,
 ) -> Result<Budget, CliError> {
     let host_usable = match host_available.checked_sub(HOST_MARGIN_BYTES) {
         Some(value) => value,
@@ -40,10 +48,28 @@ pub fn budget(
             });
         }
     };
-    let (host_bytes, device_bytes) = if shared {
-        (host_usable / 2, (host_usable / 2).min(device_free))
-    } else {
-        (host_usable, device_free)
+    let (host_bytes, device_bytes) = match memory {
+        MemoryModel::Split => (host_usable, device_free),
+        MemoryModel::Unified => {
+            let staging = match host_staging_bytes(plan) {
+                Ok(value) => value,
+                Err(_) => {
+                    return Err(CliError::BudgetOverflow {
+                        quantity: "host staging bytes",
+                    });
+                }
+            };
+            match host_usable.checked_sub(staging) {
+                Some(rest) => (staging, rest.min(device_free)),
+                None => {
+                    return Err(CliError::NotEnoughMemory {
+                        what: "host memory",
+                        available: host_usable,
+                        margin: staging,
+                    });
+                }
+            }
+        }
     };
     // Compressed and indexed layers cache pre-pool and compressed rows as well;
     // the runtime sizes them, so the budget asks it.

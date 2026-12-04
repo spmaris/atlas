@@ -45,6 +45,22 @@ pub enum DeviceKind {
     Discrete,
 }
 
+impl DeviceKind {
+    #[must_use]
+    pub const fn memory_model(self) -> MemoryModel {
+        match self {
+            Self::Discrete => MemoryModel::Split,
+            Self::Cpu | Self::Integrated => MemoryModel::Unified,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemoryModel {
+    Split,
+    Unified,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeviceInfo {
     id: DeviceId,
@@ -122,4 +138,16 @@ impl DeviceInfo {
 pub enum DeviceSelection {
     Automatic,
     Exact(DeviceId),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DeviceKind, MemoryModel};
+
+    #[test]
+    fn only_discrete_devices_have_split_memory() {
+        assert_eq!(DeviceKind::Discrete.memory_model(), MemoryModel::Split);
+        assert_eq!(DeviceKind::Integrated.memory_model(), MemoryModel::Unified);
+        assert_eq!(DeviceKind::Cpu.memory_model(), MemoryModel::Unified);
+    }
 }

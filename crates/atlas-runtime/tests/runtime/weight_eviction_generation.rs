@@ -10,7 +10,7 @@ use atlas_oracle::sequence::{ForwardSequenceOptions, forward_sequence};
 use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, GenerationError, GenerationOutcome,
     GenerationRequest, HostStoreCapacity, KvCacheStoreCapacity, Runtime, RuntimeDeviceCapacity,
-    RuntimeError, WeightEvictionPolicy, logits_digest,
+    RuntimeError, WeightEvictionPolicy, host_staging_bytes, logits_digest,
 };
 use fixture::ok;
 
@@ -191,5 +191,21 @@ fn lru_generation_under_tight_device_and_host_capacity_equals_the_oracle() {
     assert!(tight.device_evictions > 0);
     assert!(tight.host_evictions > 0);
     assert!(tight.device_resident <= device);
+    assert!(tight.host_resident <= host);
+}
+
+#[test]
+fn lru_generation_with_exactly_the_staging_bytes_of_host_equals_the_oracle() {
+    let t = adapter_fixture::adapter_tiny(SEED);
+    let index = t.index();
+    let host = ok(host_staging_bytes(&t.plan(&index)));
+    let ample = generate(&t, 1 << 26, 1 << 26, WeightEvictionPolicy::Refuse);
+    let device = ample.non_routed_bytes + ample.top_k * ample.largest_expert;
+    assert!(host < ample.host_resident);
+
+    let tight = generate(&t, device, host, WeightEvictionPolicy::LeastRecentlyUsed);
+    let outcome = ok(tight.outcome);
+    assert_oracle(&t, &outcome);
+    assert!(tight.device_evictions > 0);
     assert!(tight.host_resident <= host);
 }

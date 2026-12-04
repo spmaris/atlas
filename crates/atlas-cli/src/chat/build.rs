@@ -1,7 +1,5 @@
 use std::path::Path;
 
-#[cfg(feature = "rocm")]
-use atlas_backend::DeviceKind;
 use atlas_backend::{
     BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceSelection, ModelBackend,
     select_device,
@@ -196,8 +194,12 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
-            let budget = match capacity::budget(&plan, device.total_memory(), host_available, true)
-            {
+            let budget = match capacity::budget(
+                &plan,
+                device.total_memory(),
+                host_available,
+                device.kind().memory_model(),
+            ) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
@@ -251,7 +253,6 @@ fn run_rocm(
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let shared = device.kind() != DeviceKind::Discrete;
     // Memory other processes held at start (the desktop) is not ours to size the store from.
     let used = match device.used_memory() {
         Some(value) => value,
@@ -263,7 +264,12 @@ fn run_rocm(
         }
     };
     let device_free = device.total_memory().saturating_sub(used);
-    let budget = match capacity::budget(&plan, device_free, host_available, shared) {
+    let budget = match capacity::budget(
+        &plan,
+        device_free,
+        host_available,
+        device.kind().memory_model(),
+    ) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };

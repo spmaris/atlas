@@ -55,21 +55,14 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     #[must_use]
     pub fn with_weight_eviction(mut self, policy: WeightEvictionPolicy) -> Self {
         let mut required = BTreeSet::new();
-        let mut host_read = BTreeSet::new();
         let mut candidates = BTreeSet::new();
         for operation in self.plan.operations() {
             required.extend(operation.required_weight_groups());
-            if matches!(operation.kind(), atlas_core::OperationKind::Routing { .. })
-                && operation
-                    .routing()
-                    .is_some_and(crate::scheduler::router_reads_host_data)
-            {
-                host_read.extend(operation.required_weight_groups());
-            }
             if let Some(routed) = operation.routed_weight_groups() {
                 candidates.extend(routed.candidates());
             }
         }
+        let host_read = super::host_staging::host_read_groups(&self.plan);
         self.weights.eviction.policy = policy;
         self.weights.eviction.routed = candidates.difference(&required).copied().collect();
         self.weights.eviction.host_released = if policy == WeightEvictionPolicy::LeastRecentlyUsed {

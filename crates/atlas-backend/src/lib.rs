@@ -38,7 +38,7 @@ pub use attention::SingleTokenAttentionExecutionBackend;
 pub use backend::DeviceDiscovery;
 pub use block_scaled_fp8::{BlockScaledFp8Geometry, BlockScaledFp8LinearBackend};
 pub use compressor_pool::{CompressorPoolExecutionBackend, CompressorPoolGeometry};
-pub use device::{BackendKind, DeviceId, DeviceInfo, DeviceKind, DeviceSelection};
+pub use device::{BackendKind, DeviceId, DeviceInfo, DeviceKind, DeviceSelection, MemoryModel};
 pub use device_copy::DeviceCopyExecutionBackend;
 pub use device_memory::{DeviceAllocation, DeviceMemoryBackend, DeviceMemoryOperation};
 pub use elementwise::ResidualExecutionBackend;
