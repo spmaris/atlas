@@ -2,16 +2,7 @@ use super::*;
 
 impl<B> Runtime<B>
 where
-    B: LinearExecutionBackend
-        + BlockScaledFp8LinearBackend
-        + SiluExecutionBackend
-        + MultiplyExecutionBackend
-        + ScaleExecutionBackend
-        + GatedProductExecutionBackend
-        + ResidualExecutionBackend
-        + ActivationQuantizationExecutionBackend
-        + Bf16RoundingExecutionBackend,
-    B: atlas_backend::PackedF4ExecutionBackend,
+    B: ModelBackend,
 {
     /// Executes the selected expert contributions in ascending candidate order and
     /// then the declared shared expert, summing them into one F32 row. No

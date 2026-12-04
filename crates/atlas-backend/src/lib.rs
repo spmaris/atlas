@@ -19,6 +19,7 @@ mod hyper_connection;
 mod indexer_score;
 mod latent_attention;
 mod linear;
+mod model_backend;
 mod normalization;
 mod numerical;
 mod overlapped_compressor_pool;
@@ -64,6 +65,7 @@ pub use latent_attention::{
     UnweightedRmsNormalizationExecutionBackend, YarnParameters,
 };
 pub use linear::{LinearExecutionBackend, LinearExecutionOperation, LinearGeometry, LinearSpan};
+pub use model_backend::ModelBackend;
 pub use normalization::RmsNormalizationExecutionBackend;
 pub use numerical::{
     NumericalExecutionOperation, NumericalGeometryFailure, NumericalOperand, NumericalPrimitive,

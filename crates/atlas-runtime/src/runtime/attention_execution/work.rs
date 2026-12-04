@@ -3,28 +3,7 @@ use crate::kv_cache_store::KvPlane;
 
 impl<B> Runtime<B>
 where
-    B: LinearExecutionBackend
-        + RmsNormalizationExecutionBackend
-        + RotaryExecutionBackend
-        + SingleTokenAttentionExecutionBackend
-        + PrefixAttentionExecutionBackend
-        + ResidualExecutionBackend
-        + BlockScaledFp8LinearBackend
-        + UnweightedRmsNormalizationExecutionBackend
-        + TailRotaryExecutionBackend
-        + SinkAttentionExecutionBackend
-        + ActivationQuantizationExecutionBackend
-        + KvFakeQuantizationExecutionBackend
-        + Bf16RoundingExecutionBackend
-        + LinearExecutionBackend
-        + CompressorPoolExecutionBackend
-        + DeviceCopyExecutionBackend
-        + atlas_backend::OverlappedCompressorPoolExecutionBackend
-        + atlas_backend::HadamardFp4ExecutionBackend
-        + atlas_backend::IndexerScoreExecutionBackend
-        + atlas_backend::RowGatherExecutionBackend
-        + atlas_backend::ScaleExecutionBackend
-        + atlas_backend::BoundedF32ReadbackBackend,
+    B: ModelBackend,
 {
     pub(super) fn stage_attention(
         &mut self,

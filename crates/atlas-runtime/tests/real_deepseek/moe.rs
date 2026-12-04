@@ -65,6 +65,7 @@ trait Backend:
     + atlas_backend::IndexerScoreExecutionBackend
     + atlas_backend::RowGatherExecutionBackend
     + atlas_backend::BoundedF32ReadbackBackend
+    + atlas_backend::ModelBackend
 {
     fn read(&self, a: &Self::Allocation, offset: u64, length: u64)
     -> Result<Vec<u8>, BackendError>;

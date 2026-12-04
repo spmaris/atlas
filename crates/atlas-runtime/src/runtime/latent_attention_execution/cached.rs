@@ -12,23 +12,7 @@ use atlas_core::KvCacheId;
 
 impl<B> Runtime<B>
 where
-    B: BlockScaledFp8LinearBackend
-        + RmsNormalizationExecutionBackend
-        + UnweightedRmsNormalizationExecutionBackend
-        + TailRotaryExecutionBackend
-        + SinkAttentionExecutionBackend
-        + ActivationQuantizationExecutionBackend
-        + KvFakeQuantizationExecutionBackend
-        + Bf16RoundingExecutionBackend
-        + LinearExecutionBackend
-        + CompressorPoolExecutionBackend
-        + DeviceCopyExecutionBackend
-        + atlas_backend::OverlappedCompressorPoolExecutionBackend
-        + atlas_backend::HadamardFp4ExecutionBackend
-        + atlas_backend::IndexerScoreExecutionBackend
-        + atlas_backend::RowGatherExecutionBackend
-        + atlas_backend::ScaleExecutionBackend
-        + atlas_backend::BoundedF32ReadbackBackend,
+    B: ModelBackend,
 {
     pub(super) fn finish_latent_output(
         backend_memory: &mut B,

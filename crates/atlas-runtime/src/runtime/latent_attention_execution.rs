@@ -23,15 +23,13 @@ use super::attention_execution::{Pending, backend, contract, kv_error, kv_view_e
 use super::quantization_execution::{QatMode, Timing, quantize_activation, round_bf16_in_place};
 use super::*;
 use crate::KvAttentionError;
+use atlas_backend::ModelBackend;
 use atlas_backend::{
-    ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend, BlockScaledFp8Geometry,
-    BlockScaledFp8LinearBackend, CompressorPoolExecutionBackend, CompressorPoolGeometry,
-    DeviceCopyExecutionBackend, HadamardFp4Geometry, IndexerNumerics, IndexerScoreGeometry,
-    KvFakeQuantizationExecutionBackend, KvFakeQuantizationGeometry, LinearExecutionBackend,
-    NumericalExecutionOperation, OverlappedCompressorPoolGeometry, PreviousPoolGroup,
-    RmsNormalizationExecutionBackend, RowGatherGeometry, SinkAttentionExecutionBackend,
-    SinkAttentionGeometry, TailRotaryExecutionBackend, TailRotaryGeometry, UnweightedRmsGeometry,
-    UnweightedRmsNormalizationExecutionBackend, YarnParameters,
+    Bf16RoundingExecutionBackend, BlockScaledFp8Geometry, BlockScaledFp8LinearBackend,
+    CompressorPoolGeometry, HadamardFp4Geometry, IndexerNumerics, IndexerScoreGeometry,
+    KvFakeQuantizationGeometry, NumericalExecutionOperation, OverlappedCompressorPoolGeometry,
+    PreviousPoolGroup, RowGatherGeometry, SinkAttentionGeometry, TailRotaryGeometry,
+    UnweightedRmsGeometry, YarnParameters,
 };
 use atlas_core::{
     AttentionPlan, CompressorGeometry, ExecutionContext, KvCacheId, LatentSinkAttentionPlan,

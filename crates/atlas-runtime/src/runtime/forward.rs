@@ -19,17 +19,11 @@ mod shared_expert_tests;
 
 use std::time::Instant;
 
+use atlas_backend::ModelBackend;
 use atlas_backend::{
-    ActivationQuantizationExecutionBackend, BackendError, Bf16RoundingExecutionBackend,
-    BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend, CompressorPoolExecutionBackend,
-    DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceCopyExecutionBackend,
-    DeviceId, DeviceMemoryBackend, EmbeddingExecutionBackend, GatedProductExecutionBackend,
-    HyperConnectionExecutionBackend, KvFakeQuantizationExecutionBackend, LinearExecutionBackend,
-    MultiplyExecutionBackend, NumericalExecutionOperation, PackedF4ExecutionBackend,
-    ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
-    RouterScoreReadbackBackend, ScaleExecutionBackend, SiluExecutionBackend,
-    SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
-    TailRotaryExecutionBackend, UnweightedRmsNormalizationExecutionBackend,
+    BackendError, Bf16RoundingExecutionBackend, DeviceAllocation, DeviceAllocationView,
+    DeviceAllocationViewMut, DeviceId, DeviceMemoryBackend, NumericalExecutionOperation,
+    ResidualExecutionBackend, RmsNormalizationExecutionBackend,
 };
 use atlas_core::{
     ActivationId, AttentionPlan, ExecutionContext, KvCacheId, NormalizationPlan, OperationKind,

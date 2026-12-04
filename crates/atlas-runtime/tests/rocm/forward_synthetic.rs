@@ -115,7 +115,8 @@ where
         + atlas_backend::HadamardFp4ExecutionBackend
         + atlas_backend::IndexerScoreExecutionBackend
         + atlas_backend::RowGatherExecutionBackend
-        + atlas_backend::BoundedF32ReadbackBackend,
+        + atlas_backend::BoundedF32ReadbackBackend
+        + atlas_backend::ModelBackend,
 {
     let mut trace = StepTrace {
         outputs: Vec::with_capacity(9),

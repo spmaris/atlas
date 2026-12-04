@@ -12,17 +12,7 @@ impl crate::TokenExecution {
         input: ActivationId,
     ) -> Result<(RoutingDecision, SchedulerActionOutcome), RuntimeError>
     where
-        B: LinearExecutionBackend
-            + atlas_backend::BlockScaledFp8LinearBackend
-            + atlas_backend::RouterScoreReadbackBackend
-            + SiluExecutionBackend
-            + MultiplyExecutionBackend
-            + ScaleExecutionBackend
-            + GatedProductExecutionBackend
-            + ResidualExecutionBackend
-            + ActivationQuantizationExecutionBackend
-            + Bf16RoundingExecutionBackend,
-        B: atlas_backend::PackedF4ExecutionBackend,
+        B: ModelBackend,
     {
         let decision =
             match self.route_and_prepare(runtime, router_operation, routed_operation, input) {
@@ -79,12 +69,8 @@ use super::quantization_execution::{
     round_bf16_unsynchronized,
 };
 use atlas_backend::DeviceId;
-use atlas_backend::{
-    ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend, BlockScaledFp8Geometry,
-    BlockScaledFp8LinearBackend, GatedProductExecutionBackend, LinearExecutionBackend,
-    MultiplyExecutionBackend, NumericalExecutionOperation as Phase, ResidualExecutionBackend,
-    ScaleExecutionBackend, SiluExecutionBackend,
-};
+use atlas_backend::ModelBackend;
+use atlas_backend::{BlockScaledFp8Geometry, NumericalExecutionOperation as Phase};
 use atlas_core::{
     ExecutionContext, ExpertPlan, ExpertSelection, RoutingDecision, RoutingWeightPlacement,
     RoutingWeightSource,

@@ -49,23 +49,7 @@ impl CompressorRun {
 
 impl<B> Runtime<B>
 where
-    B: BlockScaledFp8LinearBackend
-        + RmsNormalizationExecutionBackend
-        + UnweightedRmsNormalizationExecutionBackend
-        + TailRotaryExecutionBackend
-        + SinkAttentionExecutionBackend
-        + ActivationQuantizationExecutionBackend
-        + KvFakeQuantizationExecutionBackend
-        + Bf16RoundingExecutionBackend
-        + LinearExecutionBackend
-        + CompressorPoolExecutionBackend
-        + DeviceCopyExecutionBackend
-        + atlas_backend::OverlappedCompressorPoolExecutionBackend
-        + atlas_backend::HadamardFp4ExecutionBackend
-        + atlas_backend::IndexerScoreExecutionBackend
-        + atlas_backend::RowGatherExecutionBackend
-        + atlas_backend::ScaleExecutionBackend
-        + atlas_backend::BoundedF32ReadbackBackend,
+    B: ModelBackend,
 {
     pub(in crate::runtime) fn execute_compressor_latent_attention(
         &mut self,

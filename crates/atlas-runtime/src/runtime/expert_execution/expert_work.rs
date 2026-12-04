@@ -2,16 +2,7 @@ use super::*;
 
 impl<B> Runtime<B>
 where
-    B: LinearExecutionBackend
-        + BlockScaledFp8LinearBackend
-        + SiluExecutionBackend
-        + MultiplyExecutionBackend
-        + ScaleExecutionBackend
-        + GatedProductExecutionBackend
-        + ResidualExecutionBackend
-        + ActivationQuantizationExecutionBackend
-        + Bf16RoundingExecutionBackend,
-    B: atlas_backend::PackedF4ExecutionBackend,
+    B: ModelBackend,
 {
     pub(super) fn publish_expert(
         &mut self,

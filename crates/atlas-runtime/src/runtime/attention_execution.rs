@@ -1,14 +1,7 @@
 use super::*;
 use crate::KvAttentionError;
-use atlas_backend::{
-    ActivationQuantizationExecutionBackend, Bf16RoundingExecutionBackend,
-    BlockScaledFp8LinearBackend, CompressorPoolExecutionBackend, DeviceCopyExecutionBackend,
-    KvFakeQuantizationExecutionBackend, LinearExecutionBackend, NumericalExecutionOperation,
-    PrefixAttentionExecutionBackend, PrefixAttentionGeometry, ResidualExecutionBackend,
-    RmsNormalizationExecutionBackend, RotaryExecutionBackend, RotaryParameters,
-    SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
-    TailRotaryExecutionBackend, UnweightedRmsNormalizationExecutionBackend,
-};
+use atlas_backend::ModelBackend;
+use atlas_backend::{NumericalExecutionOperation, PrefixAttentionGeometry, RotaryParameters};
 use atlas_core::{AttentionPlan, DENSE_ATTENTION_ROLES, DenseAttentionPlan, ExecutionContext};
 mod cached;
 mod prefix;
@@ -342,28 +335,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
 }
 impl<B> Runtime<B>
 where
-    B: LinearExecutionBackend
-        + RmsNormalizationExecutionBackend
-        + RotaryExecutionBackend
-        + SingleTokenAttentionExecutionBackend
-        + PrefixAttentionExecutionBackend
-        + ResidualExecutionBackend
-        + BlockScaledFp8LinearBackend
-        + UnweightedRmsNormalizationExecutionBackend
-        + TailRotaryExecutionBackend
-        + SinkAttentionExecutionBackend
-        + ActivationQuantizationExecutionBackend
-        + KvFakeQuantizationExecutionBackend
-        + Bf16RoundingExecutionBackend
-        + LinearExecutionBackend
-        + CompressorPoolExecutionBackend
-        + DeviceCopyExecutionBackend
-        + atlas_backend::OverlappedCompressorPoolExecutionBackend
-        + atlas_backend::HadamardFp4ExecutionBackend
-        + atlas_backend::IndexerScoreExecutionBackend
-        + atlas_backend::RowGatherExecutionBackend
-        + atlas_backend::ScaleExecutionBackend
-        + atlas_backend::BoundedF32ReadbackBackend,
+    B: ModelBackend,
 {
     pub fn execute_attention_scheduler_action(
         &mut self,

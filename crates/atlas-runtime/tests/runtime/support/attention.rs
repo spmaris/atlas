@@ -138,59 +138,8 @@ pub(super) fn fixture_with_kv_bytes<B: DeviceMemoryBackend>(
     ));
     (dir, runtime)
 }
-pub(super) trait PrefixBackend:
-    EmbeddingExecutionBackend
-    + LinearExecutionBackend
-    + RmsNormalizationExecutionBackend
-    + RotaryExecutionBackend
-    + SingleTokenAttentionExecutionBackend
-    + atlas_backend::PrefixAttentionExecutionBackend
-    + ResidualExecutionBackend
-    + atlas_backend::BlockScaledFp8LinearBackend
-    + atlas_backend::UnweightedRmsNormalizationExecutionBackend
-    + atlas_backend::TailRotaryExecutionBackend
-    + atlas_backend::SinkAttentionExecutionBackend
-    + atlas_backend::ActivationQuantizationExecutionBackend
-    + atlas_backend::KvFakeQuantizationExecutionBackend
-    + atlas_backend::Bf16RoundingExecutionBackend
-    + atlas_backend::CompressorPoolExecutionBackend
-    + atlas_backend::DeviceCopyExecutionBackend
-    + atlas_backend::OverlappedCompressorPoolExecutionBackend
-    + atlas_backend::HadamardFp4ExecutionBackend
-    + atlas_backend::IndexerScoreExecutionBackend
-    + atlas_backend::RowGatherExecutionBackend
-    + atlas_backend::ScaleExecutionBackend
-    + atlas_backend::GatedProductExecutionBackend
-    + atlas_backend::BoundedF32ReadbackBackend
-{
-}
-impl<
-    T: EmbeddingExecutionBackend
-        + LinearExecutionBackend
-        + RmsNormalizationExecutionBackend
-        + RotaryExecutionBackend
-        + SingleTokenAttentionExecutionBackend
-        + atlas_backend::PrefixAttentionExecutionBackend
-        + ResidualExecutionBackend
-        + atlas_backend::BlockScaledFp8LinearBackend
-        + atlas_backend::UnweightedRmsNormalizationExecutionBackend
-        + atlas_backend::TailRotaryExecutionBackend
-        + atlas_backend::SinkAttentionExecutionBackend
-        + atlas_backend::ActivationQuantizationExecutionBackend
-        + atlas_backend::KvFakeQuantizationExecutionBackend
-        + atlas_backend::Bf16RoundingExecutionBackend
-        + atlas_backend::CompressorPoolExecutionBackend
-        + atlas_backend::DeviceCopyExecutionBackend
-        + atlas_backend::OverlappedCompressorPoolExecutionBackend
-        + atlas_backend::HadamardFp4ExecutionBackend
-        + atlas_backend::IndexerScoreExecutionBackend
-        + atlas_backend::RowGatherExecutionBackend
-        + atlas_backend::ScaleExecutionBackend
-        + atlas_backend::GatedProductExecutionBackend
-        + atlas_backend::BoundedF32ReadbackBackend,
-> PrefixBackend for T
-{
-}
+pub(super) trait PrefixBackend: atlas_backend::ModelBackend {}
+impl<T: atlas_backend::ModelBackend> PrefixBackend for T {}
 pub(super) fn prepare<B: PrefixBackend>(r: &mut Runtime<B>) -> ActivationId {
     let mut input = None;
     for a in ok(r.next_actions(

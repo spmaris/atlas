@@ -51,35 +51,7 @@ fn totals(steps: &[GenerationStep]) -> Result<(u64, u64), GenerationError> {
 
 impl<B> Runtime<B>
 where
-    B: EmbeddingExecutionBackend
-        + LinearExecutionBackend
-        + RmsNormalizationExecutionBackend
-        + RotaryExecutionBackend
-        + SingleTokenAttentionExecutionBackend
-        + atlas_backend::PrefixAttentionExecutionBackend
-        + ResidualExecutionBackend
-        + RouterScoreReadbackBackend
-        + SiluExecutionBackend
-        + MultiplyExecutionBackend
-        + ScaleExecutionBackend
-        + GatedProductExecutionBackend
-        + PackedF4ExecutionBackend
-        + HyperConnectionExecutionBackend
-        + BlockScaledFp8LinearBackend
-        + UnweightedRmsNormalizationExecutionBackend
-        + TailRotaryExecutionBackend
-        + SinkAttentionExecutionBackend
-        + ActivationQuantizationExecutionBackend
-        + KvFakeQuantizationExecutionBackend
-        + Bf16RoundingExecutionBackend
-        + LinearExecutionBackend
-        + CompressorPoolExecutionBackend
-        + DeviceCopyExecutionBackend
-        + BoundedF32ReadbackBackend
-        + atlas_backend::OverlappedCompressorPoolExecutionBackend
-        + atlas_backend::HadamardFp4ExecutionBackend
-        + atlas_backend::IndexerScoreExecutionBackend
-        + atlas_backend::RowGatherExecutionBackend,
+    B: ModelBackend,
 {
     /// Generates up to `request.max_generated_tokens()` tokens, one forward
     /// per token, feeding each selection back as the next input.
