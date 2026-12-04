@@ -14,7 +14,7 @@ fn open_rocm() -> RocmDeviceMemory {
         .unwrap_or(0);
     let device = ok(select_device(
         &ok(RocmBackend::new().enumerate_devices()),
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     ok(RocmDeviceMemory::open(device))
 }

@@ -401,7 +401,7 @@ fn commit_rows(
 
 #[test]
 fn one_dimensional_view_accepts_one_row_and_rejects_every_other_row_count() {
-    let device = DeviceId::new(atlas_backend::BackendKind::Cpu, 0);
+    let device = DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0);
     let mut store = DeviceActivationStore::new(ActivationStoreCapacity::new(1024), device);
     let single = commit_rows(&mut store, device, 1, 4);
     let double = commit_rows(&mut store, device, 2, 4);

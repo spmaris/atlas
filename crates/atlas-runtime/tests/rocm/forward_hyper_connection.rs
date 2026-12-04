@@ -6,7 +6,7 @@
 use std::time::Instant;
 
 use atlas_backend::{
-    BackendKind, DeviceDiscovery, DeviceId, DeviceMemoryBackend, DeviceSelection, select_device,
+    DeviceDiscovery, DeviceId, DeviceMemoryBackend, DeviceSelection, select_device,
 };
 use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
@@ -95,7 +95,7 @@ fn rocm_hyper_connection_forward_matches_cpu_within_the_documented_tolerance() {
     let devices = ok(RocmBackend::new().enumerate_devices());
     let device = ok(select_device(
         &devices,
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     println!(
         "Atlas DeviceId={:?} ROCm ordinal={ordinal} device={} architecture={}",

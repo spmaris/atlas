@@ -8,8 +8,8 @@ use crate::{
     hip_error_text,
 };
 use atlas_backend::{
-    BackendError, BackendKind, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut,
-    DeviceId, DeviceInfo, DeviceMemoryBackend, DeviceMemoryOperation, EmbeddingExecutionBackend,
+    BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
+    DeviceInfo, DeviceMemoryBackend, DeviceMemoryOperation, EmbeddingExecutionBackend,
     EmbeddingExecutionOperation, LinearExecutionBackend, LinearExecutionOperation, LinearGeometry,
     implementer::{
         device_memory::{checked_span_end, device_length_to_usize},
@@ -121,7 +121,7 @@ pub struct RocmDeviceMemory {
 impl RocmDeviceMemory {
     pub fn open(device: DeviceInfo) -> Result<Self, BackendError> {
         let backend = device.backend();
-        if backend != BackendKind::Rocm {
+        if backend != crate::ROCM_BACKEND {
             return Err(BackendError::UnsupportedMemoryBackend { backend });
         }
         let ordinal = device.ordinal();

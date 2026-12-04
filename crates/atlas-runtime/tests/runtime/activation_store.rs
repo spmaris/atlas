@@ -1,4 +1,4 @@
-use atlas_backend::{BackendKind, DeviceAllocation, DeviceId};
+use atlas_backend::{DeviceAllocation, DeviceId};
 use atlas_core::{ActivationId, StoredDType};
 use atlas_runtime::{
     ActivationStoreCapacity, ActivationStoreError, DeviceActivationSpan, DeviceActivationStore,
@@ -37,7 +37,7 @@ use atlas_testkit::ok as require_ok;
 
 #[test]
 fn activation_commit_atomically_publishes_metadata_and_vec_owned_allocations() {
-    let device = DeviceId::new(BackendKind::Cpu, 0);
+    let device = DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0);
     let mut store = DeviceActivationStore::new(ActivationStoreCapacity::new(24), device);
     let activation = require_ok(store.reserve(24));
     assert_eq!(activation, ActivationId::new(1));
@@ -73,7 +73,7 @@ fn activation_commit_atomically_publishes_metadata_and_vec_owned_allocations() {
 
 #[test]
 fn activation_capacity_refusal_and_failed_commit_publish_nothing() {
-    let device = DeviceId::new(BackendKind::Cpu, 0);
+    let device = DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0);
     let mut store =
         DeviceActivationStore::<TestAllocation>::new(ActivationStoreCapacity::new(8), device);
     assert!(matches!(
@@ -109,7 +109,7 @@ fn activation_capacity_refusal_and_failed_commit_publish_nothing() {
 
 #[test]
 fn activation_removal_returns_ownership_and_quarantine_permanently_withholds_capacity() {
-    let device = DeviceId::new(BackendKind::Cpu, 0);
+    let device = DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0);
     let mut store = DeviceActivationStore::new(ActivationStoreCapacity::new(16), device);
     let activation = require_ok(store.reserve(8));
     let mut staged = StagedDeviceActivation::new(
@@ -161,7 +161,7 @@ fn commit_f32(
 
 #[test]
 fn multi_row_activation_commits_in_one_allocation_and_exposes_a_rows_view() {
-    let device = DeviceId::new(BackendKind::Cpu, 0);
+    let device = DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0);
     let mut store = DeviceActivationStore::new(ActivationStoreCapacity::new(48), device);
     let activation = require_ok(commit_f32(&mut store, device, vec![3, 2], 24, 24));
 
@@ -193,7 +193,7 @@ fn multi_row_activation_commits_in_one_allocation_and_exposes_a_rows_view() {
 
 #[test]
 fn multi_row_accounting_is_by_bytes_for_reserve_quarantine_and_capacity() {
-    let device = DeviceId::new(BackendKind::Cpu, 0);
+    let device = DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0);
     let mut store =
         DeviceActivationStore::<TestAllocation>::new(ActivationStoreCapacity::new(32), device);
     let activation = require_ok(store.reserve(24));
@@ -222,7 +222,7 @@ fn multi_row_accounting_is_by_bytes_for_reserve_quarantine_and_capacity() {
 
 #[test]
 fn multi_row_commit_rejects_zero_rows_wrong_bytes_and_checked_overflow() {
-    let device = DeviceId::new(BackendKind::Cpu, 0);
+    let device = DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0);
     let mut store = DeviceActivationStore::new(ActivationStoreCapacity::new(64), device);
     assert!(matches!(
         commit_f32(&mut store, device, vec![0, 2], 8, 8),

@@ -1,5 +1,5 @@
 use atlas_backend::{
-    BackendKind, DeviceDiscovery, DeviceId, DeviceMemoryBackend, DeviceSelection, select_device,
+    DeviceDiscovery, DeviceId, DeviceMemoryBackend, DeviceSelection, select_device,
 };
 use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceFaultPlan};
 use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
@@ -69,7 +69,7 @@ fn rocm_cached_attention_sequence_matches_the_cpu_runtime() {
     let devices = ok(RocmBackend::new().enumerate_devices());
     let device = ok(select_device(
         &devices,
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     let (_cpu_dir, cpu_runtime) = fixture_with_kv_bytes(
         ACTIVATIONS,

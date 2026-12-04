@@ -28,7 +28,7 @@ fn rocm_gated_product_is_bit_equal_to_the_staged_primitives() {
         .unwrap_or(0);
     let device = ok(select_device(
         &ok(RocmBackend::new().enumerate_devices()),
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     let mut b = ok(RocmDeviceMemory::open(device));
     for count in [1_usize, 255, 257, 4096 * 3 + 5] {

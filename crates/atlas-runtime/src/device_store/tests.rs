@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use atlas_backend::{BackendKind, DeviceAllocation, DeviceId};
+use atlas_backend::{DeviceAllocation, DeviceId};
 use atlas_core::{StoredDType, TensorId, TensorRole, WeightGroupId};
 
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
 use atlas_testkit::ok as require_ok;
 
 fn device() -> DeviceId {
-    DeviceId::new(BackendKind::Cpu, 0)
+    DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0)
 }
 
 struct DummyAllocation {
@@ -255,7 +255,7 @@ fn commit_rejects_allocation_byte_mismatch_without_publication() {
 
     let mut foreign = StagedDeviceWeightGroup::new(group);
     let index = foreign.push_allocation(
-        DummyAllocation::on_device(DeviceId::new(BackendKind::Rocm, 3), 8),
+        DummyAllocation::on_device(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, 3), 8),
         8,
     );
     foreign.push_tensor(tensor_buffer(

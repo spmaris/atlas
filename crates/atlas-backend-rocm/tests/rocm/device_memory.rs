@@ -1,5 +1,5 @@
 use atlas_backend::{
-    BackendError, BackendKind, DeviceAllocation, DeviceDiscovery, DeviceId, DeviceMemoryBackend,
+    BackendError, DeviceAllocation, DeviceDiscovery, DeviceId, DeviceMemoryBackend,
     DeviceSelection, select_device,
 };
 use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
@@ -19,7 +19,7 @@ fn intended_rocm_device() -> DeviceId {
         },
         Err(_) => 0,
     };
-    DeviceId::new(BackendKind::Rocm, ordinal)
+    DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)
 }
 
 #[ignore = "requires an accessible ROCm device and /dev/kfd"]
@@ -29,7 +29,7 @@ fn rocm_tiny_allocation_h2d_readback_and_release() {
     let intended = intended_rocm_device();
     let device = require_ok(select_device(&devices, DeviceSelection::Exact(intended)));
     assert_eq!(device.id(), intended);
-    assert_eq!(device.backend(), BackendKind::Rocm);
+    assert_eq!(device.backend(), atlas_backend_rocm::ROCM_BACKEND);
     println!(
         "rocm smoke device: backend=rocm ordinal={} name={} architecture={} total_memory={}",
         device.ordinal(),

@@ -1,4 +1,4 @@
-use atlas_backend::{BackendKind, DeviceAllocation, DeviceId};
+use atlas_backend::{DeviceAllocation, DeviceId};
 use atlas_core::StoredDType;
 
 use super::{
@@ -28,7 +28,7 @@ impl DeviceAllocation for TestAllocation {
 
 #[test]
 fn commit_accounting_overflow_cannot_publish_or_consume_staged_ownership() {
-    let device = DeviceId::new(BackendKind::Cpu, 0);
+    let device = DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0);
     let mut store = DeviceActivationStore::new(ActivationStoreCapacity::new(u64::MAX), device);
     let activation = atlas_core::ActivationId::new(1);
     store.resident_bytes = u64::MAX - 4;
@@ -62,7 +62,7 @@ fn commit_accounting_overflow_cannot_publish_or_consume_staged_ownership() {
 }
 
 fn other_device() -> DeviceId {
-    DeviceId::new(BackendKind::Cpu, 1)
+    DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 1)
 }
 
 /// Commits a valid F32 `[2, 2]` activation (16 bytes) into a 24-byte
@@ -96,7 +96,7 @@ fn fixture() -> (
     DeviceActivationStore<TestAllocation>,
     atlas_core::ActivationId,
 ) {
-    let device = DeviceId::new(BackendKind::Cpu, 0);
+    let device = DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0);
     let mut store = DeviceActivationStore::new(ActivationStoreCapacity::new(64), device);
     let id = committed_at(&mut store, device, 0);
     (device, store, id)
@@ -243,7 +243,7 @@ fn rows_view_rejects_allocation_on_another_device() {
 
 #[test]
 fn rows_view_rejects_misaligned_span_offset() {
-    let device = DeviceId::new(BackendKind::Cpu, 0);
+    let device = DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0);
     let mut store = DeviceActivationStore::new(ActivationStoreCapacity::new(64), device);
     let id = committed_at(&mut store, device, 2);
     assert!(matches!(

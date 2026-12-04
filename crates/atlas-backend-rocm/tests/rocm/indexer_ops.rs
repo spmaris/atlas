@@ -40,7 +40,7 @@ fn gpu() -> RocmDeviceMemory {
     let devices = ok(RocmBackend::new().enumerate_devices());
     let device = ok(select_device(
         &devices,
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     ok(RocmDeviceMemory::open(device))
 }

@@ -104,7 +104,10 @@ impl<A: DeviceAllocation> DeviceStore<A> {
                 self.reservation = None;
                 Ok(())
             }
-            Err(error) => Err(DeviceStoreCommitFailure { error, staged }),
+            Err(error) => Err(DeviceStoreCommitFailure {
+                error: Box::new(error),
+                staged,
+            }),
         }
     }
 

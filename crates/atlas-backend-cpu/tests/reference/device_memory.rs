@@ -1,6 +1,5 @@
 use atlas_backend::{
-    BackendError, BackendKind, DeviceAllocation, DeviceKind, DeviceMemoryBackend,
-    DeviceMemoryOperation,
+    BackendError, DeviceAllocation, DeviceKind, DeviceMemoryBackend, DeviceMemoryOperation,
 };
 use atlas_backend_cpu::{
     AllocationSerial, DeviceMemoryEvent, DeviceMemoryOutcome, ReferenceDeviceMemory,
@@ -31,7 +30,7 @@ fn reference_memory_is_explicitly_host_backed_and_not_a_gpu() {
     let memory = ReferenceDeviceMemory::new();
 
     let device = memory.device();
-    assert_eq!(device.backend(), BackendKind::Cpu);
+    assert_eq!(device.backend(), atlas_backend_cpu::CPU_BACKEND);
     assert_eq!(device.kind(), DeviceKind::Cpu);
     assert!(!device.is_integrated());
     assert_eq!(device.architecture(), None);

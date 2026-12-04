@@ -42,7 +42,7 @@ fn rocm_packed_f4_rows_and_partial_blocks_match_cpu() {
         .unwrap_or(0);
     let device = ok(select_device(
         &ok(RocmBackend::new().enumerate_devices()),
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     println!(
         "Atlas DeviceId={:?} ROCm ordinal={ordinal} device={} architecture={}",
@@ -128,7 +128,7 @@ fn rocm_packed_f4_block_then_scale_order_is_bit_exact_with_cpu() {
         .unwrap_or(0);
     let device = ok(select_device(
         &ok(RocmBackend::new().enumerate_devices()),
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     let mut rocm = ok(RocmDeviceMemory::open(device));
     let mut cpu = ReferenceDeviceMemory::new();

@@ -250,7 +250,7 @@ fn activation_quarantine_eviction_composite_preserves_release_and_accounting_err
 
 #[test]
 fn embedding_cleanup_multiple_allocations_continues_and_preserves_store_failures() {
-    let device = atlas_backend::DeviceId::new(atlas_backend::BackendKind::Cpu, 0);
+    let device = atlas_backend::DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0);
     let mut store = DeviceActivationStore::new(ActivationStoreCapacity::new(8), device);
     let activation = require_ok(store.reserve(8));
     let mut backend = ReferenceDeviceMemory::with_reported_capacity_and_fault_plan(

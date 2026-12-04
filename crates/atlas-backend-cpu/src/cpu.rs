@@ -1,5 +1,7 @@
 use atlas_backend::{BackendError, BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceKind};
 
+pub const CPU_BACKEND: BackendKind = BackendKind::new("cpu");
+
 pub struct CpuBackend;
 
 impl CpuBackend {
@@ -17,12 +19,12 @@ impl Default for CpuBackend {
 
 impl DeviceDiscovery for CpuBackend {
     fn backend_kind(&self) -> BackendKind {
-        BackendKind::Cpu
+        CPU_BACKEND
     }
 
     fn enumerate_devices(&self) -> Result<Vec<DeviceInfo>, BackendError> {
         Ok(vec![DeviceInfo::new(
-            DeviceId::new(BackendKind::Cpu, 0),
+            DeviceId::new(CPU_BACKEND, 0),
             "Atlas CPU reference".to_owned(),
             None,
             0,

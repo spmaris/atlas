@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use atlas_backend::{
-    BackendError, BackendKind, BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend, DeviceId,
+    BackendError, BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend, DeviceId,
     DeviceMemoryBackend, EmbeddingExecutionBackend, HyperConnectionExecutionBackend,
     LinearExecutionBackend, MultiplyExecutionBackend, PackedF4ExecutionBackend,
     ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
@@ -1685,7 +1685,7 @@ pub(crate) mod real {
         };
         match select_device(
             &devices,
-            DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+            DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
         ) {
             Ok(device) => Ok((device.clone(), ordinal)),
             Err(source) => Err(HarnessError::DeviceUnavailable { source }),
@@ -1761,7 +1761,7 @@ pub(crate) mod real {
         };
         drop(plan);
         drop(checkpoint);
-        let requested = DeviceId::new(BackendKind::Rocm, ordinal);
+        let requested = DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal);
 
         let first = match rocm_forward(&device, capacities, qat) {
             Ok(value) => value,
@@ -2014,7 +2014,7 @@ mod cpu_reference {
         };
         print_evidence("cpu run", &evidence);
         assert_run_is_consistent(&requirement, layers, &evidence);
-        assert_eq!(evidence.device.backend(), BackendKind::Cpu);
+        assert_eq!(evidence.device.backend(), atlas_backend_cpu::CPU_BACKEND);
         assert_cold_accounting("cpu run", &expected, &evidence, Some(&evidence.device));
         let reference = match run_oracle(layers, numerics) {
             Ok(value) => value,

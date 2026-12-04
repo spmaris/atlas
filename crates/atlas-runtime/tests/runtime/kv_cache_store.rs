@@ -1,4 +1,4 @@
-use atlas_backend::{BackendKind, DeviceAllocation, DeviceId, DeviceMemoryOperation};
+use atlas_backend::{DeviceAllocation, DeviceId, DeviceMemoryOperation};
 use atlas_backend_cpu::{
     AllocationSerial, DeviceMemoryEvent, ReferenceDeviceMemory, ReferenceFaultPlan,
     ReferenceMemoryProbe, ReleaseKind,
@@ -42,7 +42,7 @@ impl DeviceAllocation for TestAllocation {
 }
 
 fn cpu() -> DeviceId {
-    DeviceId::new(BackendKind::Cpu, 0)
+    DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0)
 }
 
 fn allocation(device: DeviceId, bytes: u64) -> TestAllocation {
@@ -256,7 +256,7 @@ fn commit_publishes_atomically_with_zero_committed_rows() {
 
 #[test]
 fn failed_commit_publishes_nothing_and_hands_the_staged_allocation_back() {
-    let other = DeviceId::new(BackendKind::Cpu, 1);
+    let other = DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 1);
     let mut candidates: Vec<(StagedKvCache<TestAllocation>, &str)> = Vec::new();
     candidates.push((
         staged(KvCacheId::new(7), geometry(), 64),

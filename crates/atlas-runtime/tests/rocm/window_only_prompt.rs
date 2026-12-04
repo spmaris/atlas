@@ -6,7 +6,7 @@
 use atlas_testkit::deepseek_adapter_fixture as adapter_fixture;
 use atlas_testkit::latent_fixture as fixture;
 
-use atlas_backend::{BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, select_device};
+use atlas_backend::{DeviceDiscovery, DeviceId, DeviceSelection, select_device};
 use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
 use atlas_core::{ExecutionTraceId, TokenId};
@@ -57,7 +57,7 @@ fn rocm_window_only_prompt_generation_matches_the_cpu_reference() {
         .unwrap_or(0);
     let device = ok(select_device(
         &ok(RocmBackend::new().enumerate_devices()),
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     let t = adapter_fixture::adapter_tiny_window_only(SEED);
     let cpu = prompt_on_cpu(&t, ReferenceDeviceMemory::with_reported_capacity(1 << 28));

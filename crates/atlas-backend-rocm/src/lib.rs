@@ -1,40 +1,53 @@
-#![cfg(feature = "rocm")]
 #![allow(
     clippy::question_mark,
     reason = "Atlas requires explicit match-based Result propagation at subsystem boundaries"
 )]
 
+pub const ROCM_BACKEND: atlas_backend::BackendKind = atlas_backend::BackendKind::new("rocm");
+
+#[cfg(feature = "rocm")]
 mod ffi;
+#[cfg(feature = "rocm")]
 mod memory;
+#[cfg(feature = "rocm")]
 mod sysfs;
 
+#[cfg(feature = "rocm")]
 pub use memory::{RocmAllocation, RocmDeviceMemory};
 
+#[cfg(feature = "rocm")]
 use std::os::raw::c_char;
+#[cfg(feature = "rocm")]
 use std::path::Path;
 
+#[cfg(feature = "rocm")]
 use atlas_backend::{BackendError, BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceKind};
+#[cfg(feature = "rocm")]
 use ffi::{
     ABI_VERSION, PCI_ADDRESS_CAPACITY, RawRocmDeviceV1, TEXT_CAPACITY, atlas_hip_device_count_v1,
     atlas_hip_device_info_v1, atlas_hip_error_details_v1,
 };
 
+#[cfg(feature = "rocm")]
 pub struct RocmBackend;
+#[cfg(feature = "rocm")]
 impl RocmBackend {
     #[must_use]
     pub const fn new() -> Self {
         Self
     }
 }
+#[cfg(feature = "rocm")]
 impl Default for RocmBackend {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(feature = "rocm")]
 impl DeviceDiscovery for RocmBackend {
     fn backend_kind(&self) -> BackendKind {
-        BackendKind::Rocm
+        ROCM_BACKEND
     }
     fn enumerate_devices(&self) -> Result<Vec<DeviceInfo>, BackendError> {
         let mut count = 0_u32;
@@ -65,6 +78,7 @@ impl DeviceDiscovery for RocmBackend {
     }
 }
 
+#[cfg(feature = "rocm")]
 fn hip_status(operation: &'static str, status: i32) -> BackendError {
     let (name, message) = hip_error_text(status);
     BackendError::HipStatus {
@@ -75,6 +89,7 @@ fn hip_status(operation: &'static str, status: i32) -> BackendError {
     }
 }
 
+#[cfg(feature = "rocm")]
 pub(crate) fn hip_error_text(status: i32) -> (String, String) {
     let mut name = [0 as c_char; TEXT_CAPACITY];
     let mut message = [0 as c_char; TEXT_CAPACITY];
@@ -115,6 +130,7 @@ pub(crate) fn hip_error_text(status: i32) -> (String, String) {
     (name, message)
 }
 
+#[cfg(feature = "rocm")]
 pub(crate) fn convert_raw_rocm_device(raw: RawRocmDeviceV1) -> Result<DeviceInfo, BackendError> {
     if raw.abi_version != ABI_VERSION {
         return Err(BackendError::AbiMismatch {
@@ -135,7 +151,7 @@ pub(crate) fn convert_raw_rocm_device(raw: RawRocmDeviceV1) -> Result<DeviceInfo
         None => None,
     };
     Ok(DeviceInfo::new(
-        DeviceId::new(BackendKind::Rocm, raw.ordinal),
+        DeviceId::new(ROCM_BACKEND, raw.ordinal),
         name,
         Some(architecture),
         raw.total_memory,
@@ -148,6 +164,7 @@ pub(crate) fn convert_raw_rocm_device(raw: RawRocmDeviceV1) -> Result<DeviceInfo
     .with_used_memory(used_memory))
 }
 
+#[cfg(feature = "rocm")]
 fn decode_pci_address(value: &[c_char; PCI_ADDRESS_CAPACITY]) -> Option<String> {
     let end = match value.iter().position(|byte| *byte == 0) {
         Some(value) => value,
@@ -160,6 +177,7 @@ fn decode_pci_address(value: &[c_char; PCI_ADDRESS_CAPACITY]) -> Option<String> 
     String::from_utf8(bytes).ok()
 }
 
+#[cfg(feature = "rocm")]
 fn decode_text(
     value: &[c_char; TEXT_CAPACITY],
     field: &'static str,
@@ -175,5 +193,6 @@ fn decode_text(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rocm"))]
+#[cfg(feature = "rocm")]
 mod tests;

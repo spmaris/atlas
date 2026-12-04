@@ -1,16 +1,17 @@
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum BackendKind {
-    Cpu,
-    Rocm,
-}
+/// The name is the stable lower-case identifier used in diagnostics and CLI
+/// output. Ordering is by name and is the last tie-break of device selection.
+pub struct BackendKind(&'static str);
 
 impl BackendKind {
     #[must_use]
+    pub const fn new(name: &'static str) -> Self {
+        Self(name)
+    }
+
+    #[must_use]
     pub const fn name(self) -> &'static str {
-        match self {
-            Self::Cpu => "cpu",
-            Self::Rocm => "rocm",
-        }
+        self.0
     }
 }
 

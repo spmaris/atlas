@@ -14,7 +14,7 @@ mod packed_f4;
 mod prefix_attention;
 mod quantization;
 
-pub use cpu::CpuBackend;
+pub use cpu::{CPU_BACKEND, CpuBackend};
 pub use memory::{
     AllocationSerial, DeviceMemoryEvent, DeviceMemoryOutcome, ReferenceAllocation,
     ReferenceDeviceMemory, ReferenceEvent, ReferenceFaultPlan, ReferenceMemoryProbe,

@@ -215,9 +215,7 @@ fn real_layer0_wq_a_matches_oracle_on_cpu_and_rocm() {
 
     #[cfg(feature = "rocm")]
     {
-        use atlas_backend::{
-            BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, select_device,
-        };
+        use atlas_backend::{DeviceDiscovery, DeviceId, DeviceSelection, select_device};
         use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
         let ordinal = match std::env::var("ATLAS_ROCM_TEST_ORDINAL") {
             Ok(value) => ok(value.parse::<u32>()),
@@ -225,7 +223,7 @@ fn real_layer0_wq_a_matches_oracle_on_cpu_and_rocm() {
         };
         let device = ok(select_device(
             &ok(RocmBackend::new().enumerate_devices()),
-            DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+            DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
         ));
         println!(
             "Atlas DeviceId={:?} ROCm ordinal={ordinal} device={} architecture={}",

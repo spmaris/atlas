@@ -1,4 +1,3 @@
-use atlas_backend::BackendKind;
 use atlas_testkit::ok;
 
 use super::*;
@@ -22,7 +21,7 @@ impl DeviceAllocation for TestAllocation {
 }
 
 fn cpu() -> DeviceId {
-    DeviceId::new(BackendKind::Cpu, 0)
+    DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0)
 }
 
 /// 4 rows of 1 head x 2 dimensions of F32: 8 bytes per row, 32 in total.

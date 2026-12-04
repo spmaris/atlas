@@ -1,4 +1,4 @@
-use atlas_backend::{BackendKind, DeviceAllocation, DeviceId};
+use atlas_backend::{DeviceAllocation, DeviceId};
 use atlas_core::{KvCacheId, StoredDType};
 use atlas_runtime::{
     DeviceKvCacheSpan, KvCacheGeometry, KvCacheRole, KvCacheStore, KvCacheStoreCapacity,
@@ -12,7 +12,7 @@ struct TestAllocation {
 
 impl DeviceAllocation for TestAllocation {
     fn device_id(&self) -> DeviceId {
-        DeviceId::new(BackendKind::Cpu, 0)
+        DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0)
     }
 
     fn byte_len(&self) -> u64 {
@@ -45,7 +45,7 @@ fn commit(
     let mut staged = StagedKvCache::new(
         id,
         geometry,
-        DeviceId::new(BackendKind::Cpu, 0),
+        DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0),
         DeviceKvCacheSpan::new(0, 0, bytes),
     );
     staged.push_allocation(TestAllocation { bytes }, bytes);
@@ -77,7 +77,7 @@ fn two_plane_total_is_twice_the_plane_and_overflow_is_refused() {
 fn plane_views_cover_only_committed_rows_and_generic_views_refuse_two_plane() {
     let mut store = KvCacheStore::new(
         KvCacheStoreCapacity::new(96),
-        DeviceId::new(BackendKind::Cpu, 0),
+        DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0),
     );
     let id = commit(&mut store, planes(3), 96);
     assert_eq!(ok(store.committed_key_rows_view(id)).rows(), 0);
@@ -116,7 +116,7 @@ fn plane_views_cover_only_committed_rows_and_generic_views_refuse_two_plane() {
 fn plane_views_refuse_single_plane_roles_and_unknown_ids() {
     let mut store = KvCacheStore::new(
         KvCacheStoreCapacity::new(96),
-        DeviceId::new(BackendKind::Cpu, 0),
+        DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0),
     );
     let shared = KvCacheGeometry::new(0, KvCacheRole::KeyValue, 3, 2, 2, StoredDType::F32);
     let id = commit(&mut store, shared, 48);
@@ -138,7 +138,7 @@ fn plane_views_refuse_single_plane_roles_and_unknown_ids() {
 fn available_bytes_is_zero_only_when_the_partition_is_used_up() {
     let mut store = KvCacheStore::new(
         KvCacheStoreCapacity::new(96),
-        DeviceId::new(BackendKind::Cpu, 0),
+        DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0),
     );
     assert_eq!(store.available_bytes(), 96);
     commit(&mut store, planes(2), 64);

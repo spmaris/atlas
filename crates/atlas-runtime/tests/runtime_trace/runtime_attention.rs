@@ -415,7 +415,7 @@ fn shutdown_failure_uses_one_fallback_and_continues_releasing_other_owners() {
 #[ignore = "requires accessible ROCm hardware and /dev/kfd"]
 fn rocm_whole_prefix_matches_cpu_and_retains_only_input_and_final_output() {
     let _guard = ok(TEST_LOCK.lock());
-    use atlas_backend::{BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, select_device};
+    use atlas_backend::{DeviceDiscovery, DeviceId, DeviceSelection, select_device};
     use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
     let ordinal = std::env::var("ATLAS_ROCM_TEST_ORDINAL")
         .map(|s| ok(s.parse()))
@@ -423,7 +423,7 @@ fn rocm_whole_prefix_matches_cpu_and_retains_only_input_and_final_output() {
     let devices = ok(RocmBackend::new().enumerate_devices());
     let device = ok(select_device(
         &devices,
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     println!(
         "Atlas DeviceId={:?} ROCm ordinal={} device={} architecture={}",

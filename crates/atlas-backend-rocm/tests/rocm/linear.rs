@@ -18,7 +18,7 @@ fn rocm_linear_f32_bf16_matches_cpu_oracle() {
     let devices = ok(RocmBackend::new().enumerate_devices());
     let device = ok(select_device(
         &devices,
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     println!(
         "Atlas DeviceId={:?} ROCm ordinal={} device={} architecture={}",
@@ -164,7 +164,7 @@ fn rocm_linear_blocked_accumulation_is_bit_identical_to_the_cpu_reference() {
     let devices = ok(RocmBackend::new().enumerate_devices());
     let device = ok(select_device(
         &devices,
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     println!(
         "Atlas DeviceId={:?} ROCm ordinal={ordinal} device={}",

@@ -8,7 +8,7 @@ use atlas_backend::{
     BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceKind, DeviceMemoryBackend,
     DeviceSelection,
 };
-use atlas_backend_cpu::{CpuBackend, ReferenceDeviceMemory};
+use atlas_backend_cpu::{CPU_BACKEND, CpuBackend, ReferenceDeviceMemory};
 #[cfg(feature = "rocm")]
 use atlas_backend_rocm::RocmBackend;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
@@ -213,14 +213,18 @@ fn emit_device(device: &DeviceInfo) -> Result<(), CliError> {
     ))
 }
 
+/// The ROCm backend identity; the ROCm crate is an optional dependency, so selection parsing
+/// cannot name its constant when the feature is off.
+const ROCM_BACKEND: BackendKind = BackendKind::new("rocm");
+
 fn parse_selection(value: &str, choice: BackendChoice) -> Result<DeviceSelection, CliError> {
     if value == "automatic" {
         return Ok(DeviceSelection::Automatic);
     }
     if let Some((backend, ordinal)) = value.split_once(':') {
         let backend = match backend {
-            "cpu" => BackendKind::Cpu,
-            "rocm" => BackendKind::Rocm,
+            "cpu" => CPU_BACKEND,
+            "rocm" => ROCM_BACKEND,
             _ => {
                 return Err(CliError::InvalidDeviceBackend {
                     value: backend.to_owned(),
@@ -239,8 +243,8 @@ fn parse_selection(value: &str, choice: BackendChoice) -> Result<DeviceSelection
         Ok(_) if matches!(choice, BackendChoice::All) => Err(CliError::AmbiguousOrdinalSelection),
         Ok(ordinal) => {
             let backend = match choice {
-                BackendChoice::Cpu => BackendKind::Cpu,
-                BackendChoice::Rocm => BackendKind::Rocm,
+                BackendChoice::Cpu => CPU_BACKEND,
+                BackendChoice::Rocm => ROCM_BACKEND,
                 BackendChoice::All => return Err(CliError::AmbiguousOrdinalSelection),
             };
             Ok(DeviceSelection::Exact(DeviceId::new(backend, ordinal)))

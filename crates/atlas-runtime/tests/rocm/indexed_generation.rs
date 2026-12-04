@@ -8,7 +8,7 @@ use atlas_testkit::latent_fixture as fixture;
 
 use std::collections::BTreeMap;
 
-use atlas_backend::{BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, select_device};
+use atlas_backend::{DeviceDiscovery, DeviceId, DeviceSelection, select_device};
 use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
 use atlas_core::{
     DynamicBlockFp8Ue8m0Policy, ExecutionTraceId, OutputRounding, QuantizedInputPolicy, TokenId,
@@ -51,7 +51,7 @@ fn compare(policy: Option<QuantizedInputPolicy>, numerics: NumericsMode) {
         .unwrap_or(0);
     let device = ok(select_device(
         &ok(RocmBackend::new().enumerate_devices()),
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     let t = adapter_fixture::adapter_tiny(SEED);
     let index = t.index();

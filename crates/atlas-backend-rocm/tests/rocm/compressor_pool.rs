@@ -72,7 +72,7 @@ fn rocm_compressor_pool_matches_cpu() {
     let devices = ok(RocmBackend::new().enumerate_devices());
     let device = ok(select_device(
         &devices,
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     let mut gpu = ok(RocmDeviceMemory::open(device));
     let mut cpu = ReferenceDeviceMemory::with_reported_capacity(1 << 20);

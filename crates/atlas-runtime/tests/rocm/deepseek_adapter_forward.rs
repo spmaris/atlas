@@ -9,8 +9,8 @@ use atlas_testkit::latent_fixture as fixture;
 use std::time::Instant;
 
 use atlas_backend::{
-    BackendError, BackendKind, BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend,
-    DeviceDiscovery, DeviceId, DeviceMemoryBackend, DeviceSelection, EmbeddingExecutionBackend,
+    BackendError, BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend, DeviceDiscovery,
+    DeviceId, DeviceMemoryBackend, DeviceSelection, EmbeddingExecutionBackend,
     HyperConnectionExecutionBackend, LinearExecutionBackend, MultiplyExecutionBackend,
     PackedF4ExecutionBackend, ResidualExecutionBackend, RmsNormalizationExecutionBackend,
     RotaryExecutionBackend, RouterScoreReadbackBackend, ScaleExecutionBackend,
@@ -172,7 +172,7 @@ fn rocm_adapter_forward_matches_the_cpu_reference() {
         .unwrap_or(0);
     let device = ok(select_device(
         &ok(RocmBackend::new().enumerate_devices()),
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     println!(
         "Atlas DeviceId={:?} ROCm ordinal={ordinal} device={} architecture={}",
@@ -240,7 +240,7 @@ fn rocm_qat_adapter_forward_matches_the_cpu_reference() {
         .unwrap_or(0);
     let device = ok(select_device(
         &ok(RocmBackend::new().enumerate_devices()),
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     let policy = QuantizedInputPolicy::DynamicBlockFp8Ue8m0(ok(DynamicBlockFp8Ue8m0Policy::new(
         128,

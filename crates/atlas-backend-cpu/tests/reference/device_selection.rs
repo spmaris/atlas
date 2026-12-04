@@ -4,6 +4,8 @@ use atlas_backend::{
 };
 use atlas_backend_cpu::CpuBackend;
 
+const ROCM_BACKEND: BackendKind = BackendKind::new("rocm");
+
 const GIB: u64 = 1024 * 1024 * 1024;
 
 fn device(backend: BackendKind, ordinal: u32, memory_gib: u64, kind: DeviceKind) -> DeviceInfo {
@@ -17,7 +19,7 @@ fn device(backend: BackendKind, ordinal: u32, memory_gib: u64, kind: DeviceKind)
 }
 
 fn gpu(ordinal: u32, memory_gib: u64, kind: DeviceKind) -> DeviceInfo {
-    device(BackendKind::Rocm, ordinal, memory_gib, kind)
+    device(ROCM_BACKEND, ordinal, memory_gib, kind)
 }
 
 use atlas_testkit::ok as require_ok;
@@ -29,7 +31,7 @@ fn automatic_selection_prefers_discrete_over_integrated() {
         gpu(1, 24, DeviceKind::Discrete),
     ];
     let selected = require_ok(select_device(&devices, DeviceSelection::Automatic));
-    assert_eq!(selected.id(), DeviceId::new(BackendKind::Rocm, 1));
+    assert_eq!(selected.id(), DeviceId::new(ROCM_BACKEND, 1));
 }
 
 #[test]
@@ -41,7 +43,7 @@ fn automatic_selection_uses_memory_then_lower_ordinal_as_tie_breaks() {
     ];
     assert_eq!(
         require_ok(select_device(&devices, DeviceSelection::Automatic)).id(),
-        DeviceId::new(BackendKind::Rocm, 1)
+        DeviceId::new(ROCM_BACKEND, 1)
     );
 }
 
@@ -53,28 +55,28 @@ fn automatic_selection_supports_integrated_only_hosts() {
     ];
     assert_eq!(
         require_ok(select_device(&devices, DeviceSelection::Automatic)).id(),
-        DeviceId::new(BackendKind::Rocm, 2)
+        DeviceId::new(ROCM_BACKEND, 2)
     );
 }
 
 #[test]
 fn exact_selection_uses_backend_and_ordinal_on_a_mixed_list() {
     let devices = vec![
-        device(BackendKind::Cpu, 0, 0, DeviceKind::Cpu),
+        device(atlas_backend_cpu::CPU_BACKEND, 0, 0, DeviceKind::Cpu),
         gpu(0, 24, DeviceKind::Discrete),
     ];
     let selected = require_ok(select_device(
         &devices,
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, 0)),
+        DeviceSelection::Exact(DeviceId::new(ROCM_BACKEND, 0)),
     ));
 
-    assert_eq!(selected.backend(), BackendKind::Rocm);
+    assert_eq!(selected.backend(), ROCM_BACKEND);
     assert_eq!(selected.ordinal(), 0);
 }
 
 #[test]
 fn exact_selection_rejects_an_unknown_device_identity() {
-    let id = DeviceId::new(BackendKind::Cpu, 0);
+    let id = DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0);
     let result = select_device(
         &[gpu(0, 24, DeviceKind::Discrete)],
         DeviceSelection::Exact(id),
@@ -96,6 +98,9 @@ fn cpu_discovery_reports_a_distinct_cpu_device_kind() {
     let discovery = CpuBackend::new();
     let devices = require_ok(discovery.enumerate_devices());
     assert_eq!(devices.len(), 1);
-    assert_eq!(devices[0].id(), DeviceId::new(BackendKind::Cpu, 0));
+    assert_eq!(
+        devices[0].id(),
+        DeviceId::new(atlas_backend_cpu::CPU_BACKEND, 0)
+    );
     assert_eq!(devices[0].kind(), DeviceKind::Cpu);
 }

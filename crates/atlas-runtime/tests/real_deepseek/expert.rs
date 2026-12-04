@@ -214,7 +214,7 @@ fn one_real_packed_expert_matches_f32_storage_oracle() {
         .unwrap_or(0);
     let device = ok(select_device(
         &ok(RocmBackend::new().enumerate_devices()),
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     println!(
         "Atlas DeviceId={:?} ROCm ordinal={ordinal} device={} architecture={} selected_group={} layer=0 selection_rank=0 initial_source=StorageLoad movement=StorageToHostToDevice",

@@ -1,11 +1,11 @@
 use std::time::Instant;
 
 use atlas_backend::{
-    BackendKind, DeviceDiscovery, DeviceId, DeviceMemoryBackend, DeviceSelection,
-    EmbeddingExecutionBackend, LinearExecutionBackend, MultiplyExecutionBackend,
-    PackedF4ExecutionBackend, ResidualExecutionBackend, RmsNormalizationExecutionBackend,
-    RotaryExecutionBackend, RouterScoreReadbackBackend, ScaleExecutionBackend,
-    SiluExecutionBackend, SingleTokenAttentionExecutionBackend, select_device,
+    DeviceDiscovery, DeviceId, DeviceMemoryBackend, DeviceSelection, EmbeddingExecutionBackend,
+    LinearExecutionBackend, MultiplyExecutionBackend, PackedF4ExecutionBackend,
+    ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
+    RouterScoreReadbackBackend, ScaleExecutionBackend, SiluExecutionBackend,
+    SingleTokenAttentionExecutionBackend, select_device,
 };
 use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
@@ -210,7 +210,7 @@ fn rocm_synthetic_forward_pass_matches_cpu_reference() {
     let devices = ok(RocmBackend::new().enumerate_devices());
     let device = ok(select_device(
         &devices,
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     println!(
         "Atlas DeviceId={:?} ROCm ordinal={ordinal} device={} architecture={}",
@@ -430,7 +430,7 @@ fn rocm_four_stream_embedding_rows_are_bit_identical_to_cpu() {
     let devices = ok(RocmBackend::new().enumerate_devices());
     let device = ok(select_device(
         &devices,
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     let streams = ok(atlas_core::ResidualStreams::new(4));
     let config = SyntheticMoeConfig::tiny();

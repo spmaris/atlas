@@ -6,9 +6,9 @@ use atlas_backend::{
     BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceSelection, ModelBackend,
     select_device,
 };
-use atlas_backend_cpu::{CpuBackend, ReferenceDeviceMemory};
+use atlas_backend_cpu::{CPU_BACKEND, CpuBackend, ReferenceDeviceMemory};
 #[cfg(feature = "rocm")]
-use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
+use atlas_backend_rocm::{ROCM_BACKEND, RocmBackend, RocmDeviceMemory};
 use atlas_checkpoint::CheckpointIndex;
 use atlas_core::{DynamicBlockFp8Ue8m0Policy, ModelPlan, OutputRounding, QuantizedInputPolicy};
 use atlas_models::{
@@ -192,7 +192,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
                 Ok(value) => value,
                 Err(source) => return Err(CliError::Backend(source)),
             };
-            let device = match select(&devices, BackendKind::Cpu, args.select) {
+            let device = match select(&devices, CPU_BACKEND, args.select) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
@@ -247,7 +247,7 @@ fn run_rocm(
         Ok(value) => value,
         Err(source) => return Err(CliError::Backend(source)),
     };
-    let device = match select(&devices, BackendKind::Rocm, args.select) {
+    let device = match select(&devices, ROCM_BACKEND, args.select) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };

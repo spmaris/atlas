@@ -206,13 +206,13 @@ impl<A> StagedDeviceWeightGroup<A> {
 }
 
 pub struct DeviceStoreCommitFailure<A> {
-    error: DeviceStoreError,
+    error: Box<DeviceStoreError>,
     staged: StagedDeviceWeightGroup<A>,
 }
 
 impl<A> DeviceStoreCommitFailure<A> {
     #[must_use]
-    pub const fn error(&self) -> &DeviceStoreError {
+    pub fn error(&self) -> &DeviceStoreError {
         &self.error
     }
 
@@ -222,7 +222,7 @@ impl<A> DeviceStoreCommitFailure<A> {
     }
 
     pub(crate) fn into_parts(self) -> (DeviceStoreError, StagedDeviceWeightGroup<A>) {
-        (self.error, self.staged)
+        (*self.error, self.staged)
     }
 }
 

@@ -58,7 +58,7 @@ fn rocm_latent_attention_primitives_match_cpu_within_the_documented_tolerance() 
         .unwrap_or(0);
     let device = ok(select_device(
         &ok(RocmBackend::new().enumerate_devices()),
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     println!(
         "Atlas DeviceId={:?} ROCm ordinal={ordinal} device={} architecture={}",
@@ -191,7 +191,7 @@ fn rocm_blocked_dots_beyond_one_round_of_partials_match_cpu() {
         .unwrap_or(0);
     let device = ok(select_device(
         &ok(RocmBackend::new().enumerate_devices()),
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     let mut gpu = ok(RocmDeviceMemory::open(device));
     let mut cpu = ReferenceDeviceMemory::new();
@@ -241,7 +241,7 @@ fn rocm_sink_attention_across_key_tiles_matches_cpu() {
         .unwrap_or(0);
     let device = ok(select_device(
         &ok(RocmBackend::new().enumerate_devices()),
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     let mut gpu = ok(RocmDeviceMemory::open(device));
     let mut cpu = ReferenceDeviceMemory::new();

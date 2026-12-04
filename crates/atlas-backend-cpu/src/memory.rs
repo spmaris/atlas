@@ -1016,7 +1016,7 @@ impl DeviceMemoryBackend for ReferenceDeviceMemory {
 
 fn reference_device(ordinal: u32, total_memory: u64) -> DeviceInfo {
     DeviceInfo::new(
-        DeviceId::new(BackendKind::Cpu, ordinal),
+        DeviceId::new(crate::CPU_BACKEND, ordinal),
         "Atlas reference host-backed device memory".to_owned(),
         None,
         total_memory,

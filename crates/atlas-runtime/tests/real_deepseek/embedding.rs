@@ -1,6 +1,6 @@
 use std::{fs, path::PathBuf, time::Instant};
 
-use atlas_backend::{BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, select_device};
+use atlas_backend::{DeviceDiscovery, DeviceId, DeviceSelection, select_device};
 use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{StoredDType, TokenId};
@@ -23,7 +23,7 @@ fn intended_device() -> DeviceId {
         },
         Err(_) => 0,
     };
-    DeviceId::new(BackendKind::Rocm, ordinal)
+    DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)
 }
 
 fn bf16_prefix_to_f32(bytes: &[u8]) -> Vec<u8> {

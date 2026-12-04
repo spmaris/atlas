@@ -1,8 +1,8 @@
 use std::time::Instant;
 
 use atlas_backend::{
-    BackendKind, DeviceAllocationView, DeviceAllocationViewMut, DeviceDiscovery, DeviceId,
-    DeviceMemoryBackend, DeviceSelection, EmbeddingExecutionBackend, select_device,
+    DeviceAllocationView, DeviceAllocationViewMut, DeviceDiscovery, DeviceId, DeviceMemoryBackend,
+    DeviceSelection, EmbeddingExecutionBackend, select_device,
 };
 use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
 use atlas_core::{StoredDType, TokenId};
@@ -17,7 +17,7 @@ fn intended_device() -> DeviceId {
         },
         Err(_) => 0,
     };
-    DeviceId::new(BackendKind::Rocm, ordinal)
+    DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)
 }
 
 fn f32_bytes(values: &[f32]) -> Vec<u8> {

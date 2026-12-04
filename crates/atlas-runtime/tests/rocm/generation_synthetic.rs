@@ -3,7 +3,7 @@
     reason = "shared support files are included whole; this target uses a subset"
 )]
 
-use atlas_backend::{BackendKind, DeviceDiscovery, DeviceId, DeviceSelection, select_device};
+use atlas_backend::{DeviceDiscovery, DeviceId, DeviceSelection, select_device};
 use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
 use atlas_core::{ExecutionTraceId, TokenId, TokenPosition};
@@ -72,7 +72,7 @@ fn rocm_generation_matches_the_cpu_runtime_and_the_reference() {
     let devices = ok(RocmBackend::new().enumerate_devices());
     let device = ok(select_device(
         &devices,
-        DeviceSelection::Exact(DeviceId::new(BackendKind::Rocm, ordinal)),
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, ordinal)),
     ));
     let (_d, _c, weights) = build_synthetic_checkpoint(&SyntheticMoeConfig::tiny());
     let mut past = [Vec::new(), Vec::new()];
