@@ -22,18 +22,18 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         execution: atlas_core::ExecutionContext,
         measurements: &mut crate::PreparationMeasurements,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
-        let expected = match self.expected_groups.get(&group) {
+        let expected = match self.weights.expected_groups.get(&group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
-        let state = match self.residency.state(group) {
+        let state = match self.weights.residency.state(group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
-        let store_present = self.host_store.group(group).is_some();
+        let store_present = self.weights.host_store.group(group).is_some();
         match (state.host(), store_present) {
             (TierState::Resident, true) => {
-                match self.host_store.validate_complete_group(
+                match self.weights.host_store.validate_complete_group(
                     group,
                     &expected.tensor_ids,
                     expected.byte_len,
@@ -80,17 +80,21 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             group_id = group.value(),
             bytes = expected.byte_len,
             tensor_count = expected.tensors.len(),
-            available_bytes = self.host_store.available_bytes(),
+            available_bytes = self.weights.host_store.available_bytes(),
             cache_result = "miss",
             "host weight-group cache miss"
         );
-        match self.host_store.reserve_group(group, expected.byte_len) {
+        match self
+            .weights
+            .host_store
+            .reserve_group(group, expected.byte_len)
+        {
             Ok(()) => {}
             Err(crate::HostStoreError::CapacityExceeded { .. }) => {
                 return Err(RuntimeError::InsufficientHostCapacity {
                     group,
                     required: expected.byte_len,
-                    available: self.host_store.available_bytes(),
+                    available: self.weights.host_store.available_bytes(),
                 });
             }
             Err(source) => {
@@ -98,13 +102,14 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             }
         }
         match self
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginHostLoad)
         {
             Ok(()) => {}
             Err(source) => {
                 return Err(cancel_host_reservation_after_begin_failure(
-                    &mut self.host_store,
+                    &mut self.weights.host_store,
                     group,
                     source,
                 ));
@@ -191,8 +196,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                         source,
                     };
                     return Err(fail_host_load(
-                        &mut self.host_store,
-                        &mut self.residency,
+                        &mut self.weights.host_store,
+                        &mut self.weights.residency,
                         group,
                         true,
                         primary,
@@ -219,23 +224,25 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             );
             buffers.push(HostTensorBuffer::new(tensor.id, payload));
         }
-        match self
-            .host_store
-            .commit_group(group, &expected.tensor_ids, expected.byte_len, buffers)
-        {
+        match self.weights.host_store.commit_group(
+            group,
+            &expected.tensor_ids,
+            expected.byte_len,
+            buffers,
+        ) {
             Ok(()) => {}
             Err(source) => {
                 let primary = RuntimeError::HostStore { group, source };
                 return Err(fail_host_load(
-                    &mut self.host_store,
-                    &mut self.residency,
+                    &mut self.weights.host_store,
+                    &mut self.weights.residency,
                     group,
                     true,
                     primary,
                 ));
             }
         }
-        match self.host_store.validate_complete_group(
+        match self.weights.host_store.validate_complete_group(
             group,
             &expected.tensor_ids,
             expected.byte_len,
@@ -244,14 +251,15 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Err(source) => {
                 let primary = RuntimeError::HostStore { group, source };
                 return Err(fail_committed_host_load(
-                    &mut self.host_store,
-                    &mut self.residency,
+                    &mut self.weights.host_store,
+                    &mut self.weights.residency,
                     group,
                     primary,
                 ));
             }
         }
         match self
+            .weights
             .residency
             .apply(group, ResidencyTransition::CompleteHostLoad)
         {
@@ -263,7 +271,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     operation_index,
                     group_id = group.value(),
                     loaded_bytes = expected.byte_len,
-                    resident_bytes = self.host_store.resident_bytes(),
+                    resident_bytes = self.weights.host_store.resident_bytes(),
                     "completed host weight-group load"
                 );
                 Ok(SchedulerActionOutcome::HostLoaded {
@@ -274,8 +282,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Err(source) => {
                 let primary = RuntimeError::Residency(source);
                 Err(fail_committed_host_load(
-                    &mut self.host_store,
-                    &mut self.residency,
+                    &mut self.weights.host_store,
+                    &mut self.weights.residency,
                     group,
                     primary,
                 ))

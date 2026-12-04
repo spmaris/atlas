@@ -100,11 +100,13 @@ fn ensure_device_detects_device_store_residency_disagreement_both_directions() {
 
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginDeviceTransfer),
     );
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::CompleteDeviceTransfer),
     );
@@ -143,11 +145,13 @@ fn ensure_device_detects_device_store_residency_disagreement_both_directions() {
     );
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginDeviceEviction),
     );
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::CompleteDeviceEviction),
     );
@@ -167,11 +171,13 @@ fn ensure_device_detects_host_store_residency_disagreement_both_directions() {
     let (_directory, mut runtime) = runtime_fixture(group);
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginHostLoad),
     );
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::CompleteHostLoad),
     );
@@ -199,11 +205,13 @@ fn ensure_device_detects_host_store_residency_disagreement_both_directions() {
     );
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginHostEviction),
     );
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::CompleteHostEviction),
     );
@@ -233,9 +241,10 @@ fn commit_failure_returns_staged_ownership_for_cleanup() {
         }),
     );
     let probe = runtime.device_memory.probe();
-    require_ok(runtime.device_store.reserve_group(group, 1));
+    require_ok(runtime.weights.device_store.reserve_group(group, 1));
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginDeviceTransfer),
     );
@@ -248,9 +257,9 @@ fn commit_failure_returns_staged_ownership_for_cleanup() {
     };
 
     let error = fail_device_staging(
-        &mut runtime.device_store,
+        &mut runtime.weights.device_store,
         &mut runtime.device_memory,
-        &mut runtime.residency,
+        &mut runtime.weights.residency,
         group,
         staged,
         primary,
@@ -263,9 +272,9 @@ fn commit_failure_returns_staged_ownership_for_cleanup() {
             ..
         }
     ));
-    assert!(runtime.device_store.group(group).is_none());
-    assert_eq!(runtime.device_store.reserved_bytes(), 0);
-    assert_eq!(runtime.device_store.reservation_group(), None);
+    assert!(runtime.weights.device_store.group(group).is_none());
+    assert_eq!(runtime.weights.device_store.reserved_bytes(), 0);
+    assert_eq!(runtime.weights.device_store.reservation_group(), None);
     assert!(matches!(
         runtime.residency_state(group).map(ResidencyState::device),
         Some(TierState::Failed(_))
@@ -301,13 +310,13 @@ fn completion_transition_failure_removes_committed_group_and_releases_allocation
         }),
     );
     let probe = runtime.device_memory.probe();
-    assert_eq!(runtime.device_store.resident_bytes(), 1);
+    assert_eq!(runtime.weights.device_store.resident_bytes(), 1);
     let primary = RuntimeError::Residency(crate::ResidencyError::UnknownGroup { group });
 
     let error = fail_committed_device_group(
-        &mut runtime.device_store,
+        &mut runtime.weights.device_store,
         &mut runtime.device_memory,
-        &mut runtime.residency,
+        &mut runtime.weights.residency,
         group,
         primary,
     );
@@ -326,8 +335,8 @@ fn completion_transition_failure_removes_committed_group_and_releases_allocation
         }
         other => panic!("expected a composite cleanup failure, got {other:?}"),
     }
-    assert!(runtime.device_store.group(group).is_none());
-    assert_eq!(runtime.device_store.resident_bytes(), 0);
+    assert!(runtime.weights.device_store.group(group).is_none());
+    assert_eq!(runtime.weights.device_store.resident_bytes(), 0);
     assert_eq!(explicit_release_kinds(&probe), vec![ReleaseKind::Explicit]);
 }
 
@@ -359,14 +368,14 @@ fn completion_transition_release_failure_quarantines_committed_capacity() {
         }),
     );
     let probe = runtime.device_memory.probe();
-    assert_eq!(runtime.device_store.resident_bytes(), 1);
-    assert_eq!(runtime.device_store.quarantined_bytes(), 0);
+    assert_eq!(runtime.weights.device_store.resident_bytes(), 1);
+    assert_eq!(runtime.weights.device_store.quarantined_bytes(), 0);
     let primary = RuntimeError::Residency(crate::ResidencyError::UnknownGroup { group });
 
     let error = fail_committed_device_group(
-        &mut runtime.device_store,
+        &mut runtime.weights.device_store,
         &mut runtime.device_memory,
-        &mut runtime.residency,
+        &mut runtime.weights.residency,
         group,
         primary,
     );
@@ -384,10 +393,10 @@ fn completion_transition_release_failure_quarantines_committed_capacity() {
         }
         other => panic!("expected a composite cleanup failure, got {other:?}"),
     }
-    assert!(runtime.device_store.group(group).is_none());
-    assert_eq!(runtime.device_store.resident_bytes(), 0);
-    assert_eq!(runtime.device_store.quarantined_bytes(), 1);
-    assert_eq!(runtime.device_store.available_bytes(), 0);
+    assert!(runtime.weights.device_store.group(group).is_none());
+    assert_eq!(runtime.weights.device_store.resident_bytes(), 0);
+    assert_eq!(runtime.weights.device_store.quarantined_bytes(), 1);
+    assert_eq!(runtime.weights.device_store.available_bytes(), 0);
     assert_eq!(
         explicit_release_kinds(&probe),
         vec![ReleaseKind::DropFallback]
@@ -412,14 +421,15 @@ fn device_recovery_rejects_active_reservation() {
     );
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginDeviceTransfer),
     );
-    require_ok(runtime.residency.apply(
+    require_ok(runtime.weights.residency.apply(
         group,
         ResidencyTransition::FailDevice(FailureKind::Transfer),
     ));
-    require_ok(runtime.device_store.reserve_group(group, 1));
+    require_ok(runtime.weights.device_store.reserve_group(group, 1));
 
     assert!(matches!(
         runtime.recover_device_group(group),
@@ -459,10 +469,11 @@ fn device_recovery_rejects_committed_buffers() {
     );
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginDeviceEviction),
     );
-    require_ok(runtime.residency.apply(
+    require_ok(runtime.weights.residency.apply(
         group,
         ResidencyTransition::FailDevice(FailureKind::Eviction),
     ));
@@ -494,6 +505,7 @@ fn host_eviction_is_rejected_during_device_loading() {
     );
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginDeviceTransfer),
     );

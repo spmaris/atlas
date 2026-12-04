@@ -153,7 +153,12 @@ fn failed_linear_commit_preserves_input_and_primary_error_with_optional_quaranti
             r.activation_store.quarantined_bytes(),
             if fail_release { 8 } else { 0 }
         );
-        assert!(r.device_store.group(WeightGroupId::new(2)).is_some());
+        assert!(
+            r.weights
+                .device_store
+                .group(WeightGroupId::new(2))
+                .is_some()
+        );
         let timeline = ok(probe.timeline());
         assert_eq!(
             timeline
@@ -179,6 +184,7 @@ fn linear_metadata_rejections_precede_allocation_and_preserve_stores() {
     for case in 0..7 {
         let (_dir, mut r, input) = fixture(ReferenceFaultPlan::new(), 3);
         let expected = r
+            .weights
             .expected_groups
             .get_mut(&WeightGroupId::new(2))
             .expect("head");
@@ -198,7 +204,12 @@ fn linear_metadata_rejections_precede_allocation_and_preserve_stores() {
         assert_eq!(ok(probe.timeline()).len(), before);
         assert!(r.activation_store.activation(input).is_some());
         assert_eq!(r.activation_store.reserved_bytes(), 0);
-        assert!(r.device_store.group(WeightGroupId::new(2)).is_some());
+        assert!(
+            r.weights
+                .device_store
+                .group(WeightGroupId::new(2))
+                .is_some()
+        );
     }
 }
 

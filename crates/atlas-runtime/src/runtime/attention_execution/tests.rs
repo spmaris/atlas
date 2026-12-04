@@ -142,7 +142,7 @@ fn each_intermediate_and_final_commit_failure_cleans_up_without_publication() {
         assert_eq!(r.activation_store.resident_bytes(), 16);
         assert_eq!(r.activation_store.reserved_bytes(), 0);
         assert_preserved(&r, input);
-        assert_eq!(r.device_store.resident_bytes(), 288);
+        assert_eq!(r.weights.device_store.resident_bytes(), 288);
     }
 }
 #[test]

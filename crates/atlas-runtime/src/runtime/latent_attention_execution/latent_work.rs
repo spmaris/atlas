@@ -20,7 +20,7 @@ where
         let group = c.group;
         // Disjoint field borrows: the stores are read while the backend runs.
         let activations = &self.activation_store;
-        let weights = &self.device_store;
+        let weights = &self.weights.device_store;
         let kv_store = &self.kv_cache_store;
         let backend_memory = &mut self.device_memory;
         let output = match staged.allocation_mut(0) {

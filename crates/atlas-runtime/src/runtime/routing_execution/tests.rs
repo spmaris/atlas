@@ -79,6 +79,7 @@ fn nothing_retained_but_the_input(s: &Scored) {
 fn selection_facts(s: &Scored, role: TensorRole) -> (TensorId, StoredDType, u64) {
     match s
         .runtime
+        .weights
         .expected_groups
         .get(&s.router_group)
         .and_then(|g| g.tensors.iter().find(|t| t.role == role))
@@ -89,7 +90,7 @@ fn selection_facts(s: &Scored, role: TensorRole) -> (TensorId, StoredDType, u64)
 }
 fn tamper(s: &mut Scored, role: TensorRole, dtype: Option<StoredDType>, len: Option<u64>) {
     let group = s.router_group;
-    match s.runtime.expected_groups.get_mut(&group) {
+    match s.runtime.weights.expected_groups.get_mut(&group) {
         Some(g) => {
             for t in g.tensors.iter_mut().filter(|t| t.role == role) {
                 if let Some(dtype) = dtype {

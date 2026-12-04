@@ -32,18 +32,18 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let started = Instant::now();
         let backend_kind = self.device_memory.device().backend().name();
         let device_ordinal = self.device_memory.device().ordinal();
-        let expected = match self.expected_groups.get(&group) {
+        let expected = match self.weights.expected_groups.get(&group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
-        let state = match self.residency.state(group) {
+        let state = match self.weights.residency.state(group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
-        let device_present = self.device_store.group(group).is_some();
+        let device_present = self.weights.device_store.group(group).is_some();
         match (state.device(), device_present) {
             (TierState::Resident, true) => {
-                match self.device_store.validate_complete_group(
+                match self.weights.device_store.validate_complete_group(
                     group,
                     &expected.tensor_ids,
                     expected.byte_len,
@@ -64,7 +64,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     operation_index,
                     group_id = group.value(),
                     transferred_bytes = 0_u64,
-                    resident_bytes = self.device_store.resident_bytes(),
+                    resident_bytes = self.weights.device_store.resident_bytes(),
                     cache_result = "hit",
                     capacity_result = "accepted",
                     backend_kind = backend_kind,
@@ -88,7 +88,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             (TierState::Absent, false) => {}
             (device, _) => return Err(RuntimeError::DeviceStateNotReady { group, device }),
         }
-        let host_present = self.host_store.group(group).is_some();
+        let host_present = self.weights.host_store.group(group).is_some();
         match (state.host(), host_present) {
             (TierState::Resident, true) => {}
             (TierState::Resident, false) | (TierState::Absent, true) => {
@@ -100,7 +100,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             }
             (host, _) => return Err(RuntimeError::HostSourceNotReady { group, host }),
         }
-        match self.host_store.validate_complete_group(
+        match self.weights.host_store.validate_complete_group(
             group,
             &expected.tensor_ids,
             expected.byte_len,
@@ -122,7 +122,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             group_id = group.value(),
             requested_bytes = expected.byte_len,
             tensor_count = expected.tensors.len(),
-            available_bytes = self.device_store.available_bytes(),
+            available_bytes = self.weights.device_store.available_bytes(),
             cache_result = "miss",
             backend_kind = backend_kind,
             device_ordinal = device_ordinal,
@@ -131,7 +131,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         // Capacity refusal is ordinary backpressure: it happens before any
         // residency transition and before any backend call, so the device tier
         // stays Absent and the caller may evict and retry.
-        match self.device_store.reserve_group(group, expected.byte_len) {
+        match self
+            .weights
+            .device_store
+            .reserve_group(group, expected.byte_len)
+        {
             Ok(()) => {}
             Err(DeviceStoreError::CapacityExceeded { .. }) => {
                 tracing::info!(
@@ -142,7 +146,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     group_id = group.value(),
                     capacity_result = "refused",
                     requested_bytes = expected.byte_len,
-                    available_bytes = self.device_store.available_bytes(),
+                    available_bytes = self.weights.device_store.available_bytes(),
                     backend_kind = backend_kind,
                     device_ordinal = device_ordinal,
                     elapsed_microseconds = elapsed_microseconds(started),
@@ -151,19 +155,20 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 return Err(RuntimeError::InsufficientDeviceCapacity {
                     group,
                     required: expected.byte_len,
-                    available: self.device_store.available_bytes(),
+                    available: self.weights.device_store.available_bytes(),
                 });
             }
             Err(source) => return Err(RuntimeError::DeviceStore { group, source }),
         }
         match self
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginDeviceTransfer)
         {
             Ok(()) => {}
             Err(source) => {
                 return Err(cancel_device_reservation_after_begin_failure(
-                    &mut self.device_store,
+                    &mut self.weights.device_store,
                     group,
                     source,
                 ));
@@ -172,7 +177,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let device_id = self.device_memory.device().id();
         let mut staged = StagedDeviceWeightGroup::new(group);
         for tensor in &expected.tensors {
-            let bytes = match self.host_store.tensor(group, tensor.id) {
+            let bytes = match self.weights.host_store.tensor(group, tensor.id) {
                 Some(value) => value.bytes(),
                 None => {
                     let primary = RuntimeError::MissingHostTensor {
@@ -180,9 +185,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                         tensor: tensor.id,
                     };
                     return Err(fail_device_staging(
-                        &mut self.device_store,
+                        &mut self.weights.device_store,
                         &mut self.device_memory,
-                        &mut self.residency,
+                        &mut self.weights.residency,
                         group,
                         staged,
                         primary,
@@ -195,7 +200,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             let reusable = u64::try_from(bytes.len()).is_ok_and(|len| len == tensor.byte_len);
             let allocation_result = obtain_device_allocation(
                 &mut self.device_memory,
-                &mut self.device_store,
+                &mut self.weights.device_store,
                 group,
                 tensor.id,
                 tensor.byte_len,
@@ -210,9 +215,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 Ok(value) => value,
                 Err(primary) => {
                     return Err(fail_device_staging(
-                        &mut self.device_store,
+                        &mut self.weights.device_store,
                         &mut self.device_memory,
-                        &mut self.residency,
+                        &mut self.weights.residency,
                         group,
                         staged,
                         primary,
@@ -250,9 +255,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     // cleanup path owns every allocation this group created.
                     staged.push_allocation(allocation, tensor.byte_len);
                     return Err(fail_device_staging(
-                        &mut self.device_store,
+                        &mut self.weights.device_store,
                         &mut self.device_memory,
-                        &mut self.residency,
+                        &mut self.weights.residency,
                         group,
                         staged,
                         primary,
@@ -306,34 +311,36 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Err(source) => {
                 let primary = RuntimeError::DeviceSynchronize { group, source };
                 return Err(fail_device_staging(
-                    &mut self.device_store,
+                    &mut self.weights.device_store,
                     &mut self.device_memory,
-                    &mut self.residency,
+                    &mut self.weights.residency,
                     group,
                     staged,
                     primary,
                 ));
             }
         }
-        match self
-            .device_store
-            .commit_group(group, &expected.tensor_ids, expected.byte_len, staged)
-        {
+        match self.weights.device_store.commit_group(
+            group,
+            &expected.tensor_ids,
+            expected.byte_len,
+            staged,
+        ) {
             Ok(()) => {}
             Err(failure) => {
                 let (source, recovered) = failure.into_parts();
                 let primary = RuntimeError::DeviceStore { group, source };
                 return Err(fail_device_staging(
-                    &mut self.device_store,
+                    &mut self.weights.device_store,
                     &mut self.device_memory,
-                    &mut self.residency,
+                    &mut self.weights.residency,
                     group,
                     recovered,
                     primary,
                 ));
             }
         }
-        match self.device_store.validate_complete_group(
+        match self.weights.device_store.validate_complete_group(
             group,
             &expected.tensor_ids,
             expected.byte_len,
@@ -342,15 +349,16 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Err(source) => {
                 let primary = RuntimeError::DeviceStore { group, source };
                 return Err(fail_committed_device_group(
-                    &mut self.device_store,
+                    &mut self.weights.device_store,
                     &mut self.device_memory,
-                    &mut self.residency,
+                    &mut self.weights.residency,
                     group,
                     primary,
                 ));
             }
         }
         match self
+            .weights
             .residency
             .apply(group, ResidencyTransition::CompleteDeviceTransfer)
         {
@@ -362,7 +370,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     operation_index,
                     group_id = group.value(),
                     transferred_bytes = expected.byte_len,
-                    resident_bytes = self.device_store.resident_bytes(),
+                    resident_bytes = self.weights.device_store.resident_bytes(),
                     cache_result = "miss",
                     capacity_result = "accepted",
                     backend_kind = backend_kind,
@@ -379,9 +387,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Err(source) => {
                 let primary = RuntimeError::Residency(source);
                 Err(fail_committed_device_group(
-                    &mut self.device_store,
+                    &mut self.weights.device_store,
                     &mut self.device_memory,
-                    &mut self.residency,
+                    &mut self.weights.residency,
                     group,
                     primary,
                 ))

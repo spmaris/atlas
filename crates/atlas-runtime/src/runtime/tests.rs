@@ -182,8 +182,8 @@ fn embedding_cleanup_forced_commit_failure_recovers_and_releases_staged_output()
         assert_eq!(runtime.activation_store.reserved_bytes(), 0);
         assert_eq!(runtime.activation_store.quarantined_bytes(), quarantined);
         assert_eq!(runtime.activation_store.available_bytes(), 8 - quarantined);
-        assert!(runtime.host_store.group(group).is_some());
-        assert!(runtime.device_store.group(group).is_some());
+        assert!(runtime.weights.host_store.group(group).is_some());
+        assert!(runtime.weights.device_store.group(group).is_some());
         let timeline = require_ok(probe.timeline());
         let operations: Vec<ReferenceOperation> = timeline
             .iter()
@@ -245,7 +245,7 @@ fn activation_quarantine_eviction_composite_preserves_release_and_accounting_err
             && matches!(*store, ActivationStoreError::QuarantineOverflow)
     ));
     assert!(runtime.activation_store.activation(activation).is_none());
-    assert!(runtime.device_store.group(group).is_some());
+    assert!(runtime.weights.device_store.group(group).is_some());
 }
 
 #[test]
@@ -377,11 +377,13 @@ fn embedding_execution_detects_residency_store_disagreement_both_directions() {
     stage_embedding_fixture(&mut runtime, group);
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginDeviceEviction),
     );
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::CompleteDeviceEviction),
     );
@@ -405,7 +407,7 @@ fn embedding_execution_detects_residency_store_disagreement_both_directions() {
 
     let (_directory, mut runtime, group) = embedding_runtime_fixture(ReferenceFaultPlan::new());
     stage_embedding_fixture(&mut runtime, group);
-    let removed = require_ok(runtime.device_store.remove_group_unchecked(group));
+    let removed = require_ok(runtime.weights.device_store.remove_group_unchecked(group));
     assert!(matches!(
         runtime.execute_embedding_scheduler_action(SchedulerAction::Execute {
             operation_index: 0,
@@ -430,7 +432,7 @@ fn embedding_execution_detects_residency_store_disagreement_both_directions() {
 fn embedding_execution_detects_complete_store_metadata_disagreement() {
     let (_directory, mut runtime, group) = embedding_runtime_fixture(ReferenceFaultPlan::new());
     stage_embedding_fixture(&mut runtime, group);
-    let expected = match runtime.expected_groups.get_mut(&group) {
+    let expected = match runtime.weights.expected_groups.get_mut(&group) {
         Some(value) => value,
         None => panic!("embedding expected group is absent"),
     };
@@ -450,8 +452,8 @@ fn embedding_execution_detects_complete_store_metadata_disagreement() {
         }),
         Err(RuntimeError::DeviceStoreContentsMismatch { .. })
     ));
-    assert!(runtime.host_store.group(group).is_some());
-    assert!(runtime.device_store.group(group).is_some());
+    assert!(runtime.weights.host_store.group(group).is_some());
+    assert!(runtime.weights.device_store.group(group).is_some());
 }
 
 #[test]
@@ -515,11 +517,13 @@ fn runtime_host_eviction_preserves_an_independent_resident_device_tier() {
     );
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginDeviceTransfer),
     );
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::CompleteDeviceTransfer),
     );
@@ -578,11 +582,13 @@ fn resident_state_without_complete_buffers_is_a_typed_invariant_failure() {
     ));
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginHostLoad),
     );
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::CompleteHostLoad),
     );
@@ -645,11 +651,13 @@ fn absent_state_with_owned_buffers_is_a_typed_invariant_failure() {
     );
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginHostEviction),
     );
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::CompleteHostEviction),
     );
@@ -701,11 +709,13 @@ fn eviction_with_missing_buffers_fails_the_active_eviction() {
     ));
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginHostLoad),
     );
     require_ok(
         runtime
+            .weights
             .residency
             .apply(group, ResidencyTransition::CompleteHostLoad),
     );
@@ -730,7 +740,7 @@ fn a_failed_host_copy_release_does_not_fail_the_device_load() {
     let mut runtime = runtime;
     stage_embedding_fixture(&mut runtime, group);
     let mut runtime = runtime.with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed);
-    require_ok(runtime.host_store.rollback_group(group));
+    require_ok(runtime.weights.host_store.rollback_group(group));
     let execution = atlas_core::ExecutionContext::new(
         atlas_core::ExecutionTraceId::new(1),
         atlas_core::TokenId::new(0),

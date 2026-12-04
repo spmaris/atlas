@@ -95,7 +95,7 @@ fn read(runtime: &Runtime<ReferenceDeviceMemory>, id: ActivationId) -> Vec<u8> {
 fn weight_contents(runtime: &Runtime<ReferenceDeviceMemory>) -> Vec<(WeightGroupId, Vec<u8>)> {
     let mut contents = Vec::new();
     for group in runtime.plan.weight_groups() {
-        if let Some(stored) = runtime.device_store.group(group.id()) {
+        if let Some(stored) = runtime.weights.device_store.group(group.id()) {
             for owned in stored.allocations() {
                 contents.push((
                     group.id(),
@@ -185,7 +185,7 @@ fn residual_and_normalization_commit_failures_preserve_inputs_weights_and_cleanu
                 }
             };
             let action = prepare(&mut runtime, operation, input);
-            let weight_bytes = runtime.device_store.resident_bytes();
+            let weight_bytes = runtime.weights.device_store.resident_bytes();
             let weights = weight_contents(&runtime);
             runtime.activation_store.fail_next_commit_for_test();
             let error = if normalization {
@@ -210,7 +210,7 @@ fn residual_and_normalization_commit_failures_preserve_inputs_weights_and_cleanu
             }
             assert_eq!(read(&runtime, left), before_left);
             assert_eq!(read(&runtime, right), before_right);
-            assert_eq!(runtime.device_store.resident_bytes(), weight_bytes);
+            assert_eq!(runtime.weights.device_store.resident_bytes(), weight_bytes);
             assert_eq!(weight_contents(&runtime), weights);
             assert_eq!(runtime.activation_store.resident_bytes(), 64);
             assert_eq!(runtime.activation_store.reserved_bytes(), 0);

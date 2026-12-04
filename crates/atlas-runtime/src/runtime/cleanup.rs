@@ -344,8 +344,8 @@ impl<B: DeviceMemoryBackend> Drop for Runtime<B> {
                 ),
             }
         }
-        for group in self.device_store.resident_groups() {
-            match self.device_store.remove_group_unchecked(group) {
+        for group in self.weights.device_store.resident_groups() {
+            match self.weights.device_store.remove_group_unchecked(group) {
                 Ok(stored) => {
                     let mut allocations = stored.into_allocations();
                     let mut failures = ReleaseFailures::none();

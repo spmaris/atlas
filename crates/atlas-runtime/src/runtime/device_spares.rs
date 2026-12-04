@@ -16,11 +16,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         &mut self,
         evicted: Vec<OwnedDeviceAllocation<B::Allocation>>,
     ) -> Vec<OwnedDeviceAllocation<B::Allocation>> {
-        self.device_store.keep_spares(evicted)
+        self.weights.device_store.keep_spares(evicted)
     }
 
     pub(super) fn release_spares_at_shutdown(&mut self) {
-        let mut allocations = self.device_store.take_all_spares();
+        let mut allocations = self.weights.device_store.take_all_spares();
         let mut failures = ReleaseFailures::none();
         release_all(&mut self.device_memory, &mut allocations, &mut failures);
         let uncertain_bytes = failures.uncertain_bytes();

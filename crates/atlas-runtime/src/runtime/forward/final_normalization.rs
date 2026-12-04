@@ -41,7 +41,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Some(value) if required.next().is_none() => value,
             _ => return Err(RuntimeError::NormalizationContract { operation }),
         };
-        let expected = match self.expected_groups.get(&group) {
+        let expected = match self.weights.expected_groups.get(&group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
@@ -55,7 +55,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         {
             return Err(RuntimeError::NormalizationContract { operation });
         }
-        let state = match self.residency.state(group) {
+        let state = match self.weights.residency.state(group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
@@ -65,7 +65,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 device: state.device(),
             });
         }
-        match self.device_store.validate_complete_group(
+        match self.weights.device_store.validate_complete_group(
             group,
             &expected.tensor_ids,
             expected.byte_len,
@@ -79,7 +79,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 });
             }
         }
-        let stored_group = match self.device_store.group(group) {
+        let stored_group = match self.weights.device_store.group(group) {
             Some(value) => value,
             None => {
                 return Err(RuntimeError::DeviceStoreResidencyMismatch {
@@ -102,10 +102,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         {
             return Err(RuntimeError::NormalizationContract { operation });
         }
-        let weight_view = match weight_view_1d(&self.device_store, group, tensor.id, operation) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let weight_view =
+            match weight_view_1d(&self.weights.device_store, group, tensor.id, operation) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
         let align = if tensor.stored_dtype == StoredDType::Bf16 {
             2
         } else {
@@ -282,11 +283,15 @@ impl<B: RmsNormalizationExecutionBackend + Bf16RoundingExecutionBackend> Runtime
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        let weight_view =
-            match weight_view_1d(&self.device_store, checked.group, checked.tensor, operation) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+        let weight_view = match weight_view_1d(
+            &self.weights.device_store,
+            checked.group,
+            checked.tensor,
+            operation,
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
         let output_allocation = match staged.allocation_mut(0) {
             Some(value) => value,
             None => return Err(RuntimeError::NormalizationContract { operation }),

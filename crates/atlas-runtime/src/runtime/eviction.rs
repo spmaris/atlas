@@ -158,17 +158,17 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         group: WeightGroupId,
         pool_buffers: bool,
     ) -> Result<HostEvictionOutcome, RuntimeError> {
-        let expected = match self.expected_groups.get(&group) {
+        let expected = match self.weights.expected_groups.get(&group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
-        let state = match self.residency.state(group) {
+        let state = match self.weights.residency.state(group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
         match state.host() {
             TierState::Resident => {}
-            TierState::Absent if self.host_store.group(group).is_some() => {
+            TierState::Absent if self.weights.host_store.group(group).is_some() => {
                 return Err(RuntimeError::HostStoreResidencyMismatch {
                     group,
                     host: TierState::Absent,
@@ -178,6 +178,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             host => return Err(RuntimeError::HostStateNotReady { group, host }),
         }
         match self
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginHostEviction)
         {
@@ -189,7 +190,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             bytes = expected.byte_len,
             "starting host weight-group eviction"
         );
-        let removed = match self.host_store.remove_complete_group(
+        let removed = match self.weights.host_store.remove_complete_group(
             group,
             &expected.tensor_ids,
             expected.byte_len,
@@ -197,7 +198,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(value) => value,
             Err(source) => {
                 let primary = RuntimeError::HostStore { group, source };
-                return Err(fail_host_eviction(&mut self.residency, group, primary));
+                return Err(fail_host_eviction(
+                    &mut self.weights.residency,
+                    group,
+                    primary,
+                ));
             }
         };
         let removed_bytes = removed.byte_len();
@@ -210,6 +215,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             }
         }
         match self
+            .weights
             .residency
             .apply(group, ResidencyTransition::CompleteHostEviction)
         {
@@ -217,7 +223,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 tracing::info!(
                     group_id = group.value(),
                     evicted_bytes = removed_bytes,
-                    resident_bytes = self.host_store.resident_bytes(),
+                    resident_bytes = self.weights.host_store.resident_bytes(),
                     "completed host weight-group eviction"
                 );
                 Ok(HostEvictionOutcome {
@@ -227,7 +233,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             }
             Err(source) => {
                 let primary = RuntimeError::Residency(source);
-                Err(fail_host_eviction(&mut self.residency, group, primary))
+                Err(fail_host_eviction(
+                    &mut self.weights.residency,
+                    group,
+                    primary,
+                ))
             }
         }
     }
@@ -257,17 +267,17 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let started = Instant::now();
         let backend_kind = self.device_memory.device().backend().name();
         let device_ordinal = self.device_memory.device().ordinal();
-        let expected = match self.expected_groups.get(&group) {
+        let expected = match self.weights.expected_groups.get(&group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
-        let state = match self.residency.state(group) {
+        let state = match self.weights.residency.state(group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
         match state.device() {
             TierState::Resident => {}
-            TierState::Absent if self.device_store.group(group).is_some() => {
+            TierState::Absent if self.weights.device_store.group(group).is_some() => {
                 return Err(RuntimeError::DeviceStoreResidencyMismatch {
                     group,
                     device: TierState::Absent,
@@ -277,6 +287,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             device => return Err(RuntimeError::DeviceStateNotReady { group, device }),
         }
         match self
+            .weights
             .residency
             .apply(group, ResidencyTransition::BeginDeviceEviction)
         {
@@ -288,7 +299,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             bytes = expected.byte_len,
             "starting device weight-group eviction"
         );
-        let removed = match self.device_store.remove_complete_group(
+        let removed = match self.weights.device_store.remove_complete_group(
             group,
             &expected.tensor_ids,
             expected.byte_len,
@@ -296,7 +307,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(value) => value,
             Err(source) => {
                 let primary = RuntimeError::DeviceStore { group, source };
-                return Err(fail_device_eviction(&mut self.residency, group, primary));
+                return Err(fail_device_eviction(
+                    &mut self.weights.residency,
+                    group,
+                    primary,
+                ));
             }
         };
         let evicted_bytes = removed.allocation_bytes();
@@ -313,14 +328,14 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         // `remove_complete_group` already returned these bytes to the pool. Any
         // whose release did not confirm must be withheld again immediately.
         let quarantine_failure =
-            quarantine_uncertain_bytes(&mut self.device_store, group, uncertain_bytes);
+            quarantine_uncertain_bytes(&mut self.weights.device_store, group, uncertain_bytes);
         if let Some((source, additional)) = failures.into_primary() {
             let primary = RuntimeError::DeviceRelease {
                 group,
                 additional_failures: additional,
                 source,
             };
-            let failed = fail_device_eviction(&mut self.residency, group, primary);
+            let failed = fail_device_eviction(&mut self.weights.residency, group, primary);
             return Err(match quarantine_failure {
                 Some(store) => RuntimeError::DeviceCleanup {
                     group,
@@ -336,6 +351,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             });
         }
         match self
+            .weights
             .residency
             .apply(group, ResidencyTransition::CompleteDeviceEviction)
         {
@@ -343,7 +359,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 tracing::info!(
                     group_id = group.value(),
                     evicted_bytes = evicted_bytes,
-                    resident_bytes = self.device_store.resident_bytes(),
+                    resident_bytes = self.weights.device_store.resident_bytes(),
                     backend_kind = backend_kind,
                     device_ordinal = device_ordinal,
                     elapsed_microseconds = elapsed_microseconds(started),
@@ -356,21 +372,25 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             }
             Err(source) => {
                 let primary = RuntimeError::Residency(source);
-                Err(fail_device_eviction(&mut self.residency, group, primary))
+                Err(fail_device_eviction(
+                    &mut self.weights.residency,
+                    group,
+                    primary,
+                ))
             }
         }
     }
 
     pub fn recover_host_group(&mut self, group: WeightGroupId) -> Result<(), RuntimeError> {
-        if !self.expected_groups.contains_key(&group) {
+        if !self.weights.expected_groups.contains_key(&group) {
             return Err(RuntimeError::UnknownWeightGroup { group });
         }
-        let state = match self.residency.state(group) {
+        let state = match self.weights.residency.state(group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
-        let store_present = self.host_store.group(group).is_some();
-        let reservation_group = self.host_store.reservation_group();
+        let store_present = self.weights.host_store.group(group).is_some();
+        let reservation_group = self.weights.host_store.reservation_group();
         if store_present || reservation_group.is_some() {
             return Err(RuntimeError::HostRecoveryStoreMismatch {
                 group,
@@ -385,6 +405,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             });
         }
         match self
+            .weights
             .residency
             .apply(group, ResidencyTransition::RecoverHost)
         {
@@ -399,15 +420,15 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     /// run while the store still owns buffers or a reservation is active,
     /// because that would hide a real ownership leak behind a state reset.
     pub fn recover_device_group(&mut self, group: WeightGroupId) -> Result<(), RuntimeError> {
-        if !self.expected_groups.contains_key(&group) {
+        if !self.weights.expected_groups.contains_key(&group) {
             return Err(RuntimeError::UnknownWeightGroup { group });
         }
-        let state = match self.residency.state(group) {
+        let state = match self.weights.residency.state(group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
-        let store_present = self.device_store.group(group).is_some();
-        let reservation_group = self.device_store.reservation_group();
+        let store_present = self.weights.device_store.group(group).is_some();
+        let reservation_group = self.weights.device_store.reservation_group();
         if store_present || reservation_group.is_some() {
             return Err(RuntimeError::DeviceRecoveryStoreMismatch {
                 group,
@@ -422,6 +443,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             });
         }
         match self
+            .weights
             .residency
             .apply(group, ResidencyTransition::RecoverDevice)
         {

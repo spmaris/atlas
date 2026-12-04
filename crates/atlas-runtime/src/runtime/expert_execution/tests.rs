@@ -435,6 +435,7 @@ fn an_unstaged_or_inconsistent_shared_group_refuses_before_any_backend_work() {
         let (_d, mut r, input, decision) =
             shared_fixture(Spec::lifecycle(), ReferenceFaultPlan::new());
         let expected = r
+            .weights
             .expected_groups
             .get_mut(&WeightGroupId::new(SHARED_GROUP))
             .expect("group");
@@ -505,6 +506,7 @@ fn invalid_selected_metadata_refuses_before_backend_work() {
     for field in 0..4 {
         let (_d, mut r, input, decision) = fixture(80, ReferenceFaultPlan::new());
         let expected = r
+            .weights
             .expected_groups
             .get_mut(&WeightGroupId::new(1))
             .expect("group");
@@ -543,5 +545,5 @@ fn primary_execution_error_and_secondary_cleanup_error_survive_quarantine() {
     assert!(matches!(error, RuntimeError::ActivationCleanup { .. }));
     assert_eq!(r.activation_store.quarantined_bytes(), 12);
     assert_eq!(read(&r, input), bytes(&[1., 2.]));
-    assert_eq!(r.device_store.resident_bytes(), 152);
+    assert_eq!(r.weights.device_store.resident_bytes(), 152);
 }

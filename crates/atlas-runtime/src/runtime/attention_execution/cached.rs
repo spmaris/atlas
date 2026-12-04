@@ -315,7 +315,12 @@ where
         let result = match plane {
             KvPlane::Key => self.device_memory.execute_rotary(x, c.rotary, output),
             KvPlane::Value => {
-                let w = match weight_view(&self.device_store, c.group, c.weights[3].0, operation) {
+                let w = match weight_view(
+                    &self.weights.device_store,
+                    c.group,
+                    c.weights[3].0,
+                    operation,
+                ) {
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };

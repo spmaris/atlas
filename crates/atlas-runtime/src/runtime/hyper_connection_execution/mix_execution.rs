@@ -31,7 +31,7 @@ where
             Err(error) => return Err(error),
         };
         let hc_fn = match stream_weight_view(
-            &self.device_store,
+            &self.weights.device_store,
             device,
             operation,
             group,
@@ -43,7 +43,7 @@ where
             Err(error) => return Err(error),
         };
         let base = match stream_weight_view(
-            &self.device_store,
+            &self.weights.device_store,
             device,
             operation,
             group,
@@ -55,7 +55,7 @@ where
             Err(error) => return Err(error),
         };
         let scale = match stream_weight_view(
-            &self.device_store,
+            &self.weights.device_store,
             device,
             operation,
             group,
@@ -248,7 +248,7 @@ where
                 }
             };
             let weight = match stream_weight_view(
-                &self.device_store,
+                &self.weights.device_store,
                 device,
                 operation,
                 group,

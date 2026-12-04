@@ -48,9 +48,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             operation,
             operation_index,
             input,
-            expected_groups: &self.expected_groups,
-            residency: &self.residency,
-            device_store: &self.device_store,
+            expected_groups: &self.weights.expected_groups,
+            residency: &self.weights.residency,
+            device_store: &self.weights.device_store,
             device_id: self.device_memory.device().id(),
         }) {
             Ok(value) => value,

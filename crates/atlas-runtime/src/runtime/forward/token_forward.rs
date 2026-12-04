@@ -91,7 +91,7 @@ where
         let mut token = TokenExecution::new(execution);
         token.choice = choice;
         let before_activation_quarantine = self.activation_store.quarantined_bytes();
-        let before_weight_quarantine = self.device_store.quarantined_bytes();
+        let before_weight_quarantine = self.weights.device_store.quarantined_bytes();
         // Four fixed ownership slots. Single-stream plans use three: current,
         // next and the residual output. Hyper-connection plans use all four:
         // streams, coefficients, mixed row / sublayer output, and the next
@@ -141,6 +141,7 @@ where
                     .quarantined_bytes()
                     .saturating_sub(before_activation_quarantine);
                 let current_weight_quarantine = self
+                    .weights
                     .device_store
                     .quarantined_bytes()
                     .saturating_sub(before_weight_quarantine);
@@ -183,7 +184,7 @@ where
         token: &mut TokenExecution,
     ) -> Result<(), RuntimeError> {
         let mut measurements = PreparationMeasurements::default();
-        let before_quarantine = self.device_store.quarantined_bytes();
+        let before_quarantine = self.weights.device_store.quarantined_bytes();
         let result = match action {
             SchedulerAction::EnsureHost {
                 group,
@@ -231,6 +232,7 @@ where
         };
         token.record_preparation(measurements);
         let quarantined = self
+            .weights
             .device_store
             .quarantined_bytes()
             .saturating_sub(before_quarantine);

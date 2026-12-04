@@ -42,6 +42,7 @@ mod payload_prefetch;
 mod payload_readers;
 mod stage_synchronization;
 mod weight_eviction;
+mod weight_residency;
 pub use self::stage_synchronization::StageSynchronization;
 pub(crate) use self::stage_synchronization::wait_unless_deferred;
 pub use self::weight_eviction::WeightEvictionPolicy;
@@ -116,14 +117,10 @@ struct ExpectedWeightGroup {
 pub struct Runtime<B: DeviceMemoryBackend> {
     plan: ModelPlan,
     checkpoint: Arc<CheckpointIndex>,
-    residency: ResidencyManager,
-    host_store: HostStore,
-    device_store: DeviceStore<B::Allocation>,
+    weights: weight_residency::WeightResidency<B::Allocation>,
     activation_store: DeviceActivationStore<B::Allocation>,
     kv_cache_store: KvCacheStore<B::Allocation>,
     device_memory: B,
-    expected_groups: BTreeMap<WeightGroupId, ExpectedWeightGroup>,
-    weight_eviction: weight_eviction::WeightEvictionState,
     stage_sync: stage_synchronization::StageSynchronizationState<B::Allocation>,
     payload_prefetch: payload_prefetch::PayloadPrefetch,
     payload_readers: payload_readers::PayloadReaders,
@@ -195,14 +192,16 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         Ok(Self {
             plan,
             checkpoint,
-            residency,
-            host_store: HostStore::new(host_store_capacity),
-            device_store: DeviceStore::new(device_capacity.weights(), device_id),
+            weights: weight_residency::WeightResidency {
+                residency,
+                host_store: HostStore::new(host_store_capacity),
+                device_store: DeviceStore::new(device_capacity.weights(), device_id),
+                expected_groups,
+                eviction: weight_eviction::WeightEvictionState::default(),
+            },
             activation_store: DeviceActivationStore::new(device_capacity.activations(), device_id),
             kv_cache_store: KvCacheStore::new(device_capacity.kv_caches(), device_id),
             device_memory,
-            expected_groups,
-            weight_eviction: weight_eviction::WeightEvictionState::default(),
             stage_sync: stage_synchronization::StageSynchronizationState::new(),
             payload_prefetch: payload_prefetch::PayloadPrefetch::default(),
             payload_readers,
@@ -217,12 +216,12 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
 
     #[must_use]
     pub const fn host_store(&self) -> &HostStore {
-        &self.host_store
+        &self.weights.host_store
     }
 
     #[must_use]
     pub const fn device_store(&self) -> &DeviceStore<B::Allocation> {
-        &self.device_store
+        &self.weights.device_store
     }
 
     #[must_use]
@@ -273,8 +272,13 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 });
             }
         }
-        match Scheduler::next_actions(&self.plan, operation_index, &self.residency, input, routing)
-        {
+        match Scheduler::next_actions(
+            &self.plan,
+            operation_index,
+            &self.weights.residency,
+            input,
+            routing,
+        ) {
             Ok(value) => Ok(value),
             Err(source) => Err(RuntimeError::Scheduler(source)),
         }
@@ -354,7 +358,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
 
     #[must_use]
     pub fn residency_state(&self, group: WeightGroupId) -> Option<ResidencyState> {
-        self.residency.state(group)
+        self.weights.residency.state(group)
     }
 
     #[must_use]

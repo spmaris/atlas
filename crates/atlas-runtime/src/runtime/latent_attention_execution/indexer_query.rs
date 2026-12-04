@@ -200,7 +200,7 @@ where
                 };
                 match fp8_calls(
                     &mut this.device_memory,
-                    &this.device_store,
+                    &this.weights.device_store,
                     c.group,
                     device,
                     &q.up,
@@ -335,7 +335,7 @@ where
                 };
                 let elements = hidden * heads;
                 let w = match float_view(
-                    &this.device_store,
+                    &this.weights.device_store,
                     c.group,
                     &q.head_weight,
                     elements,

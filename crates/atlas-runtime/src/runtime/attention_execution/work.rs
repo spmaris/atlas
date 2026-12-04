@@ -59,8 +59,14 @@ where
         let device = self.device_memory.device().id();
         let width = c.plan.hidden_size();
         let view = |id| activation_view(&self.activation_store, id, width, device, operation);
-        let weights =
-            |index: usize| weight_view(&self.device_store, c.group, c.weights[index].0, operation);
+        let weights = |index: usize| {
+            weight_view(
+                &self.weights.device_store,
+                c.group,
+                c.weights[index].0,
+                operation,
+            )
+        };
         let output = match staged.allocation_mut(0) {
             Some(v) => v,
             None => return Err(contract(operation)),

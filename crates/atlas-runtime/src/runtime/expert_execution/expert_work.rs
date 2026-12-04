@@ -221,7 +221,7 @@ where
                         Err(e) => return Err(e),
                     }
                 };
-                let w = match weight(&self.device_store, group, id, op) {
+                let w = match weight(&self.weights.device_store, group, id, op) {
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
@@ -231,7 +231,7 @@ where
                         Some(v) => v,
                         None => return Err(contract(op)),
                     };
-                    let scales = match weight(&self.device_store, group, scale_id, op) {
+                    let scales = match weight(&self.weights.device_store, group, scale_id, op) {
                         Ok(v) => v,
                         Err(e) => return Err(e),
                     };
@@ -255,7 +255,7 @@ where
                         Some(v) => v,
                         None => return Err(contract(op)),
                     };
-                    let scales = match weight(&self.device_store, group, scale_id, op) {
+                    let scales = match weight(&self.weights.device_store, group, scale_id, op) {
                         Ok(v) => v,
                         Err(e) => return Err(e),
                     };

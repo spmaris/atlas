@@ -52,7 +52,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Some(value) if groups.next().is_none() => value,
             _ => return Err(invalid(LinearContract::GroupCount)),
         };
-        let expected = match self.expected_groups.get(&group) {
+        let expected = match self.weights.expected_groups.get(&group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
@@ -119,7 +119,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         if geometry.weight_bytes() != tensor.byte_len {
             return Err(invalid(LinearContract::TensorMetadata));
         }
-        let state = match self.residency.state(group) {
+        let state = match self.weights.residency.state(group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
@@ -129,7 +129,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 device: state.device(),
             });
         }
-        match self.device_store.validate_complete_group(
+        match self.weights.device_store.validate_complete_group(
             group,
             &expected.tensor_ids,
             expected.byte_len,
@@ -143,7 +143,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 });
             }
         }
-        let stored_group = match self.device_store.group(group) {
+        let stored_group = match self.weights.device_store.group(group) {
             Some(value) => value,
             None => {
                 return Err(RuntimeError::DeviceStoreResidencyMismatch {
@@ -328,7 +328,7 @@ impl<B: LinearExecutionBackend> Runtime<B> {
             Some(value) => value.allocation(),
             None => return Err(invalid(LinearContract::ActivationMetadata)),
         };
-        let group = match self.device_store.group(checked.group) {
+        let group = match self.weights.device_store.group(checked.group) {
             Some(value) => value,
             None => return Err(invalid(LinearContract::TensorMetadata)),
         };

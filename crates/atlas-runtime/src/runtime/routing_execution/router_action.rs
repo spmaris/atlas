@@ -317,7 +317,7 @@ impl<B: LinearExecutionBackend + RouterScoreReadbackBackend> Runtime<B> {
         role: TensorRole,
         dtype: StoredDType,
     ) -> Result<&[u8], RuntimeError> {
-        let expected = match self.expected_groups.get(&group) {
+        let expected = match self.weights.expected_groups.get(&group) {
             Some(v) => v,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
@@ -333,10 +333,10 @@ impl<B: LinearExecutionBackend + RouterScoreReadbackBackend> Runtime<B> {
                 actual: tensor.stored_dtype,
             });
         }
-        let host_group = match self.host_store.group(group) {
+        let host_group = match self.weights.host_store.group(group) {
             Some(v) => v,
             None => {
-                let host = match self.residency.state(group) {
+                let host = match self.weights.residency.state(group) {
                     Some(state) => state.host(),
                     None => return Err(RuntimeError::UnknownWeightGroup { group }),
                 };

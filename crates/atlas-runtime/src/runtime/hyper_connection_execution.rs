@@ -160,7 +160,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         shape: &GroupShape,
     ) -> Result<StreamWeights, RuntimeError> {
         let contract = || RuntimeError::StreamContract { operation };
-        let expected = match self.expected_groups.get(&group) {
+        let expected = match self.weights.expected_groups.get(&group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
@@ -168,7 +168,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         if expected.kind != shape.kind || expected.tensors.len() != members {
             return Err(contract());
         }
-        let state = match self.residency.state(group) {
+        let state = match self.weights.residency.state(group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
@@ -178,7 +178,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 device: state.device(),
             });
         }
-        match self.device_store.validate_complete_group(
+        match self.weights.device_store.validate_complete_group(
             group,
             &expected.tensor_ids,
             expected.byte_len,

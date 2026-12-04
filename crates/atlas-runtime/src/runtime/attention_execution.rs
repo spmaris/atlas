@@ -169,11 +169,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Some(v) if groups.next().is_none() && op.routed_weight_groups().is_none() => v,
             _ => return Err(contract(operation)),
         };
-        let expected = match self.expected_groups.get(&group) {
+        let expected = match self.weights.expected_groups.get(&group) {
             Some(v) => v,
             None => return Err(contract(operation)),
         };
-        let state = match self.residency.state(group) {
+        let state = match self.weights.residency.state(group) {
             Some(v) => v,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };
@@ -183,7 +183,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 device: state.device(),
             });
         }
-        match self.device_store.validate_complete_group(
+        match self.weights.device_store.validate_complete_group(
             group,
             &expected.tensor_ids,
             expected.byte_len,
@@ -197,7 +197,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 });
             }
         }
-        let stored = match self.device_store.group(group) {
+        let stored = match self.weights.device_store.group(group) {
             Some(v) => v,
             None => return Err(contract(operation)),
         };
@@ -220,7 +220,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             {
                 return Err(contract(operation));
             }
-            let view = match weight_view(&self.device_store, group, t.id, operation) {
+            let view = match weight_view(&self.weights.device_store, group, t.id, operation) {
                 Ok(v) => v,
                 Err(e) => return Err(e),
             };

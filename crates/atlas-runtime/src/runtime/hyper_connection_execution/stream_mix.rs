@@ -82,7 +82,7 @@ where
             stream_rows_view(&self.activation_store, operation, streams_id, rows, hidden)
                 .map(|_| ()),
             stream_weight_view(
-                &self.device_store,
+                &self.weights.device_store,
                 self.device_memory.device().id(),
                 operation,
                 group,
@@ -92,7 +92,7 @@ where
             )
             .map(|_| ()),
             stream_weight_view(
-                &self.device_store,
+                &self.weights.device_store,
                 self.device_memory.device().id(),
                 operation,
                 group,
@@ -102,7 +102,7 @@ where
             )
             .map(|_| ()),
             stream_weight_view(
-                &self.device_store,
+                &self.weights.device_store,
                 self.device_memory.device().id(),
                 operation,
                 group,
@@ -112,7 +112,7 @@ where
             )
             .map(|_| ()),
             stream_weight_view(
-                &self.device_store,
+                &self.weights.device_store,
                 self.device_memory.device().id(),
                 operation,
                 group,

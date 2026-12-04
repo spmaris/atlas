@@ -76,10 +76,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         // needs to be exact up to it.
         let mut wanted: u64 = 0;
         for group in groups {
-            let Some(expected) = self.expected_groups.get(group) else {
+            let Some(expected) = self.weights.expected_groups.get(group) else {
                 break;
             };
-            if self.host_store.group(*group).is_none() {
+            if self.weights.host_store.group(*group).is_none() {
                 wanted = wanted.saturating_add(expected.byte_len);
             }
         }
@@ -87,10 +87,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let mut selected: Vec<(WeightGroupId, usize)> = Vec::new();
         let mut tasks: Vec<(String, u64)> = Vec::new();
         for group in groups {
-            let Some(expected) = self.expected_groups.get(group) else {
+            let Some(expected) = self.weights.expected_groups.get(group) else {
                 break;
             };
-            if self.host_store.group(*group).is_some() || selected.iter().any(|(id, _)| id == group)
+            if self.weights.host_store.group(*group).is_some()
+                || selected.iter().any(|(id, _)| id == group)
             {
                 continue;
             }

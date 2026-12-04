@@ -11,7 +11,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     ) -> WeightResolutionOutcome {
         let initial_source = work.initial_source();
         let started = Instant::now();
-        let before = self.device_store.quarantined_bytes();
+        let before = self.weights.device_store.quarantined_bytes();
         let mut measurements = PreparationMeasurements::default();
         let group = selection.group();
         let result = self.resolve_selected_group(
@@ -36,7 +36,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             prefetch_nanoseconds,
             &mut measurements.measurement_saturated,
         );
-        let quarantined_bytes = self.device_store.quarantined_bytes().saturating_sub(before);
+        let quarantined_bytes = self
+            .weights
+            .device_store
+            .quarantined_bytes()
+            .saturating_sub(before);
         let resolution = match &result {
             Ok(()) => ResolutionResult::Ready,
             Err(
@@ -62,12 +66,13 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             initial_source,
             movement: initial_source.movement(),
             measurements,
-            host_bytes_retained: match self.host_store.group(group) {
+            host_bytes_retained: match self.weights.host_store.group(group) {
                 Some(v) => v.byte_len(),
                 None => 0,
             },
             device_ready: result.is_ok()
                 && self
+                    .weights
                     .residency
                     .state(group)
                     .is_some_and(|s| s.device() == TierState::Resident),
@@ -101,7 +106,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             return Err(RuntimeError::RoutingContract { operation });
         }
         let group = selection.group();
-        let state = match self.residency.state(group) {
+        let state = match self.weights.residency.state(group) {
             Some(v) => v,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
         };

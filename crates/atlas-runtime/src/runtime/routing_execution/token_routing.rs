@@ -16,7 +16,7 @@ impl crate::TokenExecution {
     ) -> Result<RoutingDecision, RuntimeError> {
         let started = Instant::now();
         let before_activation = runtime.activation_store.quarantined_bytes();
-        let before_weights = runtime.device_store.quarantined_bytes();
+        let before_weights = runtime.weights.device_store.quarantined_bytes();
         let mut measurements = RoutingMeasurements::default();
         let mut progress = RouterProgress::Pending;
         let result = self.route_prefix(
@@ -36,6 +36,7 @@ impl crate::TokenExecution {
         );
         self.quarantine(
             runtime
+                .weights
                 .device_store
                 .quarantined_bytes()
                 .saturating_sub(before_weights),
@@ -234,7 +235,11 @@ impl crate::TokenExecution {
                             initial_source,
                             movement: initial_source.movement(),
                             measurements: PreparationMeasurements::default(),
-                            host_bytes_retained: match runtime.host_store.group(selection.group()) {
+                            host_bytes_retained: match runtime
+                                .weights
+                                .host_store
+                                .group(selection.group())
+                            {
                                 Some(v) => v.byte_len(),
                                 None => 0,
                             },
