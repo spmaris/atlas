@@ -310,7 +310,7 @@ impl Scheduler {
     }
 }
 
-fn router_reads_host_data(routing: &atlas_core::RoutingPlan) -> bool {
+pub(crate) fn router_reads_host_data(routing: &atlas_core::RoutingPlan) -> bool {
     match routing {
         atlas_core::RoutingPlan::Scored(p) => p.selection_bias(),
         atlas_core::RoutingPlan::Hashed(_) => true,

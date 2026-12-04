@@ -16,6 +16,7 @@ pub enum WeightEvictionPolicy {
 pub(super) struct WeightEvictionState {
     policy: WeightEvictionPolicy,
     routed: BTreeSet<WeightGroupId>,
+    host_released: BTreeSet<WeightGroupId>,
     protected: BTreeSet<WeightGroupId>,
     stamps: BTreeMap<WeightGroupId, u64>,
     clock: u64,
@@ -53,15 +54,28 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     #[must_use]
     pub fn with_weight_eviction(mut self, policy: WeightEvictionPolicy) -> Self {
         let mut required = BTreeSet::new();
+        let mut host_read = BTreeSet::new();
         let mut candidates = BTreeSet::new();
         for operation in self.plan.operations() {
             required.extend(operation.required_weight_groups());
+            if matches!(operation.kind(), atlas_core::OperationKind::Routing { .. })
+                && operation
+                    .routing()
+                    .is_some_and(crate::scheduler::router_reads_host_data)
+            {
+                host_read.extend(operation.required_weight_groups());
+            }
             if let Some(routed) = operation.routed_weight_groups() {
                 candidates.extend(routed.candidates());
             }
         }
         self.weight_eviction.policy = policy;
         self.weight_eviction.routed = candidates.difference(&required).copied().collect();
+        self.weight_eviction.host_released = if policy == WeightEvictionPolicy::LeastRecentlyUsed {
+            required.difference(&host_read).copied().collect()
+        } else {
+            BTreeSet::new()
+        };
         self.weight_eviction.device_recency.clear();
         self.weight_eviction.host_recency.clear();
         let routed: Vec<WeightGroupId> = self.weight_eviction.routed.iter().copied().collect();
@@ -163,6 +177,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                         if self.weight_eviction.policy == WeightEvictionPolicy::LeastRecentlyUsed {
                             self.weight_eviction.index_resident(Tier::Device, group);
                         }
+                        match self.release_host_copy_after_device(group, measurements) {
+                            Ok(()) => {}
+                            Err(source) => return Err(source),
+                        }
                     }
                     return other;
                 }
@@ -187,6 +205,34 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 1,
                 &mut measurements.measurement_saturated,
             );
+        }
+    }
+
+    fn release_host_copy_after_device(
+        &mut self,
+        group: WeightGroupId,
+        measurements: &mut crate::PreparationMeasurements,
+    ) -> Result<(), RuntimeError> {
+        if !self.weight_eviction.host_released.contains(&group) {
+            return Ok(());
+        }
+        let releasable = self
+            .residency
+            .state(group)
+            .is_some_and(|s| s.device() == TierState::Resident && s.host() == TierState::Resident);
+        if !releasable {
+            return Ok(());
+        }
+        let started = Instant::now();
+        let released = self.release_host_group(group);
+        crate::observability::add_elapsed(
+            &mut measurements.eviction_nanoseconds,
+            started,
+            &mut measurements.measurement_saturated,
+        );
+        match released {
+            Ok(_) => Ok(()),
+            Err(source) => Err(source),
         }
     }
 

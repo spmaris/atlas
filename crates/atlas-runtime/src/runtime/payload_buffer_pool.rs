@@ -44,9 +44,12 @@ impl PayloadBufferPool {
         self.buffers.entry(capacity).or_default().push(buffer);
     }
 
+    /// Removes and returns a pooled buffer whose window capacity equals
+    /// `PayloadBuffer::capacity_for(byte_len)` exactly, if any. A larger
+    /// buffer is never returned.
     pub(super) fn take(&mut self, byte_len: u64) -> Option<PayloadBuffer> {
         let needed = PayloadBuffer::capacity_for(byte_len)?;
-        let capacity = *self.buffers.range(needed..).next()?.0;
+        let capacity = needed;
         let list = self.buffers.get_mut(&capacity)?;
         let buffer = list.pop()?;
         if list.is_empty() {

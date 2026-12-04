@@ -26,6 +26,7 @@ struct Run {
     host_evictions: u64,
     non_routed_bytes: u64,
     largest_expert: u64,
+    largest_required: u64,
     top_k: u64,
 }
 
@@ -54,6 +55,7 @@ fn generate(
         .map(|r| r.max_active() as u64)
         .max()
         .unwrap_or(0);
+    let plan_groups: Vec<_> = plan.weight_groups().map(|g| g.id()).collect();
     let mut runtime: Runtime<ReferenceDeviceMemory> = ok(Runtime::new(
         plan,
         index,
@@ -84,6 +86,17 @@ fn generate(
                 .map_or(0, |g| g.allocation_bytes())
         })
         .collect();
+    let largest_required = plan_groups
+        .iter()
+        .filter(|id| !experts.contains(id))
+        .map(|id| {
+            runtime
+                .device_store()
+                .group(*id)
+                .map_or(0, |g| g.allocation_bytes())
+        })
+        .max()
+        .unwrap_or(0);
     let device_resident = runtime.device_store().resident_bytes();
     let host_resident = runtime.host_store().resident_bytes();
     Run {
@@ -94,6 +107,7 @@ fn generate(
         host_evictions,
         non_routed_bytes: device_resident - expert_bytes.iter().sum::<u64>(),
         largest_expert: expert_bytes.iter().copied().max().unwrap_or(0),
+        largest_required,
         top_k,
     }
 }
@@ -168,7 +182,7 @@ fn lru_generation_under_tight_device_and_host_capacity_equals_the_oracle() {
     let t = adapter_fixture::adapter_tiny(SEED);
     let ample = generate(&t, 1 << 26, 1 << 26, WeightEvictionPolicy::Refuse);
     let device = ample.non_routed_bytes + ample.top_k * ample.largest_expert;
-    let host = ample.host_resident - ample.device_resident + device;
+    let host = ample.top_k * ample.largest_expert + ample.largest_required;
     assert!(host < ample.host_resident);
 
     let tight = generate(&t, device, host, WeightEvictionPolicy::LeastRecentlyUsed);

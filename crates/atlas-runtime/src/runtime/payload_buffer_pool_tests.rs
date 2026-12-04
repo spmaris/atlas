@@ -38,7 +38,7 @@ fn the_pool_never_holds_more_than_its_cap_and_drops_the_excess() {
 }
 
 #[test]
-fn take_returns_the_smallest_sufficient_buffer_and_releases_its_bytes() {
+fn take_returns_only_an_exact_capacity_buffer_and_releases_its_bytes() {
     let small = buffer_of(100);
     let large = buffer_of(10_000);
     let (small_capacity, large_capacity) = (small.capacity(), large.capacity());
@@ -50,6 +50,23 @@ fn take_returns_the_smallest_sufficient_buffer_and_releases_its_bytes() {
     assert_eq!(taken.map(|buffer| buffer.capacity()), Some(small_capacity));
     assert_eq!(pool.bytes(), large_capacity);
     assert_eq!(pool.recycled(), 1);
+    let taken = pool.take(10_000);
+    assert_eq!(taken.map(|buffer| buffer.capacity()), Some(large_capacity));
+    assert_eq!(pool.bytes(), 0);
+    assert_eq!(pool.recycled(), 2);
+    assert!(pool.take(10_000).is_none());
+}
+
+#[test]
+fn a_larger_pooled_buffer_is_not_returned_for_a_smaller_request() {
+    let large = buffer_of(10_000);
+    let large_capacity = large.capacity();
+    let mut pool = PayloadBufferPool::with_cap(large_capacity);
+    pool.give(large);
+
+    assert!(pool.take(100).is_none());
+    assert_eq!(pool.bytes(), large_capacity);
+    assert_eq!(pool.recycled(), 0);
     assert!(pool.take(1_000_000).is_none());
-    assert_eq!(pool.recycled(), 1);
+    assert_eq!(pool.bytes(), large_capacity);
 }

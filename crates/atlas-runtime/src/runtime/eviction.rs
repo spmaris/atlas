@@ -140,6 +140,24 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         &mut self,
         group: WeightGroupId,
     ) -> Result<HostEvictionOutcome, RuntimeError> {
+        self.evict_host_group_inner(group, true)
+    }
+
+    /// Host-copy release: like `evict_host_group`, but the buffers are freed
+    /// rather than pooled, since released (non-routed) groups have window
+    /// sizes no routed read ever takes and would only fill the pool's bound.
+    pub(super) fn release_host_group(
+        &mut self,
+        group: WeightGroupId,
+    ) -> Result<HostEvictionOutcome, RuntimeError> {
+        self.evict_host_group_inner(group, false)
+    }
+
+    fn evict_host_group_inner(
+        &mut self,
+        group: WeightGroupId,
+        pool_buffers: bool,
+    ) -> Result<HostEvictionOutcome, RuntimeError> {
         let expected = match self.expected_groups.get(&group) {
             Some(value) => value,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
@@ -183,8 +201,13 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             }
         };
         let removed_bytes = removed.byte_len();
+        // The bytes are accounted as evicted either way; pooled eviction hands
+        // the buffers to the pool (which drops whatever exceeds its bound),
+        // release frees them.
         for buffer in removed.into_payload_buffers() {
-            self.payload_pool.give(buffer);
+            if pool_buffers {
+                self.payload_pool.give(buffer);
+            }
         }
         match self
             .residency

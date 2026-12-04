@@ -6,6 +6,7 @@ mod device_spares;
 mod expert_failure_trace;
 mod forward_synthetic;
 mod generation_trace;
+mod host_release;
 mod kv_cache_shutdown;
 mod payload_pool;
 mod payload_prefetch;
