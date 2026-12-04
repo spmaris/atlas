@@ -49,7 +49,7 @@ fn evaluate<B: TestMemory>(
         ok(b.populate_device_allocation_from_host(&mut a, 0, &data));
         allocations.push(a);
     }
-    ok(b.synchronize_device_transfers());
+    ok(b.wait());
     let mut output = ok(b.allocate_device_bytes(64));
     let input = ok(DeviceAllocationView::new(&allocations[0], 0, 64));
     let other = ok(DeviceAllocationView::new(
@@ -89,7 +89,7 @@ fn evaluate<B: TestMemory>(
         }
         NumericalPrimitive::RmsNormalization => {
             ok(b.execute_rms_normalization(input, other, 16, dtype, 1e-5, out));
-            ok(b.synchronize_rms_normalization());
+            ok(b.wait());
         }
         NumericalPrimitive::Rotary => {
             ok(b.execute_rotary(
@@ -97,15 +97,15 @@ fn evaluate<B: TestMemory>(
                 ok(RotaryParameters::new(2, 8, 6, 10000., position)),
                 out,
             ));
-            ok(b.synchronize_rotary());
+            ok(b.wait());
         }
         NumericalPrimitive::SingleTokenAttention => {
             ok(b.execute_single_token_attention(input, other, third, 2, 8, out));
-            ok(b.synchronize_attention());
+            ok(b.wait());
         }
         NumericalPrimitive::Residual => {
             ok(b.execute_residual_add(input, other, 16, out));
-            ok(b.synchronize_residual());
+            ok(b.wait());
         }
     }
     let result = b.read(&output);

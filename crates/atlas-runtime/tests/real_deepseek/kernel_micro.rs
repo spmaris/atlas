@@ -93,7 +93,7 @@ fn kernel_micro_rocm() {
                 ok(DeviceAllocationViewMut::new(&mut y, 0, g.output_bytes())),
             ));
             if synchronize {
-                ok(memory.synchronize_block_scaled_fp8_linear());
+                ok(memory.wait());
             }
         });
         println!("micro {name}: {ms:.3} ms (queued {queued:.3} ms)");
@@ -116,7 +116,7 @@ fn kernel_micro_rocm() {
                 ok(DeviceAllocationViewMut::new(&mut y, 0, rows * 4)),
             ));
             if synchronize {
-                ok(memory.synchronize_packed_f4());
+                ok(memory.wait());
             }
         });
         println!("micro {name}: {ms:.3} ms (queued {queued:.3} ms)");
@@ -141,7 +141,7 @@ fn kernel_micro_rocm() {
                 ),
             );
             if synchronize {
-                ok(memory.synchronize_block_scaled_fp8_linear());
+                ok(memory.wait());
             }
         });
         println!("micro fp8 scaled wq_b 1024->32768: {ms:.3} ms (queued {queued:.3} ms)");
@@ -165,7 +165,7 @@ fn kernel_micro_rocm() {
                 ok(DeviceAllocationViewMut::new(&mut y, 0, rows * 4)),
             ));
             if synchronize {
-                ok(memory.synchronize_packed_f4());
+                ok(memory.wait());
             }
         });
         println!("micro f4 scaled expert w1/w3 4096->2048: {ms:.3} ms (queued {queued:.3} ms)");
@@ -188,7 +188,7 @@ fn kernel_micro_rocm() {
                 ok(DeviceAllocationViewMut::new(&mut y, 0, g.output_bytes())),
             ));
             if synchronize {
-                ok(memory.synchronize_linear_execution());
+                ok(memory.wait());
             }
         });
         println!("micro {name}: {ms:.3} ms (queued {queued:.3} ms)");
@@ -204,7 +204,7 @@ fn kernel_micro_rocm() {
                 ok(DeviceAllocationViewMut::new(&mut y, 0, 2048 * 4)),
             ));
             if synchronize {
-                ok(memory.synchronize_scale());
+                ok(memory.wait());
             }
         });
         println!("micro launch floor (scale 2048): {ms:.3} ms (queued {queued:.3} ms)");
@@ -230,7 +230,7 @@ fn kernel_micro_rocm() {
                 g.coefficient_bytes(),
             )),
         ));
-        ok(memory.synchronize_hyper_connection_coefficients());
+        ok(memory.wait());
     });
     println!("micro hc coefficients: {coefficient_ms:.3} ms");
     let mix_ms = mean_ms(|| {
@@ -248,7 +248,7 @@ fn kernel_micro_rocm() {
                 g.hidden_bytes(),
             )),
         ));
-        ok(memory.synchronize_hyper_connection_mix());
+        ok(memory.wait());
     });
     println!("micro hc mix: {mix_ms:.3} ms");
     let post_ms = mean_ms(|| {
@@ -263,7 +263,7 @@ fn kernel_micro_rocm() {
             g,
             ok(DeviceAllocationViewMut::new(&mut post, 0, g.stream_bytes())),
         ));
-        ok(memory.synchronize_hyper_connection_post());
+        ok(memory.wait());
     });
     println!("micro hc post: {post_ms:.3} ms");
     let rms = ok(UnweightedRmsGeometry::new(64, 512, 1e-6));
@@ -275,7 +275,7 @@ fn kernel_micro_rocm() {
             rms,
             ok(DeviceAllocationViewMut::new(&mut y, 0, rms.bytes())),
         ));
-        ok(memory.synchronize_unweighted_rms_normalization());
+        ok(memory.wait());
     });
     println!("micro head rms 64x512: {ms:.3} ms");
     let rot = ok(TailRotaryGeometry::new(
@@ -287,7 +287,7 @@ fn kernel_micro_rocm() {
             rot,
             ok(DeviceAllocationViewMut::new(&mut y, 0, rot.bytes())),
         ));
-        ok(memory.synchronize_tail_rotary());
+        ok(memory.wait());
     });
     println!("micro tail rotary 64x512: {ms:.3} ms");
     let sink = ok(SinkAttentionGeometry::new(64, 512, 1, StoredDType::F32));
@@ -306,7 +306,7 @@ fn kernel_micro_rocm() {
                 sink.query_bytes(),
             )),
         ));
-        ok(memory.synchronize_sink_attention());
+        ok(memory.wait());
     });
     println!("micro sink attention 64x512x1: {ms:.3} ms");
 }

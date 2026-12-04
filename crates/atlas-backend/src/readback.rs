@@ -6,8 +6,6 @@ pub trait BoundedF32ReadbackBackend: DeviceMemoryBackend {
         source: DeviceAllocationView<'_, Self::Allocation>,
         output: &mut [f32],
     ) -> Result<(), BackendError>;
-
-    fn synchronize_f32_readback(&mut self) -> Result<(), BackendError>;
 }
 
 pub fn validate<A: DeviceAllocation>(

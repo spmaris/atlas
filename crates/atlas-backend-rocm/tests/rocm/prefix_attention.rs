@@ -34,7 +34,7 @@ fn run<B: PrefixAttentionExecutionBackend>(
         a
     };
     let (qa, ka, va) = (upload(q), upload(k), upload(v));
-    ok(b.synchronize_device_transfers());
+    ok(b.wait());
     let mut y = ok(b.allocate_device_bytes(g.query_bytes()));
     ok(b.execute_prefix_attention(
         ok(DeviceAllocationView::new(&qa, 0, g.query_bytes())),
@@ -43,7 +43,7 @@ fn run<B: PrefixAttentionExecutionBackend>(
         g,
         ok(DeviceAllocationViewMut::new(&mut y, 0, g.query_bytes())),
     ));
-    ok(b.synchronize_prefix_attention());
+    ok(b.wait());
     read(b, &y)
 }
 

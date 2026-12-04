@@ -400,25 +400,25 @@ fn execute_failures_of_every_primitive_leave_the_cache_untouched() {
     use NumericalPrimitive::*;
     sweep(
         "prefix execute",
-        |n| ReferenceFaultPlan::new().fail_numerical_on_call(PrefixAttention, Execute, n),
+        |n| ReferenceFaultPlan::new().fail_numerical_on_call(PrefixAttention, n),
         |e| numerical(e, PrefixAttention, Execute),
         false,
     );
     sweep(
         "rotary execute",
-        |n| ReferenceFaultPlan::new().fail_numerical_on_call(Rotary, Execute, n),
+        |n| ReferenceFaultPlan::new().fail_numerical_on_call(Rotary, n),
         |e| numerical(e, Rotary, Execute),
         false,
     );
     sweep(
         "norm execute",
-        |n| ReferenceFaultPlan::new().fail_numerical_on_call(RmsNormalization, Execute, n),
+        |n| ReferenceFaultPlan::new().fail_numerical_on_call(RmsNormalization, n),
         |e| numerical(e, RmsNormalization, Execute),
         false,
     );
     sweep(
         "residual execute",
-        |n| ReferenceFaultPlan::new().fail_numerical_on_call(Residual, Execute, n),
+        |n| ReferenceFaultPlan::new().fail_numerical_on_call(Residual, n),
         |e| numerical(e, Residual, Execute),
         false,
     );
@@ -431,37 +431,11 @@ fn execute_failures_of_every_primitive_leave_the_cache_untouched() {
 }
 
 #[test]
-fn synchronize_failures_of_every_primitive_leave_the_cache_untouched() {
-    use NumericalExecutionOperation::Synchronize;
-    use NumericalPrimitive::*;
+fn wait_failures_leave_the_cache_untouched() {
     sweep(
-        "prefix sync",
-        |n| ReferenceFaultPlan::new().fail_numerical_on_call(PrefixAttention, Synchronize, n),
-        |e| numerical(e, PrefixAttention, Synchronize),
-        false,
-    );
-    sweep(
-        "rotary sync",
-        |n| ReferenceFaultPlan::new().fail_numerical_on_call(Rotary, Synchronize, n),
-        |e| numerical(e, Rotary, Synchronize),
-        false,
-    );
-    sweep(
-        "norm sync",
-        |n| ReferenceFaultPlan::new().fail_numerical_on_call(RmsNormalization, Synchronize, n),
-        |e| numerical(e, RmsNormalization, Synchronize),
-        false,
-    );
-    sweep(
-        "residual sync",
-        |n| ReferenceFaultPlan::new().fail_numerical_on_call(Residual, Synchronize, n),
-        |e| numerical(e, Residual, Synchronize),
-        false,
-    );
-    sweep(
-        "linear sync",
-        |n| ReferenceFaultPlan::new().fail_synchronize_linear_on_call(n),
-        |e| e.operation() == ReferenceOperation::SynchronizeLinear,
+        "wait",
+        |n| ReferenceFaultPlan::new().fail_wait_on_call(n),
+        |e| e.operation() == ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize),
         false,
     );
 }

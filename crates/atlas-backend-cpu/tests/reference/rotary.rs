@@ -13,7 +13,7 @@ fn rotary_uses_adjacent_pairs_per_head_and_copies_the_unrotated_suffix() {
             p,
             ok(DeviceAllocationViewMut::new(&mut y, 0, 32)),
         ));
-        ok(b.synchronize_rotary());
+        ok(b.wait());
         let expected = if position == 0 {
             [1., 0., 3., 4., 0., 1., 7., 8.]
         } else {

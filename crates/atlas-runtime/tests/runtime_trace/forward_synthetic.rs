@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex};
 use crate::TEST_LOCK;
 
 use atlas_backend::{DeviceMemoryOperation, NumericalExecutionOperation, NumericalPrimitive};
-use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceFaultPlan, ReleaseKind};
+use atlas_backend_cpu::{
+    ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation, ReleaseKind,
+};
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{
     ActivationId, DynamicBlockFp8Ue8m0Policy, ExecutionContext, ExecutionTraceId, ModelPlan,
@@ -25,6 +27,56 @@ use atlas_runtime::{
 use atlas_testkit::forward_fixture::*;
 use atlas_testkit::ok;
 include!("../runtime/support/forward_oracle.rs");
+
+fn wait_after_nth(marker: fn(&ReferenceOperation) -> bool, nth: u64) -> u64 {
+    let config = SyntheticMoeConfig::tiny();
+    let (_dir, checkpoint, _) = build_synthetic_checkpoint(&config);
+    let plan = ok(SyntheticMoeAdapter.build_plan(&config, &checkpoint));
+    let mut runtime = ok(Runtime::new(
+        plan,
+        checkpoint,
+        HostStoreCapacity::new(65536),
+        ok(RuntimeDeviceCapacity::new(
+            DeviceStoreCapacity::new(65536),
+            ActivationStoreCapacity::new(256),
+        )),
+        ReferenceDeviceMemory::with_reported_capacity_and_fault_plan(
+            131_072,
+            ReferenceFaultPlan::new(),
+        ),
+    ));
+    ok(runtime.execute_single_token_forward(ExecutionContext::new(
+        ExecutionTraceId::new(8842),
+        TokenId::new(3),
+        TokenPosition::new(0),
+    )));
+    let (mut marked, mut waits) = (0, 0);
+    for event in ok(runtime.device_memory().probe().timeline()) {
+        let operation = event.operation();
+        if marker(&operation) {
+            marked += 1;
+        }
+        if operation == ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize) {
+            waits += 1;
+            if marked >= nth {
+                return waits;
+            }
+        }
+    }
+    panic!("no wait follows marked event {nth}");
+}
+
+fn is_router_readback(operation: &ReferenceOperation) -> bool {
+    matches!(operation, ReferenceOperation::RouterReadback(_))
+}
+
+fn is_rms_launch(operation: &ReferenceOperation) -> bool {
+    *operation
+        == ReferenceOperation::Numerical {
+            primitive: NumericalPrimitive::RmsNormalization,
+            operation: NumericalExecutionOperation::Execute,
+        }
+}
 
 fn read_f32_activation(runtime: &Runtime<ReferenceDeviceMemory>, id: ActivationId) -> Vec<f32> {
     let activation = runtime
@@ -612,7 +664,7 @@ fn forward_pass_emits_correlated_structured_events_and_single_token_summary() {
         let (_directory, checkpoint, _) = build_synthetic_checkpoint(&config);
         let plan = ok(SyntheticMoeAdapter.build_plan(&config, &checkpoint));
         let faults = if synchronization_failure {
-            ReferenceFaultPlan::new().fail_synchronize_router_readback_on_call(3)
+            ReferenceFaultPlan::new().fail_wait_on_call(wait_after_nth(is_router_readback, 3))
         } else {
             ReferenceFaultPlan::new().fail_router_readback_on_call(3)
         };
@@ -677,11 +729,8 @@ fn forward_pass_cleans_up_intermediate_activations_and_quarantines_uncertain_rel
         let plan = ok(SyntheticMoeAdapter.build_plan(&config, &checkpoint));
         // Layer 0 attention uses 1 ResidualAdd; layer 0 sparse experts (top-2) uses 1 ResidualAdd;
         // Layer 0 Residual operation is the 3rd ResidualAdd call!
-        let faults = ReferenceFaultPlan::new().fail_numerical_on_call(
-            NumericalPrimitive::Residual,
-            NumericalExecutionOperation::Execute,
-            3,
-        );
+        let faults =
+            ReferenceFaultPlan::new().fail_numerical_on_call(NumericalPrimitive::Residual, 3);
         let mut runtime = ok(Runtime::new(
             plan,
             checkpoint,
@@ -712,11 +761,7 @@ fn forward_pass_cleans_up_intermediate_activations_and_quarantines_uncertain_rel
         let (_dir, checkpoint, _) = build_synthetic_checkpoint(&config);
         let plan = ok(SyntheticMoeAdapter.build_plan(&config, &checkpoint));
         // Layer 0 and Layer 1 attention each run 1 RmsNormalization; FinalNormalization is call 3.
-        let faults = ReferenceFaultPlan::new().fail_numerical_on_call(
-            NumericalPrimitive::RmsNormalization,
-            NumericalExecutionOperation::Synchronize,
-            3,
-        );
+        let faults = ReferenceFaultPlan::new().fail_wait_on_call(wait_after_nth(is_rms_launch, 3));
         let mut runtime = ok(Runtime::new(
             plan,
             checkpoint,

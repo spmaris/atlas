@@ -24,7 +24,12 @@ pub trait DeviceMemoryBackend {
         source: &[u8],
     ) -> Result<(), BackendError>;
 
-    fn synchronize_device_transfers(&mut self) -> Result<(), BackendError>;
+    /// Blocks until every operation submitted on this backend (host-to-device
+    /// transfers and the launches of every operation trait) has completed, and
+    /// reports a device failure deferred from any of them. This is the only
+    /// wait in the backend contract: operation traits launch work, the caller
+    /// decides where to wait.
+    fn wait(&mut self) -> Result<(), BackendError>;
 
     /// Releases the allocation. A release must not return memory to the device
     /// while previously launched work that may read or write it is

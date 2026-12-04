@@ -23,7 +23,7 @@ fn copies_exact_bytes() {
                 length as u64,
             )),
         ));
-        ok(b.synchronize_device_copy());
+        ok(b.wait());
         assert_eq!(
             ok(b.read_allocation_bytes(&destination, 0, length as u64)),
             data
@@ -42,7 +42,7 @@ fn offsets_are_respected_and_neighbours_are_untouched() {
         ok(DeviceAllocationView::new(&source, 7, 21)),
         ok(DeviceAllocationViewMut::new(&mut destination, 33, 21)),
     ));
-    ok(b.synchronize_device_copy());
+    ok(b.wait());
     let mut expected = vec![0xaa_u8; 100];
     expected[33..54].copy_from_slice(&data[7..28]);
     assert_eq!(ok(b.read_allocation_bytes(&destination, 0, 100)), expected);
@@ -128,17 +128,13 @@ fn a_foreign_device_operand_is_refused_before_writing() {
 
 #[test]
 fn injected_execute_and_synchronize_faults_surface_and_the_next_call_succeeds() {
-    for operation in [
-        NumericalExecutionOperation::Execute,
-        NumericalExecutionOperation::Synchronize,
-    ] {
-        let mut b = ReferenceDeviceMemory::with_fault_plan(
-            ReferenceFaultPlan::new().fail_numerical_on_call(
-                NumericalPrimitive::DeviceCopy,
-                operation,
-                1,
-            ),
-        );
+    for operation in ["execute", "wait"] {
+        let plan = if operation == "execute" {
+            ReferenceFaultPlan::new().fail_numerical_on_call(NumericalPrimitive::DeviceCopy, 1)
+        } else {
+            ReferenceFaultPlan::new().fail_wait_on_call(1)
+        };
+        let mut b = ReferenceDeviceMemory::with_fault_plan(plan);
         let data = pattern(16, 3);
         let source = allocation(&mut b, &data);
         let mut destination = allocation(&mut b, &[0xaa; 16]);
@@ -147,9 +143,9 @@ fn injected_execute_and_synchronize_faults_surface_and_the_next_call_succeeds() 
                 ok(DeviceAllocationView::new(&source, 0, 16)),
                 ok(DeviceAllocationViewMut::new(&mut destination, 0, 16)),
             )?;
-            b.synchronize_device_copy()
+            b.wait()
         };
-        assert!(attempt(&mut b).is_err(), "{operation:?}");
+        assert!(attempt(&mut b).is_err(), "{operation}");
         ok(attempt(&mut b));
         assert_eq!(ok(b.read_allocation_bytes(&destination, 0, 16)), data);
     }

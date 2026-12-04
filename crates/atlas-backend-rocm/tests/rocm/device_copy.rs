@@ -37,12 +37,12 @@ fn rocm_device_copy_is_bit_exact_with_offsets() {
             0,
             &vec![0xaa; destination_len as usize],
         ));
-        ok(gpu.synchronize_device_transfers());
+        ok(gpu.wait());
         ok(gpu.execute_device_copy(
             ok(DeviceAllocationView::new(&source, from, count)),
             ok(DeviceAllocationViewMut::new(&mut destination, to, count)),
         ));
-        ok(gpu.synchronize_device_copy());
+        ok(gpu.wait());
         let mut expected = vec![0xaa_u8; destination_len as usize];
         expected[to as usize..(to + count) as usize]
             .copy_from_slice(&data[from as usize..(from + count) as usize]);

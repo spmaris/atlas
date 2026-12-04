@@ -291,7 +291,7 @@ fn kv_fake_quantization_acts_in_place_on_a_sub_span_only() {
         ok(DeviceAllocationViewMut::new(&mut allocation, 0, 448 * 4)),
         g,
     ));
-    ok(b.synchronize_kv_fake_quantization());
+    ok(b.wait());
     let out = read(&mut b, &allocation);
     same_bits(&out[..448], &oracle_fake_quant(&x[..448], 64), "nope");
     same_bits(&out[448..], &x[448..], "rope tail untouched");
@@ -707,9 +707,13 @@ fn activation_scale_spans_must_be_exact_aligned_and_on_this_device() {
 }
 
 fn fault_probe(primitive: NumericalPrimitive, operation: NumericalExecutionOperation) {
-    let mut b = ReferenceDeviceMemory::with_fault_plan(
-        ReferenceFaultPlan::new().fail_numerical_on_call(primitive, operation, 1),
-    );
+    let plan = match operation {
+        NumericalExecutionOperation::Execute => {
+            ReferenceFaultPlan::new().fail_numerical_on_call(primitive, 1)
+        }
+        NumericalExecutionOperation::Synchronize => ReferenceFaultPlan::new().fail_wait_on_call(3),
+    };
+    let mut b = ReferenceDeviceMemory::with_fault_plan(plan);
     let input = upload(&mut b, &bytes(&[1.0; 8]));
     let mut out = upload(&mut b, &[0xaa; 40]);
     let result = match (primitive, operation) {
@@ -719,29 +723,41 @@ fn fault_probe(primitive: NumericalPrimitive, operation: NumericalExecutionOpera
                 ok(ActivationQuantizationGeometry::new(8, 4)),
                 ok(DeviceAllocationViewMut::new(&mut out, 0, 40)),
             ),
-        (NumericalPrimitive::ActivationQuantization, _) => b.synchronize_activation_quantization(),
+        (NumericalPrimitive::ActivationQuantization, _) => b.wait(),
         (NumericalPrimitive::KvFakeQuantization, NumericalExecutionOperation::Execute) => b
             .execute_kv_fake_quantization(
                 ok(DeviceAllocationViewMut::new(&mut out, 0, 32)),
                 ok(KvFakeQuantizationGeometry::new(8, 4)),
             ),
-        (NumericalPrimitive::KvFakeQuantization, _) => b.synchronize_kv_fake_quantization(),
+        (NumericalPrimitive::KvFakeQuantization, _) => b.wait(),
         (NumericalPrimitive::Bf16Rounding, NumericalExecutionOperation::Execute) => b
             .execute_bf16_rounding(
                 ok(DeviceAllocationViewMut::new(&mut out, 0, 32)),
                 ok(Bf16RoundingGeometry::new(8)),
             ),
-        (NumericalPrimitive::Bf16Rounding, _) => b.synchronize_bf16_rounding(),
+        (NumericalPrimitive::Bf16Rounding, _) => b.wait(),
         other => panic!("not a quantization primitive: {other:?}"),
     };
-    assert!(
-        matches!(
-            result,
-            Err(BackendError::ReferenceNumericalFault { primitive: p, operation: o, call: 1 })
-                if p == primitive && o == operation
+    match operation {
+        NumericalExecutionOperation::Execute => assert!(
+            matches!(
+                result,
+                Err(BackendError::ReferenceNumericalFault { primitive: p, operation: o, call: 1 })
+                    if p == primitive && o == operation
+            ),
+            "{primitive:?} {operation:?}: {result:?}"
         ),
-        "{primitive:?} {operation:?}: {result:?}"
-    );
+        NumericalExecutionOperation::Synchronize => assert!(
+            matches!(
+                result,
+                Err(BackendError::ReferenceMemoryFault {
+                    operation: DeviceMemoryOperation::Synchronize,
+                    call: 3
+                })
+            ),
+            "{primitive:?} {operation:?}: {result:?}"
+        ),
+    }
     if operation == NumericalExecutionOperation::Execute {
         assert_eq!(
             ok(b.read_allocation_bytes(&out, 0, 40)),
@@ -752,8 +768,10 @@ fn fault_probe(primitive: NumericalPrimitive, operation: NumericalExecutionOpera
     let failed = ok(b.probe().timeline())
         .iter()
         .filter(|event| {
-            matches!(event.operation(), ReferenceOperation::Numerical { primitive: p, operation: o } if p == primitive && o == operation)
-                && event.outcome() == DeviceMemoryOutcome::Failed
+            (match operation {
+                NumericalExecutionOperation::Execute => matches!(event.operation(), ReferenceOperation::Numerical { primitive: p, operation: o } if p == primitive && o == operation),
+                NumericalExecutionOperation::Synchronize => matches!(event.operation(), ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize)),
+            }) && event.outcome() == DeviceMemoryOutcome::Failed
         })
         .count();
     assert_eq!(failed, 1, "the journal records the failed call");
@@ -777,12 +795,10 @@ fn every_quantization_primitive_honours_the_fault_plan_for_execute_and_synchroni
 
 #[test]
 fn the_activation_scaled_linears_share_the_existing_primitives_fault_counters() {
-    let mut b =
-        ReferenceDeviceMemory::with_fault_plan(ReferenceFaultPlan::new().fail_numerical_on_call(
-            NumericalPrimitive::BlockScaledFp8Linear,
-            NumericalExecutionOperation::Execute,
-            1,
-        ));
+    let mut b = ReferenceDeviceMemory::with_fault_plan(
+        ReferenceFaultPlan::new()
+            .fail_numerical_on_call(NumericalPrimitive::BlockScaledFp8Linear, 1),
+    );
     let input = upload(&mut b, &bytes(&[1.0; 128]));
     let act = upload(&mut b, &bytes(&[1.0]));
     let weights = upload(&mut b, &[0x38; 128]);

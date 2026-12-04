@@ -81,7 +81,6 @@ pub trait RotaryExecutionBackend: DeviceMemoryBackend {
         parameters: RotaryParameters,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_rotary(&mut self) -> Result<(), BackendError>;
 }
 pub fn validate<A: crate::DeviceAllocation>(
     device: crate::DeviceId,

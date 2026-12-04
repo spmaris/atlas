@@ -80,7 +80,4 @@ impl CompressorPoolExecutionBackend for ReferenceDeviceMemory {
             g.output_bytes(),
         )
     }
-    fn synchronize_compressor_pool(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::CompressorPool)
-    }
 }

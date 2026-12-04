@@ -45,7 +45,7 @@ fn run<B: CompressorPoolExecutionBackend>(
     } else {
         upload(bytes(inputs.2))
     };
-    ok(b.synchronize_device_transfers());
+    ok(b.wait());
     let mut y = ok(b.allocate_device_bytes(g.output_bytes()));
     ok(b.execute_compressor_pool(
         ok(DeviceAllocationView::new(&va, 0, g.value_bytes())),
@@ -54,7 +54,7 @@ fn run<B: CompressorPoolExecutionBackend>(
         g,
         ok(DeviceAllocationViewMut::new(&mut y, 0, g.output_bytes())),
     ));
-    ok(b.synchronize_compressor_pool());
+    ok(b.wait());
     read(b, &y)
         .as_chunks::<4>()
         .0

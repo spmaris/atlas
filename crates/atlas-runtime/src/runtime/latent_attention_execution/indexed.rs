@@ -122,9 +122,7 @@ where
             Err(e) => return Err(backend(operation, NumericalExecutionOperation::Execute, e)),
         }
         let started = Instant::now();
-        let synchronized = wait_unless_deferred(measurements.defer, || {
-            backend_memory.synchronize_hadamard_fp4()
-        });
+        let synchronized = wait_unless_deferred(measurements.defer, || backend_memory.wait());
         crate::observability::add_time(
             &mut measurements.synchronization_nanoseconds,
             started.elapsed().as_nanos(),

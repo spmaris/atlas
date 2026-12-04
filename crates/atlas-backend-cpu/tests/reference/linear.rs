@@ -45,7 +45,7 @@ fn non_square_f32_and_bf16_rows_accumulate_to_exact_f32_bytes() {
             dtype,
             ok(DeviceAllocationViewMut::new(&mut output, 0, 8)),
         ));
-        ok(backend.synchronize_linear_execution());
+        ok(backend.wait());
         assert_eq!(
             ok(backend.read_allocation_bytes(&output, 0, 8)),
             bytes(&[2., -3.])
@@ -102,11 +102,11 @@ fn invalid_geometry_preserves_output_and_never_executes() {
 
 #[test]
 fn linear_execution_and_synchronization_faults_are_distinct() {
-    use atlas_backend::{BackendError, LinearExecutionOperation};
+    use atlas_backend::{BackendError, DeviceMemoryOperation, LinearExecutionOperation};
     use atlas_backend_cpu::ReferenceFaultPlan;
     for sync in [false, true] {
         let faults = if sync {
-            ReferenceFaultPlan::new().fail_synchronize_linear_on_call(1)
+            ReferenceFaultPlan::new().fail_wait_on_call(1)
         } else {
             ReferenceFaultPlan::new().fail_execute_linear_on_call(1)
         };
@@ -125,9 +125,9 @@ fn linear_execution_and_synchronization_faults_are_distinct() {
         if sync {
             ok(result);
             assert!(matches!(
-                backend.synchronize_linear_execution(),
-                Err(BackendError::ReferenceLinearFault {
-                    operation: LinearExecutionOperation::Synchronize,
+                backend.wait(),
+                Err(BackendError::ReferenceMemoryFault {
+                    operation: DeviceMemoryOperation::Synchronize,
                     call: 1
                 })
             ));
@@ -269,7 +269,7 @@ fn accumulation_is_blocked_by_128_columns_and_differs_from_a_flat_sum() {
             dtype,
             ok(DeviceAllocationViewMut::new(&mut output, 0, 8)),
         ));
-        ok(backend.synchronize_linear_execution());
+        ok(backend.wait());
         let actual = ok(backend.read_allocation_bytes(&output, 0, 8));
         assert_eq!(
             actual,

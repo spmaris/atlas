@@ -83,7 +83,3 @@ extern "C" int32_t atlas_hip_linear_to_f32_v1(
     return ATLAS_HIP_LAUNCH(linear_to_f32, dim3(static_cast<uint32_t>(grid)), dim3(ATLAS_DOT_THREADS), 0, nullptr, x, w, columns, rows,
         blocks, dtype, vector, y);
 }
-
-extern "C" int32_t atlas_hip_synchronize_linear_v1(void) {
-    return static_cast<int32_t>(hipDeviceSynchronize());
-}

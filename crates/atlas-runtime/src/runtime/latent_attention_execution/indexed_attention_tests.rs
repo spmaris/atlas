@@ -4,7 +4,8 @@ use crate::{
     KvCacheGeometry, KvCacheRole, KvCacheStoreCapacity, RuntimeDeviceCapacity,
 };
 use atlas_backend::{
-    DeviceMemoryBackend, NumericalExecutionOperation as Phase, NumericalPrimitive,
+    DeviceMemoryBackend, DeviceMemoryOperation, NumericalExecutionOperation as Phase,
+    NumericalPrimitive,
 };
 use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation};
 use atlas_core::{
@@ -151,7 +152,7 @@ pub(super) fn setup(mode: NumericsMode, oracle: &Oracle, faults: ReferenceFaultP
         }));
         inputs.push(ok(r.publish_attention(1, context(0), pending)));
     }
-    ok(r.device_memory.synchronize_device_transfers());
+    ok(r.device_memory.wait());
     for action in ok(r.next_actions(
         1,
         Some(OperationInput::Activation {
@@ -307,25 +308,41 @@ fn a_failure_past_the_top_k_leaves_five_caches_committed_and_the_retry_is_exact(
         ];
         let names: Vec<(NumericalPrimitive, Phase, String)> = kinds
             .iter()
-            .flat_map(|p| {
-                [Phase::Execute, Phase::Synchronize]
-                    .map(|ph| (*p, ph, format!("{:?}", numerical(*p, ph))))
+            .map(|p| {
+                (
+                    *p,
+                    Phase::Execute,
+                    format!("{:?}", numerical(*p, Phase::Execute)),
+                )
             })
+            .chain([(
+                NumericalPrimitive::Scale,
+                Phase::Synchronize,
+                format!(
+                    "{:?}",
+                    ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize)
+                ),
+            )])
             .collect();
         let before: Vec<u64> = names.iter().map(|(_, _, n)| count(&clean.r, n)).collect();
         ok(step(&mut clean, AT));
         let mut injected = 0;
         for ((primitive, phase, name), before) in names.iter().zip(before) {
             let calls = count(&clean.r, name) - before;
-            for call in [1, calls] {
+            let wanted: Vec<u64> = if *phase == Phase::Execute {
+                vec![1, calls]
+            } else {
+                (1..=calls).collect()
+            };
+            for call in wanted {
                 if call == 0 || call > calls {
                     continue;
                 }
-                let faults = ReferenceFaultPlan::new().fail_numerical_on_call(
-                    *primitive,
-                    *phase,
-                    before + call,
-                );
+                let faults = if *phase == Phase::Execute {
+                    ReferenceFaultPlan::new().fail_numerical_on_call(*primitive, before + call)
+                } else {
+                    ReferenceFaultPlan::new().fail_wait_on_call(before + call)
+                };
                 let mut s = setup(mode, &o, faults);
                 for position in 0..AT {
                     ok(step(&mut s, position));

@@ -23,7 +23,6 @@ pub trait IndexerScoreExecutionBackend: DeviceMemoryBackend {
         geometry: IndexerScoreGeometry,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_indexer_score(&mut self) -> Result<(), BackendError>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

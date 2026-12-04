@@ -332,7 +332,7 @@ fn nonzero_aligned_spans_inside_larger_allocations_are_used() {
         ok(BlockScaledFp8Geometry::new(2, 1)),
         ok(DeviceAllocationViewMut::new(&mut output, 8, 4)),
     ));
-    ok(b.synchronize_block_scaled_fp8_linear());
+    ok(b.wait());
     let data = ok(b.read_allocation_bytes(&output, 0, 16));
     assert_eq!(data[..8], [0xaa; 8], "bytes before the span are untouched");
     assert_eq!(data[12..], [0xaa; 4], "bytes after the span are untouched");
@@ -345,17 +345,14 @@ fn bytes_of(v: &[f32]) -> Vec<u8> {
 
 #[test]
 fn injected_execute_and_synchronize_faults_surface_typed_errors() {
-    for (operation, expected_execute) in [
-        (NumericalExecutionOperation::Execute, true),
-        (NumericalExecutionOperation::Synchronize, false),
-    ] {
-        let mut b = ReferenceDeviceMemory::with_fault_plan(
-            ReferenceFaultPlan::new().fail_numerical_on_call(
-                NumericalPrimitive::BlockScaledFp8Linear,
-                operation,
-                1,
-            ),
-        );
+    for expected_execute in [true, false] {
+        let plan = if expected_execute {
+            ReferenceFaultPlan::new()
+                .fail_numerical_on_call(NumericalPrimitive::BlockScaledFp8Linear, 1)
+        } else {
+            ReferenceFaultPlan::new().fail_wait_on_call(1)
+        };
+        let mut b = ReferenceDeviceMemory::with_fault_plan(plan);
         let lengths = [4_u64, 1, 1, 4];
         let mut buffers: Vec<_> = lengths.iter().map(|n| alloc(&mut b, *n)).collect();
         let mut output = buffers.pop().unwrap();
@@ -366,22 +363,30 @@ fn injected_execute_and_synchronize_faults_surface_typed_errors() {
             ok(BlockScaledFp8Geometry::new(1, 1)),
             ok(DeviceAllocationViewMut::new(&mut output, 0, 4)),
         );
-        let synchronized = b.synchronize_block_scaled_fp8_linear();
-        let fault = if expected_execute {
-            &executed
+        let synchronized = b.wait();
+        if expected_execute {
+            assert!(
+                matches!(
+                    &executed,
+                    Err(BackendError::ReferenceNumericalFault {
+                        primitive: NumericalPrimitive::BlockScaledFp8Linear,
+                        operation: NumericalExecutionOperation::Execute,
+                        call: 1
+                    })
+                ),
+                "{executed:?}"
+            );
         } else {
-            &synchronized
-        };
-        assert!(
-            matches!(
-                fault,
-                Err(BackendError::ReferenceNumericalFault {
-                    primitive: NumericalPrimitive::BlockScaledFp8Linear,
-                    operation: o,
-                    call: 1
-                }) if *o == operation
-            ),
-            "{fault:?}"
-        );
+            assert!(
+                matches!(
+                    &synchronized,
+                    Err(BackendError::ReferenceMemoryFault {
+                        operation: DeviceMemoryOperation::Synchronize,
+                        call: 1
+                    })
+                ),
+                "{synchronized:?}"
+            );
+        }
     }
 }

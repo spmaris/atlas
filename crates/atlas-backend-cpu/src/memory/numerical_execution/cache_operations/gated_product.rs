@@ -84,7 +84,4 @@ impl GatedProductExecutionBackend for ReferenceDeviceMemory {
             bytes,
         )
     }
-    fn synchronize_gated_product(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::GatedProduct)
-    }
 }

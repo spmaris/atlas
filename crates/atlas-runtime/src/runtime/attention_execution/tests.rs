@@ -150,11 +150,7 @@ fn primary_and_secondary_failures_remain_typed() {
     let (_d, mut r) = fixture(
         80,
         ReferenceFaultPlan::new()
-            .fail_numerical_on_call(
-                NumericalPrimitive::SingleTokenAttention,
-                NumericalExecutionOperation::Execute,
-                1,
-            )
+            .fail_numerical_on_call(NumericalPrimitive::SingleTokenAttention, 1)
             .fail_release_on_call(5),
     );
     let input = prepare(&mut r);

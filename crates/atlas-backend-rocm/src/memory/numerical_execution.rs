@@ -125,9 +125,6 @@ impl PackedF4ExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::PackedF4, Stage::Execute, value)
     }
-    fn synchronize_packed_f4(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::PackedF4)
-    }
 }
 
 impl BlockScaledFp8LinearBackend for RocmDeviceMemory {
@@ -251,9 +248,6 @@ impl BlockScaledFp8LinearBackend for RocmDeviceMemory {
         };
         status(Primitive::BlockScaledFp8Linear, Stage::Execute, value)
     }
-    fn synchronize_block_scaled_fp8_linear(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::BlockScaledFp8Linear)
-    }
 }
 
 impl SiluExecutionBackend for RocmDeviceMemory {
@@ -307,9 +301,6 @@ impl SiluExecutionBackend for RocmDeviceMemory {
             )
         };
         status(Primitive::Silu, Stage::Execute, value)
-    }
-    fn synchronize_silu(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::Silu)
     }
 }
 
@@ -372,9 +363,6 @@ impl MultiplyExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::Multiply, Stage::Execute, value)
     }
-    fn synchronize_multiply(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::Multiply)
-    }
 }
 
 impl ScaleExecutionBackend for RocmDeviceMemory {
@@ -429,9 +417,6 @@ impl ScaleExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::Scale, Stage::Execute, value)
     }
-    fn synchronize_scale(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::Scale)
-    }
 }
 mod cache_operations;
 use super::*;
@@ -467,17 +452,6 @@ fn destination(
     match view.allocation_mut().resource.as_ref() {
         Some(v) => Ok(v.pointer),
         None => Err(BackendError::AllocationAlreadyReleased { device }),
-    }
-}
-impl RocmDeviceMemory {
-    fn synchronize_numerical(&mut self, primitive: Primitive) -> Result<(), BackendError> {
-        match bind_device(self.ordinal) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        // SAFETY: pointer-free ABI synchronizes the explicitly bound device.
-        let value = unsafe { ffi::atlas_hip_synchronize_numerical_v1() };
-        status(primitive, Stage::Synchronize, value)
     }
 }
 impl RmsNormalizationExecutionBackend for RocmDeviceMemory {
@@ -536,9 +510,6 @@ impl RmsNormalizationExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::RmsNormalization, Stage::Execute, value)
     }
-    fn synchronize_rms_normalization(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::RmsNormalization)
-    }
 }
 impl RotaryExecutionBackend for RocmDeviceMemory {
     fn execute_rotary(
@@ -580,9 +551,6 @@ impl RotaryExecutionBackend for RocmDeviceMemory {
             )
         };
         status(Primitive::Rotary, Stage::Execute, value)
-    }
-    fn synchronize_rotary(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::Rotary)
     }
 }
 impl SingleTokenAttentionExecutionBackend for RocmDeviceMemory {
@@ -638,9 +606,6 @@ impl SingleTokenAttentionExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::SingleTokenAttention, Stage::Execute, value)
     }
-    fn synchronize_attention(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::SingleTokenAttention)
-    }
 }
 impl ResidualExecutionBackend for RocmDeviceMemory {
     fn execute_residual_add(
@@ -677,9 +642,6 @@ impl ResidualExecutionBackend for RocmDeviceMemory {
             ffi::atlas_hip_residual_v1(l, left.offset(), r, right.offset(), features, y, offset)
         };
         status(Primitive::Residual, Stage::Execute, value)
-    }
-    fn synchronize_residual(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::Residual)
     }
 }
 
@@ -757,9 +719,6 @@ impl HyperConnectionExecutionBackend for RocmDeviceMemory {
             value,
         )
     }
-    fn synchronize_hyper_connection_coefficients(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::HyperConnectionCoefficients)
-    }
 
     fn execute_hyper_connection_mix(
         &mut self,
@@ -805,9 +764,6 @@ impl HyperConnectionExecutionBackend for RocmDeviceMemory {
             )
         };
         status(Primitive::HyperConnectionMix, Stage::Execute, value)
-    }
-    fn synchronize_hyper_connection_mix(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::HyperConnectionMix)
     }
 
     fn execute_hyper_connection_post(
@@ -867,9 +823,6 @@ impl HyperConnectionExecutionBackend for RocmDeviceMemory {
             )
         };
         status(Primitive::HyperConnectionPost, Stage::Execute, value)
-    }
-    fn synchronize_hyper_connection_post(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::HyperConnectionPost)
     }
 
     fn execute_hyper_connection_head(
@@ -940,9 +893,6 @@ impl HyperConnectionExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::HyperConnectionHead, Stage::Execute, value)
     }
-    fn synchronize_hyper_connection_head(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::HyperConnectionHead)
-    }
 }
 
 impl UnweightedRmsNormalizationExecutionBackend for RocmDeviceMemory {
@@ -985,9 +935,6 @@ impl UnweightedRmsNormalizationExecutionBackend for RocmDeviceMemory {
             )
         };
         status(Primitive::UnweightedRmsNormalization, Stage::Execute, value)
-    }
-    fn synchronize_unweighted_rms_normalization(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::UnweightedRmsNormalization)
     }
 }
 
@@ -1036,9 +983,6 @@ impl TailRotaryExecutionBackend for RocmDeviceMemory {
             )
         };
         status(Primitive::TailRotary, Stage::Execute, value)
-    }
-    fn synchronize_tail_rotary(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::TailRotary)
     }
 }
 
@@ -1103,9 +1047,6 @@ impl SinkAttentionExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::SinkAttention, Stage::Execute, value)
     }
-    fn synchronize_sink_attention(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::SinkAttention)
-    }
 }
 
 impl ActivationQuantizationExecutionBackend for RocmDeviceMemory {
@@ -1147,9 +1088,6 @@ impl ActivationQuantizationExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::ActivationQuantization, Stage::Execute, value)
     }
-    fn synchronize_activation_quantization(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::ActivationQuantization)
-    }
 }
 
 impl KvFakeQuantizationExecutionBackend for RocmDeviceMemory {
@@ -1177,9 +1115,6 @@ impl KvFakeQuantizationExecutionBackend for RocmDeviceMemory {
         let value = unsafe { ffi::atlas_hip_kv_fake_quant_v1(y, offset, g.elements(), g.block()) };
         status(Primitive::KvFakeQuantization, Stage::Execute, value)
     }
-    fn synchronize_kv_fake_quantization(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::KvFakeQuantization)
-    }
 }
 
 impl Bf16RoundingExecutionBackend for RocmDeviceMemory {
@@ -1206,8 +1141,5 @@ impl Bf16RoundingExecutionBackend for RocmDeviceMemory {
         // survives launch and sync.
         let value = unsafe { ffi::atlas_hip_bf16_round_v1(y, offset, g.elements()) };
         status(Primitive::Bf16Rounding, Stage::Execute, value)
-    }
-    fn synchronize_bf16_rounding(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::Bf16Rounding)
     }
 }

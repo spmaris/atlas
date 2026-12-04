@@ -345,7 +345,7 @@ fn read<B: BoundedF32ReadbackBackend>(
 ) -> Vec<f32> {
     let mut out = vec![0.0; count];
     ok(backend.read_f32_slice(view(allocation, count as u64 * 4), &mut out));
-    ok(backend.synchronize_f32_readback());
+    ok(backend.wait());
     out
 }
 
@@ -360,7 +360,7 @@ pub fn evaluate_pre<B: HyperConnectionExecutionBackend + BoundedF32ReadbackBacke
     let s = upload(backend, &f.scale);
     let mut y = ok(backend.allocate_device_bytes(g.hidden_bytes()));
     let mut c = ok(backend.allocate_device_bytes(g.coefficient_bytes()));
-    ok(backend.synchronize_device_transfers());
+    ok(backend.wait());
     ok(backend.execute_hyper_connection_coefficients(
         view(&x, g.stream_bytes()),
         view(&w, g.weight_bytes()),
@@ -373,14 +373,14 @@ pub fn evaluate_pre<B: HyperConnectionExecutionBackend + BoundedF32ReadbackBacke
             g.coefficient_bytes(),
         )),
     ));
-    ok(backend.synchronize_hyper_connection_coefficients());
+    ok(backend.wait());
     ok(backend.execute_hyper_connection_mix(
         view(&x, g.stream_bytes()),
         view(&c, g.coefficient_bytes()),
         g,
         ok(DeviceAllocationViewMut::new(&mut y, 0, g.hidden_bytes())),
     ));
-    ok(backend.synchronize_hyper_connection_mix());
+    ok(backend.wait());
     let out = (
         read(backend, &y, f.hidden),
         read(backend, &c, g.coefficient_features() as usize),
@@ -401,7 +401,7 @@ pub fn evaluate_post<B: HyperConnectionExecutionBackend + BoundedF32ReadbackBack
     let r = upload(backend, &f.x);
     let c = upload(backend, coefficients);
     let mut y = ok(backend.allocate_device_bytes(g.stream_bytes()));
-    ok(backend.synchronize_device_transfers());
+    ok(backend.wait());
     ok(backend.execute_hyper_connection_post(
         view(&x, g.hidden_bytes()),
         view(&r, g.stream_bytes()),
@@ -409,7 +409,7 @@ pub fn evaluate_post<B: HyperConnectionExecutionBackend + BoundedF32ReadbackBack
         g,
         ok(DeviceAllocationViewMut::new(&mut y, 0, g.stream_bytes())),
     ));
-    ok(backend.synchronize_hyper_connection_post());
+    ok(backend.wait());
     let out = read(backend, &y, f.flat());
     for mut allocation in [x, r, c, y] {
         ok(backend.release_device_allocation(&mut allocation));
@@ -427,7 +427,7 @@ pub fn evaluate_head<B: HyperConnectionExecutionBackend + BoundedF32ReadbackBack
     let b = upload(backend, &f.head_base);
     let s = upload(backend, &f.head_scale);
     let mut y = ok(backend.allocate_device_bytes(g.output_bytes()));
-    ok(backend.synchronize_device_transfers());
+    ok(backend.wait());
     ok(backend.execute_hyper_connection_head(
         view(&x, g.stream_bytes()),
         view(&w, g.weight_bytes()),
@@ -436,7 +436,7 @@ pub fn evaluate_head<B: HyperConnectionExecutionBackend + BoundedF32ReadbackBack
         g,
         ok(DeviceAllocationViewMut::new(&mut y, 0, g.output_bytes())),
     ));
-    ok(backend.synchronize_hyper_connection_head());
+    ok(backend.wait());
     let out = read(backend, &y, f.hidden);
     for mut allocation in [x, w, b, s, y] {
         ok(backend.release_device_allocation(&mut allocation));

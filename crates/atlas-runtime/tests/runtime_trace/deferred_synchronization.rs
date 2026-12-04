@@ -31,8 +31,15 @@ fn output_of(outcome: SchedulerActionOutcome) -> ActivationId {
 
 fn barrier_fault(capacity: u64) -> ReferenceFaultPlan {
     let (_d, r, _input, _decision) = fixture(capacity, ReferenceFaultPlan::new());
-    ReferenceFaultPlan::new()
-        .fail_synchronize_on_call(count(&r, DeviceMemoryOperation::Synchronize) + 1)
+    ReferenceFaultPlan::new().fail_wait_on_call(count(&r, DeviceMemoryOperation::Synchronize) + 1)
+}
+
+fn run_waits(capacity: u64, mode: StageSynchronization) -> (u64, u64) {
+    let (_d, r, input, decision) = fixture(capacity, ReferenceFaultPlan::new());
+    let setup = count(&r, DeviceMemoryOperation::Synchronize);
+    let mut r = r.with_stage_synchronization(mode);
+    ok(run(&mut r, input, decision));
+    (setup, count(&r, DeviceMemoryOperation::Synchronize) - setup)
 }
 
 #[test]
@@ -40,10 +47,7 @@ fn per_stage_sync_fault_surfaces_in_the_expert_stage() {
     let _guard = ok(TEST_LOCK.lock());
     let (_d, r, ..) = fixture(80, ReferenceFaultPlan::new());
     assert_eq!(r.stage_synchronization(), StageSynchronization::PerStage);
-    let (_d, mut r, input, decision) = fixture(
-        80,
-        ReferenceFaultPlan::new().fail_synchronize_linear_on_call(1),
-    );
+    let (_d, mut r, input, decision) = fixture(80, barrier_fault(80));
     match run(&mut r, input, decision) {
         Err(RuntimeError::ExpertBackend { phase, .. }) => {
             assert_eq!(phase, NumericalExecutionOperation::Synchronize);
@@ -58,11 +62,16 @@ fn deferred_skips_per_stage_sync_and_matches_per_stage_output() {
     let (_d, mut r, input, decision) = fixture(80, ReferenceFaultPlan::new());
     let reference = output_of(ok(run(&mut r, input, decision)));
     let expected = read(&r, reference);
-    for call in 1..=6 {
-        let (_d, r, input, decision) = fixture(
-            80,
-            ReferenceFaultPlan::new().fail_synchronize_linear_on_call(call),
-        );
+    let (setup, per_stage) = run_waits(80, StageSynchronization::PerStage);
+    let (_, deferred) = run_waits(80, DEFERRED);
+    assert!(
+        deferred < per_stage,
+        "deferred {deferred} waits, per-stage {per_stage}"
+    );
+    // A wait fault past the deferred run's last wait is reached per stage only.
+    for call in setup + deferred + 1..=setup + per_stage {
+        let (_d, r, input, decision) =
+            fixture(80, ReferenceFaultPlan::new().fail_wait_on_call(call));
         let mut r = r.with_stage_synchronization(DEFERRED);
         assert_eq!(r.stage_synchronization(), DEFERRED);
         let output = output_of(ok(run(&mut r, input, decision)));

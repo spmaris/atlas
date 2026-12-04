@@ -28,7 +28,4 @@ impl HadamardFp4ExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::HadamardFp4, Stage::Execute, value)
     }
-    fn synchronize_hadamard_fp4(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::HadamardFp4)
-    }
 }

@@ -5,7 +5,7 @@
 
 use std::fs;
 
-use atlas_backend::{DeviceMemoryOperation, NumericalExecutionOperation, NumericalPrimitive};
+use atlas_backend::{DeviceMemoryOperation, NumericalPrimitive};
 use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceFaultPlan};
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{
@@ -637,11 +637,7 @@ fn every_forward_fault_of_the_scored_and_hashed_plan_leaves_no_activation_behind
 fn a_numerical_fault_in_the_expert_path_of_a_hashed_layer_cleans_up() {
     let (_dir, mut rt) = runtime(
         write_model(),
-        ReferenceFaultPlan::new().fail_numerical_on_call(
-            NumericalPrimitive::Residual,
-            NumericalExecutionOperation::Execute,
-            1,
-        ),
+        ReferenceFaultPlan::new().fail_numerical_on_call(NumericalPrimitive::Residual, 1),
     );
     assert!(rt.execute_single_token_forward(execution()).is_err());
     assert_eq!(rt.activation_store().resident_bytes(), 0);

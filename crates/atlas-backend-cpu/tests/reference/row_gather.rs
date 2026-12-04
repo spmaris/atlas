@@ -50,7 +50,7 @@ fn gathers_repeated_and_out_of_order_rows_bit_for_bit_at_a_row_offset() {
                 g.destination_bytes(),
             )),
         ));
-        ok(b.synchronize_row_gather());
+        ok(b.wait());
         let got = ok(b.read_allocation_bytes(&destination, 0, total as u64));
         let mut want = vec![0xaa; total];
         want[row_offset * row_bytes..(row_offset + count) * row_bytes]
@@ -279,17 +279,13 @@ fn foreign_device_operands_are_refused_before_writing() {
 
 #[test]
 fn injected_execute_and_synchronize_faults_surface_and_the_next_call_succeeds() {
-    for operation in [
-        NumericalExecutionOperation::Execute,
-        NumericalExecutionOperation::Synchronize,
-    ] {
-        let mut b = ReferenceDeviceMemory::with_fault_plan(
-            ReferenceFaultPlan::new().fail_numerical_on_call(
-                NumericalPrimitive::RowGather,
-                operation,
-                1,
-            ),
-        );
+    for operation in ["execute", "wait"] {
+        let plan = if operation == "execute" {
+            ReferenceFaultPlan::new().fail_numerical_on_call(NumericalPrimitive::RowGather, 1)
+        } else {
+            ReferenceFaultPlan::new().fail_wait_on_call(1)
+        };
+        let mut b = ReferenceDeviceMemory::with_fault_plan(plan);
         let g = ok(RowGatherGeometry::new(4, 2, 2));
         let source = allocation(&mut b, &[1, 2, 3, 4, 5, 6, 7, 8]);
         let mut destination = allocation(&mut b, &[0; 8]);
@@ -300,9 +296,9 @@ fn injected_execute_and_synchronize_faults_surface_and_the_next_call_succeeds() 
                 g,
                 ok(DeviceAllocationViewMut::new(&mut destination, 0, 8)),
             )?;
-            b.synchronize_row_gather()
+            b.wait()
         };
-        assert!(call(&mut b).is_err(), "{operation:?}");
+        assert!(call(&mut b).is_err(), "{operation}");
         ok(call(&mut b));
         assert_eq!(
             ok(b.read_allocation_bytes(&destination, 0, 8)),

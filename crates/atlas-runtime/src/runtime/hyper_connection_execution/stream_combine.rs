@@ -203,9 +203,7 @@ where
         }
         let started = Instant::now();
         let defer = self.defers_wait(operation);
-        let result = wait_unless_deferred(defer, || {
-            self.device_memory.synchronize_hyper_connection_post()
-        });
+        let result = wait_unless_deferred(defer, || self.device_memory.wait());
         timed(sync_ns, saturated, started);
         match result {
             Ok(()) => self.round_stream_output(

@@ -803,9 +803,13 @@ fn a_foreign_device_operand_is_rejected_before_any_work() {
 }
 
 fn fault_probe(primitive: NumericalPrimitive, operation: NumericalExecutionOperation) {
-    let mut b = ReferenceDeviceMemory::with_fault_plan(
-        ReferenceFaultPlan::new().fail_numerical_on_call(primitive, operation, 1),
-    );
+    let plan = match operation {
+        NumericalExecutionOperation::Execute => {
+            ReferenceFaultPlan::new().fail_numerical_on_call(primitive, 1)
+        }
+        NumericalExecutionOperation::Synchronize => ReferenceFaultPlan::new().fail_wait_on_call(4),
+    };
+    let mut b = ReferenceDeviceMemory::with_fault_plan(plan);
     let input = upload(&mut b, &bytes(&[1.0; 8]));
     let sinks = upload(&mut b, &bytes(&[0.0; 2]));
     let mut out = upload(&mut b, &[0xaa; 32]);
@@ -818,9 +822,7 @@ fn fault_probe(primitive: NumericalPrimitive, operation: NumericalExecutionOpera
                     g,
                     ok(DeviceAllocationViewMut::new(&mut out, 0, 32)),
                 ),
-                NumericalExecutionOperation::Synchronize => {
-                    b.synchronize_unweighted_rms_normalization()
-                }
+                NumericalExecutionOperation::Synchronize => b.wait(),
             }
         }
         NumericalPrimitive::TailRotary => {
@@ -831,7 +833,7 @@ fn fault_probe(primitive: NumericalPrimitive, operation: NumericalExecutionOpera
                     g,
                     ok(DeviceAllocationViewMut::new(&mut out, 0, 32)),
                 ),
-                NumericalExecutionOperation::Synchronize => b.synchronize_tail_rotary(),
+                NumericalExecutionOperation::Synchronize => b.wait(),
             }
         }
         NumericalPrimitive::SinkAttention => {
@@ -844,19 +846,31 @@ fn fault_probe(primitive: NumericalPrimitive, operation: NumericalExecutionOpera
                     g,
                     ok(DeviceAllocationViewMut::new(&mut out, 0, 32)),
                 ),
-                NumericalExecutionOperation::Synchronize => b.synchronize_sink_attention(),
+                NumericalExecutionOperation::Synchronize => b.wait(),
             }
         }
         other => panic!("not a latent primitive: {other:?}"),
     };
-    assert!(
-        matches!(
-            result,
-            Err(BackendError::ReferenceNumericalFault { primitive: p, operation: o, call: 1 })
-                if p == primitive && o == operation
+    match operation {
+        NumericalExecutionOperation::Execute => assert!(
+            matches!(
+                result,
+                Err(BackendError::ReferenceNumericalFault { primitive: p, operation: o, call: 1 })
+                    if p == primitive && o == operation
+            ),
+            "{primitive:?} {operation:?}: {result:?}"
         ),
-        "{primitive:?} {operation:?}: {result:?}"
-    );
+        NumericalExecutionOperation::Synchronize => assert!(
+            matches!(
+                result,
+                Err(BackendError::ReferenceMemoryFault {
+                    operation: DeviceMemoryOperation::Synchronize,
+                    call: 4
+                })
+            ),
+            "{primitive:?} {operation:?}: {result:?}"
+        ),
+    }
     if operation == NumericalExecutionOperation::Execute {
         assert_eq!(
             ok(b.read_allocation_bytes(&out, 0, out.byte_len())),
@@ -867,8 +881,10 @@ fn fault_probe(primitive: NumericalPrimitive, operation: NumericalExecutionOpera
     let failed = ok(b.probe().timeline())
         .iter()
         .filter(|event| {
-            matches!(event.operation(), ReferenceOperation::Numerical { primitive: p, operation: o } if p == primitive && o == operation)
-                && event.outcome() == DeviceMemoryOutcome::Failed
+            (match operation {
+                NumericalExecutionOperation::Execute => matches!(event.operation(), ReferenceOperation::Numerical { primitive: p, operation: o } if p == primitive && o == operation),
+                NumericalExecutionOperation::Synchronize => matches!(event.operation(), ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize)),
+            }) && event.outcome() == DeviceMemoryOutcome::Failed
         })
         .count();
     assert_eq!(failed, 1, "the journal records the failed call");

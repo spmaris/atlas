@@ -9,7 +9,6 @@ pub trait SingleTokenAttentionExecutionBackend: DeviceMemoryBackend {
         head_dimension: u64,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_attention(&mut self) -> Result<(), BackendError>;
 }
 pub fn validate<A: crate::DeviceAllocation>(
     device: crate::DeviceId,

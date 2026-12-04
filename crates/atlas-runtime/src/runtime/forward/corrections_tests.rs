@@ -3,7 +3,9 @@ use crate::{
     ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, RuntimeDeviceCapacity,
 };
 use atlas_backend::DeviceMemoryOperation;
-use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceFaultPlan, ReleaseKind};
+use atlas_backend_cpu::{
+    ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation, ReleaseKind,
+};
 use atlas_core::{ExecutionTraceId, TokenPosition};
 use atlas_models::{
     ModelAdapter,
@@ -54,6 +56,13 @@ fn prepare(
         }
     }
     execute.expect("one execute action")
+}
+
+fn waits(runtime: &Runtime<ReferenceDeviceMemory>) -> u64 {
+    ok(runtime.device_memory().probe().timeline())
+        .iter()
+        .filter(|e| e.operation() == ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize))
+        .count() as u64
 }
 
 fn embedding(runtime: &mut Runtime<ReferenceDeviceMemory>) -> ActivationId {
@@ -222,18 +231,9 @@ fn residual_and_normalization_commit_failures_preserve_inputs_weights_and_cleanu
 #[test]
 fn embedding_attention_and_linear_measure_sync_failures_separately_from_execution() {
     use crate::observability::ExecutionMeasurements;
-    use atlas_backend::{NumericalExecutionOperation, NumericalPrimitive};
-    for operation in [0, 1, 10] {
-        let faults = match operation {
-            0 => ReferenceFaultPlan::new().fail_synchronize_embedding_on_call(1),
-            1 => ReferenceFaultPlan::new().fail_numerical_on_call(
-                NumericalPrimitive::RmsNormalization,
-                NumericalExecutionOperation::Synchronize,
-                1,
-            ),
-            _ => ReferenceFaultPlan::new().fail_synchronize_linear_on_call(1),
-        };
-        let (_directory, mut runtime) = fixture(faults);
+    use atlas_backend::NumericalExecutionOperation;
+    let stage = |faults: ReferenceFaultPlan, operation: usize| {
+        let (directory, mut runtime) = fixture(faults);
         let input = if operation == 0 {
             OperationInput::Token {
                 execution: context(),
@@ -245,6 +245,12 @@ fn embedding_attention_and_linear_measure_sync_failures_separately_from_executio
             }
         };
         let action = prepare(&mut runtime, operation, input);
+        (directory, runtime, action)
+    };
+    for operation in [0, 1, 10] {
+        let (_clean_directory, clean, _) = stage(ReferenceFaultPlan::new(), operation);
+        let faults = ReferenceFaultPlan::new().fail_wait_on_call(waits(&clean) + 1);
+        let (_directory, mut runtime, action) = stage(faults, operation);
         let mut measurements = ExecutionMeasurements::default();
         let result = match operation {
             0 => runtime.execute_embedding_scheduler_action_measured(action, &mut measurements),
@@ -287,8 +293,19 @@ fn embedding_attention_and_linear_measure_sync_failures_separately_from_executio
 
 #[test]
 fn forward_failure_summary_records_embedding_sync_without_counting_preparation() {
+    let first_wait = {
+        let (_clean_directory, mut clean) = fixture(ReferenceFaultPlan::new());
+        let _action = prepare(
+            &mut clean,
+            0,
+            OperationInput::Token {
+                execution: context(),
+            },
+        );
+        waits(&clean) + 1
+    };
     let (_directory, mut runtime) =
-        fixture(ReferenceFaultPlan::new().fail_synchronize_embedding_on_call(1));
+        fixture(ReferenceFaultPlan::new().fail_wait_on_call(first_wait));
     let _action = prepare(
         &mut runtime,
         0,
@@ -313,7 +330,11 @@ fn logits_readback_is_not_execution_and_only_synchronized_bytes_are_confirmed() 
     for failure in [0, 1, 2] {
         let faults = match failure {
             1 => ReferenceFaultPlan::new().fail_router_readback_on_call(1),
-            2 => ReferenceFaultPlan::new().fail_synchronize_router_readback_on_call(1),
+            2 => {
+                let (_clean_directory, mut clean) = fixture(ReferenceFaultPlan::new());
+                embedding(&mut clean);
+                ReferenceFaultPlan::new().fail_wait_on_call(waits(&clean) + 1)
+            }
             _ => ReferenceFaultPlan::new(),
         };
         let (_directory, mut runtime) = fixture(faults);

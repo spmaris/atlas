@@ -1,5 +1,5 @@
 use atlas_backend::DeviceMemoryBackend;
-use atlas_backend::{DeviceMemoryOperation, NumericalExecutionOperation, NumericalPrimitive};
+use atlas_backend::{DeviceMemoryOperation, NumericalPrimitive};
 use atlas_backend_cpu::{
     ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation, ReleaseKind,
 };
@@ -168,22 +168,43 @@ fn all_primitive_failures_remove_temporaries_preserve_input_and_weights() {
         (NumericalPrimitive::Residual, 1),
     ];
     for (primitive, call) in cases {
-        for phase in [
-            NumericalExecutionOperation::Execute,
-            NumericalExecutionOperation::Synchronize,
-        ] {
-            let (_d, mut r) = fixture(
-                80,
-                ReferenceFaultPlan::new().fail_numerical_on_call(primitive, phase, call),
-            );
-            let input = prepare(&mut r);
-            assert!(run(&mut r, input).is_err(), "{primitive:?} {phase:?}");
-            assert_preserved(&r, input);
-            assert_eq!(r.activation_store().resident_bytes(), 16);
-            assert_eq!(r.activation_store().reserved_bytes(), 0);
-            assert_eq!(r.device_store().resident_bytes(), 288);
-        }
+        let (_d, mut r) = fixture(
+            80,
+            ReferenceFaultPlan::new().fail_numerical_on_call(primitive, call),
+        );
+        let input = prepare(&mut r);
+        assert!(run(&mut r, input).is_err(), "{primitive:?} {call}");
+        assert_preserved(&r, input);
+        assert_eq!(r.activation_store().resident_bytes(), 16);
+        assert_eq!(r.activation_store().reserved_bytes(), 0);
+        assert_eq!(r.device_store().resident_bytes(), 288);
     }
+    for call in run_wait_calls() {
+        let (_d, mut r) = fixture(80, ReferenceFaultPlan::new().fail_wait_on_call(call));
+        let input = prepare(&mut r);
+        assert!(run(&mut r, input).is_err(), "wait {call}");
+        assert_preserved(&r, input);
+        assert_eq!(r.activation_store().resident_bytes(), 16);
+        assert_eq!(r.activation_store().reserved_bytes(), 0);
+        assert_eq!(r.device_store().resident_bytes(), 288);
+    }
+}
+fn waits_so_far(r: &Runtime<ReferenceDeviceMemory>) -> u64 {
+    ok(r.device_memory().probe().events())
+        .iter()
+        .filter(|event| event.operation() == DeviceMemoryOperation::Synchronize)
+        .count() as u64
+}
+/// The wait indices (counted over every wait of the backend, fixture setup
+/// included) that one fault-free `run` issues.
+fn run_wait_calls() -> std::ops::RangeInclusive<u64> {
+    let (_d, mut r) = fixture(80, ReferenceFaultPlan::new());
+    let input = prepare(&mut r);
+    let setup = waits_so_far(&r);
+    ok(run(&mut r, input));
+    let total = waits_so_far(&r);
+    assert!(total > setup, "the run issued no wait");
+    setup + 1..=total
 }
 #[test]
 fn capacity_and_allocation_failure_never_publish_a_partial_prefix() {
@@ -230,21 +251,18 @@ fn failed_intermediate_release_quarantines_without_double_release() {
 #[test]
 fn projection_failures_preserve_all_valid_residency() {
     let _guard = ok(TEST_LOCK.lock());
-    for call in 1..=4 {
-        for sync in [false, true] {
-            let faults = if sync {
-                ReferenceFaultPlan::new().fail_synchronize_linear_on_call(call)
-            } else {
-                ReferenceFaultPlan::new().fail_execute_linear_on_call(call)
-            };
-            let (_d, mut r) = fixture(80, faults);
-            let input = prepare(&mut r);
-            assert!(run(&mut r, input).is_err());
-            assert_eq!(r.activation_store().resident_bytes(), 16);
-            assert_eq!(r.activation_store().reserved_bytes(), 0);
-            assert_preserved(&r, input);
-            assert_eq!(r.device_store().resident_bytes(), 288);
-        }
+    let waits = run_wait_calls();
+    let faults = (1..=4)
+        .map(|call| ReferenceFaultPlan::new().fail_execute_linear_on_call(call))
+        .chain(waits.map(|call| ReferenceFaultPlan::new().fail_wait_on_call(call)));
+    for faults in faults {
+        let (_d, mut r) = fixture(80, faults);
+        let input = prepare(&mut r);
+        assert!(run(&mut r, input).is_err());
+        assert_eq!(r.activation_store().resident_bytes(), 16);
+        assert_eq!(r.activation_store().reserved_bytes(), 0);
+        assert_preserved(&r, input);
+        assert_eq!(r.device_store().resident_bytes(), 288);
     }
 }
 #[test]

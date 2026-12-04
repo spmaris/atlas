@@ -37,8 +37,8 @@ impl DeviceMemoryBackend for MemoryOnlyBackend {
             .populate_device_allocation_from_host(allocation, destination_offset, source)
     }
 
-    fn synchronize_device_transfers(&mut self) -> Result<(), BackendError> {
-        self.inner.synchronize_device_transfers()
+    fn wait(&mut self) -> Result<(), BackendError> {
+        self.inner.wait()
     }
 
     fn release_device_allocation(

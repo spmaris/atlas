@@ -214,12 +214,12 @@ where
         }
         let synchronization_started = Instant::now();
         let sync = wait_unless_deferred(measurements.defer, || match work {
-            Work::Normalize(_) => self.device_memory.synchronize_rms_normalization(),
-            Work::Project(..) => self.device_memory.synchronize_linear_execution(),
-            Work::Rotate(_) => self.device_memory.synchronize_rotary(),
-            Work::Attend(..) => self.device_memory.synchronize_attention(),
-            Work::AttendPrefix(..) => self.device_memory.synchronize_prefix_attention(),
-            Work::Residual(..) => self.device_memory.synchronize_residual(),
+            Work::Normalize(_) => self.device_memory.wait(),
+            Work::Project(..) => self.device_memory.wait(),
+            Work::Rotate(_) => self.device_memory.wait(),
+            Work::Attend(..) => self.device_memory.wait(),
+            Work::AttendPrefix(..) => self.device_memory.wait(),
+            Work::Residual(..) => self.device_memory.wait(),
         });
         crate::observability::add_time(
             &mut measurements.synchronization_nanoseconds,

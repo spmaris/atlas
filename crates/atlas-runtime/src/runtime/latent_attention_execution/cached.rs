@@ -75,9 +75,7 @@ where
                 Err(e) => return Err(execution_error(e)),
             }
             let started = Instant::now();
-            let synchronized = wait_unless_deferred(measurements.defer, || {
-                backend_memory.synchronize_kv_fake_quantization()
-            });
+            let synchronized = wait_unless_deferred(measurements.defer, || backend_memory.wait());
             crate::observability::add_time(
                 &mut measurements.synchronization_nanoseconds,
                 started.elapsed().as_nanos(),
@@ -140,9 +138,7 @@ where
             Err(e) => return Err(backend(operation, NumericalExecutionOperation::Execute, e)),
         }
         let started = Instant::now();
-        let synchronized = wait_unless_deferred(measurements.defer, || {
-            self.device_memory.synchronize_tail_rotary()
-        });
+        let synchronized = wait_unless_deferred(measurements.defer, || self.device_memory.wait());
         crate::observability::add_time(
             &mut measurements.synchronization_nanoseconds,
             started.elapsed().as_nanos(),

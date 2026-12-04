@@ -147,7 +147,7 @@ fn run_logits<B: Backend>(backend: &mut B, weight: &[u8], x: &[f32], rows: u64) 
     ok(backend.populate_device_allocation_from_host(&mut i, 0, &input));
     let mut w = ok(backend.allocate_device_bytes(weight.len() as u64));
     ok(backend.populate_device_allocation_from_host(&mut w, 0, weight));
-    ok(backend.synchronize_device_transfers());
+    ok(backend.wait());
     let out_bytes = rows * 4;
     let mut o = ok(backend.allocate_device_bytes(out_bytes));
     ok(backend.execute_linear_to_f32(
@@ -158,7 +158,7 @@ fn run_logits<B: Backend>(backend: &mut B, weight: &[u8], x: &[f32], rows: u64) 
         StoredDType::Bf16,
         ok(DeviceAllocationViewMut::new(&mut o, 0, out_bytes)),
     ));
-    ok(backend.synchronize_linear_execution());
+    ok(backend.wait());
     let out = ok(backend.read(&o, 0, out_bytes));
     ok(backend.release_device_allocation(&mut o));
     ok(backend.release_device_allocation(&mut w));
@@ -546,7 +546,7 @@ fn run_shared<B: Backend>(
     for p in projections {
         weights.push((upload(backend, &p.weights), upload(backend, &p.scales)));
     }
-    ok(backend.synchronize_device_transfers());
+    ok(backend.wait());
     let n = projections[0].rows;
     let h = projections[2].rows;
     let mut gate = ok(backend.allocate_device_bytes(n * 4));
@@ -560,7 +560,7 @@ fn run_shared<B: Backend>(
         if qat {
             let g = ok(atlas_backend::Bf16RoundingGeometry::new(elements));
             ok(backend.execute_bf16_rounding(ok(DeviceAllocationViewMut::new(a, 0, g.bytes())), g));
-            ok(backend.synchronize_bf16_rounding());
+            ok(backend.wait());
         }
     };
     let quantize = |backend: &mut B, source: &B::Allocation, columns: u64| -> B::Allocation {
@@ -577,7 +577,7 @@ fn run_shared<B: Backend>(
                 g.output_bytes(),
             )),
         ));
-        ok(backend.synchronize_activation_quantization());
+        ok(backend.wait());
         quantized
     };
     let project = |backend: &mut B,
@@ -611,7 +611,7 @@ fn run_shared<B: Backend>(
                     ok(DeviceAllocationViewMut::new(output, 0, p.rows * 4)),
                 ),
             );
-            ok(backend.synchronize_block_scaled_fp8_linear());
+            ok(backend.wait());
             ok(backend.release_device_allocation(&mut quantized));
             round(backend, output, p.rows);
         } else {
@@ -622,7 +622,7 @@ fn run_shared<B: Backend>(
                 geometry,
                 ok(DeviceAllocationViewMut::new(output, 0, p.rows * 4)),
             ));
-            ok(backend.synchronize_block_scaled_fp8_linear());
+            ok(backend.wait());
         }
     };
     project(backend, &input, 0, &weights, &mut gate);
@@ -633,7 +633,7 @@ fn run_shared<B: Backend>(
         limit,
         ok(DeviceAllocationViewMut::new(&mut silu, 0, n * 4)),
     ));
-    ok(backend.synchronize_silu());
+    ok(backend.wait());
     ok(backend.execute_multiply(
         ok(DeviceAllocationView::new(&silu, 0, n * 4)),
         ok(DeviceAllocationView::new(&up, 0, n * 4)),
@@ -641,7 +641,7 @@ fn run_shared<B: Backend>(
         limit,
         ok(DeviceAllocationViewMut::new(&mut product, 0, n * 4)),
     ));
-    ok(backend.synchronize_multiply());
+    ok(backend.wait());
     round(backend, &mut product, n);
     project(backend, &product, 2, &weights, &mut down);
     let out = ok(backend.read(&down, 0, h * 4));

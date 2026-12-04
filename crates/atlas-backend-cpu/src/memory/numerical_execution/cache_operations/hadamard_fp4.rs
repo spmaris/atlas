@@ -42,7 +42,4 @@ impl HadamardFp4ExecutionBackend for ReferenceDeviceMemory {
             g.bytes(),
         )
     }
-    fn synchronize_hadamard_fp4(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::HadamardFp4)
-    }
 }

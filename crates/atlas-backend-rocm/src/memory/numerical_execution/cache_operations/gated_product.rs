@@ -58,7 +58,4 @@ impl GatedProductExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::GatedProduct, Stage::Execute, value)
     }
-    fn synchronize_gated_product(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::GatedProduct)
-    }
 }

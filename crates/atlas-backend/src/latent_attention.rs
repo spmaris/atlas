@@ -117,7 +117,6 @@ pub trait UnweightedRmsNormalizationExecutionBackend: DeviceMemoryBackend {
         geometry: UnweightedRmsGeometry,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_unweighted_rms_normalization(&mut self) -> Result<(), BackendError>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -295,7 +294,6 @@ pub trait TailRotaryExecutionBackend: DeviceMemoryBackend {
         geometry: TailRotaryGeometry,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_tail_rotary(&mut self) -> Result<(), BackendError>;
 }
 
 /// Sink attention for every head over `keys` rows shared as key and value.
@@ -437,7 +435,6 @@ pub trait SinkAttentionExecutionBackend: DeviceMemoryBackend {
         geometry: SinkAttentionGeometry,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_sink_attention(&mut self) -> Result<(), BackendError>;
 }
 
 /// Inverse frequencies exactly as the model computes them, in `f32`: the plain

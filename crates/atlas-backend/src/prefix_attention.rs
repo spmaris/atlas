@@ -27,7 +27,6 @@ pub trait PrefixAttentionExecutionBackend: DeviceMemoryBackend {
         geometry: PrefixAttentionGeometry,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_prefix_attention(&mut self) -> Result<(), BackendError>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

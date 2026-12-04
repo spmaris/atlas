@@ -3,6 +3,7 @@ use atlas_testkit::latent_fixture as fixture;
 
 use std::collections::BTreeMap;
 
+use atlas_backend::DeviceMemoryOperation;
 use atlas_backend::NumericalExecutionOperation as Stage;
 use atlas_backend::NumericalPrimitive as Primitive;
 use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation};
@@ -294,9 +295,10 @@ fn counts(r: &Reference) -> BTreeMap<String, u64> {
     let mut all = BTreeMap::new();
     for event in ok(r.device_memory().probe().timeline()) {
         let kind = match event.operation() {
-            ReferenceOperation::Numerical { .. }
-            | ReferenceOperation::ExecuteLinear
-            | ReferenceOperation::SynchronizeLinear => format!("{:?}", event.operation()),
+            ReferenceOperation::Numerical { .. } | ReferenceOperation::ExecuteLinear => {
+                format!("{:?}", event.operation())
+            }
+            ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize) => "Wait".to_string(),
             _ => continue,
         };
         *all.entry(kind).or_insert(0) += 1;
@@ -307,7 +309,7 @@ fn counts(r: &Reference) -> BTreeMap<String, u64> {
 fn plan_fault(faults: ReferenceFaultPlan, kind: &str, call: u64) -> ReferenceFaultPlan {
     match kind {
         "ExecuteLinear" => faults.fail_execute_linear_on_call(call),
-        "SynchronizeLinear" => faults.fail_synchronize_linear_on_call(call),
+        "Wait" => faults.fail_wait_on_call(call),
         other => {
             use Primitive as P;
             for primitive in [
@@ -327,17 +329,15 @@ fn plan_fault(faults: ReferenceFaultPlan, kind: &str, call: u64) -> ReferenceFau
                 P::ActivationQuantization,
                 P::KvFakeQuantization,
             ] {
-                for phase in [Stage::Execute, Stage::Synchronize] {
-                    let name = format!(
-                        "{:?}",
-                        ReferenceOperation::Numerical {
-                            primitive,
-                            operation: phase
-                        }
-                    );
-                    if name == other {
-                        return faults.fail_numerical_on_call(primitive, phase, call);
+                let name = format!(
+                    "{:?}",
+                    ReferenceOperation::Numerical {
+                        primitive,
+                        operation: Stage::Execute
                     }
+                );
+                if name == other {
+                    return faults.fail_numerical_on_call(primitive, call);
                 }
             }
             panic!("unknown backend call kind {other}");

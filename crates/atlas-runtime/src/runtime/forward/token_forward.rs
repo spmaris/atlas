@@ -384,7 +384,7 @@ where
             Err(source) => return Err(RuntimeError::LogitsReadback { operation, source }),
         }
         let started = Instant::now();
-        let sync = self.device_memory.synchronize_f32_readback();
+        let sync = self.device_memory.wait();
         crate::observability::add_time(
             &mut token.summary.synchronization_nanoseconds,
             started.elapsed().as_nanos(),

@@ -356,7 +356,6 @@ unsafe extern "C" {
         output: *mut c_void,
         output_offset: u64,
     ) -> i32;
-    pub(crate) fn atlas_hip_synchronize_numerical_v1() -> i32;
     pub(crate) fn atlas_hip_linear_to_f32_v1(
         input: *const c_void,
         input_offset: u64,
@@ -368,7 +367,6 @@ unsafe extern "C" {
         output: *mut c_void,
         output_offset: u64,
     ) -> i32;
-    pub(crate) fn atlas_hip_synchronize_linear_v1() -> i32;
     pub(crate) fn atlas_hip_device_count_v1(count: *mut u32) -> i32;
     pub(crate) fn atlas_hip_device_info_v1(ordinal: u32, output: *mut RawRocmDeviceV1) -> i32;
     pub(crate) fn atlas_hip_error_details_v1(
@@ -404,5 +402,4 @@ unsafe extern "C" {
         output: *mut c_void,
         output_offset: u64,
     ) -> i32;
-    pub(crate) fn atlas_hip_synchronize_embedding_v1() -> i32;
 }

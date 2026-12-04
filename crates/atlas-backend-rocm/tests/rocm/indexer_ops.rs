@@ -48,7 +48,7 @@ fn gpu() -> RocmDeviceMemory {
 fn upload<B: DeviceMemoryBackend>(b: &mut B, data: &[u8]) -> B::Allocation {
     let mut a = ok(b.allocate_device_bytes(data.len() as u64));
     ok(b.populate_device_allocation_from_host(&mut a, 0, data));
-    ok(b.synchronize_device_transfers());
+    ok(b.wait());
     a
 }
 
@@ -107,7 +107,7 @@ fn pool<B: OverlappedCompressorPoolExecutionBackend + Readable>(
         g,
         ok(DeviceAllocationViewMut::new(&mut y, 0, g.output_bytes())),
     ));
-    ok(b.synchronize_overlapped_compressor_pool());
+    ok(b.wait());
     floats(&read(b, &y, g.output_bytes()))
 }
 
@@ -153,7 +153,7 @@ fn hadamard<B: HadamardFp4ExecutionBackend + Readable>(
     let g = ok(HadamardFp4Geometry::new(rows, row_len, numerics));
     let mut a = upload(b, &bytes(input));
     ok(b.execute_hadamard_fp4(ok(DeviceAllocationViewMut::new(&mut a, 0, g.bytes())), g));
-    ok(b.synchronize_hadamard_fp4());
+    ok(b.wait());
     floats(&read(b, &a, g.bytes()))
 }
 
@@ -218,7 +218,7 @@ fn score<B: IndexerScoreExecutionBackend + Readable>(
         g,
         ok(DeviceAllocationViewMut::new(&mut y, 0, g.output_bytes())),
     ));
-    ok(b.synchronize_indexer_score());
+    ok(b.wait());
     floats(&read(b, &y, g.output_bytes()))
 }
 
@@ -296,7 +296,7 @@ fn gather<B: RowGatherExecutionBackend + Readable>(
             g.destination_bytes(),
         )),
     ));
-    ok(b.synchronize_row_gather());
+    ok(b.wait());
     read(b, &destination, total)
 }
 
@@ -368,7 +368,7 @@ fn rocm_row_gather_is_bit_exact_with_cpu_and_refuses_before_writing() {
             rows: 5
         })
     ));
-    ok(gpu.synchronize_row_gather());
+    ok(gpu.wait());
     assert_eq!(read(&gpu, &destination, 8), vec![0xaa; 8]);
     println!("row gather: {compared} bytes identical");
 }

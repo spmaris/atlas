@@ -10,7 +10,6 @@ pub trait DeviceCopyExecutionBackend: DeviceMemoryBackend {
         source: DeviceAllocationView<'_, Self::Allocation>,
         destination: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_device_copy(&mut self) -> Result<(), BackendError>;
 }
 
 pub fn validate_device_copy<A: DeviceAllocation>(

@@ -264,9 +264,12 @@ const CALLS: [(Primitive, u64, u64); 5] = [
 fn the_fault_table_counts_equal_the_calls_of_a_fault_free_step() {
     use atlas_backend::NumericalExecutionOperation as Stage;
     let (_t, mut r, input, kv) = setup(ReferenceFaultPlan::new());
+    let waits_before =
+        crate::runtime::tests::count_waits(&ok(r.device_memory().probe().timeline()));
     ok(step(&mut r, input, 0, kv));
+    let timeline = ok(r.device_memory().probe().timeline());
     let completed = |primitive: Primitive, phase: Stage| {
-        ok(r.device_memory().probe().timeline())
+        timeline
             .iter()
             .filter(|e| {
                 e.outcome() == DeviceMemoryOutcome::Completed
@@ -279,20 +282,17 @@ fn the_fault_table_counts_equal_the_calls_of_a_fault_free_step() {
             .count() as u64
     };
     let mut listed = 0;
+    let mut listed_waits = 0;
     for (primitive, executes, synchronizes) in CALLS {
         assert_eq!(
             completed(primitive, Stage::Execute),
             executes,
             "{primitive:?}"
         );
-        assert_eq!(
-            completed(primitive, Stage::Synchronize),
-            synchronizes,
-            "{primitive:?}"
-        );
-        listed += executes + synchronizes;
+        listed += executes;
+        listed_waits += synchronizes;
     }
-    let all = ok(r.device_memory().probe().timeline())
+    let all = timeline
         .iter()
         .filter(|e| {
             e.outcome() == DeviceMemoryOutcome::Completed
@@ -300,46 +300,76 @@ fn the_fault_table_counts_equal_the_calls_of_a_fault_free_step() {
         })
         .count() as u64;
     assert_eq!(all, listed, "a primitive is missing from the table");
+    assert_eq!(
+        crate::runtime::tests::count_waits(&timeline) - waits_before,
+        listed_waits,
+        "the waits of the step differ from the table"
+    );
 }
 
 #[test]
 fn a_backend_failure_in_any_step_cancels_the_extension() {
     use atlas_backend::NumericalExecutionOperation as Stage;
-    for (primitive, executes, synchronizes) in CALLS {
-        for (phase, count) in [
-            (Stage::Execute, executes),
-            (Stage::Synchronize, synchronizes),
-        ] {
-            for call in 1..=count {
-                let faults =
-                    ReferenceFaultPlan::new().fail_numerical_on_call(primitive, phase, call);
-                let (t, mut r, input, kv) = setup(faults);
-                let baseline = r.activation_store.resident_bytes();
-                let error = step(&mut r, input, 0, kv);
-                assert!(
-                    matches!(
-                        &error,
-                        Err(RuntimeError::AttentionBackend {
-                            phase: actual,
-                            source: atlas_backend::BackendError::ReferenceNumericalFault {
-                                primitive: p,
-                                call: c,
-                                ..
-                            },
+    for (primitive, executes, _) in CALLS {
+        for call in 1..=executes {
+            let faults = ReferenceFaultPlan::new().fail_numerical_on_call(primitive, call);
+            let (t, mut r, input, kv) = setup(faults);
+            let baseline = r.activation_store.resident_bytes();
+            let error = step(&mut r, input, 0, kv);
+            assert!(
+                matches!(
+                    &error,
+                    Err(RuntimeError::AttentionBackend {
+                        phase: Stage::Execute,
+                        source: atlas_backend::BackendError::ReferenceNumericalFault {
+                            primitive: p,
+                            call: c,
                             ..
-                        }) if *actual == phase && *p == primitive && *c == call
-                    ),
-                    "{primitive:?} {phase:?} {call}: the injected fault did not fire: {error:?}"
-                );
-                assert_recovered(
-                    &mut r,
-                    kv,
-                    0,
-                    baseline,
-                    &format!("{primitive:?} {phase:?} {call} of {}", t.args.dim),
-                );
-            }
+                        },
+                        ..
+                    }) if *p == primitive && *c == call
+                ),
+                "{primitive:?} Execute {call}: the injected fault did not fire: {error:?}"
+            );
+            assert_recovered(
+                &mut r,
+                kv,
+                0,
+                baseline,
+                &format!("{primitive:?} Execute {call} of {}", t.args.dim),
+            );
         }
+    }
+    let (_t, mut clean, input, kv) = setup(ReferenceFaultPlan::new());
+    let before = crate::runtime::tests::count_waits(&ok(clean.device_memory().probe().timeline()));
+    ok(step(&mut clean, input, 0, kv));
+    let total = crate::runtime::tests::count_waits(&ok(clean.device_memory().probe().timeline()));
+    assert!(total > before);
+    for k in before + 1..=total {
+        let (t, mut r, input, kv) = setup(ReferenceFaultPlan::new().fail_wait_on_call(k));
+        let baseline = r.activation_store.resident_bytes();
+        let error = step(&mut r, input, 0, kv);
+        assert!(
+            matches!(
+                &error,
+                Err(RuntimeError::AttentionBackend {
+                    phase: Stage::Synchronize,
+                    source: atlas_backend::BackendError::ReferenceMemoryFault {
+                        operation: atlas_backend::DeviceMemoryOperation::Synchronize,
+                        call,
+                    },
+                    ..
+                }) if *call == k
+            ),
+            "wait {k}: the injected fault did not fire: {error:?}"
+        );
+        assert_recovered(
+            &mut r,
+            kv,
+            0,
+            baseline,
+            &format!("wait {k} of {}", t.args.dim),
+        );
     }
 }
 

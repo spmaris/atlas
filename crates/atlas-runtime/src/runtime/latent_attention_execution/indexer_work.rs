@@ -166,9 +166,7 @@ where
                     Err(e) => return Err(e),
                 }
                 let started = Instant::now();
-                let synced = wait_unless_deferred(measurements.defer, || {
-                    this.device_memory.synchronize_indexer_score()
-                });
+                let synced = wait_unless_deferred(measurements.defer, || this.device_memory.wait());
                 synchronized(measurements, started, synced, operation)
             },
         ) {
@@ -198,7 +196,7 @@ where
             Err(e) => return Err(e),
         }
         let started = Instant::now();
-        let synced = self.device_memory.synchronize_f32_readback();
+        let synced = self.device_memory.wait();
         match synchronized(measurements, started, synced, operation) {
             Ok(()) => {}
             Err(e) => return Err(e),
@@ -319,9 +317,7 @@ where
             Err(e) => return Err(e),
         }
         let started = Instant::now();
-        let synced = wait_unless_deferred(measurements.defer, || {
-            self.device_memory.synchronize_device_copy()
-        });
+        let synced = wait_unless_deferred(measurements.defer, || self.device_memory.wait());
         match synchronized(measurements, started, synced, operation) {
             Ok(()) => {}
             Err(e) => return Err(e),
@@ -342,9 +338,7 @@ where
             Err(e) => return Err(e),
         }
         let started = Instant::now();
-        let synced = wait_unless_deferred(measurements.defer, || {
-            self.device_memory.synchronize_row_gather()
-        });
+        let synced = wait_unless_deferred(measurements.defer, || self.device_memory.wait());
         synchronized(measurements, started, synced, operation)
     }
 }

@@ -60,7 +60,4 @@ impl IndexerScoreExecutionBackend for ReferenceDeviceMemory {
             g.output_bytes(),
         )
     }
-    fn synchronize_indexer_score(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::IndexerScore)
-    }
 }

@@ -35,7 +35,7 @@ fn evaluate<B: TestBackend>(b: &mut B) -> (Vec<Vec<u8>>, u64) {
         ok(b.populate_device_allocation_from_host(&mut a, 0, &data));
         allocations.push(a);
     }
-    ok(b.synchronize_device_transfers());
+    ok(b.wait());
     let mut gate = ok(b.allocate_device_bytes(12));
     let mut up = ok(b.allocate_device_bytes(12));
     let mut silu = ok(b.allocate_device_bytes(12));
@@ -51,7 +51,7 @@ fn evaluate<B: TestBackend>(b: &mut B) -> (Vec<Vec<u8>>, u64) {
             StoredDType::F32,
             ok(DeviceAllocationViewMut::new(output, 0, 12)),
         ));
-        ok(b.synchronize_linear_execution());
+        ok(b.wait());
     }
     ok(b.execute_silu(
         ok(DeviceAllocationView::new(&gate, 0, 12)),
@@ -59,7 +59,7 @@ fn evaluate<B: TestBackend>(b: &mut B) -> (Vec<Vec<u8>>, u64) {
         2.,
         ok(DeviceAllocationViewMut::new(&mut silu, 0, 12)),
     ));
-    ok(b.synchronize_silu());
+    ok(b.wait());
     ok(b.execute_multiply(
         ok(DeviceAllocationView::new(&silu, 0, 12)),
         ok(DeviceAllocationView::new(&up, 0, 12)),
@@ -67,7 +67,7 @@ fn evaluate<B: TestBackend>(b: &mut B) -> (Vec<Vec<u8>>, u64) {
         2.,
         ok(DeviceAllocationViewMut::new(&mut product, 0, 12)),
     ));
-    ok(b.synchronize_multiply());
+    ok(b.wait());
     ok(b.execute_linear_to_f32(
         ok(DeviceAllocationView::new(&product, 0, 12)),
         ok(DeviceAllocationView::new(&allocations[3], 0, 24)),
@@ -76,14 +76,14 @@ fn evaluate<B: TestBackend>(b: &mut B) -> (Vec<Vec<u8>>, u64) {
         StoredDType::F32,
         ok(DeviceAllocationViewMut::new(&mut down, 0, 8)),
     ));
-    ok(b.synchronize_linear_execution());
+    ok(b.wait());
     ok(b.execute_scale(
         ok(DeviceAllocationView::new(&down, 0, 8)),
         2,
         0.25,
         ok(DeviceAllocationViewMut::new(&mut scaled, 0, 8)),
     ));
-    ok(b.synchronize_scale());
+    ok(b.wait());
     let mut results = vec![];
     for a in [
         &mut gate,
@@ -188,7 +188,7 @@ fn pointwise<B: TestBackend>(b: &mut B, left: &[f32], right: &[f32]) -> Vec<Vec<
         a
     };
     let (mut l, mut r) = (upload(left), upload(right));
-    ok(b.synchronize_device_transfers());
+    ok(b.wait());
     let mut outputs = vec![];
     for _ in 0..4 {
         outputs.push(ok(b.allocate_device_bytes(byte_len)));
@@ -199,7 +199,7 @@ fn pointwise<B: TestBackend>(b: &mut B, left: &[f32], right: &[f32]) -> Vec<Vec<
         7.,
         ok(DeviceAllocationViewMut::new(&mut outputs[0], 0, byte_len)),
     ));
-    ok(b.synchronize_silu());
+    ok(b.wait());
     for (index, clamp) in [(1, 0.), (2, 3.)] {
         ok(b.execute_multiply(
             ok(DeviceAllocationView::new(&l, 0, byte_len)),
@@ -212,7 +212,7 @@ fn pointwise<B: TestBackend>(b: &mut B, left: &[f32], right: &[f32]) -> Vec<Vec<
                 byte_len,
             )),
         ));
-        ok(b.synchronize_multiply());
+        ok(b.wait());
     }
     ok(b.execute_scale(
         ok(DeviceAllocationView::new(&l, 0, byte_len)),
@@ -220,7 +220,7 @@ fn pointwise<B: TestBackend>(b: &mut B, left: &[f32], right: &[f32]) -> Vec<Vec<
         0.25,
         ok(DeviceAllocationViewMut::new(&mut outputs[3], 0, byte_len)),
     ));
-    ok(b.synchronize_scale());
+    ok(b.wait());
     let mut results = vec![];
     for a in outputs.iter_mut() {
         results.push(

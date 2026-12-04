@@ -279,7 +279,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     }
 
     fn flush_barrier_and_release(&mut self, op: usize) -> Result<(), RuntimeError> {
-        match self.device_memory.synchronize_device_transfers() {
+        match self.device_memory.wait() {
             Ok(()) => {}
             Err(source) => {
                 self.stage_sync.barrier_failed = true;

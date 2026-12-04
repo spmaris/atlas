@@ -32,7 +32,4 @@ impl DeviceCopyExecutionBackend for RocmDeviceMemory {
             unsafe { ffi::atlas_hip_device_copy_v1(origin, from.offset(), target, offset, length) };
         status(Primitive::DeviceCopy, Stage::Execute, value)
     }
-    fn synchronize_device_copy(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::DeviceCopy)
-    }
 }

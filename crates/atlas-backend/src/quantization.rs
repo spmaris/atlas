@@ -117,7 +117,6 @@ pub trait ActivationQuantizationExecutionBackend: DeviceMemoryBackend {
         geometry: ActivationQuantizationGeometry,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_activation_quantization(&mut self) -> Result<(), BackendError>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -161,7 +160,6 @@ pub trait KvFakeQuantizationExecutionBackend: DeviceMemoryBackend {
         span: DeviceAllocationViewMut<'_, Self::Allocation>,
         geometry: KvFakeQuantizationGeometry,
     ) -> Result<(), BackendError>;
-    fn synchronize_kv_fake_quantization(&mut self) -> Result<(), BackendError>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -200,5 +198,4 @@ pub trait Bf16RoundingExecutionBackend: DeviceMemoryBackend {
         span: DeviceAllocationViewMut<'_, Self::Allocation>,
         geometry: Bf16RoundingGeometry,
     ) -> Result<(), BackendError>;
-    fn synchronize_bf16_rounding(&mut self) -> Result<(), BackendError>;
 }

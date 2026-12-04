@@ -225,9 +225,6 @@ impl PackedF4ExecutionBackend for ReferenceDeviceMemory {
             &mut output,
         )
     }
-    fn synchronize_packed_f4(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::PackedF4)
-    }
 }
 
 impl BlockScaledFp8LinearBackend for ReferenceDeviceMemory {
@@ -273,9 +270,6 @@ impl BlockScaledFp8LinearBackend for ReferenceDeviceMemory {
             g,
             &mut output,
         )
-    }
-    fn synchronize_block_scaled_fp8_linear(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::BlockScaledFp8Linear)
     }
 }
 
@@ -330,9 +324,6 @@ impl SiluExecutionBackend for ReferenceDeviceMemory {
             put(y, i, value);
         }
         self.numerical_finish(Primitive::Silu, Stage::Execute, Some(serial), offset, bytes)
-    }
-    fn synchronize_silu(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::Silu)
     }
 }
 
@@ -408,9 +399,6 @@ impl MultiplyExecutionBackend for ReferenceDeviceMemory {
             bytes,
         )
     }
-    fn synchronize_multiply(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::Multiply)
-    }
 }
 
 impl ScaleExecutionBackend for ReferenceDeviceMemory {
@@ -469,9 +457,6 @@ impl ScaleExecutionBackend for ReferenceDeviceMemory {
             offset,
             bytes,
         )
-    }
-    fn synchronize_scale(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::Scale)
     }
 }
 mod cache_operations;
@@ -535,13 +520,13 @@ impl ReferenceDeviceMemory {
         offset: u64,
         byte_len: u64,
     ) -> Result<(), BackendError> {
-        let counter = &mut self.numerical_calls[primitive.index()][operation.index()];
+        let counter = &mut self.numerical_calls[primitive.index()];
         *counter = match counter.checked_add(1) {
             Some(v) => v,
             None => return Err(BackendError::NumericalCallCounterOverflow),
         };
         let call = *counter;
-        if self.faults.numerical[primitive.index()][operation.index()] == Some(call) {
+        if self.faults.numerical[primitive.index()] == Some(call) {
             match record_execution(
                 &self.journal,
                 ReferenceEvent {
@@ -589,13 +574,6 @@ impl ReferenceDeviceMemory {
                 release_kind: None,
             },
         )
-    }
-    fn numerical_sync(&mut self, primitive: Primitive) -> Result<(), BackendError> {
-        match self.numerical_begin(primitive, Stage::Synchronize, None, 0, 0) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        self.numerical_finish(primitive, Stage::Synchronize, None, 0, 0)
     }
 }
 
@@ -678,9 +656,6 @@ impl RmsNormalizationExecutionBackend for ReferenceDeviceMemory {
             bytes,
         )
     }
-    fn synchronize_rms_normalization(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::RmsNormalization)
-    }
 }
 impl RotaryExecutionBackend for ReferenceDeviceMemory {
     fn execute_rotary(
@@ -752,9 +727,6 @@ impl RotaryExecutionBackend for ReferenceDeviceMemory {
             offset,
             bytes,
         )
-    }
-    fn synchronize_rotary(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::Rotary)
     }
 }
 impl SingleTokenAttentionExecutionBackend for ReferenceDeviceMemory {
@@ -837,9 +809,6 @@ impl SingleTokenAttentionExecutionBackend for ReferenceDeviceMemory {
             bytes,
         )
     }
-    fn synchronize_attention(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::SingleTokenAttention)
-    }
 }
 impl ResidualExecutionBackend for ReferenceDeviceMemory {
     fn execute_residual_add(
@@ -892,9 +861,6 @@ impl ResidualExecutionBackend for ReferenceDeviceMemory {
             offset,
             bytes,
         )
-    }
-    fn synchronize_residual(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::Residual)
     }
 }
 
@@ -971,9 +937,6 @@ impl HyperConnectionExecutionBackend for ReferenceDeviceMemory {
             g.coefficient_bytes(),
         )
     }
-    fn synchronize_hyper_connection_coefficients(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::HyperConnectionCoefficients)
-    }
 
     fn execute_hyper_connection_mix(
         &mut self,
@@ -1018,9 +981,6 @@ impl HyperConnectionExecutionBackend for ReferenceDeviceMemory {
             offset,
             g.hidden_bytes(),
         )
-    }
-    fn synchronize_hyper_connection_mix(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::HyperConnectionMix)
     }
 
     fn execute_hyper_connection_post(
@@ -1077,9 +1037,6 @@ impl HyperConnectionExecutionBackend for ReferenceDeviceMemory {
             offset,
             g.stream_bytes(),
         )
-    }
-    fn synchronize_hyper_connection_post(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::HyperConnectionPost)
     }
 
     fn execute_hyper_connection_head(
@@ -1143,9 +1100,6 @@ impl HyperConnectionExecutionBackend for ReferenceDeviceMemory {
             g.output_bytes(),
         )
     }
-    fn synchronize_hyper_connection_head(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::HyperConnectionHead)
-    }
 }
 
 impl UnweightedRmsNormalizationExecutionBackend for ReferenceDeviceMemory {
@@ -1188,9 +1142,6 @@ impl UnweightedRmsNormalizationExecutionBackend for ReferenceDeviceMemory {
             g.bytes(),
         )
     }
-    fn synchronize_unweighted_rms_normalization(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::UnweightedRmsNormalization)
-    }
 }
 
 impl TailRotaryExecutionBackend for ReferenceDeviceMemory {
@@ -1232,9 +1183,6 @@ impl TailRotaryExecutionBackend for ReferenceDeviceMemory {
             offset,
             g.bytes(),
         )
-    }
-    fn synchronize_tail_rotary(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::TailRotary)
     }
 }
 
@@ -1299,9 +1247,6 @@ impl SinkAttentionExecutionBackend for ReferenceDeviceMemory {
             g.query_bytes(),
         )
     }
-    fn synchronize_sink_attention(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::SinkAttention)
-    }
 }
 
 impl ActivationQuantizationExecutionBackend for ReferenceDeviceMemory {
@@ -1348,9 +1293,6 @@ impl ActivationQuantizationExecutionBackend for ReferenceDeviceMemory {
             g.output_bytes(),
         )
     }
-    fn synchronize_activation_quantization(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::ActivationQuantization)
-    }
 }
 
 impl KvFakeQuantizationExecutionBackend for ReferenceDeviceMemory {
@@ -1394,9 +1336,6 @@ impl KvFakeQuantizationExecutionBackend for ReferenceDeviceMemory {
             g.bytes(),
         )
     }
-    fn synchronize_kv_fake_quantization(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::KvFakeQuantization)
-    }
 }
 
 impl Bf16RoundingExecutionBackend for ReferenceDeviceMemory {
@@ -1437,8 +1376,5 @@ impl Bf16RoundingExecutionBackend for ReferenceDeviceMemory {
             offset,
             g.bytes(),
         )
-    }
-    fn synchronize_bf16_rounding(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::Bf16Rounding)
     }
 }

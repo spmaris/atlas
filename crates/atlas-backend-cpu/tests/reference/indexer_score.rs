@@ -48,7 +48,7 @@ fn run(
         g,
         ok(DeviceAllocationViewMut::new(&mut y, 0, g.output_bytes())),
     )?;
-    b.synchronize_indexer_score()?;
+    b.wait()?;
     Ok(floats(&ok(b.read_allocation_bytes(
         &y,
         0,
@@ -228,21 +228,17 @@ fn every_wrong_length_misaligned_or_foreign_operand_is_refused_before_writing() 
 
 #[test]
 fn injected_execute_and_synchronize_faults_surface_and_the_next_call_succeeds() {
-    for operation in [
-        NumericalExecutionOperation::Execute,
-        NumericalExecutionOperation::Synchronize,
-    ] {
-        let mut b = ReferenceDeviceMemory::with_fault_plan(
-            ReferenceFaultPlan::new().fail_numerical_on_call(
-                NumericalPrimitive::IndexerScore,
-                operation,
-                1,
-            ),
-        );
+    for operation in ["execute", "wait"] {
+        let plan = if operation == "execute" {
+            ReferenceFaultPlan::new().fail_numerical_on_call(NumericalPrimitive::IndexerScore, 1)
+        } else {
+            ReferenceFaultPlan::new().fail_wait_on_call(1)
+        };
+        let mut b = ReferenceDeviceMemory::with_fault_plan(plan);
         let (q, w, r) = (data(1, 8), data(2, 2), data(3, 12));
         assert!(
             run(&mut b, (2, 4, 3), IndexerNumerics::F32, (&q, &w, &r)).is_err(),
-            "{operation:?}"
+            "{operation}"
         );
         let next = ok(run(&mut b, (2, 4, 3), IndexerNumerics::F32, (&q, &w, &r)));
         assert_bits(

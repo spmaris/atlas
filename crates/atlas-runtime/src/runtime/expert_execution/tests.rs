@@ -34,6 +34,15 @@ struct Case {
     measurements: ExpertMeasurements,
     setup_events: usize,
 }
+fn wait_counts() -> (u64, u64) {
+    let c = case(Spec::lifecycle(), None, ReferenceFaultPlan::new());
+    let during = c.events(DeviceMemoryOperation::Synchronize).len() as u64;
+    let total = ok(c.runtime.device_memory().probe().events())
+        .iter()
+        .filter(|e| e.operation() == DeviceMemoryOperation::Synchronize)
+        .count() as u64;
+    (total - during, during)
+}
 fn case(spec: Spec, commit_after: Option<u64>, faults: ReferenceFaultPlan) -> Case {
     let (_directory, mut runtime, input, decision) = shared_fixture(spec, faults);
     let setup_events = ok(runtime.device_memory().probe().events()).len();
@@ -290,57 +299,94 @@ fn every_backend_call_of_the_shared_expert_fails_typed_and_cleans_up() {
         (NumericalPrimitive::Residual, 3, 3),
         (NumericalPrimitive::Scale, 4, 4),
     ] {
-        for phase in [Stage::Execute, Stage::Synchronize] {
-            let c = case(
-                Spec::lifecycle(),
-                None,
-                ReferenceFaultPlan::new().fail_numerical_on_call(primitive, phase, call),
-            );
-            let label = format!("{primitive:?} {phase:?} {call}");
-            match &c.result {
-                Err(RuntimeError::ExpertBackend {
-                    phase: actual,
-                    source:
-                        BackendError::ReferenceNumericalFault {
-                            primitive: p,
-                            call: n,
-                            ..
-                        },
-                    ..
-                }) if *actual == phase && *p == primitive && *n == call => {}
-                other => panic!("{label}: {other:?}"),
-            }
-            c.assert_only_the_input_remains(&label);
-            assert_eq!(
-                c.runtime.activation_store().quarantined_bytes(),
-                0,
-                "{label}"
-            );
-            let allocations = c.events(DeviceMemoryOperation::Allocate).len();
-            assert_eq!(
-                c.events(DeviceMemoryOperation::Release).len(),
-                allocations,
-                "{label}: every allocation released"
-            );
-            c.assert_one_explicit_release_each(&label);
-            assert_eq!(c.measurements.cleanup, crate::CleanupStatus::Released);
-            let beyond = case(
-                Spec::lifecycle(),
-                None,
-                ReferenceFaultPlan::new().fail_numerical_on_call(primitive, phase, last + 1),
-            );
-            assert!(beyond.result.is_ok(), "{label}: call {} exists", last + 1);
+        let phase = Stage::Execute;
+        let c = case(
+            Spec::lifecycle(),
+            None,
+            ReferenceFaultPlan::new().fail_numerical_on_call(primitive, call),
+        );
+        let label = format!("{primitive:?} {phase:?} {call}");
+        match &c.result {
+            Err(RuntimeError::ExpertBackend {
+                phase: actual,
+                source:
+                    BackendError::ReferenceNumericalFault {
+                        primitive: p,
+                        call: n,
+                        ..
+                    },
+                ..
+            }) if *actual == phase && *p == primitive && *n == call => {}
+            other => panic!("{label}: {other:?}"),
         }
+        c.assert_only_the_input_remains(&label);
+        assert_eq!(
+            c.runtime.activation_store().quarantined_bytes(),
+            0,
+            "{label}"
+        );
+        let allocations = c.events(DeviceMemoryOperation::Allocate).len();
+        assert_eq!(
+            c.events(DeviceMemoryOperation::Release).len(),
+            allocations,
+            "{label}: every allocation released"
+        );
+        c.assert_one_explicit_release_each(&label);
+        assert_eq!(c.measurements.cleanup, crate::CleanupStatus::Released);
+        let beyond = case(
+            Spec::lifecycle(),
+            None,
+            ReferenceFaultPlan::new().fail_numerical_on_call(primitive, last + 1),
+        );
+        assert!(beyond.result.is_ok(), "{label}: call {} exists", last + 1);
     }
+    let (before, during) = wait_counts();
+    assert!(during > 0, "the run made no waits");
+    for k in before + 1..=before + during {
+        let c = case(
+            Spec::lifecycle(),
+            None,
+            ReferenceFaultPlan::new().fail_wait_on_call(k),
+        );
+        let label = format!("wait {k}");
+        match &c.result {
+            Err(RuntimeError::ExpertBackend {
+                phase: Stage::Synchronize,
+                source:
+                    BackendError::ReferenceMemoryFault {
+                        operation: DeviceMemoryOperation::Synchronize,
+                        call,
+                    },
+                ..
+            }) if *call == k => {}
+            other => panic!("{label}: {other:?}"),
+        }
+        c.assert_only_the_input_remains(&label);
+        assert_eq!(
+            c.runtime.activation_store().quarantined_bytes(),
+            0,
+            "{label}"
+        );
+        let allocations = c.events(DeviceMemoryOperation::Allocate).len();
+        assert_eq!(
+            c.events(DeviceMemoryOperation::Release).len(),
+            allocations,
+            "{label}: every allocation released"
+        );
+        c.assert_one_explicit_release_each(&label);
+        assert_eq!(c.measurements.cleanup, crate::CleanupStatus::Released);
+    }
+    let beyond = case(
+        Spec::lifecycle(),
+        None,
+        ReferenceFaultPlan::new().fail_wait_on_call(before + during + 1),
+    );
+    assert!(beyond.result.is_ok(), "wait {} exists", before + during + 1);
 }
 #[test]
 fn a_shared_expert_failure_keeps_the_primary_and_every_cleanup_failure_and_quarantines() {
-    use NumericalExecutionOperation as Stage;
-    let faults = ReferenceFaultPlan::new().fail_numerical_on_call(
-        NumericalPrimitive::BlockScaledFp8Linear,
-        Stage::Execute,
-        3,
-    );
+    let faults = ReferenceFaultPlan::new()
+        .fail_numerical_on_call(NumericalPrimitive::BlockScaledFp8Linear, 3);
     let baseline = case(Spec::lifecycle(), None, faults);
     assert!(has_numerical_fault(
         baseline.result.as_ref().expect_err("fault")

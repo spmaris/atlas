@@ -148,5 +148,4 @@ pub trait PackedF4ExecutionBackend: DeviceMemoryBackend {
         geometry: PackedF4Geometry,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_packed_f4(&mut self) -> Result<(), BackendError>;
 }

@@ -60,7 +60,7 @@ fn read_back<B: BoundedF32ReadbackBackend>(
         ok(DeviceAllocationView::new(output, offset, rows * 4)),
         &mut values,
     ));
-    ok(b.synchronize_f32_readback());
+    ok(b.wait());
     values.iter().map(|v| v.to_bits()).collect()
 }
 
@@ -97,7 +97,7 @@ where
         },
     );
     let mut y = ok(b.allocate_device_bytes(offset + rows * 4));
-    ok(b.synchronize_device_transfers());
+    ok(b.wait());
     let xv = ok(DeviceAllocationView::new(&x, offset, o.x.len() as u64));
     let wv = ok(DeviceAllocationView::new(
         &w,
@@ -113,12 +113,12 @@ where
     match (kind, &o.activation) {
         (Kind::Linear(dtype), _) => {
             ok(b.execute_linear_to_f32(xv, wv, columns, rows, *dtype, yv));
-            ok(b.synchronize_linear_execution());
+            ok(b.wait());
         }
         (Kind::Fp8, None) => {
             let g = ok(BlockScaledFp8Geometry::new(columns, rows));
             ok(b.execute_block_scaled_fp8_linear_to_f32(xv, wv, sv, g, yv));
-            ok(b.synchronize_block_scaled_fp8_linear());
+            ok(b.wait());
         }
         (Kind::Fp8, Some(activation)) => {
             let g = ok(BlockScaledFp8Geometry::new(columns, rows));
@@ -132,12 +132,12 @@ where
                     xv, av, wv, sv, g, yv,
                 ),
             );
-            ok(b.synchronize_block_scaled_fp8_linear());
+            ok(b.wait());
         }
         (Kind::F4 { .. }, None) => {
             let g = ok(PackedF4Geometry::new(columns, rows));
             ok(b.execute_packed_f4_to_f32(xv, wv, sv, g, yv));
-            ok(b.synchronize_packed_f4());
+            ok(b.wait());
         }
         (Kind::F4 { activation_block }, Some(activation)) => {
             let g = ok(PackedF4Geometry::new(columns, rows));
@@ -155,7 +155,7 @@ where
                 g,
                 yv,
             ));
-            ok(b.synchronize_packed_f4());
+            ok(b.wait());
         }
     }
     let result = read_back(b, &y, offset, rows);

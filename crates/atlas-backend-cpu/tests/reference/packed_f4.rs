@@ -124,7 +124,7 @@ fn packed_nibbles_and_e8m0_scales_produce_literal_rows() {
         ok(PackedF4Geometry::new(32, 2)),
         ok(DeviceAllocationViewMut::new(&mut output, 0, 8)),
     ));
-    ok(b.synchronize_packed_f4());
+    ok(b.wait());
     assert_eq!(
         ok(b.read_allocation_bytes(&output, 0, 8)),
         [0_f32.to_le_bytes(), 64_f32.to_le_bytes()].concat()
@@ -188,7 +188,7 @@ fn blocks_are_summed_unscaled_then_scaled_then_accumulated() {
         ok(PackedF4Geometry::new(34, 2)),
         ok(DeviceAllocationViewMut::new(&mut output, 0, 8)),
     ));
-    ok(b.synchronize_packed_f4());
+    ok(b.wait());
     let bytes = ok(b.read_allocation_bytes(&output, 0, 8));
     let first = f32::from_le_bytes(ok(bytes[..4].try_into()));
     let second = f32::from_le_bytes(ok(bytes[4..].try_into()));

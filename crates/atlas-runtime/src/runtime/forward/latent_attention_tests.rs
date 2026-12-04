@@ -275,47 +275,79 @@ fn every_release_failure_is_reported_once_and_quarantines_exactly_those_bytes() 
 #[test]
 fn every_new_backend_call_failure_inside_the_forward_leaves_nothing_behind() {
     use atlas_backend::NumericalExecutionOperation as Stage;
-    for (primitive, executes, synchronizes) in [
-        (Primitive::BlockScaledFp8Linear, 6, 5),
-        (Primitive::UnweightedRmsNormalization, 1, 1),
-        (Primitive::TailRotary, 3, 3),
-        (Primitive::SinkAttention, 1, 1),
+    for (primitive, executes) in [
+        (Primitive::BlockScaledFp8Linear, 6),
+        (Primitive::UnweightedRmsNormalization, 1),
+        (Primitive::TailRotary, 3),
+        (Primitive::SinkAttention, 1),
     ] {
-        for (phase, count) in [
-            (Stage::Execute, executes),
-            (Stage::Synchronize, synchronizes),
-        ] {
-            for call in 1..=count {
-                let (_t, mut r) = runtime(
-                    1,
-                    true,
-                    ReferenceFaultPlan::new().fail_numerical_on_call(primitive, phase, call),
-                );
-                let error = match r.execute_single_token_forward(context(0)) {
-                    Err(e) => e,
-                    Ok(_) => panic!("{primitive:?} {phase:?} {call} must fail"),
-                };
-                assert!(
-                    matches!(
-                        &error,
-                        RuntimeError::AttentionBackend {
-                            phase: actual,
-                            source: atlas_backend::BackendError::ReferenceNumericalFault {
-                                primitive: p,
-                                call: c,
-                                ..
-                            },
+        for call in 1..=executes {
+            let (_t, mut r) = runtime(
+                1,
+                true,
+                ReferenceFaultPlan::new().fail_numerical_on_call(primitive, call),
+            );
+            let error = match r.execute_single_token_forward(context(0)) {
+                Err(e) => e,
+                Ok(_) => panic!("{primitive:?} Execute {call} must fail"),
+            };
+            assert!(
+                matches!(
+                    &error,
+                    RuntimeError::AttentionBackend {
+                        phase: Stage::Execute,
+                        source: atlas_backend::BackendError::ReferenceNumericalFault {
+                            primitive: p,
+                            call: c,
                             ..
-                        } if *actual == phase && *p == primitive && *c == call
-                    ),
-                    "{primitive:?} {phase:?} {call}: {error:?}"
-                );
-                assert_eq!(r.activation_store().resident_bytes(), 0);
-                assert_eq!(r.activation_store().reserved_bytes(), 0);
-                assert_eq!(r.activation_store().quarantined_bytes(), 0);
-            }
+                        },
+                        ..
+                    } if *p == primitive && *c == call
+                ),
+                "{primitive:?} Execute {call}: {error:?}"
+            );
+            assert_eq!(r.activation_store().resident_bytes(), 0);
+            assert_eq!(r.activation_store().reserved_bytes(), 0);
+            assert_eq!(r.activation_store().quarantined_bytes(), 0);
         }
     }
+    // Every wait of the forward fails once. Waits made by the fixture itself
+    // are skipped: the fault is armed for the run's own waits.
+    let (before, total) = {
+        let (_t, mut clean) = runtime(1, true, ReferenceFaultPlan::new());
+        let before =
+            crate::runtime::tests::count_waits(&ok(clean.device_memory().probe().timeline()));
+        ok(clean.execute_single_token_forward(context(0)));
+        let total =
+            crate::runtime::tests::count_waits(&ok(clean.device_memory().probe().timeline()));
+        (before, total)
+    };
+    assert!(total > before, "the forward made no waits");
+    let mut attention_waits = 0;
+    for k in before + 1..=total {
+        let (_t, mut r) = runtime(1, true, ReferenceFaultPlan::new().fail_wait_on_call(k));
+        let error = match r.execute_single_token_forward(context(0)) {
+            Err(e) => e,
+            Ok(_) => panic!("wait {k} must fail"),
+        };
+        if matches!(
+            &error,
+            RuntimeError::AttentionBackend {
+                phase: Stage::Synchronize,
+                source: atlas_backend::BackendError::ReferenceMemoryFault {
+                    operation: atlas_backend::DeviceMemoryOperation::Synchronize,
+                    call,
+                },
+                ..
+            } if *call == k
+        ) {
+            attention_waits += 1;
+        }
+        assert_eq!(r.activation_store().resident_bytes(), 0, "wait {k}");
+        assert_eq!(r.activation_store().reserved_bytes(), 0, "wait {k}");
+        assert_eq!(r.activation_store().quarantined_bytes(), 0, "wait {k}");
+    }
+    assert!(attention_waits >= 10, "{attention_waits}");
 }
 
 #[test]

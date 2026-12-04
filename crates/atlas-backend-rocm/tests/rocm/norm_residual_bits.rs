@@ -66,14 +66,14 @@ fn run_rms<B: NormMemory>(b: &mut B, x: &[f32], w: &[u8], dtype: StoredDType) ->
     let n = x.len() as u64;
     let mut input = upload(b, &f32_bytes(x));
     let mut weights = upload(b, w);
-    ok(b.synchronize_device_transfers());
+    ok(b.wait());
     let mut output = ok(b.allocate_device_bytes(n * 4));
     {
         let i = ok(DeviceAllocationView::new(&input, 0, n * 4));
         let w = ok(DeviceAllocationView::new(&weights, 0, weights.byte_len()));
         let o = ok(DeviceAllocationViewMut::new(&mut output, 0, n * 4));
         ok(b.execute_rms_normalization(i, w, n, dtype, 1e-6, o));
-        ok(b.synchronize_rms_normalization());
+        ok(b.wait());
     }
     let result = decode(&b.read(&output));
     ok(b.release_device_allocation(&mut output));
@@ -86,14 +86,14 @@ fn run_residual<B: NormMemory>(b: &mut B, l: &[f32], r: &[f32]) -> Vec<f32> {
     let n = l.len() as u64;
     let mut left = upload(b, &f32_bytes(l));
     let mut right = upload(b, &f32_bytes(r));
-    ok(b.synchronize_device_transfers());
+    ok(b.wait());
     let mut output = ok(b.allocate_device_bytes(n * 4));
     {
         let lv = ok(DeviceAllocationView::new(&left, 0, n * 4));
         let rv = ok(DeviceAllocationView::new(&right, 0, n * 4));
         let o = ok(DeviceAllocationViewMut::new(&mut output, 0, n * 4));
         ok(b.execute_residual_add(lv, rv, n, o));
-        ok(b.synchronize_residual());
+        ok(b.wait());
     }
     let result = decode(&b.read(&output));
     ok(b.release_device_allocation(&mut output));

@@ -1313,7 +1313,7 @@ fn device_becomes_resident_only_after_sync_and_atomic_commit() {
         index,
         5,
         5,
-        ReferenceFaultPlan::new().fail_synchronize_on_call(1),
+        ReferenceFaultPlan::new().fail_wait_on_call(1),
     ));
     require_ok(
         unsynchronized.execute_scheduler_action(SchedulerAction::EnsureHost {
@@ -2023,7 +2023,7 @@ fn later_copy_failure_releases_all_partial_allocations_once() {
 fn synchronization_failure_releases_every_staged_allocation_once() {
     let _guard = require_ok(TEST_LOCK.lock());
     let (_directory, mut runtime, group) =
-        staged_failure_fixture(ReferenceFaultPlan::new().fail_synchronize_on_call(1));
+        staged_failure_fixture(ReferenceFaultPlan::new().fail_wait_on_call(1));
     let probe = runtime.device_memory().probe();
 
     let result = runtime.execute_scheduler_action(SchedulerAction::EnsureDevice {

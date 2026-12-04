@@ -603,7 +603,7 @@ fn outputs_touch_only_their_own_spans_and_leave_inputs_unchanged() {
         0,
         &vec![0xbb; g.coefficient_bytes() as usize + 8],
     ));
-    ok(b.synchronize_device_transfers());
+    ok(b.wait());
     let input_before = ok(b.read_allocation_bytes(&x, 0, g.stream_bytes() + 8));
     ok(b.execute_hyper_connection_coefficients(
         ok(DeviceAllocationView::new(&x, 4, g.stream_bytes())),
@@ -617,7 +617,7 @@ fn outputs_touch_only_their_own_spans_and_leave_inputs_unchanged() {
             g.coefficient_bytes(),
         )),
     ));
-    ok(b.synchronize_hyper_connection_coefficients());
+    ok(b.wait());
     ok(b.execute_hyper_connection_mix(
         ok(DeviceAllocationView::new(&x, 4, g.stream_bytes())),
         ok(DeviceAllocationView::new(
@@ -632,7 +632,7 @@ fn outputs_touch_only_their_own_spans_and_leave_inputs_unchanged() {
             g.hidden_bytes(),
         )),
     ));
-    ok(b.synchronize_hyper_connection_mix());
+    ok(b.wait());
     assert_eq!(
         ok(b.read_allocation_bytes(&x, 0, g.stream_bytes() + 8)),
         input_before
@@ -685,7 +685,14 @@ fn injected_execute_and_synchronize_faults_surface_as_typed_reference_faults() {
         ]
         .map(|s| (p, s))
     }) {
-        let faults = ReferenceFaultPlan::new().fail_numerical_on_call(primitive, stage, 1);
+        let faults = match stage {
+            NumericalExecutionOperation::Execute => {
+                ReferenceFaultPlan::new().fail_numerical_on_call(primitive, 1)
+            }
+            NumericalExecutionOperation::Synchronize => {
+                ReferenceFaultPlan::new().fail_wait_on_call(1)
+            }
+        };
         let mut b = ReferenceDeviceMemory::with_reported_capacity_and_fault_plan(1 << 20, faults);
         let g = f.geometry();
         let c = collapse_geometry_for(&f);
@@ -715,9 +722,7 @@ fn injected_execute_and_synchronize_faults_surface_as_typed_reference_faults() {
                     g.coefficient_bytes(),
                 )),
             ),
-            (NumericalPrimitive::HyperConnectionCoefficients, _) => {
-                b.synchronize_hyper_connection_coefficients()
-            }
+            (NumericalPrimitive::HyperConnectionCoefficients, _) => b.wait(),
             (NumericalPrimitive::HyperConnectionMix, NumericalExecutionOperation::Execute) => b
                 .execute_hyper_connection_mix(
                     ok(DeviceAllocationView::new(&streams, 0, g.stream_bytes())),
@@ -733,7 +738,7 @@ fn injected_execute_and_synchronize_faults_surface_as_typed_reference_faults() {
                         g.hidden_bytes(),
                     )),
                 ),
-            (NumericalPrimitive::HyperConnectionMix, _) => b.synchronize_hyper_connection_mix(),
+            (NumericalPrimitive::HyperConnectionMix, _) => b.wait(),
             (NumericalPrimitive::HyperConnectionPost, NumericalExecutionOperation::Execute) => b
                 .execute_hyper_connection_post(
                     ok(DeviceAllocationView::new(&hidden, 0, g.hidden_bytes())),
@@ -750,7 +755,7 @@ fn injected_execute_and_synchronize_faults_surface_as_typed_reference_faults() {
                         g.stream_bytes(),
                     )),
                 ),
-            (NumericalPrimitive::HyperConnectionPost, _) => b.synchronize_hyper_connection_post(),
+            (NumericalPrimitive::HyperConnectionPost, _) => b.wait(),
             (_, NumericalExecutionOperation::Execute) => b.execute_hyper_connection_head(
                 ok(DeviceAllocationView::new(&streams, 0, c.stream_bytes())),
                 ok(DeviceAllocationView::new(
@@ -767,19 +772,31 @@ fn injected_execute_and_synchronize_faults_surface_as_typed_reference_faults() {
                     c.output_bytes(),
                 )),
             ),
-            (_, _) => b.synchronize_hyper_connection_head(),
+            (_, _) => b.wait(),
         };
-        assert!(
-            matches!(
-                result,
-                Err(BackendError::ReferenceNumericalFault {
-                    primitive: actual,
-                    operation: actual_stage,
-                    call: 1
-                }) if actual == primitive && actual_stage == stage
+        match stage {
+            NumericalExecutionOperation::Execute => assert!(
+                matches!(
+                    result,
+                    Err(BackendError::ReferenceNumericalFault {
+                        primitive: actual,
+                        operation: NumericalExecutionOperation::Execute,
+                        call: 1
+                    }) if actual == primitive
+                ),
+                "{primitive:?} {stage:?}: {result:?}"
             ),
-            "{primitive:?} {stage:?}: {result:?}"
-        );
+            NumericalExecutionOperation::Synchronize => assert!(
+                matches!(
+                    result,
+                    Err(BackendError::ReferenceMemoryFault {
+                        operation: DeviceMemoryOperation::Synchronize,
+                        call: 1
+                    })
+                ),
+                "{primitive:?} {stage:?}: {result:?}"
+            ),
+        }
         for allocation in [
             &mut streams,
             &mut weights,
@@ -812,18 +829,20 @@ fn successful_execute_is_journaled_as_completed_numerical_work() {
         NumericalPrimitive::HyperConnectionCoefficients,
         NumericalPrimitive::HyperConnectionMix,
     ] {
-        for stage in [
-            NumericalExecutionOperation::Execute,
-            NumericalExecutionOperation::Synchronize,
-        ] {
-            assert!(
-                events.iter().any(|event| matches!(
-                    event.operation(),
-                    ReferenceOperation::Numerical { primitive: p, operation: o }
-                        if p == primitive && o == stage
-                ) && event.outcome() == DeviceMemoryOutcome::Completed),
-                "{primitive:?} {stage:?}: {events:?}"
-            );
-        }
+        assert!(
+            events.iter().any(|event| matches!(
+                event.operation(),
+                ReferenceOperation::Numerical { primitive: p, operation: NumericalExecutionOperation::Execute }
+                    if p == primitive
+            ) && event.outcome() == DeviceMemoryOutcome::Completed),
+            "{primitive:?}: {events:?}"
+        );
     }
+    assert!(
+        events.iter().any(|event| matches!(
+            event.operation(),
+            ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize)
+        ) && event.outcome() == DeviceMemoryOutcome::Completed),
+        "{events:?}"
+    );
 }

@@ -5,7 +5,7 @@
 
 use std::fs;
 
-use atlas_backend::{DeviceMemoryOperation, NumericalExecutionOperation, NumericalPrimitive};
+use atlas_backend::{DeviceMemoryOperation, NumericalPrimitive};
 use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceFaultPlan};
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{ExecutionContext, ExecutionTraceId, TokenId, TokenPosition};
@@ -584,11 +584,8 @@ fn a_numerical_failure_at_any_token_reports_progress_and_leaves_no_state() {
     // 6 is token 2 layer 1, call 10 is the last token's layer 1, after its
     // layer 0 already committed a row that eviction must remove.
     for (call, completed) in [(1_u64, 0_u64), (6, 2), (10, 4)] {
-        let faults = ReferenceFaultPlan::new().fail_numerical_on_call(
-            NumericalPrimitive::PrefixAttention,
-            NumericalExecutionOperation::Execute,
-            call,
-        );
+        let faults = ReferenceFaultPlan::new()
+            .fail_numerical_on_call(NumericalPrimitive::PrefixAttention, call);
         let (_dir, mut runtime) = runtime_with(None, ACTIVATIONS, 5 * KV_ROW_BYTES, faults);
         match failed(&mut runtime, 5) {
             GenerationError::StepFailed {
@@ -700,11 +697,8 @@ fn a_failed_cache_release_quarantines_its_bytes_and_is_reported() {
 
 #[test]
 fn dropping_the_runtime_after_a_failed_generation_releases_every_allocation_once() {
-    let faults = ReferenceFaultPlan::new().fail_numerical_on_call(
-        NumericalPrimitive::PrefixAttention,
-        NumericalExecutionOperation::Execute,
-        6,
-    );
+    let faults =
+        ReferenceFaultPlan::new().fail_numerical_on_call(NumericalPrimitive::PrefixAttention, 6);
     let (_dir, mut runtime) = runtime_with(None, ACTIVATIONS, 5 * KV_ROW_BYTES, faults);
     failed(&mut runtime, 5);
     let probe = runtime.device_memory().probe();

@@ -58,7 +58,7 @@ fn rocm_embedding_f32_and_bf16_first_last_rows_match_cpu_oracle() {
     ] {
         let mut weights = require_ok(backend.allocate_device_bytes(row_bytes * 3));
         require_ok(backend.populate_device_allocation_from_host(&mut weights, 0, &source));
-        require_ok(backend.synchronize_device_transfers());
+        require_ok(backend.wait());
         for token in [0_u64, 2] {
             let mut output = require_ok(backend.allocate_device_bytes(8));
             require_ok(backend.execute_embedding_to_f32(
@@ -68,7 +68,7 @@ fn rocm_embedding_f32_and_bf16_first_last_rows_match_cpu_oracle() {
                 TokenId::new(token),
                 require_ok(DeviceAllocationViewMut::new(&mut output, 0, 8)),
             ));
-            require_ok(backend.synchronize_embedding_execution());
+            require_ok(backend.wait());
             let expected = if token == 0 {
                 f32_bytes(&[1.0, 2.0])
             } else {

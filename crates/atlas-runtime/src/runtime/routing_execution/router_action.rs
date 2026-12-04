@@ -403,7 +403,7 @@ impl<B: LinearExecutionBackend + RouterScoreReadbackBackend> Runtime<B> {
             Err(source) => return Err(RuntimeError::RouterReadback { operation, source }),
         }
         let started = Instant::now();
-        let sync = self.device_memory.synchronize_router_score_readback();
+        let sync = self.device_memory.wait();
         crate::observability::add_time(
             &mut measurements.synchronization_nanoseconds,
             started.elapsed().as_nanos(),

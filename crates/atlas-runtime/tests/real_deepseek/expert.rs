@@ -52,7 +52,7 @@ fn evaluate<B: TestBackend>(
     for projection in projections {
         weights.push((load(b, &projection.weights), load(b, &projection.scales)));
     }
-    ok(b.synchronize_device_transfers());
+    ok(b.wait());
     let n = p.intermediate_size() * 4;
     let h = p.hidden_size() * 4;
     let mut gate = ok(b.allocate_device_bytes(n));
@@ -77,7 +77,7 @@ fn evaluate<B: TestBackend>(
             projections[i].geometry,
             ok(DeviceAllocationViewMut::new(out, 0, n)),
         ));
-        ok(b.synchronize_packed_f4());
+        ok(b.wait());
     }
     ok(b.execute_silu(
         ok(DeviceAllocationView::new(&gate, 0, n)),
@@ -85,7 +85,7 @@ fn evaluate<B: TestBackend>(
         p.clamp_limit(),
         ok(DeviceAllocationViewMut::new(&mut silu, 0, n)),
     ));
-    ok(b.synchronize_silu());
+    ok(b.wait());
     ok(b.execute_multiply(
         ok(DeviceAllocationView::new(&silu, 0, n)),
         ok(DeviceAllocationView::new(&up, 0, n)),
@@ -93,7 +93,7 @@ fn evaluate<B: TestBackend>(
         p.clamp_limit(),
         ok(DeviceAllocationViewMut::new(&mut product, 0, n)),
     ));
-    ok(b.synchronize_multiply());
+    ok(b.wait());
     // One explicit externally supplied routing weight, applied before down as
     // declared by the adapter, not fabricated from an arbitrary router score.
     ok(b.execute_scale(
@@ -102,7 +102,7 @@ fn evaluate<B: TestBackend>(
         0.5,
         ok(DeviceAllocationViewMut::new(&mut scaled, 0, n)),
     ));
-    ok(b.synchronize_scale());
+    ok(b.wait());
     ok(b.execute_packed_f4_to_f32(
         ok(DeviceAllocationView::new(&scaled, 0, n)),
         ok(DeviceAllocationView::new(
@@ -118,7 +118,7 @@ fn evaluate<B: TestBackend>(
         projections[2].geometry,
         ok(DeviceAllocationViewMut::new(&mut down, 0, h)),
     ));
-    ok(b.synchronize_packed_f4());
+    ok(b.wait());
     let mut outputs = vec![];
     for a in [
         &mut gate,

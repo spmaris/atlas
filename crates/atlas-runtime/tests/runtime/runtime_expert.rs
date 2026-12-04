@@ -287,6 +287,28 @@ fn rocm_selected_experts_match_runtime_cpu_oracle() {
         ok(r.evict_device_group(WeightGroupId::new(group)));
     }
 }
+fn waits_so_far(r: &Runtime<ReferenceDeviceMemory>) -> u64 {
+    ok(r.device_memory().probe().timeline())
+        .iter()
+        .filter(|event| {
+            event.operation() == ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize)
+        })
+        .count() as u64
+}
+/// The wait indices (counted over every wait of the backend, fixture setup
+/// included) that one fault-free `run` issues.
+fn run_wait_calls() -> std::ops::RangeInclusive<u64> {
+    let (_d, mut r, input, decision) = fixture(80, ReferenceFaultPlan::new());
+    let setup = waits_so_far(&r);
+    ok(run(&mut r, input, decision));
+    let total = waits_so_far(&r);
+    assert!(
+        total >= setup + 6,
+        "only {} waits in the run",
+        total - setup
+    );
+    setup + 1..=total
+}
 #[test]
 fn allocation_linear_and_release_faults_remain_bounded_and_preserve_valid_residency() {
     for call in 9..=20 {
@@ -297,24 +319,19 @@ fn allocation_linear_and_release_faults_remain_bounded_and_preserve_valid_reside
         assert_eq!(r.activation_store().resident_bytes(), 8);
         assert_eq!(r.activation_store().reserved_bytes(), 0);
     }
-    for phase in [
-        LinearExecutionOperation::Execute,
-        LinearExecutionOperation::Synchronize,
-    ] {
-        for call in 1..=6 {
-            let faults = match phase {
-                LinearExecutionOperation::Execute => {
-                    ReferenceFaultPlan::new().fail_execute_linear_on_call(call)
-                }
-                LinearExecutionOperation::Synchronize => {
-                    ReferenceFaultPlan::new().fail_synchronize_linear_on_call(call)
-                }
-            };
-            let (_d, mut r, input, decision) = fixture(80, faults);
-            assert!(run(&mut r, input, decision).is_err());
-            assert_eq!(r.activation_store().resident_bytes(), 8);
-            assert_eq!(r.device_store().resident_bytes(), 152);
-        }
+    for call in 1..=6 {
+        let faults = ReferenceFaultPlan::new().fail_execute_linear_on_call(call);
+        let (_d, mut r, input, decision) = fixture(80, faults);
+        assert!(run(&mut r, input, decision).is_err());
+        assert_eq!(r.activation_store().resident_bytes(), 8);
+        assert_eq!(r.device_store().resident_bytes(), 152);
+    }
+    for call in run_wait_calls() {
+        let faults = ReferenceFaultPlan::new().fail_wait_on_call(call);
+        let (_d, mut r, input, decision) = fixture(80, faults);
+        assert!(run(&mut r, input, decision).is_err(), "wait {call}");
+        assert_eq!(r.activation_store().resident_bytes(), 8);
+        assert_eq!(r.device_store().resident_bytes(), 152);
     }
     for call in 1..=11 {
         let (_d, mut r, input, decision) =
@@ -384,20 +401,22 @@ fn every_numerical_fault_cleans_intermediates_without_publishing_or_damaging_inp
         NumericalPrimitive::Scale,
         NumericalPrimitive::Residual,
     ] {
-        for stage in [
-            NumericalExecutionOperation::Execute,
-            NumericalExecutionOperation::Synchronize,
-        ] {
-            let (_d, mut r, input, decision) = fixture(
-                80,
-                ReferenceFaultPlan::new().fail_numerical_on_call(p, stage, 1),
-            );
-            assert!(run(&mut r, input, decision).is_err());
-            assert_eq!(read(&r, input), bytes(&[1., 2.]));
-            assert_eq!(r.activation_store().resident_bytes(), 8);
-            assert_eq!(r.activation_store().reserved_bytes(), 0);
-            assert_eq!(r.device_store().resident_bytes(), 152);
-        }
+        let (_d, mut r, input, decision) =
+            fixture(80, ReferenceFaultPlan::new().fail_numerical_on_call(p, 1));
+        assert!(run(&mut r, input, decision).is_err());
+        assert_eq!(read(&r, input), bytes(&[1., 2.]));
+        assert_eq!(r.activation_store().resident_bytes(), 8);
+        assert_eq!(r.activation_store().reserved_bytes(), 0);
+        assert_eq!(r.device_store().resident_bytes(), 152);
+    }
+    for call in run_wait_calls() {
+        let (_d, mut r, input, decision) =
+            fixture(80, ReferenceFaultPlan::new().fail_wait_on_call(call));
+        assert!(run(&mut r, input, decision).is_err(), "wait {call}");
+        assert_eq!(read(&r, input), bytes(&[1., 2.]));
+        assert_eq!(r.activation_store().resident_bytes(), 8);
+        assert_eq!(r.activation_store().reserved_bytes(), 0);
+        assert_eq!(r.device_store().resident_bytes(), 152);
     }
 }
 #[test]

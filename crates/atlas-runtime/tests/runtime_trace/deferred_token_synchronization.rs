@@ -12,7 +12,6 @@ use atlas_testkit::ok;
 use std::mem::discriminant;
 
 type Rt = Runtime<ReferenceDeviceMemory>;
-type ReadbackFault = Box<dyn Fn(u64) -> ReferenceFaultPlan>;
 
 const STAGE_B: StageSynchronization = StageSynchronization::Deferred {
     experts: true,
@@ -54,13 +53,7 @@ fn timeline(r: &Rt) -> Vec<ReferenceOperation> {
 fn is_wait(op: &ReferenceOperation) -> bool {
     matches!(
         op,
-        ReferenceOperation::Numerical {
-            operation: NumericalExecutionOperation::Synchronize,
-            ..
-        } | ReferenceOperation::SynchronizeEmbedding
-            | ReferenceOperation::SynchronizeLinear
-            | ReferenceOperation::RouterReadback(_)
-            | ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize)
+        ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize)
     )
 }
 
@@ -92,14 +85,7 @@ fn a_deferred_token_gives_the_same_result_with_fewer_waits_and_nothing_left_reti
     );
     let waits = |r: &Rt| timeline(r).iter().filter(|op| is_wait(op)).count();
     assert!(waits(&deferred) < waits(&base));
-    assert!(!timeline(&deferred).iter().any(|op| matches!(
-        op,
-        ReferenceOperation::Numerical {
-            operation: NumericalExecutionOperation::Synchronize,
-            ..
-        } | ReferenceOperation::SynchronizeEmbedding
-            | ReferenceOperation::SynchronizeLinear
-    )));
+    assert!(waits(&deferred) < launches(&deferred));
     assert_eq!(
         count(&deferred, DeviceMemoryOperation::Release),
         count(&base, DeviceMemoryOperation::Release)
@@ -166,8 +152,7 @@ fn weights_are_staged_only_after_a_barrier() {
                 launched = true;
                 waited = false;
             }
-            ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize)
-            | ReferenceOperation::RouterReadback(_) => waited = true,
+            ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize) => waited = true,
             ReferenceOperation::Memory(DeviceMemoryOperation::PopulateFromHost) => {
                 assert!(
                     !launched || waited,
@@ -184,18 +169,10 @@ fn a_mid_token_error_under_deferral_leaks_nothing_and_matches_per_stage() {
     let _guard = ok(TEST_LOCK.lock());
     let plans: Vec<Box<dyn Fn() -> ReferenceFaultPlan>> = vec![
         Box::new(|| {
-            ReferenceFaultPlan::new().fail_numerical_on_call(
-                NumericalPrimitive::Residual,
-                NumericalExecutionOperation::Execute,
-                1,
-            )
+            ReferenceFaultPlan::new().fail_numerical_on_call(NumericalPrimitive::Residual, 1)
         }),
         Box::new(|| {
-            ReferenceFaultPlan::new().fail_numerical_on_call(
-                NumericalPrimitive::Residual,
-                NumericalExecutionOperation::Execute,
-                3,
-            )
+            ReferenceFaultPlan::new().fail_numerical_on_call(NumericalPrimitive::Residual, 3)
         }),
         Box::new(|| ReferenceFaultPlan::new().fail_execute_linear_on_call(2)),
         Box::new(|| ReferenceFaultPlan::new().fail_router_readback_on_call(2)),
@@ -276,46 +253,43 @@ fn a_fault_on_a_deferrable_synchronize_never_fires_under_full_deferral() {
         ReferenceFaultPlan::new(),
     );
     let expected = ok(clean.execute_single_token_forward(context()));
-    let numerical = |primitive: NumericalPrimitive| {
-        ReferenceFaultPlan::new().fail_numerical_on_call(
-            primitive,
-            NumericalExecutionOperation::Synchronize,
-            1,
-        )
+    let waits = |policy: StageSynchronization| {
+        let mut r = runtime(policy, 256, ReferenceFaultPlan::new());
+        ok(r.execute_single_token_forward(context()));
+        count(&r, DeviceMemoryOperation::Synchronize) as u64
     };
-    let plans: Vec<(&str, ReferenceFaultPlan)> = vec![
-        ("rms norm", numerical(NumericalPrimitive::RmsNormalization)),
-        ("rotary", numerical(NumericalPrimitive::Rotary)),
-        (
-            "attention",
-            numerical(NumericalPrimitive::SingleTokenAttention),
-        ),
-        ("residual", numerical(NumericalPrimitive::Residual)),
-        (
-            "linear",
-            ReferenceFaultPlan::new().fail_synchronize_linear_on_call(1),
-        ),
-        (
-            "embedding",
-            ReferenceFaultPlan::new().fail_synchronize_embedding_on_call(1),
-        ),
-    ];
-    for (name, plan) in plans {
+    let per_stage_waits = waits(StageSynchronization::PerStage);
+    let deferred_waits = waits(STAGE_B);
+    assert!(
+        deferred_waits < per_stage_waits,
+        "deferred {deferred_waits} waits, per-stage {per_stage_waits}"
+    );
+    // A wait fault past the deferred token's last wait is reached per stage only.
+    for call in deferred_waits + 1..=per_stage_waits {
+        let plan = ReferenceFaultPlan::new().fail_wait_on_call(call);
         let mut per_stage = runtime(StageSynchronization::PerStage, 256, plan);
         assert!(
             per_stage.execute_single_token_forward(context()).is_err(),
-            "{name}: PerStage must hit the fault"
+            "wait {call}: PerStage must hit the fault"
         );
         let mut deferred = runtime(STAGE_B, 256, plan);
         let actual = ok(deferred.execute_single_token_forward(context()));
-        assert_eq!(actual.selected_token(), expected.selected_token(), "{name}");
+        assert_eq!(
+            actual.selected_token(),
+            expected.selected_token(),
+            "wait {call}"
+        );
         assert_eq!(
             actual.selected_logit().to_bits(),
             expected.selected_logit().to_bits(),
-            "{name}"
+            "wait {call}"
         );
-        assert_eq!(actual.logits_digest(), expected.logits_digest(), "{name}");
-        assert_eq!(store(&deferred).3, 0, "{name}");
+        assert_eq!(
+            actual.logits_digest(),
+            expected.logits_digest(),
+            "wait {call}"
+        );
+        assert_eq!(store(&deferred).3, 0, "wait {call}");
     }
 }
 
@@ -324,47 +298,80 @@ fn a_fault_on_a_host_readback_still_fails_there_and_leaks_nothing() {
     let _guard = ok(TEST_LOCK.lock());
     // The tiny model reads the router scores of each of its two layers back,
     // then the logits: three readbacks, each a real wait.
-    let kinds: Vec<(&str, ReadbackFault)> = vec![
-        (
-            "copy",
-            Box::new(|call| ReferenceFaultPlan::new().fail_router_readback_on_call(call)),
-        ),
-        (
-            "synchronize",
-            Box::new(|call| {
-                ReferenceFaultPlan::new().fail_synchronize_router_readback_on_call(call)
-            }),
-        ),
-    ];
-    for (kind, plan) in &kinds {
-        for call in 1..=3 {
-            let mut base = runtime(StageSynchronization::PerStage, 256, plan(call));
-            let mut deferred = runtime(STAGE_B, 256, plan(call));
-            let (Err(expected), Err(actual)) = (
-                base.execute_single_token_forward(context()),
-                deferred.execute_single_token_forward(context()),
-            ) else {
-                panic!("{kind} readback {call}: both policies must fail");
-            };
-            assert_eq!(
-                discriminant(&expected),
-                discriminant(&actual),
-                "{kind} readback {call}"
-            );
-            assert_eq!(expected.to_string(), actual.to_string(), "{kind} {call}");
-            assert_eq!(launches(&deferred), launches(&base), "{kind} {call}");
-            assert_eq!(store(&deferred), (0, 0, 0, 0), "{kind} readback {call}");
-            for operation in [
-                DeviceMemoryOperation::Allocate,
-                DeviceMemoryOperation::Release,
-            ] {
-                assert_eq!(
-                    count(&deferred, operation),
-                    count(&base, operation),
-                    "{kind} readback {call}"
-                );
+    for call in 1..=3 {
+        let plan =
+            |_: StageSynchronization| ReferenceFaultPlan::new().fail_router_readback_on_call(call);
+        check_readback_fault("copy", call, plan);
+    }
+    // The wait after a router readback is a generic wait; its index among all
+    // waits differs per policy, so it is found from a clean run of each.
+    let mut found = 0;
+    for call in 1..=3 {
+        let plan = |policy: StageSynchronization| {
+            ReferenceFaultPlan::new().fail_wait_on_call(readback_wait(policy, call))
+        };
+        check_readback_fault("synchronize", call, plan);
+        found += 1;
+    }
+    assert_eq!(found, 3);
+}
+
+fn readback_wait(policy: StageSynchronization, readback: u64) -> u64 {
+    let mut clean = runtime(policy, 256, ReferenceFaultPlan::new());
+    ok(clean.execute_single_token_forward(context()));
+    let (mut readbacks, mut waits) = (0, 0);
+    for op in timeline(&clean) {
+        match op {
+            ReferenceOperation::RouterReadback(_) => readbacks += 1,
+            ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize) => {
+                waits += 1;
+                if readbacks == readback {
+                    return waits;
+                }
             }
+            _ => {}
         }
+    }
+    panic!("no wait follows router readback {readback}");
+}
+
+fn check_readback_fault(
+    kind: &str,
+    call: u64,
+    plan: impl Fn(StageSynchronization) -> ReferenceFaultPlan,
+) {
+    let mut base = runtime(
+        StageSynchronization::PerStage,
+        256,
+        plan(StageSynchronization::PerStage),
+    );
+    let mut deferred = runtime(STAGE_B, 256, plan(STAGE_B));
+    let (Err(expected), Err(actual)) = (
+        base.execute_single_token_forward(context()),
+        deferred.execute_single_token_forward(context()),
+    ) else {
+        panic!("{kind} readback {call}: both policies must fail");
+    };
+    assert_eq!(
+        discriminant(&expected),
+        discriminant(&actual),
+        "{kind} readback {call}"
+    );
+    // A wait fault names its index among all waits, which differs per policy.
+    if kind == "copy" {
+        assert_eq!(expected.to_string(), actual.to_string(), "{kind} {call}");
+    }
+    assert_eq!(launches(&deferred), launches(&base), "{kind} {call}");
+    assert_eq!(store(&deferred), (0, 0, 0, 0), "{kind} readback {call}");
+    for operation in [
+        DeviceMemoryOperation::Allocate,
+        DeviceMemoryOperation::Release,
+    ] {
+        assert_eq!(
+            count(&deferred, operation),
+            count(&base, operation),
+            "{kind} readback {call}"
+        );
     }
 }
 
@@ -389,7 +396,7 @@ fn a_fault_on_a_deferred_barrier_withholds_the_retiring_bytes_and_the_next_token
         let mut r = runtime(
             STAGE_B,
             ROOMY,
-            ReferenceFaultPlan::new().fail_synchronize_on_call(call),
+            ReferenceFaultPlan::new().fail_wait_on_call(call),
         );
         // Some synchronisations belong to weight staging and fail with their
         // own error; only the flush barriers are under test here.
@@ -450,7 +457,7 @@ fn a_tight_capacity_next_token_releases_withheld_bytes_before_its_first_reservat
         let mut r = runtime(
             STAGE_B,
             TIGHT,
-            ReferenceFaultPlan::new().fail_synchronize_on_call(call),
+            ReferenceFaultPlan::new().fail_wait_on_call(call),
         );
         let Err(RuntimeError::DeferredSynchronize(failure)) =
             r.execute_single_token_forward(context())

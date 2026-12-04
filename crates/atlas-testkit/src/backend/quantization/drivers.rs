@@ -28,7 +28,7 @@ impl<
 pub fn upload<B: DeviceMemoryBackend>(backend: &mut B, raw: &[u8]) -> B::Allocation {
     let mut a = ok(backend.allocate_device_bytes(raw.len() as u64));
     ok(backend.populate_device_allocation_from_host(&mut a, 0, raw));
-    ok(backend.synchronize_device_transfers());
+    ok(backend.wait());
     a
 }
 
@@ -51,7 +51,7 @@ pub fn view_of<A: DeviceAllocation>(
 pub fn read<B: QuantizationBackend>(backend: &mut B, allocation: &B::Allocation) -> Vec<f32> {
     let mut values = vec![0.0_f32; (allocation.byte_len() / 4) as usize];
     ok(backend.read_f32_slice(view(allocation), &mut values));
-    ok(backend.synchronize_f32_readback());
+    ok(backend.wait());
     values
 }
 
@@ -74,7 +74,7 @@ pub fn run_act_quant<B: QuantizationBackend>(b: &mut B, x: &[f32], block: u64) -
             g.output_bytes(),
         )),
     ));
-    ok(b.synchronize_activation_quantization());
+    ok(b.wait());
     let values = read(b, &output);
     release(b, vec![input, output]);
     values
@@ -87,7 +87,7 @@ pub fn run_fake_quant<B: QuantizationBackend>(b: &mut B, x: &[f32], block: u64) 
         ok(DeviceAllocationViewMut::new(&mut span, 0, g.bytes())),
         g,
     ));
-    ok(b.synchronize_kv_fake_quantization());
+    ok(b.wait());
     let values = read(b, &span);
     release(b, vec![span]);
     values
@@ -97,7 +97,7 @@ pub fn run_round<B: QuantizationBackend>(b: &mut B, x: &[f32]) -> Vec<f32> {
     let g = ok(Bf16RoundingGeometry::new(x.len() as u64));
     let mut span = upload(b, &bytes(x));
     ok(b.execute_bf16_rounding(ok(DeviceAllocationViewMut::new(&mut span, 0, g.bytes())), g));
-    ok(b.synchronize_bf16_rounding());
+    ok(b.wait());
     let values = read(b, &span);
     release(b, vec![span]);
     values
@@ -142,7 +142,7 @@ pub fn run_fp8<B: QuantizationBackend>(
             out,
         )),
     }
-    ok(b.synchronize_block_scaled_fp8_linear());
+    ok(b.wait());
     let values = read(b, &output);
     let mut all = vec![input, weights, scales, output];
     all.extend(activation);
@@ -178,7 +178,7 @@ pub fn run_f4<B: QuantizationBackend>(
         )),
         _ => ok(b.execute_packed_f4_to_f32(view(&input), view(&weights), view(&scales), g, out)),
     }
-    ok(b.synchronize_packed_f4());
+    ok(b.wait());
     let values = read(b, &output);
     let mut all = vec![input, weights, scales, output];
     all.extend(activation);
@@ -205,7 +205,7 @@ pub fn run_rms<B: QuantizationBackend>(
         g,
         ok(DeviceAllocationViewMut::new(&mut output, 0, g.bytes())),
     ));
-    ok(b.synchronize_unweighted_rms_normalization());
+    ok(b.wait());
     let values = read(b, &output);
     release(b, vec![input, output]);
     values
@@ -245,7 +245,7 @@ pub fn run_sink<B: QuantizationBackend>(
             g.query_bytes(),
         )),
     ));
-    ok(b.synchronize_sink_attention());
+    ok(b.wait());
     let values = read(b, &output);
     release(b, vec![query, key, sink, output]);
     values

@@ -2,6 +2,8 @@
 #include <hip/hip_runtime.h>
 #include <limits>
 
+// Device-to-device byte copy on the null stream, ordered with the numerical
+// kernels; the backend `wait` (`atlas_hip_synchronize_v1`) waits for it.
 extern "C" int32_t atlas_hip_device_copy_v1(const void* source, uint64_t source_offset,
                                             void* destination, uint64_t destination_offset,
                                             uint64_t byte_len) {

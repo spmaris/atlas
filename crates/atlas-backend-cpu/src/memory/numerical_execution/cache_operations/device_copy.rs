@@ -40,7 +40,4 @@ impl DeviceCopyExecutionBackend for ReferenceDeviceMemory {
             length,
         )
     }
-    fn synchronize_device_copy(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::DeviceCopy)
-    }
 }

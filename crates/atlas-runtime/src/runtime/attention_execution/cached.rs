@@ -334,8 +334,8 @@ where
         }
         let synchronization_started = Instant::now();
         let sync = wait_unless_deferred(measurements.defer, || match plane {
-            KvPlane::Key => self.device_memory.synchronize_rotary(),
-            KvPlane::Value => self.device_memory.synchronize_linear_execution(),
+            KvPlane::Key => self.device_memory.wait(),
+            KvPlane::Value => self.device_memory.wait(),
         });
         crate::observability::add_time(
             &mut measurements.synchronization_nanoseconds,

@@ -7,7 +7,6 @@ pub trait ResidualExecutionBackend: DeviceMemoryBackend {
         features: u64,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_residual(&mut self) -> Result<(), BackendError>;
 }
 pub fn validate<A: crate::DeviceAllocation>(
     device: crate::DeviceId,

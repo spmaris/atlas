@@ -151,9 +151,18 @@ fn multi_stream_embedding_replicates_the_row_bit_identically() {
             .iter()
             .filter(|event| event.operation() == ReferenceOperation::ExecuteEmbedding)
             .count();
-        let synchronizations = timeline
+        let last_execution = match timeline
             .iter()
-            .filter(|event| event.operation() == ReferenceOperation::SynchronizeEmbedding)
+            .rposition(|event| event.operation() == ReferenceOperation::ExecuteEmbedding)
+        {
+            Some(index) => index,
+            None => panic!("no embedding execution was recorded"),
+        };
+        let synchronizations = timeline[last_execution..]
+            .iter()
+            .filter(|event| {
+                event.operation() == ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize)
+            })
             .count();
         assert_eq!(executions as u64, rows);
         assert_eq!(synchronizations, 1);
@@ -199,7 +208,17 @@ fn execution_fault_on_the_kth_row_commits_nothing_and_releases_once() {
 
 #[test]
 fn synchronize_fault_commits_nothing_and_releases_once() {
-    let faults = ReferenceFaultPlan::new().fail_synchronize_embedding_on_call(1);
+    let (_clean_directory, mut clean) = streams_runtime(4, ReferenceFaultPlan::new());
+    let clean_probe = clean.device_memory().probe();
+    ok(run_embedding(&mut clean));
+    let waits = ok(clean_probe.timeline())
+        .iter()
+        .filter(|event| {
+            event.operation() == ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize)
+        })
+        .count() as u64;
+    assert!(waits >= 1);
+    let faults = ReferenceFaultPlan::new().fail_wait_on_call(waits);
     let (_directory, mut runtime) = streams_runtime(4, faults);
     let result = run_embedding(&mut runtime);
     assert!(

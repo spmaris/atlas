@@ -395,7 +395,7 @@ fn run_logits<B: Backend>(
     ok(backend.populate_device_allocation_from_host(&mut i, 0, &input));
     let mut w = ok(backend.allocate_device_bytes(weight.len() as u64));
     ok(backend.populate_device_allocation_from_host(&mut w, 0, weight));
-    ok(backend.synchronize_device_transfers());
+    ok(backend.wait());
     let out_bytes = rows * 4;
     let mut o = ok(backend.allocate_device_bytes(out_bytes));
     ok(backend.execute_linear_to_f32(
@@ -406,7 +406,7 @@ fn run_logits<B: Backend>(
         StoredDType::Bf16,
         ok(DeviceAllocationViewMut::new(&mut o, 0, out_bytes)),
     ));
-    ok(backend.synchronize_linear_execution());
+    ok(backend.wait());
     let out = ok(backend.read(&o, out_bytes));
     ok(backend.release_device_allocation(&mut o));
     ok(backend.release_device_allocation(&mut w));

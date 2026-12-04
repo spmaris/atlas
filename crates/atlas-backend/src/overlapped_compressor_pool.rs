@@ -38,7 +38,6 @@ pub trait OverlappedCompressorPoolExecutionBackend: DeviceMemoryBackend {
         geometry: OverlappedCompressorPoolGeometry,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_overlapped_compressor_pool(&mut self) -> Result<(), BackendError>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

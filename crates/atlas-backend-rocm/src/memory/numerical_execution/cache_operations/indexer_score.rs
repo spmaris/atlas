@@ -63,7 +63,4 @@ impl IndexerScoreExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::IndexerScore, Stage::Execute, value)
     }
-    fn synchronize_indexer_score(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::IndexerScore)
-    }
 }

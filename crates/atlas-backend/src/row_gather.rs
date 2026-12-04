@@ -18,7 +18,6 @@ pub trait RowGatherExecutionBackend: DeviceMemoryBackend {
         geometry: RowGatherGeometry,
         destination: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_row_gather(&mut self) -> Result<(), BackendError>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

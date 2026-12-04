@@ -84,40 +84,37 @@ fn completed_calls(r: &Runtime<ReferenceDeviceMemory>) -> BTreeMap<String, u64> 
     counts
 }
 
-fn numerical_fault(error: &RuntimeError) -> Option<(Primitive, Stage, u64)> {
+fn backend_fault(error: &RuntimeError) -> Option<(Stage, &atlas_backend::BackendError)> {
     match error {
-        RuntimeError::AttentionBackend {
+        RuntimeError::AttentionBackend { phase, source, .. }
+        | RuntimeError::StreamBackend { phase, source, .. }
+        | RuntimeError::ExpertBackend { phase, source, .. }
+        | RuntimeError::NormalizationBackend { phase, source, .. } => Some((*phase, source)),
+        _ => None,
+    }
+}
+
+fn numerical_fault(error: &RuntimeError) -> Option<(Primitive, Stage, u64)> {
+    match backend_fault(error) {
+        Some((
             phase,
-            source:
-                atlas_backend::BackendError::ReferenceNumericalFault {
-                    primitive, call, ..
-                },
-            ..
-        }
-        | RuntimeError::StreamBackend {
+            atlas_backend::BackendError::ReferenceNumericalFault {
+                primitive, call, ..
+            },
+        )) => Some((*primitive, phase, *call)),
+        _ => None,
+    }
+}
+
+fn wait_fault(error: &RuntimeError) -> Option<(Stage, u64)> {
+    match backend_fault(error) {
+        Some((
             phase,
-            source:
-                atlas_backend::BackendError::ReferenceNumericalFault {
-                    primitive, call, ..
-                },
-            ..
-        }
-        | RuntimeError::ExpertBackend {
-            phase,
-            source:
-                atlas_backend::BackendError::ReferenceNumericalFault {
-                    primitive, call, ..
-                },
-            ..
-        }
-        | RuntimeError::NormalizationBackend {
-            phase,
-            source:
-                atlas_backend::BackendError::ReferenceNumericalFault {
-                    primitive, call, ..
-                },
-            ..
-        } => Some((*primitive, *phase, *call)),
+            atlas_backend::BackendError::ReferenceMemoryFault {
+                operation: DeviceMemoryOperation::Synchronize,
+                call,
+            },
+        )) => Some((phase, *call)),
         _ => None,
     }
 }
@@ -334,17 +331,7 @@ fn every_qat_release_failure_is_reported_once_and_quarantines_exactly_those_byte
 fn every_qat_primitive_call_failure_is_typed_and_leaves_nothing_behind() {
     let (_t, mut baseline) = runtime(Some(qat()), ReferenceFaultPlan::new());
     ok(baseline.execute_single_token_forward(context()));
-    let mut synchronizes: BTreeMap<String, u64> = BTreeMap::new();
-    for event in ok(baseline.device_memory().probe().timeline()) {
-        if let ReferenceOperation::Numerical {
-            primitive,
-            operation: Stage::Synchronize,
-        } = event.operation()
-            && event.outcome() == DeviceMemoryOutcome::Completed
-        {
-            *synchronizes.entry(format!("{primitive:?}")).or_insert(0) += 1;
-        }
-    }
+    let timeline = ok(baseline.device_memory().probe().timeline());
     let executes = completed_calls(&baseline);
     let mut enumerated = 0;
     for (primitive, name) in [
@@ -352,28 +339,34 @@ fn every_qat_primitive_call_failure_is_typed_and_leaves_nothing_behind() {
         (Primitive::KvFakeQuantization, "KvFakeQuantization"),
         (Primitive::Bf16Rounding, "Bf16Rounding"),
     ] {
-        for (phase, count) in [
-            (Stage::Execute, executes.get(name).copied().unwrap_or(0)),
-            (
-                Stage::Synchronize,
-                synchronizes.get(name).copied().unwrap_or(0),
-            ),
-        ] {
-            assert!(count > 0, "{name} {phase:?} is never called");
+        let count = executes.get(name).copied().unwrap_or(0);
+        assert!(count > 0, "{name} is never called");
+        for phase in [Stage::Execute, Stage::Synchronize] {
             for call in 1..=count {
-                let (_t, mut r) = runtime(
-                    Some(qat()),
-                    ReferenceFaultPlan::new().fail_numerical_on_call(primitive, phase, call),
-                );
+                let wait = crate::runtime::tests::wait_after_launch(&timeline, primitive, call);
+                let faults = if phase == Stage::Execute {
+                    ReferenceFaultPlan::new().fail_numerical_on_call(primitive, call)
+                } else {
+                    ReferenceFaultPlan::new().fail_wait_on_call(wait)
+                };
+                let (_t, mut r) = runtime(Some(qat()), faults);
                 let error = match r.execute_single_token_forward(context()) {
                     Err(e) => e,
                     Ok(_) => panic!("{name} {phase:?} {call} must fail"),
                 };
-                assert_eq!(
-                    numerical_fault(&error),
-                    Some((primitive, phase, call)),
-                    "{name} {phase:?} {call}: {error:?}"
-                );
+                if phase == Stage::Execute {
+                    assert_eq!(
+                        numerical_fault(&error),
+                        Some((primitive, phase, call)),
+                        "{name} {phase:?} {call}: {error:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        wait_fault(&error),
+                        Some((phase, wait)),
+                        "{name} {phase:?} {call}: {error:?}"
+                    );
+                }
                 assert_nothing_left(&r, &format!("{name} {phase:?} {call}"));
                 enumerated += 1;
             }

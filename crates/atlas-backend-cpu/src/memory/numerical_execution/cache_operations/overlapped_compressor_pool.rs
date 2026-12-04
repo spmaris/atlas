@@ -91,7 +91,4 @@ impl OverlappedCompressorPoolExecutionBackend for ReferenceDeviceMemory {
             g.output_bytes(),
         )
     }
-    fn synchronize_overlapped_compressor_pool(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::OverlappedCompressorPool)
-    }
 }

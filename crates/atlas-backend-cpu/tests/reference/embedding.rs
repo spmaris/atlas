@@ -180,10 +180,10 @@ fn reference_embedding_rejects_an_allocation_from_another_device() {
 }
 
 #[test]
-fn reference_embedding_faults_are_precise_and_execution_sync_is_distinct() {
+fn reference_embedding_faults_are_precise_and_wait_faults_are_generic_memory_faults() {
     let faults = ReferenceFaultPlan::new()
         .fail_execute_embedding_on_call(1)
-        .fail_synchronize_embedding_on_call(1);
+        .fail_wait_on_call(1);
     let mut backend = ReferenceDeviceMemory::with_reported_capacity_and_fault_plan(64, faults);
     let probe = backend.probe();
     let weights = allocate_with_bytes(&mut backend, &[0; 8]);
@@ -203,9 +203,9 @@ fn reference_embedding_faults_are_precise_and_execution_sync_is_distinct() {
         })
     ));
     assert!(matches!(
-        backend.synchronize_embedding_execution(),
-        Err(BackendError::ReferenceEmbeddingFault {
-            operation: EmbeddingExecutionOperation::Synchronize,
+        backend.wait(),
+        Err(BackendError::ReferenceMemoryFault {
+            operation: DeviceMemoryOperation::Synchronize,
             call: 1,
         })
     ));
@@ -214,7 +214,7 @@ fn reference_embedding_faults_are_precise_and_execution_sync_is_distinct() {
             .into_iter()
             .filter(|operation| matches!(operation, DeviceMemoryOperation::Synchronize))
             .count(),
-        0
+        1
     );
 }
 
@@ -236,7 +236,7 @@ fn reference_embedding_gathers_exact_first_and_last_f32_rows() {
             TokenId::new(token),
             output_view,
         ));
-        require_ok(backend.synchronize_embedding_execution());
+        require_ok(backend.wait());
 
         assert_eq!(
             require_ok(backend.read_allocation_bytes(&output, 0, 8)),

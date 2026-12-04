@@ -96,6 +96,3 @@ extern "C" int32_t atlas_hip_residual_v1(const void* left, uint64_t lo,
     const uint32_t grid = static_cast<uint32_t>(wanted < 65535u ? wanted : 65535u);
     return ATLAS_HIP_LAUNCH(residual,dim3(grid),dim3(threads),0,nullptr,input_at(left,lo),input_at(right,ro),n,output_at(output,oo));
 }
-extern "C" int32_t atlas_hip_synchronize_numerical_v1(void) {
-    return static_cast<int32_t>(hipDeviceSynchronize());
-}

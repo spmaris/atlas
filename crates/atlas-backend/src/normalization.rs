@@ -10,7 +10,6 @@ pub trait RmsNormalizationExecutionBackend: DeviceMemoryBackend {
         epsilon: f32,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_rms_normalization(&mut self) -> Result<(), BackendError>;
 }
 pub fn validate<A: crate::DeviceAllocation>(
     device: crate::DeviceId,

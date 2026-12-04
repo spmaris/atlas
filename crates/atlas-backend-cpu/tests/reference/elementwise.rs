@@ -13,7 +13,7 @@ fn residual_add_preserves_both_inputs_and_exact_output() {
         4,
         ok(DeviceAllocationViewMut::new(&mut y, 0, 16)),
     ));
-    ok(b.synchronize_residual());
+    ok(b.wait());
     assert_eq!(
         ok(b.read_allocation_bytes(&y, 0, 16)),
         bytes(&[3., -1., 0., 4.5])

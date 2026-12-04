@@ -45,7 +45,7 @@ fn rocm_tiny_allocation_h2d_readback_and_release() {
 
     let source: Vec<u8> = (1..=32_u8).collect();
     require_ok(memory.populate_device_allocation_from_host(&mut allocation, 0, &source));
-    require_ok(memory.synchronize_device_transfers());
+    require_ok(memory.wait());
 
     let read_back = require_ok(memory.read_allocation_bytes(&allocation, 0, 32));
     assert_eq!(read_back, source);

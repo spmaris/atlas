@@ -3,8 +3,7 @@ use std::os::raw::c_void;
 use crate::{
     ffi::{
         atlas_hip_allocate_v1, atlas_hip_copy_d2h_v1, atlas_hip_copy_h2d_v1,
-        atlas_hip_embedding_to_f32_v1, atlas_hip_set_device_v1, atlas_hip_synchronize_embedding_v1,
-        atlas_hip_synchronize_v1,
+        atlas_hip_embedding_to_f32_v1, atlas_hip_set_device_v1, atlas_hip_synchronize_v1,
     },
     hip_error_text,
 };
@@ -296,13 +295,14 @@ impl DeviceMemoryBackend for RocmDeviceMemory {
         Ok(())
     }
 
-    fn synchronize_device_transfers(&mut self) -> Result<(), BackendError> {
+    fn wait(&mut self) -> Result<(), BackendError> {
         match bind_device(self.ordinal) {
             Ok(()) => {}
             Err(error) => return Err(error),
         }
         // SAFETY: `atlas_hip_synchronize_v1` takes no arguments and only waits
-        // for work already submitted on the bound device to complete.
+        // for all work already submitted on the bound device (transfers and
+        // kernel launches of every operation) to complete.
         let status = unsafe { atlas_hip_synchronize_v1() };
         if status != 0 {
             return Err(hip_memory_status(
@@ -407,15 +407,6 @@ impl LinearExecutionBackend for RocmDeviceMemory {
         };
         linear_status(LinearExecutionOperation::Execute, status)
     }
-    fn synchronize_linear_execution(&mut self) -> Result<(), BackendError> {
-        match bind_device(self.ordinal) {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
-        // SAFETY: this pointer-free ABI synchronizes work on the bound device.
-        let status = unsafe { super::ffi::atlas_hip_synchronize_linear_v1() };
-        linear_status(LinearExecutionOperation::Synchronize, status)
-    }
 }
 
 fn linear_status(operation: LinearExecutionOperation, status: i32) -> Result<(), BackendError> {
@@ -500,23 +491,6 @@ impl EmbeddingExecutionBackend for RocmDeviceMemory {
         if status != 0 {
             return Err(hip_embedding_status(
                 EmbeddingExecutionOperation::Execute,
-                status,
-            ));
-        }
-        Ok(())
-    }
-
-    fn synchronize_embedding_execution(&mut self) -> Result<(), BackendError> {
-        match bind_device(self.ordinal) {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
-        // SAFETY: the ABI takes no pointers and only synchronizes previously
-        // submitted embedding work on the explicitly bound device.
-        let status = unsafe { atlas_hip_synchronize_embedding_v1() };
-        if status != 0 {
-            return Err(hip_embedding_status(
-                EmbeddingExecutionOperation::Synchronize,
                 status,
             ));
         }

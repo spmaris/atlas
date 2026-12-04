@@ -331,17 +331,15 @@ where
         let start = Instant::now();
         let sync = match work {
             _ if defer => Ok(()),
-            Work::Quantize(..) => self.device_memory.synchronize_activation_quantization(),
+            Work::Quantize(..) => self.device_memory.wait(),
             Work::Project { .. } => match projection {
-                ProjectionKind::PackedF4 => self.device_memory.synchronize_packed_f4(),
-                ProjectionKind::BlockScaledFp8 => {
-                    self.device_memory.synchronize_block_scaled_fp8_linear()
-                }
-                ProjectionKind::Dense => self.device_memory.synchronize_linear_execution(),
+                ProjectionKind::PackedF4 => self.device_memory.wait(),
+                ProjectionKind::BlockScaledFp8 => self.device_memory.wait(),
+                ProjectionKind::Dense => self.device_memory.wait(),
             },
-            Work::GatedProduct(..) => self.device_memory.synchronize_gated_product(),
-            Work::Scale(..) => self.device_memory.synchronize_scale(),
-            Work::Add(..) => self.device_memory.synchronize_residual(),
+            Work::GatedProduct(..) => self.device_memory.wait(),
+            Work::Scale(..) => self.device_memory.wait(),
+            Work::Add(..) => self.device_memory.wait(),
         };
         crate::observability::add_time(
             &mut m.synchronization_nanoseconds,

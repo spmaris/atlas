@@ -53,7 +53,4 @@ impl RowGatherExecutionBackend for ReferenceDeviceMemory {
             g.destination_bytes(),
         )
     }
-    fn synchronize_row_gather(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::RowGather)
-    }
 }

@@ -12,7 +12,6 @@ pub trait SiluExecutionBackend: DeviceMemoryBackend {
         limit: f32,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_silu(&mut self) -> Result<(), BackendError>;
 }
 pub trait MultiplyExecutionBackend: DeviceMemoryBackend {
     fn execute_multiply(
@@ -23,7 +22,6 @@ pub trait MultiplyExecutionBackend: DeviceMemoryBackend {
         limit: f32,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_multiply(&mut self) -> Result<(), BackendError>;
 }
 pub trait ScaleExecutionBackend: DeviceMemoryBackend {
     fn execute_scale(
@@ -33,7 +31,6 @@ pub trait ScaleExecutionBackend: DeviceMemoryBackend {
         scale: f32,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_scale(&mut self) -> Result<(), BackendError>;
 }
 /// Upper-clamped gate, SiLU, then the product with the symmetrically clamped `up`
 /// operand and, when `scale` is present, the product with that scale: the three
@@ -49,7 +46,6 @@ pub trait GatedProductExecutionBackend: DeviceMemoryBackend {
         scale: Option<f32>,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_gated_product(&mut self) -> Result<(), BackendError>;
 }
 pub fn validate_gated_product<A: DeviceAllocation>(
     device: DeviceId,

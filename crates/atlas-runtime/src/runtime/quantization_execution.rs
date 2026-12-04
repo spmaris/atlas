@@ -188,7 +188,7 @@ fn round_bf16<B: Bf16RoundingExecutionBackend>(
         return Ok(());
     }
     let started = Instant::now();
-    let synchronized = memory.synchronize_bf16_rounding();
+    let synchronized = memory.wait();
     timing.synchronize(started);
     match synchronized {
         Ok(()) => Ok(()),
@@ -247,7 +247,7 @@ fn quantize<B: ActivationQuantizationExecutionBackend>(
         return Ok(());
     }
     let started = Instant::now();
-    let synchronized = memory.synchronize_activation_quantization();
+    let synchronized = memory.wait();
     timing.synchronize(started);
     match synchronized {
         Ok(()) => Ok(()),

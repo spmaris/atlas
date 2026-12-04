@@ -127,9 +127,8 @@ where
                 Err(e) => return Err(backend(operation, NumericalExecutionOperation::Execute, e)),
             }
             let started = Instant::now();
-            let synchronized = wait_unless_deferred(measurements.defer, || {
-                self.device_memory.synchronize_linear_execution()
-            });
+            let synchronized =
+                wait_unless_deferred(measurements.defer, || self.device_memory.wait());
             crate::observability::add_time(
                 &mut measurements.synchronization_nanoseconds,
                 started.elapsed().as_nanos(),
@@ -346,12 +345,12 @@ where
         let started = Instant::now();
         let synchronized = wait_unless_deferred(measurements.defer, || match work {
             CompressorWork::Pool(..) => match compressor.pool {
-                Pool::Plain(_) => backend_memory.synchronize_compressor_pool(),
-                Pool::Overlapped(_) => backend_memory.synchronize_overlapped_compressor_pool(),
+                Pool::Plain(_) => backend_memory.wait(),
+                Pool::Overlapped(_) => backend_memory.wait(),
             },
-            CompressorWork::Norm(..) => backend_memory.synchronize_rms_normalization(),
-            CompressorWork::Gather(_) => backend_memory.synchronize_device_copy(),
-            CompressorWork::Attend(..) => backend_memory.synchronize_sink_attention(),
+            CompressorWork::Norm(..) => backend_memory.wait(),
+            CompressorWork::Gather(_) => backend_memory.wait(),
+            CompressorWork::Attend(..) => backend_memory.wait(),
         });
         crate::observability::add_time(
             &mut measurements.synchronization_nanoseconds,

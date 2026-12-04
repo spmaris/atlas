@@ -10,7 +10,6 @@ pub trait RouterScoreReadbackBackend: DeviceMemoryBackend {
         scores: DeviceAllocationView<'_, Self::Allocation>,
         output: &mut [f32],
     ) -> Result<(), BackendError>;
-    fn synchronize_router_score_readback(&mut self) -> Result<(), BackendError>;
 }
 pub fn validate<A: DeviceAllocation>(
     device: DeviceId,

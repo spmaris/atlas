@@ -44,7 +44,4 @@ impl RowGatherExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::RowGather, Stage::Execute, value)
     }
-    fn synchronize_row_gather(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::RowGather)
-    }
 }

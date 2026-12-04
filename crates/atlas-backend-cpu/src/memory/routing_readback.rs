@@ -11,16 +11,12 @@ impl ReferenceDeviceMemory {
         offset: u64,
         byte_len: u64,
     ) -> Result<(), BackendError> {
-        let index = match operation {
-            RouterReadbackOperation::Copy => 0,
-            RouterReadbackOperation::Synchronize => 1,
-        };
-        let call = match self.router_readback_calls[index].checked_add(1) {
+        let call = match self.router_readback_calls.checked_add(1) {
             Some(v) => v,
             None => return Err(BackendError::NumericalCallCounterOverflow),
         };
-        self.router_readback_calls[index] = call;
-        if self.faults.router_readback[index] == Some(call) {
+        self.router_readback_calls = call;
+        if self.faults.router_readback == Some(call) {
             match record_execution(
                 &self.journal,
                 ReferenceEvent {
@@ -93,23 +89,6 @@ impl RouterScoreReadbackBackend for ReferenceDeviceMemory {
             },
         )
     }
-    fn synchronize_router_score_readback(&mut self) -> Result<(), BackendError> {
-        match self.begin_router_readback(RouterReadbackOperation::Synchronize, None, 0, 0) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        record_execution(
-            &self.journal,
-            ReferenceEvent {
-                operation: ReferenceOperation::RouterReadback(RouterReadbackOperation::Synchronize),
-                allocation: None,
-                offset: 0,
-                byte_len: 0,
-                outcome: DeviceMemoryOutcome::Completed,
-                release_kind: None,
-            },
-        )
-    }
 }
 
 impl BoundedF32ReadbackBackend for ReferenceDeviceMemory {
@@ -164,9 +143,5 @@ impl BoundedF32ReadbackBackend for ReferenceDeviceMemory {
                 release_kind: None,
             },
         )
-    }
-
-    fn synchronize_f32_readback(&mut self) -> Result<(), BackendError> {
-        <Self as RouterScoreReadbackBackend>::synchronize_router_score_readback(self)
     }
 }

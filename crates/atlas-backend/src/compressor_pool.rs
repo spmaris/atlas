@@ -27,7 +27,6 @@ pub trait CompressorPoolExecutionBackend: DeviceMemoryBackend {
         geometry: CompressorPoolGeometry,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_compressor_pool(&mut self) -> Result<(), BackendError>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

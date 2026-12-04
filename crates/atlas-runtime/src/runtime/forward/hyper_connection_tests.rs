@@ -300,7 +300,15 @@ fn a_commit_failure_with_a_failing_cleanup_release_preserves_both_errors() {
 
 #[test]
 fn hyper_connection_backend_execute_and_synchronize_faults_leave_nothing_behind() {
-    use atlas_backend::{NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive};
+    use atlas_backend::{
+        BackendError, DeviceMemoryOperation, NumericalExecutionOperation as Stage,
+        NumericalPrimitive as Primitive,
+    };
+    let timeline = {
+        let (_directory, mut clean) = fixture(ReferenceFaultPlan::new());
+        ok(clean.execute_single_token_forward(context()));
+        ok(clean.device_memory().probe().timeline())
+    };
     for primitive in [
         Primitive::HyperConnectionCoefficients,
         Primitive::HyperConnectionMix,
@@ -312,22 +320,44 @@ fn hyper_connection_backend_execute_and_synchronize_faults_leave_nothing_behind(
                 if primitive == Primitive::HyperConnectionHead && call == 2 {
                     continue;
                 }
-                let faults =
-                    ReferenceFaultPlan::new().fail_numerical_on_call(primitive, stage, call);
+                let wait = crate::runtime::tests::wait_after_launch(&timeline, primitive, call);
+                let faults = if stage == Stage::Execute {
+                    ReferenceFaultPlan::new().fail_numerical_on_call(primitive, call)
+                } else {
+                    ReferenceFaultPlan::new().fail_wait_on_call(wait)
+                };
                 let (_directory, mut runtime) = fixture(faults);
                 let error = runtime
                     .execute_single_token_forward(context())
                     .expect_err("injected backend fault");
-                assert!(
-                    matches!(&error, RuntimeError::StreamBackend {
+                let matched = match &error {
+                    RuntimeError::StreamBackend {
                         phase,
-                        source: atlas_backend::BackendError::ReferenceNumericalFault {
-                            primitive: failed, call: failed_call, ..
-                        },
+                        source:
+                            BackendError::ReferenceNumericalFault {
+                                primitive: failed,
+                                call: failed_call,
+                                ..
+                            },
                         ..
-                    } if *phase == stage && *failed == primitive && *failed_call == call),
-                    "{primitive:?} {stage:?} call {call}: {error:?}"
-                );
+                    } => {
+                        stage == Stage::Execute
+                            && *phase == stage
+                            && *failed == primitive
+                            && *failed_call == call
+                    }
+                    RuntimeError::StreamBackend {
+                        phase,
+                        source:
+                            BackendError::ReferenceMemoryFault {
+                                operation: DeviceMemoryOperation::Synchronize,
+                                call: failed_call,
+                            },
+                        ..
+                    } => stage == Stage::Synchronize && *phase == stage && *failed_call == wait,
+                    _ => false,
+                };
+                assert!(matched, "{primitive:?} {stage:?} call {call}: {error:?}");
                 assert_eq!(runtime.activation_store.resident_bytes(), 0);
                 assert_eq!(runtime.activation_store.reserved_bytes(), 0);
                 assert_eq!(runtime.activation_store.quarantined_bytes(), 0);
@@ -392,6 +422,12 @@ fn run_stream_mix(faults: ReferenceFaultPlan, commit_after: Option<u64>) -> MixC
         result,
         _directory: directory,
     }
+}
+
+fn clean_stream_mix_timeline() -> Vec<atlas_backend_cpu::ReferenceEvent> {
+    let case = run_stream_mix(ReferenceFaultPlan::new(), None);
+    assert!(case.result.is_ok());
+    ok(case.probe.timeline())
 }
 
 fn release_counts(case: &MixCase) -> (usize, usize) {
@@ -478,12 +514,17 @@ fn a_successful_stream_mix_publishes_coefficients_and_the_normalized_row_only() 
 #[test]
 fn step_two_failures_roll_back_the_coefficients() {
     use atlas_backend::{NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive};
+    let timeline = clean_stream_mix_timeline();
     for stage in [Stage::Execute, Stage::Synchronize] {
-        let faults = ReferenceFaultPlan::new().fail_numerical_on_call(
-            Primitive::HyperConnectionMix,
-            stage,
-            1,
-        );
+        let faults = if stage == Stage::Execute {
+            ReferenceFaultPlan::new().fail_numerical_on_call(Primitive::HyperConnectionMix, 1)
+        } else {
+            ReferenceFaultPlan::new().fail_wait_on_call(crate::runtime::tests::wait_after_launch(
+                &timeline,
+                Primitive::HyperConnectionMix,
+                1,
+            ))
+        };
         let mut case = run_stream_mix(faults, None);
         assert!(
             matches!(&case.result, Err(RuntimeError::StreamBackend { phase, .. }) if *phase == stage),
@@ -510,9 +551,17 @@ fn step_two_failures_roll_back_the_coefficients() {
 #[test]
 fn step_three_failures_roll_back_the_temporary_row_and_the_coefficients() {
     use atlas_backend::{NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive};
+    let timeline = clean_stream_mix_timeline();
     for stage in [Stage::Execute, Stage::Synchronize] {
-        let faults =
-            ReferenceFaultPlan::new().fail_numerical_on_call(Primitive::RmsNormalization, stage, 1);
+        let faults = if stage == Stage::Execute {
+            ReferenceFaultPlan::new().fail_numerical_on_call(Primitive::RmsNormalization, 1)
+        } else {
+            ReferenceFaultPlan::new().fail_wait_on_call(crate::runtime::tests::wait_after_launch(
+                &timeline,
+                Primitive::RmsNormalization,
+                1,
+            ))
+        };
         let mut case = run_stream_mix(faults, None);
         assert!(
             matches!(&case.result, Err(RuntimeError::StreamBackend { phase, .. }) if *phase == stage),
@@ -605,9 +654,9 @@ fn rollback_preserves_primary_and_secondary_errors_and_quarantines_uncertain_rel
     assert_eq!(release_counts(&case), (2, 1));
     assert_only_streams_remain(&mut case, ROW_BYTES);
 
-    use atlas_backend::{NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive};
+    use atlas_backend::NumericalPrimitive as Primitive;
     let faults = ReferenceFaultPlan::new()
-        .fail_numerical_on_call(Primitive::HyperConnectionMix, Stage::Execute, 1)
+        .fail_numerical_on_call(Primitive::HyperConnectionMix, 1)
         .fail_release_on_call(2);
     let mut case = run_stream_mix(faults, None);
     match &case.result {

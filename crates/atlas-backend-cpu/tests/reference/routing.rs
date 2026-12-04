@@ -26,10 +26,10 @@ fn dense_router_scores_have_exact_f32_bf16_oracle_and_explicit_readback() {
             dtype,
             ok(DeviceAllocationViewMut::new(&mut y, 0, 12)),
         ));
-        ok(b.synchronize_linear_execution());
+        ok(b.wait());
         let mut scores = [0.; 3];
         ok(b.read_router_scores(ok(DeviceAllocationView::new(&y, 0, 12)), &mut scores));
-        ok(b.synchronize_router_score_readback());
+        ok(b.wait());
         assert_eq!(scores, [2., -3., 1.]);
     }
 }
@@ -37,7 +37,7 @@ fn dense_router_scores_have_exact_f32_bf16_oracle_and_explicit_readback() {
 fn invalid_score_readback_and_injected_failures_never_publish_scores() {
     for sync in [false, true] {
         let faults = if sync {
-            ReferenceFaultPlan::new().fail_synchronize_router_readback_on_call(1)
+            ReferenceFaultPlan::new().fail_wait_on_call(1)
         } else {
             ReferenceFaultPlan::new().fail_router_readback_on_call(1)
         };
@@ -52,7 +52,7 @@ fn invalid_score_readback_and_injected_failures_never_publish_scores() {
         let result = b.read_router_scores(ok(DeviceAllocationView::new(&y, 0, 8)), &mut scores);
         if sync {
             ok(result);
-            assert!(b.synchronize_router_score_readback().is_err());
+            assert!(b.wait().is_err());
         } else {
             assert!(result.is_err());
             assert_eq!(scores, [-1.; 2]);
@@ -66,7 +66,7 @@ fn bounded_f32_readback_validates_geometry_and_copies_logits() {
     let y = allocation(&mut b, &bytes(&[-0.5, 4.25, 1.0, 4.25]));
     let mut out = [0.0_f32; 4];
     ok(b.read_f32_slice(ok(DeviceAllocationView::new(&y, 0, 16)), &mut out));
-    ok(b.synchronize_f32_readback());
+    ok(b.wait());
     assert_eq!(out, [-0.5, 4.25, 1.0, 4.25]);
 
     assert!(

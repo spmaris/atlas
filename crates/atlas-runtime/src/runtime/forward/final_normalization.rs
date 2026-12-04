@@ -328,8 +328,7 @@ impl<B: RmsNormalizationExecutionBackend + Bf16RoundingExecutionBackend> Runtime
         }
         let started = Instant::now();
         let defer = self.defers_wait(operation);
-        let sync =
-            wait_unless_deferred(defer, || self.device_memory.synchronize_rms_normalization());
+        let sync = wait_unless_deferred(defer, || self.device_memory.wait());
         crate::observability::add_time(
             synchronization_nanoseconds,
             started.elapsed().as_nanos(),

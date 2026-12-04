@@ -27,6 +27,13 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
         ok(self.0.lock()).push(f.0);
     }
 }
+fn setup_waits() -> u64 {
+    let (_d, r, ..) = fixture(80, ReferenceFaultPlan::new());
+    ok(r.device_memory().probe().events())
+        .iter()
+        .filter(|event| event.operation() == DeviceMemoryOperation::Synchronize)
+        .count() as u64
+}
 #[test]
 fn every_attempt_has_exactly_one_terminal_result_and_cleanup_is_not_execution_status() {
     let _guard = ok(TEST_LOCK.lock());
@@ -34,7 +41,7 @@ fn every_attempt_has_exactly_one_terminal_result_and_cleanup_is_not_execution_st
     for mode in 0..5 {
         let faults = match mode {
             2 => ReferenceFaultPlan::new().fail_execute_linear_on_call(1),
-            3 => ReferenceFaultPlan::new().fail_synchronize_linear_on_call(1),
+            3 => ReferenceFaultPlan::new().fail_wait_on_call(setup_waits() + 1),
             4 => ReferenceFaultPlan::new().fail_release_on_call(1),
             _ => ReferenceFaultPlan::new(),
         };
@@ -143,11 +150,10 @@ fn the_shared_expert_has_its_own_event_and_is_never_counted_as_a_routed_expert()
 #[test]
 fn a_shared_expert_failure_is_reported_once_and_ends_the_operation_failed() {
     let _guard = ok(TEST_LOCK.lock());
-    let (result, events) = shared_events(ReferenceFaultPlan::new().fail_numerical_on_call(
-        NumericalPrimitive::BlockScaledFp8Linear,
-        NumericalExecutionOperation::Execute,
-        2,
-    ));
+    let (result, events) = shared_events(
+        ReferenceFaultPlan::new()
+            .fail_numerical_on_call(NumericalPrimitive::BlockScaledFp8Linear, 2),
+    );
     assert!(result.is_err());
     let routed = with_message(&events, "expert execution finished");
     assert_eq!(routed.len(), 3);

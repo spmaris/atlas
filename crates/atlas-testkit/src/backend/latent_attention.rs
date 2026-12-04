@@ -63,14 +63,14 @@ pub fn read<B: BoundedF32ReadbackBackend>(
         ok(DeviceAllocationView::new(allocation, 0, bytes)),
         &mut out,
     ));
-    ok(backend.synchronize_f32_readback());
+    ok(backend.wait());
     out
 }
 
 pub fn upload<B: DeviceMemoryBackend>(backend: &mut B, raw: &[u8]) -> B::Allocation {
     let mut a = ok(backend.allocate_device_bytes(raw.len() as u64));
     ok(backend.populate_device_allocation_from_host(&mut a, 0, raw));
-    ok(backend.synchronize_device_transfers());
+    ok(backend.wait());
     a
 }
 
@@ -262,7 +262,7 @@ pub fn run_rms<B: UnweightedRmsNormalizationExecutionBackend + BoundedF32Readbac
         g,
         ok(DeviceAllocationViewMut::new(&mut output, 0, g.bytes())),
     ));
-    ok(backend.synchronize_unweighted_rms_normalization());
+    ok(backend.wait());
     let out = read(backend, &output, g.bytes());
     release(backend, vec![input, output]);
     out
@@ -290,7 +290,7 @@ pub fn run_rotary<B: TailRotaryExecutionBackend + BoundedF32ReadbackBackend>(
         g,
         ok(DeviceAllocationViewMut::new(&mut output, 0, g.bytes())),
     ));
-    ok(backend.synchronize_tail_rotary());
+    ok(backend.wait());
     let out = read(backend, &output, g.bytes());
     release(backend, vec![input, output]);
     out
@@ -331,7 +331,7 @@ pub fn run_sink<B: SinkAttentionExecutionBackend + BoundedF32ReadbackBackend>(
             g.query_bytes(),
         )),
     ));
-    ok(backend.synchronize_sink_attention());
+    ok(backend.wait());
     let out = read(backend, &output, g.query_bytes());
     release(backend, vec![qa, ka, sa, output]);
     out

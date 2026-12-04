@@ -12,6 +12,41 @@ use crate::{ResidencyTier, TierFailure};
 
 use atlas_testkit::ok as require_ok;
 
+pub(crate) fn count_waits(timeline: &[atlas_backend_cpu::ReferenceEvent]) -> u64 {
+    let wait = ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize);
+    timeline.iter().filter(|e| e.operation() == wait).count() as u64
+}
+
+pub(crate) fn wait_after_launch(
+    timeline: &[atlas_backend_cpu::ReferenceEvent],
+    primitive: atlas_backend::NumericalPrimitive,
+    call: u64,
+) -> u64 {
+    let launch = ReferenceOperation::Numerical {
+        primitive,
+        operation: atlas_backend::NumericalExecutionOperation::Execute,
+    };
+    let wait = ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize);
+    let mut launches = 0_u64;
+    let mut waits = 0_u64;
+    let mut target = None;
+    for event in timeline {
+        let operation = event.operation();
+        if operation == wait {
+            waits += 1;
+            if target.is_some() {
+                return waits;
+            }
+        } else if operation == launch {
+            launches += 1;
+            if launches == call && target.is_none() {
+                target = Some(());
+            }
+        }
+    }
+    panic!("no wait follows launch {call} of {primitive:?}");
+}
+
 fn runtime_device_capacity(weights: u64) -> RuntimeDeviceCapacity {
     require_ok(RuntimeDeviceCapacity::new(
         DeviceStoreCapacity::new(weights),
@@ -158,7 +193,7 @@ fn embedding_cleanup_forced_commit_failure_recovers_and_releases_staged_output()
             window
                 == [
                     ReferenceOperation::ExecuteEmbedding,
-                    ReferenceOperation::SynchronizeEmbedding,
+                    ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize),
                     ReferenceOperation::Memory(DeviceMemoryOperation::Release),
                 ]
         }));

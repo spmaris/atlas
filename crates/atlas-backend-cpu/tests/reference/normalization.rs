@@ -25,7 +25,7 @@ fn rms_normalization_matches_literal_f32_and_bf16_oracle() {
             3.,
             ok(DeviceAllocationViewMut::new(&mut y, 0, 16)),
         ));
-        ok(b.synchronize_rms_normalization());
+        ok(b.wait());
         assert_eq!(
             ok(b.read_allocation_bytes(&y, 0, 16)),
             bytes(&[1., 2., 3., 4.])

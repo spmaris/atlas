@@ -16,7 +16,7 @@ fn single_token_attention_has_one_key_per_head_and_preserves_head_order() {
         2,
         ok(DeviceAllocationViewMut::new(&mut y, 0, 16)),
     ));
-    ok(b.synchronize_attention());
+    ok(b.wait());
     assert_eq!(
         ok(b.read_allocation_bytes(&y, 0, 16)),
         bytes(&[7., 8., 9., 10.])

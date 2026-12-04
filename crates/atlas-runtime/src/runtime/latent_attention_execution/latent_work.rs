@@ -306,22 +306,18 @@ where
         }
         let started = Instant::now();
         let sync = wait_unless_deferred(measurements.defer, || match work {
-            LatentWork::Quantize(..) => backend_memory.synchronize_activation_quantization(),
+            LatentWork::Quantize(..) => backend_memory.wait(),
             LatentWork::QueryDown(_)
             | LatentWork::QueryUp(_)
             | LatentWork::KeyValueDown(_)
             | LatentWork::OutputDown(_)
-            | LatentWork::OutputUp(_) => backend_memory.synchronize_block_scaled_fp8_linear(),
-            LatentWork::QueryNorm(_) | LatentWork::KeyValueNorm(_) => {
-                backend_memory.synchronize_rms_normalization()
-            }
-            LatentWork::HeadNorm(_) => backend_memory.synchronize_unweighted_rms_normalization(),
+            | LatentWork::OutputUp(_) => backend_memory.wait(),
+            LatentWork::QueryNorm(_) | LatentWork::KeyValueNorm(_) => backend_memory.wait(),
+            LatentWork::HeadNorm(_) => backend_memory.wait(),
             LatentWork::QueryRotary(_)
             | LatentWork::OutputRotary(_)
-            | LatentWork::KeyValueRotary(_) => backend_memory.synchronize_tail_rotary(),
-            LatentWork::Attend(..) | LatentWork::AttendWindow(..) => {
-                backend_memory.synchronize_sink_attention()
-            }
+            | LatentWork::KeyValueRotary(_) => backend_memory.wait(),
+            LatentWork::Attend(..) | LatentWork::AttendWindow(..) => backend_memory.wait(),
             LatentWork::Compressed(_) => Ok(()),
         });
         crate::observability::add_time(

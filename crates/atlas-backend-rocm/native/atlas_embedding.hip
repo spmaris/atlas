@@ -44,7 +44,3 @@ extern "C" int32_t atlas_hip_embedding_to_f32_v1(
     return ATLAS_HIP_LAUNCH(embedding_to_f32_kernel, dim3(static_cast<uint32_t>(grid)),
                        dim3(block_size), 0, nullptr, input, hidden_size, dtype, destination);
 }
-
-extern "C" int32_t atlas_hip_synchronize_embedding_v1(void) {
-    return static_cast<int32_t>(hipDeviceSynchronize());
-}

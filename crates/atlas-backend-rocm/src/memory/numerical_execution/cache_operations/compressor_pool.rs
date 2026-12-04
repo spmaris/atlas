@@ -56,7 +56,4 @@ impl CompressorPoolExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::CompressorPool, Stage::Execute, value)
     }
-    fn synchronize_compressor_pool(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::CompressorPool)
-    }
 }

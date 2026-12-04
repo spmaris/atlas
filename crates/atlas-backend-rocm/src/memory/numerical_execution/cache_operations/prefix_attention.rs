@@ -54,7 +54,4 @@ impl PrefixAttentionExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::PrefixAttention, Stage::Execute, value)
     }
-    fn synchronize_prefix_attention(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::PrefixAttention)
-    }
 }

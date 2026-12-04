@@ -83,7 +83,7 @@ fn reference_records_allocate_populate_synchronize_release_order() {
     let probe = memory.probe();
     let mut allocation = require_ok(memory.allocate_device_bytes(4));
     require_ok(memory.populate_device_allocation_from_host(&mut allocation, 0, &[1, 2, 3, 4]));
-    require_ok(memory.synchronize_device_transfers());
+    require_ok(memory.wait());
     require_ok(memory.release_device_allocation(&mut allocation));
 
     assert_eq!(
@@ -129,17 +129,16 @@ fn reference_fault_plan_fails_only_the_selected_call() {
     ));
     require_ok(populate.populate_device_allocation_from_host(&mut allocation, 2, &[3]));
 
-    let mut synchronize = ReferenceDeviceMemory::with_fault_plan(
-        ReferenceFaultPlan::new().fail_synchronize_on_call(1),
-    );
+    let mut synchronize =
+        ReferenceDeviceMemory::with_fault_plan(ReferenceFaultPlan::new().fail_wait_on_call(1));
     assert!(matches!(
-        synchronize.synchronize_device_transfers(),
+        synchronize.wait(),
         Err(BackendError::ReferenceMemoryFault {
             operation: DeviceMemoryOperation::Synchronize,
             call: 1,
         })
     ));
-    require_ok(synchronize.synchronize_device_transfers());
+    require_ok(synchronize.wait());
 }
 
 #[test]

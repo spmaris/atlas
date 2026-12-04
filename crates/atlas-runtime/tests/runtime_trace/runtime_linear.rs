@@ -266,13 +266,30 @@ fn capacity_refusal_precedes_linear_backend_work_and_preserves_input() {
     assert_eq!(r.activation_store().reserved_bytes(), 0);
 }
 
+fn linear_wait_call() -> u64 {
+    let (_dir, mut r) = fixture(20, ReferenceFaultPlan::new());
+    let input = embed(&mut r);
+    ok(head(&mut r, input));
+    let (mut launched, mut waits) = (false, 0);
+    for event in ok(r.device_memory().probe().timeline()) {
+        launched |= event.operation() == ReferenceOperation::ExecuteLinear;
+        if event.operation() == ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize) {
+            waits += 1;
+            if launched {
+                return waits;
+            }
+        }
+    }
+    panic!("no wait follows the linear launch");
+}
+
 #[test]
 fn allocation_execution_and_sync_failures_preserve_input_weights_and_publish_nothing() {
     let _guard = ok(TEST_LOCK.lock());
     for faults in [
         ReferenceFaultPlan::new().fail_allocate_on_call(4),
         ReferenceFaultPlan::new().fail_execute_linear_on_call(1),
-        ReferenceFaultPlan::new().fail_synchronize_linear_on_call(1),
+        ReferenceFaultPlan::new().fail_wait_on_call(linear_wait_call()),
         ReferenceFaultPlan::new()
             .fail_execute_linear_on_call(1)
             .fail_release_on_call(1),

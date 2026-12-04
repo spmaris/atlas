@@ -3,6 +3,7 @@ use atlas_testkit::latent_fixture as fixture;
 
 use std::collections::BTreeMap;
 
+use atlas_backend::DeviceMemoryOperation;
 use atlas_backend::NumericalExecutionOperation as Stage;
 use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceOperation};
 use atlas_core::{
@@ -185,9 +186,10 @@ fn counts(r: &Reference) -> BTreeMap<String, u64> {
     let mut all = BTreeMap::new();
     for event in ok(r.device_memory().probe().timeline()) {
         let kind = match event.operation() {
-            ReferenceOperation::Numerical { .. }
-            | ReferenceOperation::ExecuteLinear
-            | ReferenceOperation::SynchronizeLinear => format!("{:?}", event.operation()),
+            ReferenceOperation::Numerical { .. } | ReferenceOperation::ExecuteLinear => {
+                format!("{:?}", event.operation())
+            }
+            ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize) => "Wait".to_string(),
             _ => continue,
         };
         *all.entry(kind).or_insert(0) += 1;
@@ -215,15 +217,12 @@ fn before_the_group(s: &mut Set) {
 fn plan_fault(faults: ReferenceFaultPlan, kind: &str, call: u64) -> ReferenceFaultPlan {
     match kind {
         "ExecuteLinear" => faults.fail_execute_linear_on_call(call),
-        "SynchronizeLinear" => faults.fail_synchronize_linear_on_call(call),
-        other => {
-            let (primitive, phase) = numerical(other);
-            faults.fail_numerical_on_call(primitive, phase, call)
-        }
+        "Wait" => faults.fail_wait_on_call(call),
+        other => faults.fail_numerical_on_call(numerical(other), call),
     }
 }
 
-fn numerical(kind: &str) -> (atlas_backend::NumericalPrimitive, Stage) {
+fn numerical(kind: &str) -> atlas_backend::NumericalPrimitive {
     use atlas_backend::NumericalPrimitive as P;
     const ALL: [P; 8] = [
         P::BlockScaledFp8Linear,
@@ -239,18 +238,16 @@ fn numerical(kind: &str) -> (atlas_backend::NumericalPrimitive, Stage) {
         .into_iter()
         .chain([P::ActivationQuantization, P::KvFakeQuantization])
     {
-        for phase in [Stage::Execute, Stage::Synchronize] {
-            if kind
-                == format!(
-                    "{:?}",
-                    ReferenceOperation::Numerical {
-                        primitive,
-                        operation: phase
-                    }
-                )
-            {
-                return (primitive, phase);
-            }
+        if kind
+            == format!(
+                "{:?}",
+                ReferenceOperation::Numerical {
+                    primitive,
+                    operation: Stage::Execute
+                }
+            )
+        {
+            return primitive;
         }
     }
     panic!("unknown backend call kind {kind}");

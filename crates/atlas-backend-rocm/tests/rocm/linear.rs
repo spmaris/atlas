@@ -55,13 +55,13 @@ fn rocm_linear_f32_bf16_matches_cpu_oracle() {
             dtype,
             ok(DeviceAllocationViewMut::new(&mut co, 0, 8)),
         ));
-        ok(cpu.synchronize_linear_execution());
+        ok(cpu.wait());
         let expected = ok(cpu.read_allocation_bytes(&co, 0, 8));
         let mut gi = ok(gpu.allocate_device_bytes(12));
         ok(gpu.populate_device_allocation_from_host(&mut gi, 0, &x));
         let mut gw = ok(gpu.allocate_device_bytes(w.len() as u64));
         ok(gpu.populate_device_allocation_from_host(&mut gw, 0, &w));
-        ok(gpu.synchronize_device_transfers());
+        ok(gpu.wait());
         let mut go = ok(gpu.allocate_device_bytes(8));
         ok(gpu.execute_linear_to_f32(
             ok(DeviceAllocationView::new(&gi, 0, 12)),
@@ -71,7 +71,7 @@ fn rocm_linear_f32_bf16_matches_cpu_oracle() {
             dtype,
             ok(DeviceAllocationViewMut::new(&mut go, 0, 8)),
         ));
-        ok(gpu.synchronize_linear_execution());
+        ok(gpu.wait());
         let actual = ok(gpu.read_allocation_bytes(&go, 0, 8));
         for (a, b) in actual
             .as_chunks::<4>()
@@ -135,7 +135,7 @@ fn run_linear<B: LinearExecutionBackend + Readable>(
     ok(backend.populate_device_allocation_from_host(&mut i, 0, input));
     let mut w = ok(backend.allocate_device_bytes(weights.len() as u64));
     ok(backend.populate_device_allocation_from_host(&mut w, 0, weights));
-    ok(backend.synchronize_device_transfers());
+    ok(backend.wait());
     let out_bytes = rows * 4;
     let mut o = ok(backend.allocate_device_bytes(out_bytes));
     ok(backend.execute_linear_to_f32(
@@ -146,7 +146,7 @@ fn run_linear<B: LinearExecutionBackend + Readable>(
         dtype,
         ok(DeviceAllocationViewMut::new(&mut o, 0, out_bytes)),
     ));
-    ok(backend.synchronize_linear_execution());
+    ok(backend.wait());
     let out = backend.read(&o, out_bytes);
     ok(backend.release_device_allocation(&mut o));
     ok(backend.release_device_allocation(&mut w));

@@ -80,7 +80,7 @@ fn run(
         g,
         ok(DeviceAllocationViewMut::new(&mut y, 0, g.output_bytes())),
     )?;
-    b.synchronize_compressor_pool()?;
+    b.wait()?;
     let raw = ok(b.read_allocation_bytes(&y, 0, g.output_bytes()));
     Ok(raw
         .as_chunks::<4>()
@@ -286,20 +286,16 @@ fn every_foreign_device_operand_is_refused_before_writing() {
 
 #[test]
 fn injected_execute_and_synchronize_faults_surface_and_the_next_call_succeeds() {
-    for operation in [
-        NumericalExecutionOperation::Execute,
-        NumericalExecutionOperation::Synchronize,
-    ] {
-        let mut b = ReferenceDeviceMemory::with_fault_plan(
-            ReferenceFaultPlan::new().fail_numerical_on_call(
-                NumericalPrimitive::CompressorPool,
-                operation,
-                1,
-            ),
-        );
+    for operation in ["execute", "wait"] {
+        let plan = if operation == "execute" {
+            ReferenceFaultPlan::new().fail_numerical_on_call(NumericalPrimitive::CompressorPool, 1)
+        } else {
+            ReferenceFaultPlan::new().fail_wait_on_call(1)
+        };
+        let mut b = ReferenceDeviceMemory::with_fault_plan(plan);
         let (v, s, a) = (data(1, 8), data(2, 8), data(3, 8));
         let failed = run(&mut b, (4, 2), StoredDType::F32, (&v, &s, &a));
-        assert!(failed.is_err(), "{operation:?}");
+        assert!(failed.is_err(), "{operation}");
         let next = ok(run(&mut b, (4, 2), StoredDType::F32, (&v, &s, &a)));
         assert_bits(&next, &host_reference(4, 2, &v, &s, &a), "after fault");
     }

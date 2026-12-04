@@ -23,7 +23,7 @@ fn score<B: LinearExecutionBackend + RouterScoreReadbackBackend>(
     ok(b.populate_device_allocation_from_host(&mut input, 0, &bytes(&[2., -1., 0.5])));
     let mut weights = ok(b.allocate_device_bytes(w.len() as u64));
     ok(b.populate_device_allocation_from_host(&mut weights, 0, &w));
-    ok(b.synchronize_device_transfers());
+    ok(b.wait());
     let mut output = ok(b.allocate_device_bytes(12));
     ok(b.execute_linear_to_f32(
         ok(DeviceAllocationView::new(&input, 0, 12)),
@@ -33,10 +33,10 @@ fn score<B: LinearExecutionBackend + RouterScoreReadbackBackend>(
         dtype,
         ok(DeviceAllocationViewMut::new(&mut output, 0, 12)),
     ));
-    ok(b.synchronize_linear_execution());
+    ok(b.wait());
     let mut scores = [0.; 3];
     ok(b.read_router_scores(ok(DeviceAllocationView::new(&output, 0, 12)), &mut scores));
-    ok(b.synchronize_router_score_readback());
+    ok(b.wait());
     for a in [&mut output, &mut weights, &mut input] {
         ok(b.release_device_allocation(a));
     }

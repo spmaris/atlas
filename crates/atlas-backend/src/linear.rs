@@ -16,7 +16,6 @@ pub trait LinearExecutionBackend: DeviceMemoryBackend {
         stored_weight_dtype: StoredDType,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_linear_execution(&mut self) -> Result<(), BackendError>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

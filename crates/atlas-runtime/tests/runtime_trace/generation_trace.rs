@@ -1,4 +1,4 @@
-use atlas_backend::{NumericalExecutionOperation, NumericalPrimitive};
+use atlas_backend::NumericalPrimitive;
 use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceFaultPlan};
 use atlas_core::{ExecutionTraceId, TokenId, TokenPosition};
 use atlas_models::{
@@ -137,11 +137,8 @@ fn a_successful_run_emits_one_summary_per_token_and_one_generation_event() {
 #[test]
 fn a_failed_run_emits_one_error_event_and_no_success_event() {
     let _guard = ok(TEST_LOCK.lock());
-    let faults = ReferenceFaultPlan::new().fail_numerical_on_call(
-        NumericalPrimitive::PrefixAttention,
-        NumericalExecutionOperation::Execute,
-        4,
-    );
+    let faults =
+        ReferenceFaultPlan::new().fail_numerical_on_call(NumericalPrimitive::PrefixAttention, 4);
     let (_dir, mut runtime) = runtime(faults);
     let (result, events) = capture(|| runtime.generate(request(4)));
     assert!(result.is_err());

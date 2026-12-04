@@ -39,7 +39,7 @@ fn the_fused_gated_product_is_bit_equal_to_the_three_staged_primitives() {
                 limit,
                 ok(DeviceAllocationViewMut::new(&mut silu, 0, bytes_len)),
             ));
-            ok(b.synchronize_silu());
+            ok(b.wait());
             ok(b.execute_multiply(
                 ok(DeviceAllocationView::new(&silu, 0, bytes_len)),
                 ok(DeviceAllocationView::new(&u, 0, bytes_len)),
@@ -47,7 +47,7 @@ fn the_fused_gated_product_is_bit_equal_to_the_three_staged_primitives() {
                 limit,
                 ok(DeviceAllocationViewMut::new(&mut product, 0, bytes_len)),
             ));
-            ok(b.synchronize_multiply());
+            ok(b.wait());
             let expected_source = match scale {
                 Some(s) => {
                     ok(b.execute_scale(
@@ -56,7 +56,7 @@ fn the_fused_gated_product_is_bit_equal_to_the_three_staged_primitives() {
                         s,
                         ok(DeviceAllocationViewMut::new(&mut staged, 0, bytes_len)),
                     ));
-                    ok(b.synchronize_scale());
+                    ok(b.wait());
                     &staged
                 }
                 None => &product,
@@ -70,7 +70,7 @@ fn the_fused_gated_product_is_bit_equal_to_the_three_staged_primitives() {
                 scale,
                 ok(DeviceAllocationViewMut::new(&mut fused, 0, bytes_len)),
             ));
-            ok(b.synchronize_gated_product());
+            ok(b.wait());
             assert_eq!(
                 read(&b, &fused, n),
                 expected,

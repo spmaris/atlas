@@ -295,7 +295,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             });
         }
         let synchronization_started = Instant::now();
-        let synchronization_result = self.device_memory.synchronize_device_transfers();
+        let synchronization_result = self.device_memory.wait();
         crate::observability::add_time(
             &mut measurements.synchronization_nanoseconds,
             synchronization_started.elapsed().as_nanos(),

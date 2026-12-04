@@ -181,7 +181,7 @@ pub fn evaluate<B: BlockScaledFp8LinearBackend + BoundedF32ReadbackBackend>(
     let mut scales = ok(backend.allocate_device_bytes(geometry.scale_bytes()));
     ok(backend.populate_device_allocation_from_host(&mut scales, 0, &fixture.scales));
     let mut output = ok(backend.allocate_device_bytes(geometry.output_bytes()));
-    ok(backend.synchronize_device_transfers());
+    ok(backend.wait());
     ok(backend.execute_block_scaled_fp8_linear_to_f32(
         ok(DeviceAllocationView::new(&input, 0, geometry.input_bytes())),
         ok(DeviceAllocationView::new(
@@ -201,7 +201,7 @@ pub fn evaluate<B: BlockScaledFp8LinearBackend + BoundedF32ReadbackBackend>(
             geometry.output_bytes(),
         )),
     ));
-    ok(backend.synchronize_block_scaled_fp8_linear());
+    ok(backend.wait());
     let mut values = vec![0.0; fixture.out_features as usize];
     ok(backend.read_f32_slice(
         ok(DeviceAllocationView::new(
@@ -211,7 +211,7 @@ pub fn evaluate<B: BlockScaledFp8LinearBackend + BoundedF32ReadbackBackend>(
         )),
         &mut values,
     ));
-    ok(backend.synchronize_f32_readback());
+    ok(backend.wait());
     for allocation in [&mut input, &mut weights, &mut scales, &mut output] {
         ok(backend.release_device_allocation(allocation));
     }

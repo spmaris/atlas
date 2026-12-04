@@ -71,7 +71,7 @@ fn read_back<B: BoundedF32ReadbackBackend>(
         ok(DeviceAllocationView::new(allocation, 0, count as u64 * 4)),
         &mut out,
     ));
-    ok(backend.synchronize_f32_readback());
+    ok(backend.wait());
     out
 }
 
@@ -112,7 +112,7 @@ where
         if qat {
             let g = ok(atlas_backend::Bf16RoundingGeometry::new(elements));
             ok(backend.execute_bf16_rounding(ok(DeviceAllocationViewMut::new(a, 0, g.bytes())), g));
-            ok(backend.synchronize_bf16_rounding());
+            ok(backend.wait());
         }
     };
     let g = ok(HyperConnectionGeometry::new(
@@ -133,7 +133,7 @@ where
     let mut coefficients = ok(backend.allocate_device_bytes(g.coefficient_bytes()));
     let mut post = ok(backend.allocate_device_bytes(g.stream_bytes()));
     let mut head = ok(backend.allocate_device_bytes(collapse.output_bytes()));
-    ok(backend.synchronize_device_transfers());
+    ok(backend.wait());
 
     ok(backend.execute_hyper_connection_coefficients(
         view(&x, g.stream_bytes()),
@@ -147,14 +147,14 @@ where
             g.coefficient_bytes(),
         )),
     ));
-    ok(backend.synchronize_hyper_connection_coefficients());
+    ok(backend.wait());
     ok(backend.execute_hyper_connection_mix(
         view(&x, g.stream_bytes()),
         view(&coefficients, g.coefficient_bytes()),
         g,
         ok(DeviceAllocationViewMut::new(&mut y, 0, g.hidden_bytes())),
     ));
-    ok(backend.synchronize_hyper_connection_mix());
+    ok(backend.wait());
     round(backend, &mut y, dim);
     ok(backend.execute_rms_normalization(
         view(&y, g.hidden_bytes()),
@@ -168,7 +168,7 @@ where
             g.hidden_bytes(),
         )),
     ));
-    ok(backend.synchronize_rms_normalization());
+    ok(backend.wait());
     round(backend, &mut normed, dim);
     ok(backend.execute_hyper_connection_post(
         view(&attn, g.hidden_bytes()),
@@ -177,7 +177,7 @@ where
         g,
         ok(DeviceAllocationViewMut::new(&mut post, 0, g.stream_bytes())),
     ));
-    ok(backend.synchronize_hyper_connection_post());
+    ok(backend.wait());
     round(backend, &mut post, hc_mult * dim);
     ok(backend.execute_hyper_connection_head(
         view(&x, collapse.stream_bytes()),
@@ -191,7 +191,7 @@ where
             collapse.output_bytes(),
         )),
     ));
-    ok(backend.synchronize_hyper_connection_head());
+    ok(backend.wait());
     round(backend, &mut head, dim);
     let result = Atlas {
         hc_pre: read_back(backend, &y, dim as usize),

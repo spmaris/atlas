@@ -82,7 +82,4 @@ impl OverlappedCompressorPoolExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::OverlappedCompressorPool, Stage::Execute, value)
     }
-    fn synchronize_overlapped_compressor_pool(&mut self) -> Result<(), BackendError> {
-        self.synchronize_numerical(Primitive::OverlappedCompressorPool)
-    }
 }

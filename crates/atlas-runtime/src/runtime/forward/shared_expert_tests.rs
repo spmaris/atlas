@@ -714,8 +714,8 @@ fn every_backend_and_allocation_fault_of_the_forward_leaves_no_activation_behind
             Box::new(|n| ReferenceFaultPlan::new().fail_execute_linear_on_call(n)),
         ),
         (
-            "linear synchronize".into(),
-            Box::new(|n| ReferenceFaultPlan::new().fail_synchronize_linear_on_call(n)),
+            "wait".into(),
+            Box::new(|n| ReferenceFaultPlan::new().fail_wait_on_call(n)),
         ),
         (
             "router readback".into(),
@@ -728,14 +728,10 @@ fn every_backend_and_allocation_fault_of_the_forward_leaves_no_activation_behind
         NumericalPrimitive::Scale,
         NumericalPrimitive::Residual,
     ] {
-        for phase in [Stage::Execute, Stage::Synchronize] {
-            faults.push((
-                format!("{primitive:?} {phase:?}"),
-                Box::new(move |n| {
-                    ReferenceFaultPlan::new().fail_numerical_on_call(primitive, phase, n)
-                }),
-            ));
-        }
+        faults.push((
+            format!("{primitive:?} {:?}", Stage::Execute),
+            Box::new(move |n| ReferenceFaultPlan::new().fail_numerical_on_call(primitive, n)),
+        ));
     }
     for (label, fault) in &faults {
         let mut failures = 0_u64;

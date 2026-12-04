@@ -35,7 +35,6 @@ pub trait HadamardFp4ExecutionBackend: DeviceMemoryBackend {
         rows: DeviceAllocationViewMut<'_, Self::Allocation>,
         geometry: HadamardFp4Geometry,
     ) -> Result<(), BackendError>;
-    fn synchronize_hadamard_fp4(&mut self) -> Result<(), BackendError>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

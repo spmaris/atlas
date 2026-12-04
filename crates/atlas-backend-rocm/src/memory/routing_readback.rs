@@ -50,15 +50,6 @@ impl RouterScoreReadbackBackend for RocmDeviceMemory {
         };
         status(RouterReadbackOperation::Copy, value)
     }
-    fn synchronize_router_score_readback(&mut self) -> Result<(), BackendError> {
-        match bind_device(self.ordinal) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        // SAFETY: pointer-free ABI synchronizes the explicitly bound device.
-        let value = unsafe { super::super::ffi::atlas_hip_synchronize_v1() };
-        status(RouterReadbackOperation::Synchronize, value)
-    }
 }
 
 impl BoundedF32ReadbackBackend for RocmDeviceMemory {
@@ -96,9 +87,5 @@ impl BoundedF32ReadbackBackend for RocmDeviceMemory {
             )
         };
         status(RouterReadbackOperation::Copy, value)
-    }
-
-    fn synchronize_f32_readback(&mut self) -> Result<(), BackendError> {
-        <Self as RouterScoreReadbackBackend>::synchronize_router_score_readback(self)
     }
 }

@@ -664,6 +664,17 @@ fn embedding_failure_output_allocation_cancels_prior_reservation_without_release
     );
 }
 
+fn embedding_wait_call() -> u64 {
+    let (_directory, mut runtime, _group) =
+        embedding_runtime_with_faults(8, ReferenceFaultPlan::new());
+    stage_embedding_weights(&mut runtime);
+    require_ok(runtime.device_memory().probe().events())
+        .iter()
+        .filter(|event| event.operation() == DeviceMemoryOperation::Synchronize)
+        .count() as u64
+        + 1
+}
+
 #[test]
 fn execute_and_sync_failures_cleanup_output_without_touching_resident_weights() {
     let _guard = require_ok(TEST_LOCK.lock());
@@ -673,7 +684,7 @@ fn execute_and_sync_failures_cleanup_output_without_touching_resident_weights() 
             true,
         ),
         (
-            ReferenceFaultPlan::new().fail_synchronize_embedding_on_call(1),
+            ReferenceFaultPlan::new().fail_wait_on_call(embedding_wait_call()),
             false,
         ),
     ] {
@@ -755,7 +766,7 @@ fn cleanup_release_failure_preserves_primary_and_quarantines_activation_capacity
 fn embedding_cleanup_sync_and_release_failures_preserve_primary_and_quarantine() {
     let _guard = require_ok(TEST_LOCK.lock());
     let faults = ReferenceFaultPlan::new()
-        .fail_synchronize_embedding_on_call(1)
+        .fail_wait_on_call(embedding_wait_call())
         .fail_release_on_call(1);
     let (_directory, mut runtime, group) = embedding_runtime_with_faults(8, faults);
     stage_embedding_weights(&mut runtime);
@@ -810,9 +821,11 @@ fn embedding_cleanup_sync_and_release_failures_preserve_primary_and_quarantine()
     assert_eq!(
         events
             .iter()
-            .filter(|event| event.operation() == ReferenceOperation::SynchronizeEmbedding)
-            .count(),
-        1
+            .filter(|event| {
+                event.operation() == ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize)
+            })
+            .count() as u64,
+        embedding_wait_call()
     );
     let quarantined = match diagnostics
         .iter()

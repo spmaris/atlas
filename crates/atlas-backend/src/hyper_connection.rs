@@ -352,7 +352,6 @@ pub trait HyperConnectionExecutionBackend: DeviceMemoryBackend {
         geometry: HyperConnectionGeometry,
         coefficients: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_hyper_connection_coefficients(&mut self) -> Result<(), BackendError>;
 
     /// `hc_mix`: `y[d] = sum_h pre[h] * x[h][d]` with `h` ascending and `pre`
     /// read from the start of the coefficients.
@@ -363,7 +362,6 @@ pub trait HyperConnectionExecutionBackend: DeviceMemoryBackend {
         geometry: HyperConnectionGeometry,
         mixed: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_hyper_connection_mix(&mut self) -> Result<(), BackendError>;
 
     /// `hc_post`: `new[k][d] = post[k] * x[d] + sum_j comb[j][k] * old[j][d]`.
     fn execute_hyper_connection_post(
@@ -374,7 +372,6 @@ pub trait HyperConnectionExecutionBackend: DeviceMemoryBackend {
         geometry: HyperConnectionGeometry,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_hyper_connection_post(&mut self) -> Result<(), BackendError>;
 
     fn execute_hyper_connection_head(
         &mut self,
@@ -385,5 +382,4 @@ pub trait HyperConnectionExecutionBackend: DeviceMemoryBackend {
         geometry: StreamCollapseGeometry,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_hyper_connection_head(&mut self) -> Result<(), BackendError>;
 }

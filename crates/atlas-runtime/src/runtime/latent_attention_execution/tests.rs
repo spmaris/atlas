@@ -528,74 +528,115 @@ fn a_commit_failure_with_a_failing_cleanup_keeps_both_errors() {
     assert!(r.activation_store().quarantined_bytes() > 0);
 }
 
-const CALLS: [(Primitive, u64, u64); 5] = [
-    (Primitive::BlockScaledFp8Linear, 6, 5),
-    (Primitive::RmsNormalization, 2, 2),
-    (Primitive::UnweightedRmsNormalization, 1, 1),
-    (Primitive::TailRotary, 3, 3),
-    (Primitive::SinkAttention, 1, 1),
+const CALLS: [(Primitive, u64); 5] = [
+    (Primitive::BlockScaledFp8Linear, 6),
+    (Primitive::RmsNormalization, 2),
+    (Primitive::UnweightedRmsNormalization, 1),
+    (Primitive::TailRotary, 3),
+    (Primitive::SinkAttention, 1),
 ];
 
 #[test]
 fn every_backend_execute_and_synchronize_failure_leaves_nothing_behind() {
     use atlas_backend::NumericalExecutionOperation as Stage;
-    for (primitive, executes, synchronizes) in CALLS {
-        for (phase, count) in [
-            (Stage::Execute, executes),
-            (Stage::Synchronize, synchronizes),
-        ] {
-            for call in 1..=count {
-                let (t, mut r) = setup(
-                    1,
-                    ReferenceFaultPlan::new().fail_numerical_on_call(primitive, phase, call),
-                    ACTIVATION_CAPACITY,
-                );
-                let input = prepare(&mut r);
-                let probe = r.device_memory().probe();
-                let error = match run(&mut r, input, 0) {
-                    Err(e) => e,
-                    Ok(_) => panic!("{primitive:?} {phase:?} {call} must fail"),
-                };
-                assert!(
-                    matches!(
-                        &error,
-                        RuntimeError::AttentionBackend {
-                            operation: 1,
-                            phase: actual,
-                            source: atlas_backend::BackendError::ReferenceNumericalFault {
-                                primitive: p,
-                                call: c,
-                                ..
-                            },
-                        } if *actual == phase && *p == primitive && *c == call
-                    ),
-                    "{primitive:?} {phase:?} {call}: {error:?}"
-                );
-                assert_only_the_input_remains(
-                    &r,
-                    t.args.dim as u64,
-                    &format!("{primitive:?} {phase:?} {call}"),
-                );
-                let leaked = ok(probe.events())
-                    .iter()
-                    .filter(|e| e.operation() == DeviceMemoryOperation::Release)
-                    .count();
-                assert!(
-                    leaked >= 1,
-                    "the failed step's staged allocation is released"
-                );
-            }
+    for (primitive, executes) in CALLS {
+        for call in 1..=executes {
+            let (t, mut r) = setup(
+                1,
+                ReferenceFaultPlan::new().fail_numerical_on_call(primitive, call),
+                ACTIVATION_CAPACITY,
+            );
+            let input = prepare(&mut r);
+            let probe = r.device_memory().probe();
+            let error = match run(&mut r, input, 0) {
+                Err(e) => e,
+                Ok(_) => panic!("{primitive:?} Execute {call} must fail"),
+            };
+            assert!(
+                matches!(
+                    &error,
+                    RuntimeError::AttentionBackend {
+                        operation: 1,
+                        phase: Stage::Execute,
+                        source: atlas_backend::BackendError::ReferenceNumericalFault {
+                            primitive: p,
+                            call: c,
+                            ..
+                        },
+                    } if *p == primitive && *c == call
+                ),
+                "{primitive:?} Execute {call}: {error:?}"
+            );
+            assert_only_the_input_remains(
+                &r,
+                t.args.dim as u64,
+                &format!("{primitive:?} Execute {call}"),
+            );
+            let leaked = ok(probe.events())
+                .iter()
+                .filter(|e| e.operation() == DeviceMemoryOperation::Release)
+                .count();
+            assert!(
+                leaked >= 1,
+                "the failed step's staged allocation is released"
+            );
         }
+    }
+    let (before, total) = {
+        let (_t, mut clean) = setup(1, ReferenceFaultPlan::new(), ACTIVATION_CAPACITY);
+        let input = prepare(&mut clean);
+        let before =
+            crate::runtime::tests::count_waits(&ok(clean.device_memory().probe().timeline()));
+        ok(run(&mut clean, input, 0));
+        let total =
+            crate::runtime::tests::count_waits(&ok(clean.device_memory().probe().timeline()));
+        (before, total)
+    };
+    assert_eq!(total - before, 12);
+    for k in before + 1..=total {
+        let (t, mut r) = setup(
+            1,
+            ReferenceFaultPlan::new().fail_wait_on_call(k),
+            ACTIVATION_CAPACITY,
+        );
+        let input = prepare(&mut r);
+        let probe = r.device_memory().probe();
+        let error = match run(&mut r, input, 0) {
+            Err(e) => e,
+            Ok(_) => panic!("wait {k} must fail"),
+        };
+        assert!(
+            matches!(
+                &error,
+                RuntimeError::AttentionBackend {
+                    operation: 1,
+                    phase: Stage::Synchronize,
+                    source: atlas_backend::BackendError::ReferenceMemoryFault {
+                        operation: DeviceMemoryOperation::Synchronize,
+                        call,
+                    },
+                } if *call == k
+            ),
+            "wait {k}: {error:?}"
+        );
+        assert_only_the_input_remains(&r, t.args.dim as u64, &format!("wait {k}"));
+        let leaked = ok(probe.events())
+            .iter()
+            .filter(|e| e.operation() == DeviceMemoryOperation::Release)
+            .count();
+        assert!(
+            leaked >= 1,
+            "the failed step's staged allocation is released"
+        );
     }
 }
 
 #[test]
 fn a_primary_backend_failure_and_a_cleanup_failure_stay_typed_and_quarantine() {
-    use atlas_backend::NumericalExecutionOperation as Stage;
     let (t, mut r) = setup(
         1,
         ReferenceFaultPlan::new()
-            .fail_numerical_on_call(Primitive::SinkAttention, Stage::Execute, 1)
+            .fail_numerical_on_call(Primitive::SinkAttention, 1)
             .fail_release_on_call(8),
         ACTIVATION_CAPACITY,
     );

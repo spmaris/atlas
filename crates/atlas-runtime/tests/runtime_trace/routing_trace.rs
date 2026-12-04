@@ -319,14 +319,69 @@ fn partial_checkpoint_reads_remain_exact_and_valid_residency_survives() {
     assert!(r.host_store().group(WeightGroupId::new(4)).is_none());
     input_preserved(&r, input);
 }
+fn waits_of(r: &Runtime<ReferenceDeviceMemory>) -> Vec<ReferenceOperation> {
+    ok(r.device_memory().probe().timeline())
+        .iter()
+        .map(|event| event.operation())
+        .collect()
+}
+fn is_linear_launch(operation: &ReferenceOperation) -> bool {
+    *operation == ReferenceOperation::ExecuteLinear
+}
+fn is_router_readback(operation: &ReferenceOperation) -> bool {
+    matches!(operation, ReferenceOperation::RouterReadback(_))
+}
+fn wait_after(marker: fn(&ReferenceOperation) -> bool) -> u64 {
+    let (_d, mut r, input) = fixture(68, ReferenceFaultPlan::new());
+    ok(TokenExecution::new(context(1)).route_and_prepare(&mut r, 1, 2, input));
+    let mut waits = 0;
+    let mut marked = false;
+    for operation in waits_of(&r) {
+        marked |= marker(&operation);
+        if operation == ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize) {
+            waits += 1;
+            if marked {
+                return waits;
+            }
+        }
+    }
+    panic!("no wait follows the marked event");
+}
+fn transfer_wait(nth: u64) -> u64 {
+    let (_d, mut r, input) = fixture(68, ReferenceFaultPlan::new());
+    warm(&mut r, 2, true);
+    warm(&mut r, 3, false);
+    ok(TokenExecution::new(context(1)).route_and_prepare(&mut r, 1, 2, input));
+    let (mut waits, mut transfers) = (0, 0);
+    let mut after_populate = false;
+    for operation in waits_of(&r) {
+        match operation {
+            ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize) => {
+                waits += 1;
+                if after_populate {
+                    transfers += 1;
+                    if transfers == nth {
+                        return waits;
+                    }
+                }
+                after_populate = false;
+            }
+            ReferenceOperation::Memory(DeviceMemoryOperation::PopulateFromHost) => {
+                after_populate = true;
+            }
+            _ => {}
+        }
+    }
+    panic!("fewer than {nth} transfer waits");
+}
 #[test]
 fn execution_readback_synchronization_and_score_cleanup_failures_keep_input_valid() {
     let _guard = ok(TEST_LOCK.lock());
     for faults in [
         ReferenceFaultPlan::new().fail_execute_linear_on_call(1),
-        ReferenceFaultPlan::new().fail_synchronize_linear_on_call(1),
+        ReferenceFaultPlan::new().fail_wait_on_call(wait_after(is_linear_launch)),
         ReferenceFaultPlan::new().fail_router_readback_on_call(1),
-        ReferenceFaultPlan::new().fail_synchronize_router_readback_on_call(1),
+        ReferenceFaultPlan::new().fail_wait_on_call(wait_after(is_router_readback)),
         ReferenceFaultPlan::new().fail_release_on_call(1),
     ] {
         let (_d, mut r, input) = fixture(68, faults);
@@ -487,7 +542,10 @@ fn caller_combines_routing_steps_for_one_token_without_retaining_histories() {
 #[test]
 fn transfer_synchronization_failure_keeps_confirmed_bytes_distinct_from_publication() {
     let _guard = ok(TEST_LOCK.lock());
-    let (_d, mut r, input) = fixture(68, ReferenceFaultPlan::new().fail_synchronize_on_call(4));
+    let (_d, mut r, input) = fixture(
+        68,
+        ReferenceFaultPlan::new().fail_wait_on_call(transfer_wait(4)),
+    );
     warm(&mut r, 2, true);
     warm(&mut r, 3, false);
     let mut token = TokenExecution::new(context(1));

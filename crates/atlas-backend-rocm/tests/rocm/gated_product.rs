@@ -42,7 +42,7 @@ fn rocm_gated_product_is_bit_equal_to_the_staged_primitives() {
         let n = count as u64;
         let mut g = upload(&mut b, &gate);
         let mut u = upload(&mut b, &up);
-        ok(b.synchronize_device_transfers());
+        ok(b.wait());
         let mut silu = ok(b.allocate_device_bytes(len));
         let mut product = ok(b.allocate_device_bytes(len));
         let mut scaled = ok(b.allocate_device_bytes(len));
@@ -55,7 +55,7 @@ fn rocm_gated_product_is_bit_equal_to_the_staged_primitives() {
                     limit,
                     ok(DeviceAllocationViewMut::new(&mut silu, 0, len)),
                 ));
-                ok(b.synchronize_silu());
+                ok(b.wait());
                 ok(b.execute_multiply(
                     ok(DeviceAllocationView::new(&silu, 0, len)),
                     ok(DeviceAllocationView::new(&u, 0, len)),
@@ -63,7 +63,7 @@ fn rocm_gated_product_is_bit_equal_to_the_staged_primitives() {
                     limit,
                     ok(DeviceAllocationViewMut::new(&mut product, 0, len)),
                 ));
-                ok(b.synchronize_multiply());
+                ok(b.wait());
                 let expected = match scale {
                     Some(s) => {
                         ok(b.execute_scale(
@@ -72,7 +72,7 @@ fn rocm_gated_product_is_bit_equal_to_the_staged_primitives() {
                             s,
                             ok(DeviceAllocationViewMut::new(&mut scaled, 0, len)),
                         ));
-                        ok(b.synchronize_scale());
+                        ok(b.wait());
                         read(&b, &scaled, count)
                     }
                     None => read(&b, &product, count),
@@ -85,7 +85,7 @@ fn rocm_gated_product_is_bit_equal_to_the_staged_primitives() {
                     scale,
                     ok(DeviceAllocationViewMut::new(&mut fused, 0, len)),
                 ));
-                ok(b.synchronize_gated_product());
+                ok(b.wait());
                 assert_eq!(
                     read(&b, &fused, count),
                     expected,

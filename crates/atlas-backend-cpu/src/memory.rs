@@ -40,9 +40,7 @@ pub enum ReferenceOperation {
     },
     Memory(DeviceMemoryOperation),
     ExecuteEmbedding,
-    SynchronizeEmbedding,
     ExecuteLinear,
-    SynchronizeLinear,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,37 +130,29 @@ impl DeviceMemoryEvent {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ReferenceFaultPlan {
-    router_readback: [Option<u64>; 2],
-    numerical: [[Option<u64>; 2]; numerical::NUMERICAL_PRIMITIVE_COUNT],
+    router_readback: Option<u64>,
+    numerical: [Option<u64>; numerical::NUMERICAL_PRIMITIVE_COUNT],
     allocate: Option<u64>,
     populate: Option<u64>,
-    synchronize: Option<u64>,
+    wait: Option<u64>,
     release: Option<u64>,
     execute_embedding: Option<u64>,
-    synchronize_embedding: Option<u64>,
     execute_linear: Option<u64>,
-    synchronize_linear: Option<u64>,
 }
 
 impl ReferenceFaultPlan {
     #[must_use]
     pub const fn fail_router_readback_on_call(mut self, call: u64) -> Self {
-        self.router_readback[0] = Some(call);
-        self
-    }
-    #[must_use]
-    pub const fn fail_synchronize_router_readback_on_call(mut self, call: u64) -> Self {
-        self.router_readback[1] = Some(call);
+        self.router_readback = Some(call);
         self
     }
     #[must_use]
     pub const fn fail_numerical_on_call(
         mut self,
         primitive: NumericalPrimitive,
-        operation: NumericalExecutionOperation,
         call: u64,
     ) -> Self {
-        self.numerical[primitive.index()][operation.index()] = Some(call);
+        self.numerical[primitive.index()] = Some(call);
         self
     }
     #[must_use]
@@ -171,23 +161,16 @@ impl ReferenceFaultPlan {
         self
     }
     #[must_use]
-    pub const fn fail_synchronize_linear_on_call(mut self, call: u64) -> Self {
-        self.synchronize_linear = Some(call);
-        self
-    }
-    #[must_use]
     pub const fn new() -> Self {
         Self {
-            numerical: [[None; 2]; numerical::NUMERICAL_PRIMITIVE_COUNT],
-            router_readback: [None; 2],
+            numerical: [None; numerical::NUMERICAL_PRIMITIVE_COUNT],
+            router_readback: None,
             allocate: None,
             populate: None,
-            synchronize: None,
+            wait: None,
             release: None,
             execute_embedding: None,
-            synchronize_embedding: None,
             execute_linear: None,
-            synchronize_linear: None,
         }
     }
 
@@ -204,8 +187,8 @@ impl ReferenceFaultPlan {
     }
 
     #[must_use]
-    pub const fn fail_synchronize_on_call(mut self, call: u64) -> Self {
-        self.synchronize = Some(call);
+    pub const fn fail_wait_on_call(mut self, call: u64) -> Self {
+        self.wait = Some(call);
         self
     }
 
@@ -218,12 +201,6 @@ impl ReferenceFaultPlan {
     #[must_use]
     pub const fn fail_execute_embedding_on_call(mut self, call: u64) -> Self {
         self.execute_embedding = Some(call);
-        self
-    }
-
-    #[must_use]
-    pub const fn fail_synchronize_embedding_on_call(mut self, call: u64) -> Self {
-        self.synchronize_embedding = Some(call);
         self
     }
 }
@@ -360,20 +337,18 @@ impl Drop for ReferenceAllocation {
 }
 
 pub struct ReferenceDeviceMemory {
-    router_readback_calls: [u64; 2],
-    numerical_calls: [[u64; 2]; numerical::NUMERICAL_PRIMITIVE_COUNT],
+    router_readback_calls: u64,
+    numerical_calls: [u64; numerical::NUMERICAL_PRIMITIVE_COUNT],
     device: DeviceInfo,
     faults: ReferenceFaultPlan,
     journal: Rc<RefCell<ReferenceJournal>>,
     next_serial: u64,
     allocate_calls: u64,
     populate_calls: u64,
-    synchronize_calls: u64,
+    wait_calls: u64,
     release_calls: u64,
     execute_embedding_calls: u64,
-    synchronize_embedding_calls: u64,
     execute_linear_calls: u64,
-    synchronize_linear_calls: u64,
 }
 
 impl ReferenceDeviceMemory {
@@ -399,8 +374,8 @@ impl ReferenceDeviceMemory {
     ) -> Self {
         Self {
             device: reference_device(0, total_memory),
-            numerical_calls: [[0; 2]; numerical::NUMERICAL_PRIMITIVE_COUNT],
-            router_readback_calls: [0; 2],
+            numerical_calls: [0; numerical::NUMERICAL_PRIMITIVE_COUNT],
+            router_readback_calls: 0,
             faults,
             journal: Rc::new(RefCell::new(ReferenceJournal {
                 memory_events: Vec::new(),
@@ -409,12 +384,10 @@ impl ReferenceDeviceMemory {
             next_serial: 0,
             allocate_calls: 0,
             populate_calls: 0,
-            synchronize_calls: 0,
+            wait_calls: 0,
             release_calls: 0,
             execute_embedding_calls: 0,
-            synchronize_embedding_calls: 0,
             execute_linear_calls: 0,
-            synchronize_linear_calls: 0,
         }
     }
 
@@ -575,7 +548,6 @@ impl ReferenceDeviceMemory {
 impl ReferenceDeviceMemory {
     fn linear_event(
         &self,
-        operation: LinearExecutionOperation,
         serial: Option<AllocationSerial>,
         bytes: u64,
         failed: bool,
@@ -583,10 +555,7 @@ impl ReferenceDeviceMemory {
         record_execution(
             &self.journal,
             ReferenceEvent {
-                operation: match operation {
-                    LinearExecutionOperation::Execute => ReferenceOperation::ExecuteLinear,
-                    LinearExecutionOperation::Synchronize => ReferenceOperation::SynchronizeLinear,
-                },
+                operation: ReferenceOperation::ExecuteLinear,
                 allocation: serial,
                 offset: 0,
                 byte_len: bytes,
@@ -662,7 +631,7 @@ impl LinearExecutionBackend for ReferenceDeviceMemory {
         let operation = LinearExecutionOperation::Execute;
         let serial = output.allocation_mut().serial;
         if self.faults.execute_linear == Some(self.execute_linear_calls) {
-            match self.linear_event(operation, Some(serial), geometry.output_bytes(), true) {
+            match self.linear_event(Some(serial), geometry.output_bytes(), true) {
                 Ok(()) => {}
                 Err(error) => return Err(error),
             }
@@ -713,28 +682,7 @@ impl LinearExecutionBackend for ReferenceDeviceMemory {
             sum += partial;
             out[ox + row * 4..ox + row * 4 + 4].copy_from_slice(&sum.to_le_bytes());
         }
-        self.linear_event(operation, Some(serial), geometry.output_bytes(), false)
-    }
-
-    fn synchronize_linear_execution(&mut self) -> Result<(), BackendError> {
-        self.synchronize_linear_calls = match self.synchronize_linear_calls.checked_add(1) {
-            Some(value) => value,
-            None => return Err(BackendError::LinearCallCounterOverflow),
-        };
-        let operation = LinearExecutionOperation::Synchronize;
-        let failed = self.faults.synchronize_linear == Some(self.synchronize_linear_calls);
-        match self.linear_event(operation, None, 0, failed) {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
-        if failed {
-            Err(BackendError::ReferenceLinearFault {
-                operation,
-                call: self.synchronize_linear_calls,
-            })
-        } else {
-            Ok(())
-        }
+        self.linear_event(Some(serial), geometry.output_bytes(), false)
     }
 }
 
@@ -841,37 +789,6 @@ impl EmbeddingExecutionBackend for ReferenceDeviceMemory {
                 allocation: Some(output_serial),
                 offset: output_offset,
                 byte_len: geometry.output_bytes,
-                outcome: DeviceMemoryOutcome::Completed,
-                release_kind: None,
-            },
-        )
-    }
-
-    fn synchronize_embedding_execution(&mut self) -> Result<(), BackendError> {
-        let call = match Self::next_embedding_call(
-            &mut self.synchronize_embedding_calls,
-            EmbeddingExecutionOperation::Synchronize,
-        ) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        if let Some(error) = self.fire_embedding_fault(
-            self.faults.synchronize_embedding,
-            call,
-            EmbeddingExecutionOperation::Synchronize,
-            ReferenceOperation::SynchronizeEmbedding,
-            None,
-            0,
-        ) {
-            return Err(error);
-        }
-        record_execution(
-            &self.journal,
-            ReferenceEvent {
-                operation: ReferenceOperation::SynchronizeEmbedding,
-                allocation: None,
-                offset: 0,
-                byte_len: 0,
                 outcome: DeviceMemoryOutcome::Completed,
                 release_kind: None,
             },
@@ -1017,16 +934,13 @@ impl DeviceMemoryBackend for ReferenceDeviceMemory {
         )
     }
 
-    fn synchronize_device_transfers(&mut self) -> Result<(), BackendError> {
-        let call = match Self::next_call(
-            &mut self.synchronize_calls,
-            DeviceMemoryOperation::Synchronize,
-        ) {
+    fn wait(&mut self) -> Result<(), BackendError> {
+        let call = match Self::next_call(&mut self.wait_calls, DeviceMemoryOperation::Synchronize) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
         if let Some(error) = self.fire_fault(
-            self.faults.synchronize,
+            self.faults.wait,
             call,
             DeviceMemoryOperation::Synchronize,
             None,
@@ -1034,6 +948,9 @@ impl DeviceMemoryBackend for ReferenceDeviceMemory {
         ) {
             return Err(error);
         }
+        // Reference transfers and launches complete immediately, so a wait has
+        // no physical work to await. The event records where the caller waited;
+        // what it covered is whatever the timeline shows before it.
         record_memory(
             &self.journal,
             DeviceMemoryEvent {

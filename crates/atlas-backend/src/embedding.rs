@@ -97,8 +97,6 @@ pub trait EmbeddingExecutionBackend: DeviceMemoryBackend {
         token: TokenId,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-
-    fn synchronize_embedding_execution(&mut self) -> Result<(), BackendError>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

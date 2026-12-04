@@ -164,5 +164,4 @@ pub trait BlockScaledFp8LinearBackend: DeviceMemoryBackend {
         geometry: BlockScaledFp8Geometry,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
-    fn synchronize_block_scaled_fp8_linear(&mut self) -> Result<(), BackendError>;
 }

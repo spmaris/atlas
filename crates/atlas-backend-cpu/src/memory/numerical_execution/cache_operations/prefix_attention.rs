@@ -50,7 +50,4 @@ impl PrefixAttentionExecutionBackend for ReferenceDeviceMemory {
             g.query_bytes(),
         )
     }
-    fn synchronize_prefix_attention(&mut self) -> Result<(), BackendError> {
-        self.numerical_sync(Primitive::PrefixAttention)
-    }
 }

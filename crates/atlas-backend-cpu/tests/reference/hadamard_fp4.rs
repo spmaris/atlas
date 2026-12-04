@@ -26,7 +26,7 @@ fn run(
     let g = HadamardFp4Geometry::new(rows, row_len, numerics)?;
     let mut a = allocation(b, &bytes(input));
     b.execute_hadamard_fp4(ok(DeviceAllocationViewMut::new(&mut a, 0, g.bytes())), g)?;
-    b.synchronize_hadamard_fp4()?;
+    b.wait()?;
     Ok(floats(&ok(b.read_allocation_bytes(&a, 0, g.bytes()))))
 }
 
@@ -183,21 +183,17 @@ fn wrong_length_misaligned_and_foreign_spans_are_refused_without_a_write() {
 
 #[test]
 fn injected_execute_and_synchronize_faults_surface_and_the_next_call_succeeds() {
-    for operation in [
-        NumericalExecutionOperation::Execute,
-        NumericalExecutionOperation::Synchronize,
-    ] {
-        let mut b = ReferenceDeviceMemory::with_fault_plan(
-            ReferenceFaultPlan::new().fail_numerical_on_call(
-                NumericalPrimitive::HadamardFp4,
-                operation,
-                1,
-            ),
-        );
+    for operation in ["execute", "wait"] {
+        let plan = if operation == "execute" {
+            ReferenceFaultPlan::new().fail_numerical_on_call(NumericalPrimitive::HadamardFp4, 1)
+        } else {
+            ReferenceFaultPlan::new().fail_wait_on_call(1)
+        };
+        let mut b = ReferenceDeviceMemory::with_fault_plan(plan);
         let input = data(2, 32);
         assert!(
             run(&mut b, 1, 32, IndexerNumerics::UpstreamQat, &input).is_err(),
-            "{operation:?}"
+            "{operation}"
         );
         let next = ok(run(&mut b, 1, 32, IndexerNumerics::UpstreamQat, &input));
         assert_bits(

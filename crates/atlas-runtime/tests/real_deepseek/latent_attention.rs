@@ -364,7 +364,7 @@ fn run_chain<B: Backend>(
         if qat {
             let g = ok(atlas_backend::Bf16RoundingGeometry::new(elements));
             ok(backend.execute_bf16_rounding(ok(DeviceAllocationViewMut::new(a, 0, g.bytes())), g));
-            ok(backend.synchronize_bf16_rounding());
+            ok(backend.wait());
         }
     };
     let fp8 = |backend: &mut B,
@@ -377,7 +377,7 @@ fn run_chain<B: Backend>(
         let weight = upload(backend, &read(&format!("{prefix}.{name}.weight")));
         let scale = upload(backend, &read(&format!("{prefix}.{name}.scale")));
         let mut out = ok(backend.allocate_device_bytes(geometry.output_bytes()));
-        ok(backend.synchronize_device_transfers());
+        ok(backend.wait());
         if qat {
             let q = ok(atlas_backend::ActivationQuantizationGeometry::new(
                 in_features,
@@ -393,7 +393,7 @@ fn run_chain<B: Backend>(
                     q.output_bytes(),
                 )),
             ));
-            ok(backend.synchronize_activation_quantization());
+            ok(backend.wait());
             ok(
                 backend.execute_block_scaled_fp8_linear_with_activation_scales_to_f32(
                     ok(DeviceAllocationView::new(&quantized, 0, q.values_bytes())),
@@ -412,7 +412,7 @@ fn run_chain<B: Backend>(
                     )),
                 ),
             );
-            ok(backend.synchronize_block_scaled_fp8_linear());
+            ok(backend.wait());
             ok(backend.release_device_allocation(&mut quantized));
             round(backend, &mut out, out_features);
             return out;
@@ -428,7 +428,7 @@ fn run_chain<B: Backend>(
                 geometry.output_bytes(),
             )),
         ));
-        ok(backend.synchronize_block_scaled_fp8_linear());
+        ok(backend.wait());
         out
     };
     let weighted_rms = |backend: &mut B, name: &str, source: &B::Allocation, features: u64| {
@@ -436,7 +436,7 @@ fn run_chain<B: Backend>(
         let dtype = dtype_of(&norm_name);
         let weights = upload(backend, &read(&norm_name));
         let mut out = ok(backend.allocate_device_bytes(features * 4));
-        ok(backend.synchronize_device_transfers());
+        ok(backend.wait());
         ok(backend.execute_rms_normalization(
             ok(DeviceAllocationView::new(source, 0, features * 4)),
             full(&weights),
@@ -445,7 +445,7 @@ fn run_chain<B: Backend>(
             plan.epsilon(),
             ok(DeviceAllocationViewMut::new(&mut out, 0, features * 4)),
         ));
-        ok(backend.synchronize_rms_normalization());
+        ok(backend.wait());
         round(backend, &mut out, features);
         out
     };
@@ -473,7 +473,7 @@ fn run_chain<B: Backend>(
             geometry,
             ok(DeviceAllocationViewMut::new(&mut out, 0, geometry.bytes())),
         ));
-        ok(backend.synchronize_tail_rotary());
+        ok(backend.wait());
         round(backend, &mut out, geometry.bytes() / 4);
         out
     };
@@ -494,7 +494,7 @@ fn run_chain<B: Backend>(
         head,
         ok(DeviceAllocationViewMut::new(&mut q1, 0, head.bytes())),
     ));
-    ok(backend.synchronize_unweighted_rms_normalization());
+    ok(backend.wait());
     let q2 = rotary(backend, &q1, plan.heads(), false);
     let kva = fp8(backend, "wkv", &input, hidden, head_dim);
     let kv0 = weighted_rms(backend, "kv_norm", &kva, head_dim);
@@ -509,7 +509,7 @@ fn run_chain<B: Backend>(
             ok(DeviceAllocationViewMut::new(&mut kv1, 0, g.bytes())),
             g,
         ));
-        ok(backend.synchronize_kv_fake_quantization());
+        ok(backend.wait());
     }
     let sink_name = format!("{prefix}.attn_sink");
     let sinks = upload(backend, &read(&sink_name));
@@ -523,7 +523,7 @@ fn run_chain<B: Backend>(
         attention = attention.with_bf16_rounding();
     }
     let mut o0 = ok(backend.allocate_device_bytes(attention.query_bytes()));
-    ok(backend.synchronize_device_transfers());
+    ok(backend.wait());
     ok(backend.execute_sink_attention(
         ok(DeviceAllocationView::new(&q2, 0, attention.query_bytes())),
         ok(DeviceAllocationView::new(&kv1, 0, attention.key_bytes())),
@@ -535,7 +535,7 @@ fn run_chain<B: Backend>(
             attention.query_bytes(),
         )),
     ));
-    ok(backend.synchronize_sink_attention());
+    ok(backend.wait());
     let o1 = rotary(backend, &o0, plan.heads(), true);
     let group_call = ok(BlockScaledFp8Geometry::new(
         plan.group_width(),
@@ -544,7 +544,7 @@ fn run_chain<B: Backend>(
     let wo_a_weight = upload(backend, &read(&format!("{prefix}.wo_a.weight")));
     let wo_a_scale = upload(backend, &read(&format!("{prefix}.wo_a.scale")));
     let mut latent = ok(backend.allocate_device_bytes(plan.latent_width() * 4));
-    ok(backend.synchronize_device_transfers());
+    ok(backend.wait());
     for group in 0..plan.output_groups() {
         ok(backend.execute_block_scaled_fp8_linear_to_f32(
             ok(DeviceAllocationView::new(
@@ -570,7 +570,7 @@ fn run_chain<B: Backend>(
             )),
         ));
     }
-    ok(backend.synchronize_block_scaled_fp8_linear());
+    ok(backend.wait());
     round(backend, &mut latent, plan.latent_width());
     let attn_out = fp8(backend, "wo_b", &latent, plan.latent_width(), hidden);
     #[cfg(feature = "rocm")]

@@ -266,7 +266,7 @@ impl<B: ResidualExecutionBackend> Runtime<B> {
         }
         let started = Instant::now();
         let defer = self.defers_wait(operation);
-        let sync = wait_unless_deferred(defer, || self.device_memory.synchronize_residual());
+        let sync = wait_unless_deferred(defer, || self.device_memory.wait());
         crate::observability::add_time(
             synchronization_nanoseconds,
             started.elapsed().as_nanos(),

@@ -70,7 +70,7 @@ fn run(
         g,
         ok(DeviceAllocationViewMut::new(&mut y, 0, g.query_bytes())),
     )?;
-    b.synchronize_prefix_attention()?;
+    b.wait()?;
     Ok(ok(b.read_allocation_bytes(&y, 0, g.query_bytes())))
 }
 
@@ -142,7 +142,7 @@ fn one_key_is_bit_identical_to_single_token_attention() {
             2,
             ok(DeviceAllocationViewMut::new(&mut y, 0, 16)),
         ));
-        ok(b.synchronize_attention());
+        ok(b.wait());
         assert_eq!(prefix, ok(b.read_allocation_bytes(&y, 0, 16)));
     }
 }
@@ -247,20 +247,16 @@ fn every_foreign_device_operand_is_refused_before_writing() {
 
 #[test]
 fn injected_execute_and_synchronize_faults_surface_and_the_next_call_succeeds() {
-    for operation in [
-        NumericalExecutionOperation::Execute,
-        NumericalExecutionOperation::Synchronize,
-    ] {
-        let mut b = ReferenceDeviceMemory::with_fault_plan(
-            ReferenceFaultPlan::new().fail_numerical_on_call(
-                NumericalPrimitive::PrefixAttention,
-                operation,
-                1,
-            ),
-        );
+    for operation in ["execute", "wait"] {
+        let plan = if operation == "execute" {
+            ReferenceFaultPlan::new().fail_numerical_on_call(NumericalPrimitive::PrefixAttention, 1)
+        } else {
+            ReferenceFaultPlan::new().fail_wait_on_call(1)
+        };
+        let mut b = ReferenceDeviceMemory::with_fault_plan(plan);
         let (q, k, v) = (values(1, 4), values(2, 8), values(3, 8));
         let failed = run(&mut b, 2, 2, 2, &q, &k, &v);
-        assert!(failed.is_err(), "{operation:?}");
+        assert!(failed.is_err(), "{operation}");
         let next = ok(run(&mut b, 2, 2, 2, &q, &k, &v));
         assert_eq!(next, bytes(&host_reference(2, 2, 2, &q, &k, &v)));
     }

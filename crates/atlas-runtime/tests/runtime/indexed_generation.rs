@@ -3,7 +3,7 @@ use atlas_testkit::latent_fixture as fixture;
 
 use std::collections::BTreeMap;
 
-use atlas_backend::{NumericalExecutionOperation, NumericalPrimitive};
+use atlas_backend::NumericalPrimitive;
 use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceFaultPlan};
 use atlas_core::{
     DynamicBlockFp8Ue8m0Policy, ExecutionTraceId, OutputRounding, QuantizedInputPolicy, TokenId,
@@ -274,11 +274,7 @@ fn a_fault_in_an_indexed_layer_leaves_the_store_consistent_and_a_fresh_run_exact
         (NumericalPrimitive::RowGather, 5),
         (NumericalPrimitive::HadamardFp4, 9),
     ] {
-        let faults = ReferenceFaultPlan::new().fail_numerical_on_call(
-            primitive,
-            NumericalExecutionOperation::Execute,
-            call,
-        );
+        let faults = ReferenceFaultPlan::new().fail_numerical_on_call(primitive, call);
         let mut runtime = runtime_for(&t, None, faults);
         match runtime.generate(request()) {
             Err(RuntimeError::Generation(error)) => match *error {

@@ -21,7 +21,7 @@ fn silu_multiply_and_scale_match_literal_outputs_without_fusion() {
         10.,
         ok(DeviceAllocationViewMut::new(&mut y, 0, 16)),
     ));
-    ok(b.synchronize_silu());
+    ok(b.wait());
     let v = ok(b.read_allocation_bytes(&y, 0, 16));
     for (a, e) in v
         .as_chunks::<4>()
@@ -39,14 +39,14 @@ fn silu_multiply_and_scale_match_literal_outputs_without_fusion() {
         10.,
         ok(DeviceAllocationViewMut::new(&mut z, 0, 16)),
     ));
-    ok(b.synchronize_multiply());
+    ok(b.wait());
     ok(b.execute_scale(
         ok(DeviceAllocationView::new(&z, 0, 16)),
         4,
         0.5,
         ok(DeviceAllocationViewMut::new(&mut y, 0, 16)),
     ));
-    ok(b.synchronize_scale());
+    ok(b.wait());
     for (a, e) in ok(b.read_allocation_bytes(&y, 0, 16))
         .as_chunks::<4>()
         .0

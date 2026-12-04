@@ -17,7 +17,7 @@ fn evaluate<B: PackedF4ExecutionBackend + RouterScoreReadbackBackend>(b: &mut B)
     let mut scales = ok(b.allocate_device_bytes(6));
     ok(b.populate_device_allocation_from_host(&mut scales, 0, &s));
     let mut out = ok(b.allocate_device_bytes(12));
-    ok(b.synchronize_device_transfers());
+    ok(b.wait());
     ok(b.execute_packed_f4_to_f32(
         ok(DeviceAllocationView::new(&a, 0, 136)),
         ok(DeviceAllocationView::new(&weights, 0, 51)),
@@ -25,10 +25,10 @@ fn evaluate<B: PackedF4ExecutionBackend + RouterScoreReadbackBackend>(b: &mut B)
         ok(PackedF4Geometry::new(34, 3)),
         ok(DeviceAllocationViewMut::new(&mut out, 0, 12)),
     ));
-    ok(b.synchronize_packed_f4());
+    ok(b.wait());
     let mut values = [0.; 3];
     ok(b.read_router_scores(ok(DeviceAllocationView::new(&out, 0, 12)), &mut values));
-    ok(b.synchronize_router_score_readback());
+    ok(b.wait());
     for a in [&mut out, &mut a, &mut weights, &mut scales] {
         ok(b.release_device_allocation(a));
     }
@@ -100,7 +100,7 @@ fn evaluate_blocks<B: PackedF4ExecutionBackend + RouterScoreReadbackBackend>(
     let mut scales = ok(b.allocate_device_bytes(s.len() as u64));
     ok(b.populate_device_allocation_from_host(&mut scales, 0, &s));
     let mut out = ok(b.allocate_device_bytes((rows * 4) as u64));
-    ok(b.synchronize_device_transfers());
+    ok(b.wait());
     ok(b.execute_packed_f4_to_f32(
         ok(DeviceAllocationView::new(&input, 0, (columns * 4) as u64)),
         ok(DeviceAllocationView::new(&weights, 0, w.len() as u64)),
@@ -108,13 +108,13 @@ fn evaluate_blocks<B: PackedF4ExecutionBackend + RouterScoreReadbackBackend>(
         ok(PackedF4Geometry::new(columns as u64, rows as u64)),
         ok(DeviceAllocationViewMut::new(&mut out, 0, (rows * 4) as u64)),
     ));
-    ok(b.synchronize_packed_f4());
+    ok(b.wait());
     let mut values = vec![0.; rows];
     ok(b.read_router_scores(
         ok(DeviceAllocationView::new(&out, 0, (rows * 4) as u64)),
         &mut values,
     ));
-    ok(b.synchronize_router_score_readback());
+    ok(b.wait());
     for a in [&mut out, &mut input, &mut weights, &mut scales] {
         ok(b.release_device_allocation(a));
     }
