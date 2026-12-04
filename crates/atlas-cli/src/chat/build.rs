@@ -3,7 +3,8 @@ use std::path::Path;
 #[cfg(feature = "rocm")]
 use atlas_backend::DeviceKind;
 use atlas_backend::{
-    BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceSelection, select_device,
+    BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceSelection, ModelBackend,
+    select_device,
 };
 use atlas_backend_cpu::{CpuBackend, ReferenceDeviceMemory};
 #[cfg(feature = "rocm")]
@@ -127,6 +128,35 @@ fn select(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct input of the run"
+)]
+fn run_on<B: ModelBackend>(
+    plan: ModelPlan,
+    checkpoint: CheckpointIndex,
+    host_capacity: HostStoreCapacity,
+    device_capacity: RuntimeDeviceCapacity,
+    memory: B,
+    settings: &Settings,
+    tokenizer: &Tokenizer,
+    label: &str,
+) -> Result<(), CliError> {
+    let mut runtime = match Runtime::new(plan, checkpoint, host_capacity, device_capacity, memory) {
+        Ok(value) => value
+            .with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed)
+            .with_stage_synchronization(CHAT_SYNCHRONIZATION),
+        Err(source) => return Err(CliError::Runtime(source)),
+    };
+    let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| match runtime
+        .generate_observed(request, &mut SinkObserver { sink })
+    {
+        Ok(outcome) => Ok(stats(&outcome)),
+        Err(source) => Err(CliError::Generation(source)),
+    };
+    super::drive(settings, tokenizer, &mut generate, label)
+}
+
 pub fn run(args: &ChatArgs) -> Result<(), CliError> {
     let selection = match args.selection() {
         Ok(value) => value,
@@ -171,32 +201,23 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
+            let capacity = match device_capacity(budget) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
             let memory = ReferenceDeviceMemory::with_reported_capacity(
                 budget.device_weight_bytes + budget.activation_bytes + budget.kv_cache_bytes,
             );
-            let runtime = Runtime::new(
+            run_on(
                 plan,
                 checkpoint,
                 HostStoreCapacity::new(budget.host_bytes),
-                match device_capacity(budget) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                },
+                capacity,
                 memory,
-            );
-            let mut runtime = match runtime {
-                Ok(value) => value
-                    .with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed)
-                    .with_stage_synchronization(CHAT_SYNCHRONIZATION),
-                Err(source) => return Err(CliError::Runtime(source)),
-            };
-            let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| match runtime
-                .generate_observed(request, &mut SinkObserver { sink })
-            {
-                Ok(outcome) => Ok(stats(&outcome)),
-                Err(source) => Err(CliError::Generation(source)),
-            };
-            super::drive(&settings, &tokenizer, &mut generate, "cpu")
+                &settings,
+                &tokenizer,
+                "cpu",
+            )
         }
         ChatBackend::Rocm => run_rocm(
             args,
@@ -254,25 +275,16 @@ fn run_rocm(
         Ok(value) => value,
         Err(source) => return Err(CliError::Backend(source)),
     };
-    let mut runtime = match Runtime::new(
+    run_on(
         plan,
         checkpoint,
         HostStoreCapacity::new(budget.host_bytes),
         capacity,
         memory,
-    ) {
-        Ok(value) => value
-            .with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed)
-            .with_stage_synchronization(CHAT_SYNCHRONIZATION),
-        Err(source) => return Err(CliError::Runtime(source)),
-    };
-    let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| match runtime
-        .generate_observed(request, &mut SinkObserver { sink })
-    {
-        Ok(outcome) => Ok(stats(&outcome)),
-        Err(source) => Err(CliError::Generation(source)),
-    };
-    super::drive(settings, tokenizer, &mut generate, "rocm")
+        settings,
+        tokenizer,
+        "rocm",
+    )
 }
 
 #[cfg(not(feature = "rocm"))]
