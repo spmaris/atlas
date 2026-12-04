@@ -1,6 +1,7 @@
 #include "atlas_hip_bf16.h"
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_helpers.h"
 #include "atlas_hip_launch.h"
 #include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
@@ -20,11 +21,10 @@ namespace {
 constexpr uint64_t kMaxPairs = 256u;
 constexpr uint64_t kMaxPosition = 16777216u;
 constexpr uint32_t kThreads = ATLAS_DOT_THREADS;
-constexpr uint64_t kMaxGrid = 65535u;
 
 uint32_t grid_for(uint64_t items) {
-    const uint64_t blocks = items / kThreads + (items % kThreads != 0u ? 1u : 0u);
-    return static_cast<uint32_t>(blocks < kMaxGrid ? blocks : kMaxGrid);
+    const uint64_t blocks = atlas_ceil_div(items, kThreads);
+    return static_cast<uint32_t>(blocks < atlas_max_grid ? blocks : atlas_max_grid);
 }
 
 // By-value kernel argument: the inverse frequencies are computed once on the
@@ -32,12 +32,6 @@ uint32_t grid_for(uint64_t items) {
 struct Frequencies {
     float values[kMaxPairs];
 };
-
-// dot(a, b) with the reference blocked order, computed by the whole thread block (every thread of
-// the block must call it and receives the total).
-__device__ float dot_blocked(const float* a, const float* b, uint64_t n) {
-    return atlas_block_dot(n, [=](uint64_t k) { return __fmul_rn(a[k], b[k]); });
-}
 
 // y = x * (1 / sqrt(mean(x^2) + epsilon)) for every row. With `bf16_rounding` every torch operation of the
 // reference rounds its output to BF16: square, mean, `+ eps`, rsqrt, product. One GPU block per row
@@ -58,7 +52,7 @@ __global__ void unweighted_rms(const float* x, uint64_t rows, uint64_t features,
             }
             continue;
         }
-        const float mean = __fdiv_rn(dot_blocked(source, source, features), static_cast<float>(features));
+        const float mean = __fdiv_rn(atlas_dot_blocked(source, source, features), static_cast<float>(features));
         const float scale = __fdiv_rn(1.0f, sqrtf(__fadd_rn(mean, epsilon)));
         for (uint64_t i = threadIdx.x; i < features; i += blockDim.x) y[row * features + i] = __fmul_rn(source[i], scale);
     }
@@ -179,19 +173,12 @@ bool valid_span(const void* p, uint64_t offset, uint64_t count, uint64_t element
     const uint64_t max = static_cast<uint64_t>(std::numeric_limits<size_t>::max());
     return p != nullptr && count != 0u && offset <= max && count <= (max - offset) / element;
 }
-const float* input_at(const void* p, uint64_t offset) {
-    return reinterpret_cast<const float*>(static_cast<const unsigned char*>(p) + offset);
-}
-float* output_at(void* p, uint64_t offset) {
-    return reinterpret_cast<float*>(static_cast<unsigned char*>(p) + offset);
-}
-bool positive_finite(float value) { return std::isfinite(value) && value > 0.0f; }
 }  // namespace
 
 extern "C" int32_t atlas_hip_unweighted_rms_v1(const void* input, uint64_t input_offset, uint64_t rows,
                                                uint64_t features, float epsilon, uint32_t bf16_rounding,
                                                void* output, uint64_t output_offset) {
-    if (rows == 0u || features == 0u || rows > UINT64_MAX / features || !positive_finite(epsilon) ||
+    if (rows == 0u || features == 0u || rows > UINT64_MAX / features || !atlas_positive_finite(epsilon) ||
         bf16_rounding > 1u) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
@@ -199,8 +186,8 @@ extern "C" int32_t atlas_hip_unweighted_rms_v1(const void* input, uint64_t input
     if (!valid_span(input, input_offset, count, 4u) || !valid_span(output, output_offset, count, 4u)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    return ATLAS_HIP_LAUNCH(unweighted_rms, dim3(static_cast<uint32_t>(rows < kMaxGrid ? rows : kMaxGrid)), dim3(kThreads), 0, nullptr, input_at(input, input_offset), rows,
-                       features, epsilon, bf16_rounding, output_at(output, output_offset));
+    return ATLAS_HIP_LAUNCH(unweighted_rms, dim3(static_cast<uint32_t>(rows < atlas_max_grid ? rows : atlas_max_grid)), dim3(kThreads), 0, nullptr, atlas_input_at(input, input_offset), rows,
+                       features, epsilon, bf16_rounding, atlas_output_at(output, output_offset));
 }
 
 extern "C" int32_t atlas_hip_tail_rotary_v1(const void* input, uint64_t input_offset, uint64_t rows,
@@ -218,9 +205,9 @@ extern "C" int32_t atlas_hip_tail_rotary_v1(const void* input, uint64_t input_of
     }
     Frequencies frequencies;
     for (uint64_t i = 0; i < kMaxPairs; ++i) frequencies.values[i] = i < pairs ? inverse_frequencies[i] : 0.0f;
-    return ATLAS_HIP_LAUNCH(tail_rotary, dim3(grid_for(rows * (width - dims + pairs))), dim3(kThreads), 0, nullptr, input_at(input, input_offset), rows, width,
+    return ATLAS_HIP_LAUNCH(tail_rotary, dim3(grid_for(rows * (width - dims + pairs))), dim3(kThreads), 0, nullptr, atlas_input_at(input, input_offset), rows, width,
                        dims, pairs, static_cast<float>(position), inverse, frequencies,
-                       output_at(output, output_offset));
+                       atlas_output_at(output, output_offset));
 }
 
 extern "C" int32_t atlas_hip_sink_attention_v1(const void* query, uint64_t query_offset, const void* keys,
@@ -229,7 +216,7 @@ extern "C" int32_t atlas_hip_sink_attention_v1(const void* query, uint64_t query
                                                uint64_t key_count, float scale, uint32_t bf16_rounding,
                                                void* output, uint64_t output_offset) {
     if ((sink_dtype != 1u && sink_dtype != 2u) || heads == 0u || head_dim == 0u || key_count == 0u ||
-        heads > UINT64_MAX / head_dim || key_count > UINT64_MAX / head_dim || !positive_finite(scale) ||
+        heads > UINT64_MAX / head_dim || key_count > UINT64_MAX / head_dim || !atlas_positive_finite(scale) ||
         bf16_rounding > 1u) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
@@ -239,8 +226,8 @@ extern "C" int32_t atlas_hip_sink_attention_v1(const void* query, uint64_t query
         !valid_span(output, output_offset, heads * head_dim, 4u)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    return ATLAS_HIP_LAUNCH(sink_attention, dim3(static_cast<uint32_t>(heads < kMaxGrid ? heads : kMaxGrid)), dim3(kThreads), 0, nullptr, input_at(query, query_offset),
-                       input_at(keys, key_offset),
+    return ATLAS_HIP_LAUNCH(sink_attention, dim3(static_cast<uint32_t>(heads < atlas_max_grid ? heads : atlas_max_grid)), dim3(kThreads), 0, nullptr, atlas_input_at(query, query_offset),
+                       atlas_input_at(keys, key_offset),
                        static_cast<const unsigned char*>(sinks) + sink_offset, sink_dtype, heads, head_dim,
-                       key_count, scale, bf16_rounding, output_at(output, output_offset));
+                       key_count, scale, bf16_rounding, atlas_output_at(output, output_offset));
 }

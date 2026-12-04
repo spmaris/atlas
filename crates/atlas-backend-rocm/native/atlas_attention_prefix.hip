@@ -1,4 +1,5 @@
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_helpers.h"
 #include "atlas_hip_launch.h"
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_math.h"
@@ -60,25 +61,19 @@ bool valid_span(const void* p, uint64_t offset, uint64_t count, uint64_t element
     const uint64_t max = static_cast<uint64_t>(std::numeric_limits<size_t>::max());
     return p != nullptr && count != 0u && offset <= max && count <= (max - offset) / element;
 }
-const float* input_at(const void* p, uint64_t offset) {
-    return reinterpret_cast<const float*>(static_cast<const unsigned char*>(p) + offset);
-}
-float* output_at(void* p, uint64_t offset) {
-    return reinterpret_cast<float*>(static_cast<unsigned char*>(p) + offset);
-}
 }
 extern "C" int32_t atlas_hip_rms_v1(const void* input, uint64_t io, const void* weights,
     uint64_t wo, uint64_t n, uint32_t dtype, float epsilon, void* output, uint64_t oo) {
     if ((dtype != 1u && dtype != 2u) || !std::isfinite(epsilon) || epsilon <= 0.0f ||
         !valid_span(input,io,n,4u) || !valid_span(weights,wo,n,dtype == 1u ? 4u : 2u) || !valid_span(output,oo,n,4u)) return static_cast<int32_t>(hipErrorInvalidValue);
-    return ATLAS_HIP_LAUNCH(rms,dim3(1),dim3(ATLAS_DOT_THREADS),0,nullptr,input_at(input,io),static_cast<const unsigned char*>(weights)+wo,n,dtype,epsilon,output_at(output,oo));
+    return ATLAS_HIP_LAUNCH(rms,dim3(1),dim3(ATLAS_DOT_THREADS),0,nullptr,atlas_input_at(input,io),static_cast<const unsigned char*>(weights)+wo,n,dtype,epsilon,atlas_output_at(output,oo));
 }
 extern "C" int32_t atlas_hip_rotary_v1(const void* input, uint64_t io, uint64_t heads,
     uint64_t width, uint64_t dims, float base, uint64_t position, void* output, uint64_t oo) {
     if (heads == 0u || width == 0u || heads > UINT64_MAX / width || dims == 0u || dims % 2u != 0u || dims > width || !std::isfinite(base) || base <= 1.0f || position > 16777216u) return static_cast<int32_t>(hipErrorInvalidValue);
     const uint64_t n = heads * width;
     if (!valid_span(input,io,n,4u) || !valid_span(output,oo,n,4u)) return static_cast<int32_t>(hipErrorInvalidValue);
-    return ATLAS_HIP_LAUNCH(rotary,dim3(1),dim3(1),0,nullptr,input_at(input,io),n,width,dims,base,position,output_at(output,oo));
+    return ATLAS_HIP_LAUNCH(rotary,dim3(1),dim3(1),0,nullptr,atlas_input_at(input,io),n,width,dims,base,position,atlas_output_at(output,oo));
 }
 extern "C" int32_t atlas_hip_attention_prefix_v1(const void* q, uint64_t qo,
     const void* k, uint64_t ko, const void* v, uint64_t vo, uint64_t heads,
@@ -86,13 +81,13 @@ extern "C" int32_t atlas_hip_attention_prefix_v1(const void* q, uint64_t qo,
     if (heads == 0u || width == 0u || heads > UINT64_MAX / width) return static_cast<int32_t>(hipErrorInvalidValue);
     const uint64_t n = heads * width;
     if (!valid_span(q,qo,n,4u) || !valid_span(k,ko,n,4u) || !valid_span(v,vo,n,4u) || !valid_span(output,oo,n,4u)) return static_cast<int32_t>(hipErrorInvalidValue);
-    return ATLAS_HIP_LAUNCH(attention,dim3(1),dim3(1),0,nullptr,input_at(q,qo),input_at(k,ko),input_at(v,vo),heads,width,output_at(output,oo));
+    return ATLAS_HIP_LAUNCH(attention,dim3(1),dim3(1),0,nullptr,atlas_input_at(q,qo),atlas_input_at(k,ko),atlas_input_at(v,vo),heads,width,atlas_output_at(output,oo));
 }
 extern "C" int32_t atlas_hip_residual_v1(const void* left, uint64_t lo,
     const void* right, uint64_t ro, uint64_t n, void* output, uint64_t oo) {
     if (!valid_span(left,lo,n,4u) || !valid_span(right,ro,n,4u) || !valid_span(output,oo,n,4u)) return static_cast<int32_t>(hipErrorInvalidValue);
     constexpr uint32_t threads = 256u;
-    const uint64_t wanted = n / threads + (n % threads != 0u ? 1u : 0u);
+    const uint64_t wanted = atlas_ceil_div(n, threads);
     const uint32_t grid = static_cast<uint32_t>(wanted < 65535u ? wanted : 65535u);
-    return ATLAS_HIP_LAUNCH(residual,dim3(grid),dim3(threads),0,nullptr,input_at(left,lo),input_at(right,ro),n,output_at(output,oo));
+    return ATLAS_HIP_LAUNCH(residual,dim3(grid),dim3(threads),0,nullptr,atlas_input_at(left,lo),atlas_input_at(right,ro),n,atlas_output_at(output,oo));
 }

@@ -1,4 +1,5 @@
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_helpers.h"
 #include "atlas_hip_launch.h"
 #include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
@@ -17,7 +18,6 @@
 
 namespace {
 constexpr uint32_t kThreads = 128u;
-constexpr uint64_t kMaxGrid = 65535u;
 
 struct Planes {
     const float* previous_values;  // null for group 0
@@ -74,9 +74,6 @@ bool valid_span(const void* p, uint64_t offset, uint64_t count, uint64_t element
     const uint64_t max = static_cast<uint64_t>(std::numeric_limits<size_t>::max());
     return p != nullptr && count != 0u && offset <= max && count <= (max - offset) / element;
 }
-const unsigned char* bytes_at(const void* p, uint64_t offset) {
-    return static_cast<const unsigned char*>(p) + offset;
-}
 }  // namespace
 
 extern "C" int32_t atlas_hip_overlapped_compressor_pool_v1(
@@ -99,17 +96,17 @@ extern "C" int32_t atlas_hip_overlapped_compressor_pool_v1(
     }
     Planes planes;
     planes.previous_values =
-        has_previous ? reinterpret_cast<const float*>(bytes_at(previous_values, previous_value_offset)) : nullptr;
+        has_previous ? reinterpret_cast<const float*>(atlas_bytes_at(previous_values, previous_value_offset)) : nullptr;
     planes.previous_scores =
-        has_previous ? reinterpret_cast<const float*>(bytes_at(previous_scores, previous_score_offset)) : nullptr;
-    planes.values = reinterpret_cast<const float*>(bytes_at(values, value_offset));
-    planes.scores = reinterpret_cast<const float*>(bytes_at(scores, score_offset));
-    planes.bias = bytes_at(bias, bias_offset);
+        has_previous ? reinterpret_cast<const float*>(atlas_bytes_at(previous_scores, previous_score_offset)) : nullptr;
+    planes.values = reinterpret_cast<const float*>(atlas_bytes_at(values, value_offset));
+    planes.scores = reinterpret_cast<const float*>(atlas_bytes_at(scores, score_offset));
+    planes.bias = atlas_bytes_at(bias, bias_offset);
     planes.bf16 = bias_bf16;
     planes.ratio = ratio;
     planes.head_dim = head_dim;
-    const uint64_t blocks = head_dim / kThreads + (head_dim % kThreads != 0u ? 1u : 0u);
-    const uint32_t grid = static_cast<uint32_t>(blocks < kMaxGrid ? blocks : kMaxGrid);
+    const uint64_t blocks = atlas_ceil_div(head_dim, kThreads);
+    const uint32_t grid = static_cast<uint32_t>(blocks < atlas_max_grid ? blocks : atlas_max_grid);
     return ATLAS_HIP_LAUNCH(overlapped_compressor_pool, dim3(grid), dim3(kThreads), 0, nullptr, planes,
                        reinterpret_cast<float*>(static_cast<unsigned char*>(output) + output_offset));
 }

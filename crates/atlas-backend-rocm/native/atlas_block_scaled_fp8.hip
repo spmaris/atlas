@@ -1,5 +1,6 @@
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_helpers.h"
 #include "atlas_hip_launch.h"
 #include <hip/hip_runtime.h>
 #include <limits>
@@ -9,19 +10,6 @@
 #pragma clang fp contract(off)
 
 namespace {
-__device__ float decode_e4m3(unsigned code) {
-    if ((code & 0x7fu) == 0x7fu) return __uint_as_float(0x7fc00000u);
-    const unsigned exponent = (code >> 3u) & 15u;
-    const unsigned mantissa = code & 7u;
-    const unsigned sign = (code & 0x80u) << 24u;
-    if (exponent == 0u) {
-        // mantissa/8 * 2^-6; 2^-9 is the f32 pattern 0x3b000000. Exact.
-        const float magnitude = __fmul_rn(static_cast<float>(mantissa), __uint_as_float(0x3b000000u));
-        return __uint_as_float(__float_as_uint(magnitude) | sign);
-    }
-    return __uint_as_float(sign | ((exponent + 120u) << 23u) | (mantissa << 20u));
-}
-
 __device__ float decode_ue8m0(unsigned encoded) {
     if (encoded == 0u) return __uint_as_float(0x00400000u);
     if (encoded == 255u) return __uint_as_float(0x7fc00000u);
@@ -51,8 +39,10 @@ __global__ void block_scaled_fp8_linear(const float* x, const float* activation_
                                         uint64_t columns, uint64_t rows, uint64_t scale_columns,
                                         bool staged, float* y) {
     __shared__ uint4 stage[ATLAS_DOT_THREADS * STAGED_STRIDE / 16u];
+    // atlas_decode_e4m3 of every code, computed once per GPU block by the same function (one code per
+    // thread, ATLAS_DOT_THREADS == 256 codes), so a lookup returns the identical bits.
     __shared__ float decoded[256];
-    decoded[threadIdx.x] = decode_e4m3(threadIdx.x);
+    decoded[threadIdx.x] = atlas_decode_e4m3(threadIdx.x);
     const uint64_t first_row = static_cast<uint64_t>(blockIdx.x) * atlas_rows_per_group(scale_columns);
     if (staged) {
         // scale_columns <= ATLAS_DOT_THREADS here, so the group is whole rows of full blocks.
@@ -109,8 +99,8 @@ int32_t launch(const void* input, uint64_t input_offset, const void* activation_
         columns > UINT64_MAX / rows) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    const uint64_t scale_columns = columns / 128u + (columns % 128u != 0u);
-    const uint64_t scale_rows = rows / 128u + (rows % 128u != 0u);
+    const uint64_t scale_columns = atlas_ceil_div(columns, 128u);
+    const uint64_t scale_rows = atlas_ceil_div(rows, 128u);
     if (columns * rows > max_size - weight_offset || scale_rows * scale_columns > max_size - scale_offset ||
         columns > (max_size - input_offset) / 4u || rows > (max_size - output_offset) / 4u) {
         return static_cast<int32_t>(hipErrorInvalidValue);
@@ -119,7 +109,7 @@ int32_t launch(const void* input, uint64_t input_offset, const void* activation_
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
     const uint64_t per_group = atlas_rows_per_group(scale_columns);
-    const uint64_t grid = rows / per_group + (rows % per_group != 0u);
+    const uint64_t grid = atlas_ceil_div(rows, per_group);
     if (grid > UINT32_MAX) return static_cast<int32_t>(hipErrorInvalidConfiguration);
     const float* x = reinterpret_cast<const float*>(static_cast<const unsigned char*>(input) + input_offset);
     const unsigned char* w = static_cast<const unsigned char*>(weights) + weight_offset;

@@ -1,6 +1,7 @@
 #include "atlas_hip_bf16.h"
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_helpers.h"
 #include "atlas_hip_launch.h"
 #include <hip/hip_runtime.h>
 #include <limits>
@@ -122,12 +123,6 @@ bool valid_span(const void* p, uint64_t offset, uint64_t count) {
     const uint64_t max = static_cast<uint64_t>(std::numeric_limits<size_t>::max());
     return p != nullptr && count != 0u && offset <= max && count <= (max - offset) / 4u;
 }
-float* float_at(void* p, uint64_t offset) {
-    return reinterpret_cast<float*>(static_cast<unsigned char*>(p) + offset);
-}
-const float* float_at(const void* p, uint64_t offset) {
-    return reinterpret_cast<const float*>(static_cast<const unsigned char*>(p) + offset);
-}
 }  // namespace
 
 extern "C" int32_t atlas_hip_hadamard_fp4_v1(void* span, uint64_t offset, uint64_t rows, uint64_t row_len,
@@ -138,7 +133,7 @@ extern "C" int32_t atlas_hip_hadamard_fp4_v1(void* span, uint64_t offset, uint64
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
     return ATLAS_HIP_LAUNCH(hadamard_fp4, dim3(static_cast<uint32_t>(rows)), dim3(static_cast<uint32_t>(row_len)), 0,
-                       nullptr, float_at(span, offset), static_cast<uint32_t>(row_len), scale, qat);
+                       nullptr, atlas_float_at(span, offset), static_cast<uint32_t>(row_len), scale, qat);
 }
 
 extern "C" int32_t atlas_hip_indexer_score_v1(const void* query, uint64_t query_offset, const void* weights,
@@ -152,6 +147,6 @@ extern "C" int32_t atlas_hip_indexer_score_v1(const void* query, uint64_t query_
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
     return ATLAS_HIP_LAUNCH(indexer_score, dim3(static_cast<uint32_t>(row_count)), dim3(kScoreThreads), 0, nullptr,
-                       float_at(query, query_offset), float_at(weights, weight_offset), float_at(rows, rows_offset),
-                       heads, head_dim, qat, float_at(output, output_offset));
+                       atlas_float_at(query, query_offset), atlas_float_at(weights, weight_offset), atlas_float_at(rows, rows_offset),
+                       heads, head_dim, qat, atlas_float_at(output, output_offset));
 }

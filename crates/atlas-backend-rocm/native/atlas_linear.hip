@@ -1,5 +1,6 @@
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_helpers.h"
 #include "atlas_hip_launch.h"
 #include <hip/hip_runtime.h>
 #include <limits>
@@ -69,9 +70,9 @@ extern "C" int32_t atlas_hip_linear_to_f32_v1(
         (dtype != 1u && dtype != 2u) || input_offset > max_size || weight_offset > max_size || output_offset > max_size) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    const uint64_t blocks = columns / ATLAS_DOT_BLOCK + (columns % ATLAS_DOT_BLOCK != 0u);
+    const uint64_t blocks = atlas_ceil_div(columns, ATLAS_DOT_BLOCK);
     const uint64_t per_group = atlas_rows_per_group(blocks);
-    const uint64_t grid = rows / per_group + (rows % per_group != 0);
+    const uint64_t grid = atlas_ceil_div(rows, per_group);
     if (grid > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max())) return static_cast<int32_t>(hipErrorInvalidConfiguration);
     const float* x = reinterpret_cast<const float*>(static_cast<const unsigned char*>(input) + input_offset);
     const unsigned char* w = static_cast<const unsigned char*>(weights) + weight_offset;

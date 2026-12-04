@@ -1,4 +1,5 @@
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_helpers.h"
 #include "atlas_hip_launch.h"
 #include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
@@ -55,12 +56,6 @@ bool valid_span(const void* p, uint64_t offset, uint64_t count, uint64_t element
     const uint64_t max = static_cast<uint64_t>(std::numeric_limits<size_t>::max());
     return p != nullptr && count != 0u && offset <= max && count <= (max - offset) / element;
 }
-const float* input_at(const void* p, uint64_t offset) {
-    return reinterpret_cast<const float*>(static_cast<const unsigned char*>(p) + offset);
-}
-float* output_at(void* p, uint64_t offset) {
-    return reinterpret_cast<float*>(static_cast<unsigned char*>(p) + offset);
-}
 }  // namespace
 
 extern "C" int32_t atlas_hip_prefix_attention_v1(const void* query, uint64_t query_offset,
@@ -76,7 +71,7 @@ extern "C" int32_t atlas_hip_prefix_attention_v1(const void* query, uint64_t que
         !valid_span(values, value_offset, plane, 4u) || !valid_span(output, output_offset, row, 4u)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    return ATLAS_HIP_LAUNCH(prefix_attention, dim3(1), dim3(1), 0, nullptr, input_at(query, query_offset),
-                       input_at(keys, key_offset), input_at(values, value_offset), heads, head_dim,
-                       key_count, output_at(output, output_offset));
+    return ATLAS_HIP_LAUNCH(prefix_attention, dim3(1), dim3(1), 0, nullptr, atlas_input_at(query, query_offset),
+                       atlas_input_at(keys, key_offset), atlas_input_at(values, value_offset), heads, head_dim,
+                       key_count, atlas_output_at(output, output_offset));
 }

@@ -1,4 +1,5 @@
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_helpers.h"
 #include "atlas_hip_launch.h"
 #include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
@@ -16,7 +17,6 @@
 
 namespace {
 constexpr uint32_t kThreads = 128u;
-constexpr uint64_t kMaxGrid = 65535u;
 
 __device__ float bias_at(const void* bias, uint32_t bf16, uint64_t index) {
     if (bf16 == 0u) return static_cast<const float*>(bias)[index];
@@ -52,9 +52,6 @@ bool valid_span(const void* p, uint64_t offset, uint64_t count, uint64_t element
     const uint64_t max = static_cast<uint64_t>(std::numeric_limits<size_t>::max());
     return p != nullptr && count != 0u && offset <= max && count <= (max - offset) / element;
 }
-const unsigned char* bytes_at(const void* p, uint64_t offset) {
-    return static_cast<const unsigned char*>(p) + offset;
-}
 }  // namespace
 
 extern "C" int32_t atlas_hip_compressor_pool_v1(const void* values, uint64_t value_offset,
@@ -70,12 +67,12 @@ extern "C" int32_t atlas_hip_compressor_pool_v1(const void* values, uint64_t val
         !valid_span(output, output_offset, width, 4u)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    const uint64_t blocks = width / kThreads + (width % kThreads != 0u ? 1u : 0u);
-    const uint32_t grid = static_cast<uint32_t>(blocks < kMaxGrid ? blocks : kMaxGrid);
+    const uint64_t blocks = atlas_ceil_div(width, kThreads);
+    const uint32_t grid = static_cast<uint32_t>(blocks < atlas_max_grid ? blocks : atlas_max_grid);
     return ATLAS_HIP_LAUNCH(compressor_pool, dim3(grid), dim3(kThreads), 0, nullptr,
-                       reinterpret_cast<const float*>(bytes_at(values, value_offset)),
-                       reinterpret_cast<const float*>(bytes_at(scores, score_offset)),
-                       static_cast<const void*>(bytes_at(bias, bias_offset)), bias_bf16, ratio,
+                       reinterpret_cast<const float*>(atlas_bytes_at(values, value_offset)),
+                       reinterpret_cast<const float*>(atlas_bytes_at(scores, score_offset)),
+                       static_cast<const void*>(atlas_bytes_at(bias, bias_offset)), bias_bf16, ratio,
                        width,
                        reinterpret_cast<float*>(static_cast<unsigned char*>(output) + output_offset));
 }

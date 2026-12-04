@@ -1,5 +1,6 @@
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_helpers.h"
 #include "atlas_hip_launch.h"
 #include "atlas_hip_math.h"
 #include <hip/hip_runtime.h>
@@ -17,17 +18,13 @@
 namespace {
 constexpr uint32_t kThreads = ATLAS_DOT_THREADS;
 
-__device__ float dot_blocked(const float* a, const float* b, uint64_t n) {
-    return atlas_block_dot(n, [=](uint64_t k) { return __fmul_rn(a[k], b[k]); });
-}
-
 __device__ float sigmoid_f(float x) {
     return __fdiv_rn(1.0f, __fadd_rn(1.0f, atlas_exp_rounded(-x)));
 }
 
 // rsqrt(mean(x^2) + eps) as 1 / sqrt, over the flattened streams.
 __device__ float norm_factor(const float* x, uint64_t n, float eps) {
-    const float mean = __fdiv_rn(dot_blocked(x, x, n), static_cast<float>(n));
+    const float mean = __fdiv_rn(atlas_dot_blocked(x, x, n), static_cast<float>(n));
     // sqrtf, not __fsqrt_rn: in this toolchain __fsqrt_rn is the native v_sqrt_f32, which is
     // not correctly rounded, while sqrtf lowers to the correctly rounded sequence.
     return __fdiv_rn(1.0f, sqrtf(__fadd_rn(mean, eps)));
@@ -67,7 +64,7 @@ __global__ void hyper_connection_mixes(const float* x, const float* w, uint64_t 
                                        float norm_eps, float* coefficients) {
     const uint64_t flat = streams * hidden;
     const float factor = norm_factor(x, flat, norm_eps);
-    const float mix = __fmul_rn(dot_blocked(w + static_cast<uint64_t>(blockIdx.x) * flat, x, flat), factor);
+    const float mix = __fmul_rn(atlas_dot_blocked(w + static_cast<uint64_t>(blockIdx.x) * flat, x, flat), factor);
     if (threadIdx.x == 0u) coefficients[blockIdx.x] = mix;
 }
 
@@ -142,7 +139,7 @@ __global__ void hyper_connection_head(const float* x, const float* w, const floa
     const uint64_t flat = streams * hidden;
     const float factor = norm_factor(x, flat, norm_eps);
     for (uint64_t h = 0; h < streams; ++h) {
-        const float mix = dot_blocked(w + h * flat, x, flat);
+        const float mix = atlas_dot_blocked(w + h * flat, x, flat);
         const float argument = __fadd_rn(__fmul_rn(__fmul_rn(mix, factor), scale[0]), base[h]);
         accumulate_stream(y, x, h, hidden, __fadd_rn(sigmoid_f(argument), hc_eps));
     }
@@ -164,14 +161,6 @@ bool geometry(uint64_t streams, uint64_t hidden, uint64_t* flat, uint64_t* mixes
     return streams <= UINT64_MAX / streams && streams * streams <= UINT64_MAX - streams;
 }
 
-bool positive_finite(float value) { return std::isfinite(value) && value > 0.0f; }
-
-const float* input_at(const void* p, uint64_t offset) {
-    return reinterpret_cast<const float*>(static_cast<const unsigned char*>(p) + offset);
-}
-float* output_at(void* p, uint64_t offset) {
-    return reinterpret_cast<float*>(static_cast<unsigned char*>(p) + offset);
-}
 }
 
 extern "C" int32_t atlas_hip_hyper_connection_coefficients_v1(
@@ -181,19 +170,19 @@ extern "C" int32_t atlas_hip_hyper_connection_coefficients_v1(
     void* coefficients, uint64_t coefficient_offset) {
     uint64_t flat = 0, mixes = 0, matrix = 0;
     if (!geometry(stream_count, hidden, &flat, &mixes, &matrix) || iterations == 0u ||
-        !positive_finite(norm_eps) || !positive_finite(hc_eps) ||
+        !atlas_positive_finite(norm_eps) || !atlas_positive_finite(hc_eps) ||
         !span(streams, streams_offset, flat) || !span(hc_fn, fn_offset, matrix) ||
         !span(base, base_offset, mixes) || !span(scale, scale_offset, 3u) ||
         !span(coefficients, coefficient_offset, 2u * stream_count + stream_count * stream_count)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
     if (mixes > UINT32_MAX) return static_cast<int32_t>(hipErrorInvalidConfiguration);
-    float* output = output_at(coefficients, coefficient_offset);
+    float* output = atlas_output_at(coefficients, coefficient_offset);
     const int32_t first = ATLAS_HIP_LAUNCH(hyper_connection_mixes, dim3(static_cast<uint32_t>(mixes)), dim3(kThreads), 0, nullptr,
-        input_at(streams, streams_offset), input_at(hc_fn, fn_offset), stream_count, hidden, norm_eps, output);
+        atlas_input_at(streams, streams_offset), atlas_input_at(hc_fn, fn_offset), stream_count, hidden, norm_eps, output);
     if (first != static_cast<int32_t>(hipSuccess)) return first;
     return ATLAS_HIP_LAUNCH(hyper_connection_finish, dim3(1), dim3(kThreads), 0, nullptr,
-        input_at(base, base_offset), input_at(scale, scale_offset), stream_count, iterations, hc_eps, output);
+        atlas_input_at(base, base_offset), atlas_input_at(scale, scale_offset), stream_count, iterations, hc_eps, output);
 }
 
 extern "C" int32_t atlas_hip_hyper_connection_mix_v1(
@@ -207,11 +196,11 @@ extern "C" int32_t atlas_hip_hyper_connection_mix_v1(
         !span(mixed, mixed_offset, hidden)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    const uint64_t grid = hidden / kThreads + (hidden % kThreads != 0u ? 1u : 0u);
+    const uint64_t grid = atlas_ceil_div(hidden, kThreads);
     if (grid > UINT32_MAX) return static_cast<int32_t>(hipErrorInvalidConfiguration);
     return ATLAS_HIP_LAUNCH(hyper_connection_mix, dim3(static_cast<uint32_t>(grid)), dim3(kThreads), 0, nullptr,
-        input_at(streams, streams_offset), input_at(coefficients, coefficient_offset), stream_count,
-        hidden, output_at(mixed, mixed_offset));
+        atlas_input_at(streams, streams_offset), atlas_input_at(coefficients, coefficient_offset), stream_count,
+        hidden, atlas_output_at(mixed, mixed_offset));
 }
 
 extern "C" int32_t atlas_hip_hyper_connection_post_v1(
@@ -225,12 +214,12 @@ extern "C" int32_t atlas_hip_hyper_connection_post_v1(
         !span(output, output_offset, flat)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    const uint64_t grid = flat / kThreads + (flat % kThreads != 0u ? 1u : 0u);
+    const uint64_t grid = atlas_ceil_div(flat, kThreads);
     if (grid > UINT32_MAX) return static_cast<int32_t>(hipErrorInvalidConfiguration);
     return ATLAS_HIP_LAUNCH(hyper_connection_post, dim3(static_cast<uint32_t>(grid)), dim3(kThreads), 0, nullptr,
-        input_at(sublayer, sublayer_offset), input_at(residual, residual_offset),
-        input_at(coefficients, coefficient_offset), stream_count, hidden,
-        output_at(output, output_offset));
+        atlas_input_at(sublayer, sublayer_offset), atlas_input_at(residual, residual_offset),
+        atlas_input_at(coefficients, coefficient_offset), stream_count, hidden,
+        atlas_output_at(output, output_offset));
 }
 
 extern "C" int32_t atlas_hip_hyper_connection_head_v1(
@@ -240,7 +229,7 @@ extern "C" int32_t atlas_hip_hyper_connection_head_v1(
     void* output, uint64_t output_offset) {
     uint64_t flat = 0, mixes = 0, matrix = 0;
     if (!geometry(stream_count, hidden, &flat, &mixes, &matrix) ||
-        !positive_finite(norm_eps) || !positive_finite(hc_eps) ||
+        !atlas_positive_finite(norm_eps) || !atlas_positive_finite(hc_eps) ||
         !span(streams, streams_offset, flat) ||
         stream_count > UINT64_MAX / flat || !span(hc_fn, fn_offset, stream_count * flat) ||
         !span(base, base_offset, stream_count) || !span(scale, scale_offset, 1u) ||
@@ -248,7 +237,7 @@ extern "C" int32_t atlas_hip_hyper_connection_head_v1(
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
     return ATLAS_HIP_LAUNCH(hyper_connection_head, dim3(1), dim3(kThreads), 0, nullptr,
-        input_at(streams, streams_offset), input_at(hc_fn, fn_offset), input_at(base, base_offset),
-        input_at(scale, scale_offset), stream_count, hidden, norm_eps, hc_eps,
-        output_at(output, output_offset));
+        atlas_input_at(streams, streams_offset), atlas_input_at(hc_fn, fn_offset), atlas_input_at(base, base_offset),
+        atlas_input_at(scale, scale_offset), stream_count, hidden, norm_eps, hc_eps,
+        atlas_output_at(output, output_offset));
 }

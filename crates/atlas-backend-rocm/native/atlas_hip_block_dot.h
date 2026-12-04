@@ -101,4 +101,10 @@ __device__ inline void atlas_row_block_dot(uint64_t rows, uint64_t blocks, Term 
     if (threadIdx.x == 0u) y[row] = accumulator;
 }
 
+// dot(a, b) with the reference blocked order, computed by the whole thread block (every thread of
+// the block must call it and receives the total).
+__device__ inline float atlas_dot_blocked(const float* a, const float* b, uint64_t n) {
+    return atlas_block_dot(n, [=](uint64_t k) { return __fmul_rn(a[k], b[k]); });
+}
+
 #endif

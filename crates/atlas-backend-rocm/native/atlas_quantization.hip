@@ -1,5 +1,6 @@
 #include "atlas_hip_bf16.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_helpers.h"
 #include "atlas_hip_launch.h"
 #include <hip/hip_runtime.h>
 #include <limits>
@@ -17,18 +18,6 @@ constexpr float kFp8Max = 448.0f;
 constexpr float kAmaxFloor = 1e-4f;
 // 1 / 448 rounded to f32 (0x3b124925), the constant the quantization kernel multiplies by.
 constexpr uint32_t kFp8MaxInvBits = 0x3b124925u;
-
-__device__ float decode_e4m3(unsigned code) {
-    if ((code & 0x7fu) == 0x7fu) return __uint_as_float(0x7fc00000u);
-    const unsigned exponent = (code >> 3u) & 15u;
-    const unsigned mantissa = code & 7u;
-    const unsigned sign = (code & 0x80u) << 24u;
-    if (exponent == 0u) {
-        const float magnitude = __fmul_rn(static_cast<float>(mantissa), __uint_as_float(0x3b000000u));
-        return __uint_as_float(__float_as_uint(magnitude) | sign);
-    }
-    return __uint_as_float(sign | ((exponent + 120u) << 23u) | (mantissa << 20u));
-}
 
 // Round-to-nearest-even with saturation to +-448; NaN is 0x7f; the sign is kept.
 __device__ unsigned encode_e4m3(float x) {
@@ -85,7 +74,7 @@ __device__ float quantise(float x, float scale) {
     } else if (v > kFp8Max) {
         v = kFp8Max;
     }
-    return decode_e4m3(encode_e4m3(v));
+    return atlas_decode_e4m3(encode_e4m3(v));
 }
 
 __global__ void activation_quant(const float* x, uint64_t elements, uint64_t block, float* y) {
@@ -121,13 +110,10 @@ bool valid_blocks(uint64_t elements, uint64_t block) {
     return elements != 0u && block != 0u && elements % block == 0u;
 }
 bool grid_of(uint64_t items, uint32_t threads, uint32_t* grid) {
-    const uint64_t blocks = items / threads + (items % threads != 0u);
+    const uint64_t blocks = atlas_ceil_div(items, threads);
     if (blocks > UINT32_MAX) return false;
     *grid = static_cast<uint32_t>(blocks);
     return true;
-}
-float* float_at(void* p, uint64_t offset) {
-    return reinterpret_cast<float*>(static_cast<unsigned char*>(p) + offset);
 }
 }  // namespace
 
@@ -145,7 +131,7 @@ extern "C" int32_t atlas_hip_activation_quant_v1(const void* input, uint64_t inp
     if (!grid_of(elements / block, threads, &grid)) return static_cast<int32_t>(hipErrorInvalidConfiguration);
     return ATLAS_HIP_LAUNCH(activation_quant, dim3(grid), dim3(threads), 0, nullptr,
                        reinterpret_cast<const float*>(static_cast<const unsigned char*>(input) + input_offset),
-                       elements, block, float_at(output, output_offset));
+                       elements, block, atlas_float_at(output, output_offset));
 }
 
 extern "C" int32_t atlas_hip_kv_fake_quant_v1(void* span, uint64_t offset, uint64_t elements, uint64_t block) {
@@ -155,7 +141,7 @@ extern "C" int32_t atlas_hip_kv_fake_quant_v1(void* span, uint64_t offset, uint6
     constexpr uint32_t threads = 64u;
     uint32_t grid = 0u;
     if (!grid_of(elements / block, threads, &grid)) return static_cast<int32_t>(hipErrorInvalidConfiguration);
-    return ATLAS_HIP_LAUNCH(kv_fake_quant, dim3(grid), dim3(threads), 0, nullptr, float_at(span, offset), elements,
+    return ATLAS_HIP_LAUNCH(kv_fake_quant, dim3(grid), dim3(threads), 0, nullptr, atlas_float_at(span, offset), elements,
                        block);
 }
 
@@ -164,5 +150,5 @@ extern "C" int32_t atlas_hip_bf16_round_v1(void* span, uint64_t offset, uint64_t
     constexpr uint32_t threads = 256u;
     uint32_t grid = 0u;
     if (!grid_of(elements, threads, &grid)) return static_cast<int32_t>(hipErrorInvalidConfiguration);
-    return ATLAS_HIP_LAUNCH(bf16_round, dim3(grid), dim3(threads), 0, nullptr, float_at(span, offset), elements);
+    return ATLAS_HIP_LAUNCH(bf16_round, dim3(grid), dim3(threads), 0, nullptr, atlas_float_at(span, offset), elements);
 }
