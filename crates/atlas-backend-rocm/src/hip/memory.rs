@@ -1,7 +1,7 @@
 use std::os::raw::c_void;
 
 use crate::{
-    ffi::{
+    hip::ffi::{
         atlas_hip_allocate_v1, atlas_hip_copy_d2h_v1, atlas_hip_copy_h2d_v1,
         atlas_hip_embedding_to_f32_v1, atlas_hip_set_device_v1, atlas_hip_synchronize_v1,
     },

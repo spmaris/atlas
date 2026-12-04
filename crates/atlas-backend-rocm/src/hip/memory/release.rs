@@ -1,5 +1,5 @@
 use super::{BackendError, DeviceMemoryOperation, RocmResource, bind_device};
-use crate::{ffi::atlas_hip_release_v1, hip_error_text};
+use crate::{hip::ffi::atlas_hip_release_v1, hip_error_text};
 
 pub(super) enum ReleaseFailure {
     /// Binding the device failed, so `hipFree` never ran. The resource is

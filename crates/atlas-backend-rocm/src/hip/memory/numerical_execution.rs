@@ -420,7 +420,7 @@ impl ScaleExecutionBackend for RocmDeviceMemory {
 }
 mod cache_operations;
 use super::*;
-use crate::ffi;
+use crate::hip::ffi;
 use atlas_backend::{
     NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive, RotaryParameters,
 };
