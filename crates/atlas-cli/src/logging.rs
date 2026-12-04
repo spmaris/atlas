@@ -3,6 +3,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use clap::ValueEnum;
 use thiserror::Error;
 use tracing_subscriber::EnvFilter;
 
@@ -12,6 +13,35 @@ pub(crate) enum LoggingError {
     InvalidFilter(#[source] tracing_subscriber::filter::ParseError),
     #[error("diagnostic subscriber initialization failed")]
     Initialization(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub(crate) enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
+}
+
+impl LogLevel {
+    pub(crate) const fn as_filter(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+            Self::Trace => "trace",
+        }
+    }
+}
+
+pub(crate) const fn resolved_log_level(explicit: Option<LogLevel>, is_chat: bool) -> LogLevel {
+    match explicit {
+        Some(level) => level,
+        None if is_chat => LogLevel::Warn,
+        None => LogLevel::Info,
+    }
 }
 
 pub(crate) fn initialize(filter: &str) -> Result<(), LoggingError> {
@@ -62,3 +92,6 @@ impl Write for GatedWriter {
         io::stderr().flush()
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -23,13 +23,24 @@ use clap::{Parser, Subcommand, ValueEnum};
 use crate::{
     chat::{self, ChatArgs},
     error::CliError,
+    logging::{LogLevel, resolved_log_level},
 };
 
 #[derive(Parser)]
 #[command(name = "atlas-cli", version, about = "Atlas architecture diagnostics")]
 pub struct Cli {
+    /// Log verbosity on standard error; chat defaults to warn, other commands to info.
+    #[arg(long, value_enum, global = true)]
+    log_level: Option<LogLevel>,
     #[command(subcommand)]
     command: Command,
+}
+
+impl Cli {
+    /// The filter the diagnostics subscriber starts with.
+    pub(crate) fn log_filter(&self) -> &'static str {
+        resolved_log_level(self.log_level, matches!(self.command, Command::Chat(_))).as_filter()
+    }
 }
 
 #[cfg(test)]
@@ -79,22 +90,27 @@ enum ModelChoice {
     Deepseek,
 }
 
-pub fn parse_and_run() -> Result<(), CliError> {
-    let cli = match Cli::try_parse() {
-        Ok(value) => value,
+/// Parses the command line. `Ok(None)` means help or version was printed and
+/// no command must run.
+pub fn parse_arguments() -> Result<Option<Cli>, CliError> {
+    match Cli::try_parse() {
+        Ok(value) => Ok(Some(value)),
         Err(source)
             if matches!(
                 source.kind(),
                 clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
             ) =>
         {
-            return match source.print() {
-                Ok(()) => Ok(()),
+            match source.print() {
+                Ok(()) => Ok(None),
                 Err(output) => Err(CliError::Output(output)),
-            };
+            }
         }
-        Err(source) => return Err(CliError::Arguments(source)),
-    };
+        Err(source) => Err(CliError::Arguments(source)),
+    }
+}
+
+pub fn run(cli: Cli) -> Result<(), CliError> {
     match cli.command {
         Command::Devices { backend, select } => run_devices(backend, select),
         Command::InspectCheckpoint { checkpoint } => run_inspect_checkpoint(&checkpoint),

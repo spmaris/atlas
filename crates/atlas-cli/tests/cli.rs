@@ -66,6 +66,29 @@ fn binary() -> &'static str {
 }
 
 #[test]
+fn log_level_is_accepted_before_and_after_the_subcommand() {
+    for arguments in [
+        &["--log-level", "debug", "devices", "--backend", "cpu"][..],
+        &["devices", "--backend", "cpu", "--log-level", "debug"][..],
+    ] {
+        let output = require_ok(Command::new(binary()).args(arguments).output());
+        assert!(output.status.success(), "{arguments:?}");
+    }
+}
+
+#[test]
+fn unknown_log_level_is_rejected() {
+    let output = require_ok(
+        Command::new(binary())
+            .args(["--log-level", "verbose", "devices", "--backend", "cpu"])
+            .output(),
+    );
+    let stderr = require_ok(String::from_utf8(output.stderr));
+    assert!(!output.status.success());
+    assert!(stderr.contains("verbose"), "{stderr}");
+}
+
+#[test]
 fn inspect_checkpoint_reports_shards_and_tensor_locations() {
     let (_directory, path) = checkpoint(&["weight".to_owned()]);
     let output = require_ok(

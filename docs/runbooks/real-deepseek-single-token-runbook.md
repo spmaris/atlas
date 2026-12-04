@@ -557,7 +557,8 @@ bytes (3,449,290,752 per store) of capacity; with the one-token derivation run 4
 `preparation_nanoseconds` (wall time of weight preparation, device synchronization excluded) is
 split into six measurement-only sub-timers, on `PreparationMeasurements`, `TokenSummary`, and the
 `selected weight resolution` and `token routing summary` events under the same names. They never
-change what is read, allocated or copied.
+change what is read, allocated or copied. For `atlas-cli chat`, these events need
+`--log-level info`, because chat logs only warnings and errors by default.
 
 | field | meaning |
 |---|---|

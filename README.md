@@ -27,6 +27,9 @@ Generation is greedy by default. `--temperature`, `--top-k` and `--top-p`
 switch the chat to seeded sampling (temperature defaults to 1.0); `--seed`
 (default 0, so a sampled chat is reproducible) needs one of them.
 
+The chat logs warnings and errors only by default. `--log-level info` restores
+the per-token events, which carry the timing fields.
+
 Single-position execution is checked against the oracle on real weights: under
 the upstream-QAT numerics policy the CPU reference backend and ROCm are both
 bit-identical to it. Real-model generation is checked against the oracle over
