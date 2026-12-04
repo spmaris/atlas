@@ -83,7 +83,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 wanted = wanted.saturating_add(expected.byte_len);
             }
         }
-        let mut budget = self.host_admission_bound(wanted);
+        let mut budget = self.weights.host_admission_bound(wanted);
         let mut selected: Vec<(WeightGroupId, usize)> = Vec::new();
         let mut tasks: Vec<(String, u64)> = Vec::new();
         for group in groups {

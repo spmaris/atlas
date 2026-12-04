@@ -1,5 +1,6 @@
 //! Opt-in eviction of routed expert weight groups under capacity pressure.
 
+use super::weight_residency::WeightResidency;
 use super::*;
 
 #[non_exhaustive]
@@ -94,54 +95,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
 
     #[must_use]
     pub const fn weight_eviction_policy(&self) -> WeightEvictionPolicy {
-        self.weights.eviction.policy
-    }
-
-    pub(super) fn protect_weight_groups(
-        &mut self,
-        groups: impl IntoIterator<Item = WeightGroupId>,
-    ) {
-        self.weights.eviction.protected = groups.into_iter().collect();
-    }
-
-    pub(super) fn host_admission_bound(&self, wanted: u64) -> u64 {
-        let mut bound = self.weights.host_store.available_bytes();
-        if bound >= wanted
-            || self.weights.eviction.policy != WeightEvictionPolicy::LeastRecentlyUsed
-        {
-            return bound;
-        }
-        for resident in self.weights.host_store.groups() {
-            let group = resident.group_id();
-            if !self.weights.eviction.routed.contains(&group)
-                || self.weights.eviction.protected.contains(&group)
-            {
-                continue;
-            }
-            bound = bound.saturating_add(resident.byte_len());
-            if bound >= wanted {
-                break;
-            }
-        }
-        bound
-    }
-
-    pub(super) fn clear_weight_protection(&mut self) {
-        self.weights.eviction.protected.clear();
-    }
-
-    pub(super) fn touch_weight_group(&mut self, group: WeightGroupId) {
-        let state = &mut self.weights.eviction;
-        if state.policy != WeightEvictionPolicy::LeastRecentlyUsed {
-            return;
-        }
-        state.clock = state.clock.saturating_add(1);
-        let old = state.stamps.insert(group, state.clock).unwrap_or(0);
-        for set in [&mut state.device_recency, &mut state.host_recency] {
-            if set.remove(&(old, group)) {
-                set.insert((state.clock, group));
-            }
-        }
+        self.weights.weight_eviction_policy()
     }
 
     pub(super) fn ensure_device_group_measured(
@@ -177,7 +131,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 }
                 other => {
                     if other.is_ok() {
-                        self.touch_weight_group(group);
+                        self.weights.touch_weight_group(group);
                         if self.weights.eviction.policy == WeightEvictionPolicy::LeastRecentlyUsed {
                             self.weights.eviction.index_resident(Tier::Device, group);
                         }
@@ -258,7 +212,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 }
                 other => {
                     if other.is_ok() {
-                        self.touch_weight_group(group);
+                        self.weights.touch_weight_group(group);
                         if self.weights.eviction.policy == WeightEvictionPolicy::LeastRecentlyUsed {
                             self.weights.eviction.index_resident(Tier::Host, group);
                         }
@@ -291,7 +245,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let mut victims = Vec::new();
         let mut freed = 0_u64;
         while freed < deficit {
-            let Some(victim) = self.choose_victim(tier, wanted, &victims) else {
+            let Some(victim) = self.weights.choose_victim(tier, wanted, &victims) else {
                 return Ok(false);
             };
             let bytes = match tier {
@@ -338,6 +292,56 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         );
         Ok(true)
     }
+}
+
+impl<A> WeightResidency<A> {
+    #[must_use]
+    pub(super) const fn weight_eviction_policy(&self) -> WeightEvictionPolicy {
+        self.eviction.policy
+    }
+
+    pub(super) fn protect_weight_groups(
+        &mut self,
+        groups: impl IntoIterator<Item = WeightGroupId>,
+    ) {
+        self.eviction.protected = groups.into_iter().collect();
+    }
+
+    pub(super) fn host_admission_bound(&self, wanted: u64) -> u64 {
+        let mut bound = self.host_store.available_bytes();
+        if bound >= wanted || self.eviction.policy != WeightEvictionPolicy::LeastRecentlyUsed {
+            return bound;
+        }
+        for resident in self.host_store.groups() {
+            let group = resident.group_id();
+            if !self.eviction.routed.contains(&group) || self.eviction.protected.contains(&group) {
+                continue;
+            }
+            bound = bound.saturating_add(resident.byte_len());
+            if bound >= wanted {
+                break;
+            }
+        }
+        bound
+    }
+
+    pub(super) fn clear_weight_protection(&mut self) {
+        self.eviction.protected.clear();
+    }
+
+    pub(super) fn touch_weight_group(&mut self, group: WeightGroupId) {
+        let state = &mut self.eviction;
+        if state.policy != WeightEvictionPolicy::LeastRecentlyUsed {
+            return;
+        }
+        state.clock = state.clock.saturating_add(1);
+        let old = state.stamps.insert(group, state.clock).unwrap_or(0);
+        for set in [&mut state.device_recency, &mut state.host_recency] {
+            if set.remove(&(old, group)) {
+                set.insert((state.clock, group));
+            }
+        }
+    }
 
     fn choose_victim(
         &mut self,
@@ -345,14 +349,14 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         wanted: WeightGroupId,
         chosen: &[WeightGroupId],
     ) -> Option<WeightGroupId> {
-        let state = &self.weights.eviction;
+        let state = &self.eviction;
         let mut stale = Vec::new();
         let mut found = None;
         for &(stamp, group) in state.recency(tier) {
             if group == wanted || state.protected.contains(&group) || chosen.contains(&group) {
                 continue;
             }
-            let Some(residency) = self.weights.residency.state(group) else {
+            let Some(residency) = self.residency.state(group) else {
                 continue;
             };
             let tier_state = match tier {
@@ -377,8 +381,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         }
         for key in stale {
             match tier {
-                Tier::Device => self.weights.eviction.device_recency.remove(&key),
-                Tier::Host => self.weights.eviction.host_recency.remove(&key),
+                Tier::Device => self.eviction.device_recency.remove(&key),
+                Tier::Host => self.eviction.host_recency.remove(&key),
             };
         }
         if found.is_some() {
@@ -388,7 +392,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Some(value) => value,
             None => return None,
         };
-        self.weights.eviction.index_resident(tier, scanned);
+        self.eviction.index_resident(tier, scanned);
         Some(scanned)
     }
 
@@ -399,13 +403,13 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         wanted: WeightGroupId,
         chosen: &[WeightGroupId],
     ) -> Option<WeightGroupId> {
-        let state = &self.weights.eviction;
+        let state = &self.eviction;
         let mut best: Option<(u64, WeightGroupId)> = None;
         for &group in &state.routed {
             if group == wanted || state.protected.contains(&group) || chosen.contains(&group) {
                 continue;
             }
-            let Some(residency) = self.weights.residency.state(group) else {
+            let Some(residency) = self.residency.state(group) else {
                 continue;
             };
             match tier {

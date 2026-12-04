@@ -201,7 +201,7 @@ impl crate::TokenExecution {
                     .flat_map(|op| op.required_weight_groups()),
             )
             .collect::<Vec<_>>();
-        runtime.protect_weight_groups(protected);
+        runtime.weights.protect_weight_groups(protected);
         let load_groups = actions
             .iter()
             .filter_map(|action| match action {
@@ -279,7 +279,7 @@ impl crate::TokenExecution {
             }
         }
         runtime.clear_payload_prefetch();
-        runtime.clear_weight_protection();
+        runtime.weights.clear_weight_protection();
         match primary {
             Some(e) => Err(e),
             None => Ok(decision),
