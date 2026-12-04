@@ -48,10 +48,18 @@ impl PayloadBufferPool {
     /// `PayloadBuffer::capacity_for(byte_len)` exactly, if any. A larger
     /// buffer is never returned.
     pub(super) fn take(&mut self, byte_len: u64) -> Option<PayloadBuffer> {
-        let needed = PayloadBuffer::capacity_for(byte_len)?;
-        let capacity = needed;
-        let list = self.buffers.get_mut(&capacity)?;
-        let buffer = list.pop()?;
+        let capacity = match PayloadBuffer::capacity_for(byte_len) {
+            Some(value) => value,
+            None => return None,
+        };
+        let list = match self.buffers.get_mut(&capacity) {
+            Some(value) => value,
+            None => return None,
+        };
+        let buffer = match list.pop() {
+            Some(value) => value,
+            None => return None,
+        };
         if list.is_empty() {
             self.buffers.remove(&capacity);
         }

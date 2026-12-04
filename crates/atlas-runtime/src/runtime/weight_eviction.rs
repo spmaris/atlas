@@ -380,7 +380,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         if found.is_some() {
             return found;
         }
-        let scanned = self.scan_for_victim(tier, wanted, chosen)?;
+        let scanned = match self.scan_for_victim(tier, wanted, chosen) {
+            Some(value) => value,
+            None => return None,
+        };
         self.weight_eviction.index_resident(tier, scanned);
         Some(scanned)
     }

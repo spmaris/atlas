@@ -20,8 +20,8 @@ cargo run --release -p atlas-cli --features rocm -- chat \
 
 Routed expert weights do not all fit in device memory, so the chat evicts the
 least recently used ones and reloads them from host memory or disk as needed.
-On a 24 GB GPU with 64 GB of host memory this runs at about five tokens per
-second once the caches are warm.
+On a 24 GB RX 7900 XTX with 64 GB of host memory this takes about 170 to 180 ms
+per generated token (roughly 5.5 tokens per second) once the caches are warm.
 
 Generation is greedy by default. `--temperature`, `--top-k` and `--top-p`
 switch the chat to seeded sampling (temperature defaults to 1.0); `--seed`

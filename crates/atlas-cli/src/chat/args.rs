@@ -1,6 +1,6 @@
 use std::{num::NonZeroUsize, path::PathBuf};
 
-use atlas_runtime::{SamplingConfig, StageSynchronization, TokenSelection};
+use atlas_runtime::{SamplingConfig, TokenSelection};
 use clap::{Args, ValueEnum};
 
 use crate::error::CliError;
@@ -59,24 +59,9 @@ pub struct ChatArgs {
     /// Needs --temperature, --top-k or --top-p.
     #[arg(long)]
     pub seed: Option<u64>,
-    #[arg(long, conflicts_with = "deferred_sync_experts_only")]
-    pub per_stage_sync: bool,
-    #[arg(long, hide = true)]
-    pub deferred_sync_experts_only: bool,
 }
 
 impl ChatArgs {
-    pub const fn stage_synchronization(&self) -> StageSynchronization {
-        if self.per_stage_sync {
-            StageSynchronization::PerStage
-        } else {
-            StageSynchronization::Deferred {
-                experts: true,
-                rest: !self.deferred_sync_experts_only,
-            }
-        }
-    }
-
     /// Greedy unless `--temperature`, `--top-k` or `--top-p` is given.
     pub fn selection(&self) -> Result<TokenSelection, CliError> {
         if self.temperature.is_none() && self.top_k.is_none() && self.top_p.is_none() {

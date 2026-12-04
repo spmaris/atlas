@@ -17,7 +17,7 @@ use atlas_models::{
 use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, GenerationControl, GenerationObserver,
     GenerationOutcome, GenerationRequest, GenerationStep, HostStoreCapacity, KvCacheStoreCapacity,
-    Runtime, RuntimeDeviceCapacity, WeightEvictionPolicy,
+    Runtime, RuntimeDeviceCapacity, StageSynchronization, WeightEvictionPolicy,
 };
 use atlas_tokenizer::{END_OF_SENTENCE_TOKEN, Tokenizer};
 
@@ -32,6 +32,12 @@ use crate::{cli, error::CliError};
 /// Upstream QAT: 1x128 activation blocks, 1x64 KV non-RoPE blocks, BF16 sublayer outputs.
 const QAT_ACTIVATION_BLOCK: u32 = 128;
 const QAT_KV_BLOCK: u32 = 64;
+
+/// Chat defers the device waits of a token to one barrier; the output equals per-launch waits.
+const CHAT_SYNCHRONIZATION: StageSynchronization = StageSynchronization::Deferred {
+    experts: true,
+    rest: true,
+};
 
 struct SinkObserver<'a> {
     sink: &'a mut dyn TokenSink,
@@ -181,7 +187,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
             let mut runtime = match runtime {
                 Ok(value) => value
                     .with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed)
-                    .with_stage_synchronization(args.stage_synchronization()),
+                    .with_stage_synchronization(CHAT_SYNCHRONIZATION),
                 Err(source) => return Err(CliError::Runtime(source)),
             };
             let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| match runtime
@@ -257,7 +263,7 @@ fn run_rocm(
     ) {
         Ok(value) => value
             .with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed)
-            .with_stage_synchronization(args.stage_synchronization()),
+            .with_stage_synchronization(CHAT_SYNCHRONIZATION),
         Err(source) => return Err(CliError::Runtime(source)),
     };
     let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| match runtime

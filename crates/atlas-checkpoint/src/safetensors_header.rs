@@ -26,7 +26,6 @@ pub(crate) struct ParsedShard {
     /// The descriptor opened to parse this header, handed to the index so that
     /// payload reads never resolve the shard pathname a second time.
     pub(crate) file: File,
-    pub(crate) file_length: u64,
     pub(crate) payload_start: u64,
     pub(crate) tensors: BTreeMap<String, HeaderTensor>,
 }
@@ -187,7 +186,6 @@ pub(crate) fn read_header(path: &Path) -> Result<ParsedShard, CheckpointError> {
     }
     Ok(ParsedShard {
         file,
-        file_length,
         payload_start,
         tensors,
     })

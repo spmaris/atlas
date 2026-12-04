@@ -36,7 +36,6 @@ impl ShardId {
 pub struct ShardInfo {
     id: ShardId,
     path: PathBuf,
-    file_length: u64,
 }
 impl ShardInfo {
     #[must_use]
@@ -46,10 +45,6 @@ impl ShardInfo {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
-    }
-    #[must_use]
-    pub const fn file_length(&self) -> u64 {
-        self.file_length
     }
 }
 
@@ -136,7 +131,6 @@ impl CheckpointIndex {
         let shard = ShardInfo {
             id: ShardId(0),
             path: canonical,
-            file_length: parsed.file_length,
         };
         assemble(
             root,
@@ -198,7 +192,6 @@ impl CheckpointIndex {
             let shard = ShardInfo {
                 id,
                 path: canonical,
-                file_length: parsed.file_length,
             };
             parsed_shards.push((shard, parsed.file, parsed.payload_start, parsed.tensors));
         }

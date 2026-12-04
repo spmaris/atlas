@@ -14,6 +14,7 @@ explain why the current foundation has its particular shape.
 - [Task 6.2: DeepSeek-V4-Flash position-0 contracts plan](design/real-deepseek-position-zero-plan.md)
 - [Workspace reorganisation plan (draft; carried out, see ADR 0016)](design/atlas-reorganisation-plan.md)
 - [Next steps: gaps to close, comparison, and DeepSeek-V4.1-Flash-1017](design/atlas-next-steps.md)
+- [Cleanup plan: defects, honest surface, backend and residency seams](design/atlas-cleanup-plan.md)
 
 ## Runbooks
 
@@ -38,6 +39,11 @@ explain why the current foundation has its particular shape.
     [expert-aware systems](research/comparison-expert-aware-systems.md),
     [AMD and Rust engines](research/comparison-amd-and-rust-engines.md)
 - [DeepSeek-V4.1-Flash facts (unverified researcher notes)](research/model-deepseek-v4-1-facts.md)
+- [Architecture review: the ten worst structural problems and the seams for a second backend or model](research/architecture-review.md)
+- [Deep code review: confirmed defects, duplication and leftovers](research/deep-code-review.md)
+  - Audits: [backend neutrality](research/cleanup-audit-backend-neutrality.md),
+    [model specificity](research/cleanup-audit-model-specificity.md),
+    [code quality](research/cleanup-audit-code-quality.md)
 - [Device allocation pool patch (measured, no gain, not applied)](research/atlas-allocation-pool.patch)
 
 ## Implementation briefs
