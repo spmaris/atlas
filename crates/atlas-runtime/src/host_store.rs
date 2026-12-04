@@ -170,6 +170,10 @@ impl HostStore {
         self.groups.get(&group)
     }
 
+    pub(crate) fn groups(&self) -> impl Iterator<Item = &HostWeightGroup> {
+        self.groups.values()
+    }
+
     #[must_use]
     pub fn tensor(&self, group: WeightGroupId, tensor: TensorId) -> Option<&HostTensorBuffer> {
         self.groups

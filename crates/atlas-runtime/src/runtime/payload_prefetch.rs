@@ -72,7 +72,18 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     /// refuse.
     pub(super) fn prefetch_group_payloads(&mut self, groups: &[WeightGroupId]) {
         self.clear_payload_prefetch();
-        let mut budget = self.host_admission_bound();
+        // The selection below never spends more than this, so the bound only
+        // needs to be exact up to it.
+        let mut wanted: u64 = 0;
+        for group in groups {
+            let Some(expected) = self.expected_groups.get(group) else {
+                break;
+            };
+            if self.host_store.group(*group).is_none() {
+                wanted = wanted.saturating_add(expected.byte_len);
+            }
+        }
+        let mut budget = self.host_admission_bound(wanted);
         let mut selected: Vec<(WeightGroupId, usize)> = Vec::new();
         let mut tasks: Vec<(String, u64)> = Vec::new();
         for group in groups {
