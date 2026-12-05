@@ -79,4 +79,38 @@ pub enum CliError {
     Terminal(#[source] io::Error),
     #[error("CLI output failed")]
     Output(#[source] io::Error),
+    #[error("failed to write benchmark report {path}")]
+    ReportWrite {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("failed to serialise the benchmark report")]
+    ReportSerialize(#[source] serde_json::Error),
+    #[error("failed to read benchmark report {path}")]
+    ReportRead {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("failed to parse benchmark report {path}")]
+    ReportParse {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("failed to read prompt file {path}")]
+    PromptFileRead {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("the prompt set {source_name} holds no prompt")]
+    EmptyPromptSet { source_name: String },
+    #[error("reports use different schema versions: base {base}, new {new}")]
+    ReportSchemaMismatch { base: u32, new: u32 },
+    #[error("reports hold different run counts: base {base}, new {new}")]
+    ReportRunCountMismatch { base: usize, new: usize },
+    #[error("generated tokens differ in runs {runs:?}")]
+    TokensDiffer { runs: Vec<usize> },
 }

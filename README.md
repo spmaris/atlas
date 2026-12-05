@@ -75,6 +75,20 @@ cargo xtask check-size   # enforce the 500-line cap on production files
 Tests that need the real checkpoint or a GPU are `#[ignore]`d. How to run them
 is in the runbook below.
 
+## Benchmarks
+
+```bash
+atlas-cli bench --checkpoint <dir> --backend rocm --output new.json
+atlas-cli bench-compare base.json new.json
+```
+
+`bench` builds the runtime once and runs a fixed prompt set (`benchmarks/prompts.txt`,
+or `--prompts <file>`) greedily through the same path as `atlas-cli chat`, each prompt
+as a fresh single-turn conversation. It prints a table and writes a JSON report with
+per-token latencies, time to first token, routing counters and a token digest.
+`bench-compare` prints deltas and exits non-zero when the generated tokens differ.
+See `docs/runbooks/benchmarks.md`.
+
 ## Documentation
 
 * `docs/README.md`: index of designs, runbooks and architecture decisions.

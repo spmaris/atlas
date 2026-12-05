@@ -34,6 +34,7 @@ fn stats() -> TurnStats {
         stop_reason: GenerationStopReason::StopToken,
         prompt_nanoseconds: 0,
         total_nanoseconds: 6_000_000,
+        steps: Vec::new(),
     }
 }
 

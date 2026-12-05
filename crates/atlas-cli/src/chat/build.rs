@@ -23,7 +23,7 @@ use atlas_tokenizer::{END_OF_SENTENCE_TOKEN, Tokenizer};
 use super::{
     args::{ChatArgs, ChatBackend, ChatNumerics},
     capacity::{self, Budget},
-    session::{Settings, TurnStats},
+    session::{GenerateFn, Settings, StepRecord, TurnStats},
     stream::TokenSink,
 };
 use crate::{cli, error::CliError};
@@ -59,7 +59,53 @@ fn stats(outcome: &GenerationOutcome) -> TurnStats {
         stop_reason: outcome.stop_reason(),
         prompt_nanoseconds: outcome.prompt_nanoseconds(),
         total_nanoseconds: outcome.total_nanoseconds(),
+        steps: outcome
+            .steps()
+            .iter()
+            .map(|step| StepRecord {
+                token: step.selected_token().value(),
+                latency_nanoseconds: step.latency_nanoseconds(),
+                summary: step.summary().clone(),
+            })
+            .collect(),
     }
+}
+
+pub struct Target<'a> {
+    pub checkpoint: &'a Path,
+    pub backend: ChatBackend,
+    pub select: u32,
+    pub numerics: ChatNumerics,
+}
+
+pub struct DeviceReport {
+    pub backend: &'static str,
+    pub name: String,
+    pub total_memory_bytes: u64,
+}
+
+impl DeviceReport {
+    fn of(backend: &'static str, device: &DeviceInfo) -> Self {
+        Self {
+            backend,
+            name: device.name().to_owned(),
+            total_memory_bytes: device.total_memory(),
+        }
+    }
+}
+
+pub type Driver<'a> = dyn FnMut(&mut GenerateFn<'_>, &DeviceReport) -> Result<(), CliError> + 'a;
+
+pub fn load_tokenizer(root: &Path) -> Result<(Tokenizer, u32), CliError> {
+    let tokenizer = match Tokenizer::from_file(&root.join("tokenizer.json")) {
+        Ok(value) => value,
+        Err(source) => return Err(CliError::Tokenizer(source)),
+    };
+    let stop_token = match tokenizer.token_id(END_OF_SENTENCE_TOKEN) {
+        Some(value) => value,
+        None => return Err(CliError::MissingStopToken),
+    };
+    Ok((tokenizer, stop_token))
 }
 
 fn load_plan(
@@ -136,9 +182,8 @@ fn run_on<B: ModelBackend>(
     host_capacity: HostStoreCapacity,
     device_capacity: RuntimeDeviceCapacity,
     memory: B,
-    settings: &Settings,
-    tokenizer: &Tokenizer,
-    label: &str,
+    device: &DeviceReport,
+    drive: &mut Driver<'_>,
 ) -> Result<(), CliError> {
     let mut runtime = match Runtime::new(plan, checkpoint, host_capacity, device_capacity, memory) {
         Ok(value) => value
@@ -152,7 +197,7 @@ fn run_on<B: ModelBackend>(
         Ok(outcome) => Ok(stats(&outcome)),
         Err(source) => Err(CliError::Generation(source)),
     };
-    super::drive(settings, tokenizer, &mut generate, label)
+    drive(&mut generate, device)
 }
 
 pub fn run(args: &ChatArgs) -> Result<(), CliError> {
@@ -160,19 +205,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let tokenizer = match Tokenizer::from_file(&args.checkpoint.join("tokenizer.json")) {
-        Ok(value) => value,
-        Err(source) => return Err(CliError::Tokenizer(source)),
-    };
-    let stop_token = match tokenizer.token_id(END_OF_SENTENCE_TOKEN) {
-        Some(value) => value,
-        None => return Err(CliError::MissingStopToken),
-    };
-    let (checkpoint, plan) = match load_plan(&args.checkpoint, args.numerics) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let host_available = match capacity::available_host_bytes() {
+    let (tokenizer, stop_token) = match load_tokenizer(&args.checkpoint) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
@@ -184,13 +217,33 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         context_rows: capacity::CONTEXT_ROWS,
         selection,
     };
-    match args.backend {
+    let target = Target {
+        checkpoint: &args.checkpoint,
+        backend: args.backend,
+        select: args.select,
+        numerics: args.numerics,
+    };
+    run_target(&target, &mut |generate, device| {
+        super::drive(&settings, &tokenizer, generate, device.backend)
+    })
+}
+
+pub fn run_target(target: &Target<'_>, drive: &mut Driver<'_>) -> Result<(), CliError> {
+    let (checkpoint, plan) = match load_plan(target.checkpoint, target.numerics) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let host_available = match capacity::available_host_bytes() {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    match target.backend {
         ChatBackend::Cpu => {
             let devices = match CpuBackend::new().enumerate_devices() {
                 Ok(value) => value,
                 Err(source) => return Err(CliError::Backend(source)),
             };
-            let device = match select(&devices, CPU_BACKEND, args.select) {
+            let device = match select(&devices, CPU_BACKEND, target.select) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
@@ -216,19 +269,11 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
                 HostStoreCapacity::new(budget.host_bytes),
                 capacity,
                 memory,
-                &settings,
-                &tokenizer,
-                "cpu",
+                &DeviceReport::of("cpu", &device),
+                drive,
             )
         }
-        ChatBackend::Rocm => run_rocm(
-            args,
-            plan,
-            checkpoint,
-            host_available,
-            &settings,
-            &tokenizer,
-        ),
+        ChatBackend::Rocm => run_rocm(target, plan, checkpoint, host_available, drive),
     }
 }
 
@@ -238,18 +283,17 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
     reason = "each argument is a distinct input of the run"
 )]
 fn run_rocm(
-    args: &ChatArgs,
+    target: &Target<'_>,
     plan: ModelPlan,
     checkpoint: CheckpointIndex,
     host_available: u64,
-    settings: &Settings,
-    tokenizer: &Tokenizer,
+    drive: &mut Driver<'_>,
 ) -> Result<(), CliError> {
     let devices = match RocmBackend::new().enumerate_devices() {
         Ok(value) => value,
         Err(source) => return Err(CliError::Backend(source)),
     };
-    let device = match select(&devices, ROCM_BACKEND, args.select) {
+    let device = match select(&devices, ROCM_BACKEND, target.select) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
@@ -277,6 +321,7 @@ fn run_rocm(
         Ok(value) => value,
         Err(error) => return Err(error),
     };
+    let report = DeviceReport::of("rocm", &device);
     let memory = match RocmDeviceMemory::open(device) {
         Ok(value) => value,
         Err(source) => return Err(CliError::Backend(source)),
@@ -287,9 +332,8 @@ fn run_rocm(
         HostStoreCapacity::new(budget.host_bytes),
         capacity,
         memory,
-        settings,
-        tokenizer,
-        "rocm",
+        &report,
+        drive,
     )
 }
 
@@ -299,12 +343,11 @@ fn run_rocm(
     reason = "mirrors the ROCm build's signature"
 )]
 fn run_rocm(
-    _args: &ChatArgs,
+    _target: &Target<'_>,
     _plan: ModelPlan,
     _checkpoint: CheckpointIndex,
     _host_available: u64,
-    _settings: &Settings,
-    _tokenizer: &Tokenizer,
+    _drive: &mut Driver<'_>,
 ) -> Result<(), CliError> {
     Err(CliError::RocmFeatureDisabled)
 }

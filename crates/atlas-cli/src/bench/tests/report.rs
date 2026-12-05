@@ -1,0 +1,75 @@
+use super::support::{report, run, step, turn};
+use crate::{
+    bench::report::{Report, Routing, Run},
+    chat::tests::support::ok,
+};
+
+#[test]
+fn a_run_derives_its_timings_from_the_steps() {
+    let steps = vec![
+        step(10, 4_000_000, 2),
+        step(11, 2_000_000, 4),
+        step(12, 2_000_000, 0),
+    ];
+    let run = Run::from_turn(3, 1, "p", "t".to_owned(), &turn(steps, 1_000_000), 1);
+    assert_eq!(
+        (run.prompt_index, run.repeat, run.generated_tokens),
+        (3, 1, 3)
+    );
+    assert_eq!(run.prefill_ms, 1.0);
+    assert_eq!(run.time_to_first_token_ms, Some(5.0));
+    assert_eq!(run.token_ids, [10, 11, 12]);
+    assert_eq!(run.stop_reason, "TokenLimit");
+    let all = ok(run.token_latency_ms.ok_or("none"));
+    assert_eq!((all.mean, all.max), (8.0 / 3.0, 4.0));
+    let warm = ok(run.warm_token_latency_ms.ok_or("none"));
+    assert_eq!((warm.mean, warm.p50, warm.max), (2.0, 2.0, 2.0));
+    assert_eq!(run.warm_tokens_per_second, Some(500.0));
+    let routing = ok(run.routing_per_token.ok_or("none"));
+    assert_eq!(routing.storage_hits, 2.0);
+}
+
+#[test]
+fn warm_statistics_are_absent_when_the_run_is_shorter_than_the_warmup() {
+    let run = Run::from_turn(
+        0,
+        0,
+        "p",
+        String::new(),
+        &turn(vec![step(1, 1_000_000, 0)], 0),
+        5,
+    );
+    assert!(run.warm_token_latency_ms.is_none() && run.warm_tokens_per_second.is_none());
+    assert!(run.token_latency_ms.is_some());
+}
+
+#[test]
+fn a_run_without_steps_has_no_timings() {
+    let run = Run::from_turn(0, 0, "p", String::new(), &turn(Vec::new(), 0), 0);
+    assert!(run.time_to_first_token_ms.is_none() && run.routing_per_token.is_none());
+    assert!(Routing::mean(&[]).is_none());
+}
+
+#[test]
+fn the_token_digest_is_fnv_over_the_ids_and_the_summary_chains_the_runs() {
+    let first = run(0, &[1, 2, 3], 1);
+    let second = run(1, &[1, 2, 3], 1);
+    let third = run(2, &[1, 2, 4], 1);
+    assert_eq!(first.token_digest, second.token_digest);
+    assert_ne!(first.token_digest, third.token_digest);
+    assert_eq!(first.token_digest.len(), 16);
+    let a = report(vec![first.clone(), third.clone()]);
+    let b = report(vec![third, first]);
+    assert_ne!(a.summary.digest, b.summary.digest);
+}
+
+#[test]
+fn a_report_round_trips_through_json() {
+    let original = report(vec![run(0, &[5, 6, 7], 2), run(1, &[8], 3)]);
+    let text = ok(serde_json::to_string_pretty(&original));
+    assert!(text.contains("\"schema\": 1"));
+    let parsed: Report = ok(serde_json::from_str(&text));
+    assert_eq!(parsed, original);
+    assert_eq!(original.summary.runs, 2);
+    assert_eq!(original.summary.total_generated_tokens, 4);
+}

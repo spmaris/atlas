@@ -1,11 +1,11 @@
 pub(crate) mod args;
-mod build;
+pub(crate) mod build;
 pub(crate) mod capacity;
 pub(crate) mod conversation;
 pub(crate) mod session;
 pub(crate) mod stream;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(crate) mod tui;
 
 use std::io::IsTerminal;

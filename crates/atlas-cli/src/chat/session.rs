@@ -1,7 +1,7 @@
 use std::io::{BufRead, Write};
 
 use atlas_core::{ExecutionTraceId, TokenId};
-use atlas_runtime::{GenerationRequest, GenerationStopReason, TokenSelection};
+use atlas_runtime::{GenerationRequest, GenerationStopReason, TokenSelection, TokenSummary};
 use atlas_tokenizer::Tokenizer;
 
 use super::{
@@ -10,13 +10,21 @@ use super::{
 };
 use crate::error::CliError;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
+pub struct StepRecord {
+    pub token: u64,
+    pub latency_nanoseconds: u128,
+    pub summary: TokenSummary,
+}
+
+#[derive(Clone, Debug)]
 pub struct TurnStats {
     pub prompt_tokens: u64,
     pub generated_tokens: u64,
     pub stop_reason: GenerationStopReason,
     pub prompt_nanoseconds: u64,
     pub total_nanoseconds: u128,
+    pub steps: Vec<StepRecord>,
 }
 
 impl TurnStats {

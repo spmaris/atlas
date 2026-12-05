@@ -3,6 +3,7 @@
     reason = "Atlas requires explicit match-based Result propagation at subsystem boundaries"
 )]
 
+mod bench;
 mod chat;
 mod cli;
 mod error;

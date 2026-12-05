@@ -1,0 +1,7 @@
+# Default Atlas benchmark prompt set: one prompt per line, '#' lines are comments.
+What is the capital of Australia, and what is its population?
+Write a Rust function that returns the n-th Fibonacci number iteratively, with a short doc comment.
+Explain in detail how a mixture-of-experts language model routes each token to a small subset of experts, and why that makes very large models cheaper to run.
+List five practical ways to reduce the memory footprint of a large language model during inference.
+A train leaves at 9:15 travelling 80 km/h and a second train leaves the same station at 10:00 travelling 100 km/h in the same direction. At what time does the second train catch up? Reason step by step.
+Traduis en français, puis en espagnol : "The quick brown fox jumps over the lazy dog, and then rests under the old oak tree."

@@ -1,0 +1,246 @@
+use serde::{Deserialize, Serialize};
+
+use super::stats::{self, LatencyStats};
+use crate::chat::session::{StepRecord, TurnStats};
+
+/// Version of the report layout; `bench-compare` refuses to mix versions.
+pub const SCHEMA: u32 = 1;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Report {
+    pub schema: u32,
+    pub meta: Meta,
+    pub runs: Vec<Run>,
+    pub summary: Summary,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Meta {
+    pub atlas_version: String,
+    pub backend: String,
+    pub numerics: String,
+    pub device_name: String,
+    pub device_memory_bytes: u64,
+    pub max_new_tokens: u64,
+    pub repeats: u64,
+    pub warmup_tokens: u64,
+    pub prompt_source: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Routing {
+    pub storage_hits: f64,
+    pub ram_hits: f64,
+    pub vram_hits: f64,
+    pub device_evictions: f64,
+    pub host_evictions: f64,
+    pub checkpoint_bytes: f64,
+    pub h2d_bytes: f64,
+    pub preparation_ms: f64,
+    pub payload_read_ms: f64,
+    pub payload_wait_ms: f64,
+    pub h2d_copy_ms: f64,
+    pub eviction_ms: f64,
+    pub execution_ms: f64,
+    pub synchronization_ms: f64,
+    pub barrier_ms: f64,
+    pub logits_readback_ms: f64,
+}
+
+impl Routing {
+    pub fn mean(steps: &[StepRecord]) -> Option<Self> {
+        if steps.is_empty() {
+            return None;
+        }
+        let count = steps.len() as f64;
+        let count_mean = |field: fn(&StepRecord) -> u64| {
+            steps.iter().map(|step| field(step) as f64).sum::<f64>() / count
+        };
+        let time_mean = |field: fn(&StepRecord) -> u128| {
+            steps
+                .iter()
+                .map(|step| stats::nanoseconds_to_ms(field(step)))
+                .sum::<f64>()
+                / count
+        };
+        Some(Self {
+            storage_hits: count_mean(|step| step.summary.storage_hits),
+            ram_hits: count_mean(|step| step.summary.ram_hits),
+            vram_hits: count_mean(|step| step.summary.vram_hits),
+            device_evictions: count_mean(|step| step.summary.device_evictions),
+            host_evictions: count_mean(|step| step.summary.host_evictions),
+            checkpoint_bytes: count_mean(|step| step.summary.checkpoint_bytes),
+            h2d_bytes: count_mean(|step| step.summary.h2d_bytes),
+            preparation_ms: time_mean(|step| step.summary.preparation_nanoseconds),
+            payload_read_ms: time_mean(|step| step.summary.payload_read_nanoseconds),
+            payload_wait_ms: time_mean(|step| step.summary.payload_wait_nanoseconds),
+            h2d_copy_ms: time_mean(|step| step.summary.h2d_copy_nanoseconds),
+            eviction_ms: time_mean(|step| step.summary.eviction_nanoseconds),
+            execution_ms: time_mean(|step| step.summary.execution_nanoseconds),
+            synchronization_ms: time_mean(|step| step.summary.synchronization_nanoseconds),
+            barrier_ms: time_mean(|step| step.summary.barrier_nanoseconds),
+            logits_readback_ms: time_mean(|step| step.summary.logits_readback_nanoseconds),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Run {
+    pub prompt_index: usize,
+    pub repeat: u64,
+    pub prompt: String,
+    pub prompt_tokens: u64,
+    pub generated_tokens: u64,
+    pub stop_reason: String,
+    /// The prefill forwards whose logits were discarded (every prompt token but the last).
+    pub prefill_ms: f64,
+    /// Prefill plus the first step, whose forward is the last prompt token's.
+    pub time_to_first_token_ms: Option<f64>,
+    pub token_latency_ms: Option<LatencyStats>,
+    pub warm_token_latency_ms: Option<LatencyStats>,
+    pub tokens_per_second: Option<f64>,
+    pub warm_tokens_per_second: Option<f64>,
+    /// FNV-1a 64 over the generated token ids as little-endian u64, hex.
+    pub token_digest: String,
+    pub text: String,
+    pub token_ids: Vec<u64>,
+    pub token_latencies_ms: Vec<f64>,
+    pub routing_per_token: Option<Routing>,
+}
+
+fn warm<T>(values: &[T], warmup: u64) -> &[T] {
+    let start = usize::try_from(warmup).unwrap_or(usize::MAX);
+    values.get(start..).unwrap_or(&[])
+}
+
+impl Run {
+    pub fn from_turn(
+        prompt_index: usize,
+        repeat: u64,
+        prompt: &str,
+        text: String,
+        turn: &TurnStats,
+        warmup_tokens: u64,
+    ) -> Self {
+        let token_ids: Vec<u64> = turn.steps.iter().map(|step| step.token).collect();
+        let token_latencies_ms: Vec<f64> = turn
+            .steps
+            .iter()
+            .map(|step| stats::nanoseconds_to_ms(step.latency_nanoseconds))
+            .collect();
+        let prefill_ms = turn.prompt_nanoseconds as f64 / 1.0e6;
+        let warm_latencies = warm(&token_latencies_ms, warmup_tokens);
+        Self {
+            prompt_index,
+            repeat,
+            prompt: prompt.to_owned(),
+            prompt_tokens: turn.prompt_tokens,
+            generated_tokens: turn.generated_tokens,
+            stop_reason: format!("{:?}", turn.stop_reason),
+            prefill_ms,
+            time_to_first_token_ms: token_latencies_ms.first().map(|first| prefill_ms + first),
+            token_latency_ms: stats::latency_stats(&token_latencies_ms),
+            warm_token_latency_ms: stats::latency_stats(warm_latencies),
+            tokens_per_second: stats::tokens_per_second(&token_latencies_ms),
+            warm_tokens_per_second: stats::tokens_per_second(warm_latencies),
+            token_digest: stats::hex(stats::fnv1a(&token_ids)),
+            text,
+            token_ids,
+            token_latencies_ms,
+            routing_per_token: Routing::mean(&turn.steps),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Summary {
+    pub runs: usize,
+    pub total_prompt_tokens: u64,
+    pub total_generated_tokens: u64,
+    pub mean_time_to_first_token_ms: Option<f64>,
+    pub warm_token_latency_ms: Option<LatencyStats>,
+    pub tokens_per_second: Option<f64>,
+    pub warm_tokens_per_second: Option<f64>,
+    /// FNV-1a 64 over the run token digests in order, hex.
+    pub digest: String,
+}
+
+impl Summary {
+    pub fn from_runs(runs: &[Run], warmup_tokens: u64) -> Self {
+        let all: Vec<f64> = runs
+            .iter()
+            .flat_map(|run| run.token_latencies_ms.iter().copied())
+            .collect();
+        let pooled_warm: Vec<f64> = runs
+            .iter()
+            .flat_map(|run| warm(&run.token_latencies_ms, warmup_tokens).iter().copied())
+            .collect();
+        let first_tokens: Vec<f64> = runs
+            .iter()
+            .filter_map(|run| run.time_to_first_token_ms)
+            .collect();
+        let digests: Vec<u64> = runs
+            .iter()
+            .map(|run| u64::from_str_radix(&run.token_digest, 16).unwrap_or(0))
+            .collect();
+        Self {
+            runs: runs.len(),
+            total_prompt_tokens: runs.iter().map(|run| run.prompt_tokens).sum(),
+            total_generated_tokens: runs.iter().map(|run| run.generated_tokens).sum(),
+            mean_time_to_first_token_ms: if first_tokens.is_empty() {
+                None
+            } else {
+                Some(first_tokens.iter().sum::<f64>() / first_tokens.len() as f64)
+            },
+            warm_token_latency_ms: stats::latency_stats(&pooled_warm),
+            tokens_per_second: stats::tokens_per_second(&all),
+            warm_tokens_per_second: stats::tokens_per_second(&pooled_warm),
+            digest: stats::hex(stats::fnv1a(&digests)),
+        }
+    }
+}
+
+fn cell(value: Option<f64>) -> String {
+    match value {
+        Some(value) => format!("{value:.2}"),
+        None => "-".to_owned(),
+    }
+}
+
+pub fn table(report: &Report) -> String {
+    let mut text = String::from(
+        "run  prompt  rep  prompt_tok  gen_tok  ttft_ms  warm_p50_ms  warm_p90_ms  tok/s  warm_tok/s  digest\n",
+    );
+    for (index, run) in report.runs.iter().enumerate() {
+        let warm = run.warm_token_latency_ms.as_ref();
+        text.push_str(&format!(
+            "{index:<4} {:<7} {:<4} {:<11} {:<8} {:<8} {:<12} {:<12} {:<6} {:<11} {}\n",
+            run.prompt_index,
+            run.repeat,
+            run.prompt_tokens,
+            run.generated_tokens,
+            cell(run.time_to_first_token_ms),
+            cell(warm.map(|stats| stats.p50)),
+            cell(warm.map(|stats| stats.p90)),
+            cell(run.tokens_per_second),
+            cell(run.warm_tokens_per_second),
+            run.token_digest,
+        ));
+    }
+    let summary = &report.summary;
+    let warm = summary.warm_token_latency_ms.as_ref();
+    text.push_str(&format!(
+        "all  runs={} prompt_tok={} gen_tok={} ttft_ms={} warm_p50_ms={} warm_p90_ms={} warm_p99_ms={} tok/s={} warm_tok/s={} digest={}",
+        summary.runs,
+        summary.total_prompt_tokens,
+        summary.total_generated_tokens,
+        cell(summary.mean_time_to_first_token_ms),
+        cell(warm.map(|stats| stats.p50)),
+        cell(warm.map(|stats| stats.p90)),
+        cell(warm.map(|stats| stats.p99)),
+        cell(summary.tokens_per_second),
+        cell(summary.warm_tokens_per_second),
+        summary.digest,
+    ));
+    text
+}

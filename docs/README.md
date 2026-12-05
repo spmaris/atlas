@@ -19,6 +19,7 @@ explain why the current foundation has its particular shape.
 ## Runbooks
 
 - [Real DeepSeek single-token harness runbook](runbooks/real-deepseek-single-token-runbook.md)
+- [Benchmarks: `atlas-cli bench` and `bench-compare`](runbooks/benchmarks.md)
 
 ## Research & Long-Term Architecture
 

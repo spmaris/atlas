@@ -1,0 +1,44 @@
+use std::path::PathBuf;
+
+use clap::Args;
+
+use crate::chat::args::{ChatBackend, ChatNumerics};
+
+/// Greedy generation over a fixed prompt set, written to a JSON report.
+#[derive(Args, Debug)]
+pub struct BenchArgs {
+    /// DeepSeek-V4-Flash checkpoint directory (config.json, tokenizer.json and
+    /// model.safetensors.index.json).
+    #[arg(long)]
+    pub checkpoint: PathBuf,
+    #[arg(long, value_enum)]
+    pub backend: ChatBackend,
+    /// Device ordinal within the chosen backend.
+    #[arg(long, default_value_t = 0)]
+    pub select: u32,
+    #[arg(long, value_enum, default_value_t = ChatNumerics::F32)]
+    pub numerics: ChatNumerics,
+    /// Most tokens one answer may generate.
+    #[arg(long, default_value_t = 96, value_parser = clap::value_parser!(u64).range(1..))]
+    pub max_new_tokens: u64,
+    /// Prompt file, one prompt per non-empty line, `#` lines are comments.
+    /// Without it the built-in set runs.
+    #[arg(long)]
+    pub prompts: Option<PathBuf>,
+    /// Times every prompt runs.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
+    pub repeats: u64,
+    /// Generated tokens before the warm statistics start counting.
+    #[arg(long, default_value_t = 40)]
+    pub warmup_tokens: u64,
+    /// Where the JSON report is written.
+    #[arg(long)]
+    pub output: PathBuf,
+}
+
+/// Diffs two reports; fails when their generated tokens differ.
+#[derive(Args, Debug)]
+pub struct BenchCompareArgs {
+    pub base: PathBuf,
+    pub new: PathBuf,
+}

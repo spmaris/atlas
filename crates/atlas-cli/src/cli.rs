@@ -21,6 +21,7 @@ use atlas_runtime::{HostStoreCapacity, Runtime, RuntimeDeviceCapacity};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::{
+    bench::{self, BenchArgs, BenchCompareArgs},
     chat::{self, ChatArgs},
     error::CliError,
     logging::{LogLevel, resolved_log_level},
@@ -43,7 +44,11 @@ pub struct Cli {
 impl Cli {
     /// The filter the diagnostics subscriber starts with.
     pub(crate) fn log_filter(&self) -> &'static str {
-        resolved_log_level(self.log_level, matches!(self.command, Command::Chat(_))).as_filter()
+        resolved_log_level(
+            self.log_level,
+            matches!(self.command, Command::Chat(_) | Command::Bench(_)),
+        )
+        .as_filter()
     }
 }
 
@@ -79,6 +84,10 @@ enum Command {
     },
     /// Chat with a DeepSeek-V4-Flash checkpoint.
     Chat(ChatArgs),
+    /// Time a fixed prompt set and write a machine-readable report.
+    Bench(BenchArgs),
+    /// Compare two benchmark reports.
+    BenchCompare(BenchCompareArgs),
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -124,6 +133,8 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
             config,
         } => run_plan(&checkpoint, model, config.as_deref()),
         Command::Chat(args) => chat::run(&args),
+        Command::Bench(args) => bench::run(&args),
+        Command::BenchCompare(args) => bench::compare(&args),
     }
 }
 

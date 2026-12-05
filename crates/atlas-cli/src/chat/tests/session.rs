@@ -36,6 +36,7 @@ fn answer(request: &GenerationRequest, sink: &mut dyn TokenSink) -> TurnStats {
         stop_reason: GenerationStopReason::StopToken,
         prompt_nanoseconds: 0,
         total_nanoseconds: 3_000_000,
+        steps: Vec::new(),
     }
 }
 
@@ -128,6 +129,7 @@ fn milliseconds_per_token_counts_only_the_time_after_the_prompt() {
         stop_reason: GenerationStopReason::TokenLimit,
         prompt_nanoseconds: 2_000_000,
         total_nanoseconds: 10_000_000,
+        steps: Vec::new(),
     };
     assert_eq!(stats.milliseconds_per_token(), Some(2.0));
     let none = TurnStats {

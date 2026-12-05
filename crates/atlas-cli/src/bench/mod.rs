@@ -1,0 +1,149 @@
+pub(crate) mod args;
+pub(crate) mod compare;
+pub(crate) mod prompts;
+pub(crate) mod report;
+pub(crate) mod run;
+pub(crate) mod stats;
+#[cfg(test)]
+mod tests;
+
+use std::{fs, io::Write, path::Path};
+
+pub use args::{BenchArgs, BenchCompareArgs};
+use report::{Meta, Report, SCHEMA, Summary};
+
+use crate::{
+    chat::{
+        args::ChatNumerics,
+        build::{self, DeviceReport, Target},
+    },
+    error::CliError,
+};
+
+fn numerics_name(numerics: ChatNumerics) -> &'static str {
+    match numerics {
+        ChatNumerics::F32 => "f32",
+        ChatNumerics::Qat => "qat",
+    }
+}
+
+pub(crate) fn emit(text: &str) -> Result<(), CliError> {
+    let stdout = std::io::stdout();
+    let mut output = stdout.lock();
+    match output.write_all(text.as_bytes()) {
+        Ok(()) => {}
+        Err(source) => return Err(CliError::Output(source)),
+    }
+    match output.write_all(b"\n") {
+        Ok(()) => Ok(()),
+        Err(source) => Err(CliError::Output(source)),
+    }
+}
+
+fn build_report(
+    args: &BenchArgs,
+    source: &str,
+    device: &DeviceReport,
+    runs: Vec<report::Run>,
+) -> Report {
+    let summary = Summary::from_runs(&runs, args.warmup_tokens);
+    Report {
+        schema: SCHEMA,
+        meta: Meta {
+            atlas_version: env!("CARGO_PKG_VERSION").to_owned(),
+            backend: device.backend.to_owned(),
+            numerics: numerics_name(args.numerics).to_owned(),
+            device_name: device.name.clone(),
+            device_memory_bytes: device.total_memory_bytes,
+            max_new_tokens: args.max_new_tokens,
+            repeats: args.repeats,
+            warmup_tokens: args.warmup_tokens,
+            prompt_source: source.to_owned(),
+        },
+        runs,
+        summary,
+    }
+}
+
+fn write_report(path: &Path, report: &Report) -> Result<(), CliError> {
+    let text = match serde_json::to_string_pretty(report) {
+        Ok(value) => value,
+        Err(source) => return Err(CliError::ReportSerialize(source)),
+    };
+    match fs::write(path, text) {
+        Ok(()) => Ok(()),
+        Err(source) => Err(CliError::ReportWrite {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+pub fn run(args: &BenchArgs) -> Result<(), CliError> {
+    let set = match prompts::load(args.prompts.as_deref()) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let (tokenizer, stop_token) = match build::load_tokenizer(&args.checkpoint) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let settings = run::settings(args, stop_token);
+    let target = Target {
+        checkpoint: &args.checkpoint,
+        backend: args.backend,
+        select: args.select,
+        numerics: args.numerics,
+    };
+    let mut finished: Option<Report> = None;
+    let driven = build::run_target(&target, &mut |generate, device| match run::run_prompts(
+        &settings,
+        &tokenizer,
+        generate,
+        &set.prompts,
+        args.repeats,
+        args.warmup_tokens,
+    ) {
+        Ok(runs) => {
+            finished = Some(build_report(args, &set.source, device, runs));
+            Ok(())
+        }
+        Err(error) => Err(error),
+    });
+    if let Err(error) = driven {
+        return Err(error);
+    }
+    let report = match finished {
+        Some(value) => value,
+        None => return Ok(()),
+    };
+    if let Err(error) = write_report(&args.output, &report) {
+        return Err(error);
+    }
+    emit(&report::table(&report))
+}
+
+pub fn compare(args: &BenchCompareArgs) -> Result<(), CliError> {
+    let base = match compare::read(&args.base) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let new = match compare::read(&args.new) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let comparison = match compare::compare(&base, &new) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    if let Err(error) = emit(&comparison.text) {
+        return Err(error);
+    }
+    if comparison.differing_runs.is_empty() {
+        Ok(())
+    } else {
+        Err(CliError::TokensDiffer {
+            runs: comparison.differing_runs,
+        })
+    }
+}

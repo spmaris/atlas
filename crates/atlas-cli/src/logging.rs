@@ -43,6 +43,9 @@ impl LogLevel {
     }
 }
 
+/// The explicit level when one is given. Otherwise chat and bench log `warn`, because
+/// their per-token events would dominate standard error, and every other command
+/// logs `info`.
 pub(crate) const fn resolved_log_level(explicit: Option<LogLevel>, is_chat: bool) -> LogLevel {
     match explicit {
         Some(level) => level,
