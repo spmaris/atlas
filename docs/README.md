@@ -1,56 +1,19 @@
 # Atlas Documentation
 
-This directory records durable Atlas architecture and implementation decisions.
-`AGENTS.md` remains the authoritative engineering policy; these documents
-explain why the current foundation has its particular shape.
+`AGENTS.md` is the engineering policy. The documents here describe how Atlas
+works and why it has its shape.
 
-## Plans and designs
+## Overview
 
-- [Foundation follow-ups design](design/foundation-followups-design.md)
-- [Foundation follow-ups implementation plan](design/foundation-followups-plan.md)
-- [Single-token forward pass and generation plan](design/atlas-single-token-forward-generation-plan.md)
-- [Single-token dense linear design](design/single-token-linear-design.md)
-- [Forward-execution progress and continuation](design/single-token-forward-progress.md)
-- [Task 6.2: DeepSeek-V4-Flash position-0 contracts plan](design/real-deepseek-position-zero-plan.md)
-- [Workspace reorganisation plan (draft; carried out, see ADR 0016)](design/atlas-reorganisation-plan.md)
-- [Next steps: gaps to close, comparison, and DeepSeek-V4.1-Flash-1017](design/atlas-next-steps.md)
-- [Cleanup plan: defects, honest surface, backend and residency seams](design/atlas-cleanup-plan.md)
+- [Architecture](architecture.md): crates, the three weight tiers, the life of
+  a token, backends and the oracle.
+- [Benchmarks](benchmarks.md): measured speed, how it was measured and how
+  other published numbers compare.
 
 ## Runbooks
 
 - [Real DeepSeek single-token harness runbook](runbooks/real-deepseek-single-token-runbook.md)
 - [Benchmarks: `atlas-cli bench` and `bench-compare`](runbooks/benchmarks.md)
-
-## Research & Long-Term Architecture
-
-- [Maintainer architectural roadmap, master bibliography, and Milestone 6.2 rulings](research/atlas-maintainer-roadmap-and-m6-decisions.md)
-- [Architecture review, workstation roofline, and 2025–2026 ROCm/Linux techniques](research/atlas-research-and-optimization-techniques.md)
-- [Cross-backend architecture (Apple Silicon, CUDA, Unified APUs) and niche techniques](research/atlas-cross-backend-and-niche-techniques.md)
-- [Sparse-MoE architecture physics, multi-tier caching, and split execution](research/atlas-moe-caching-and-split-execution.md)
-- [Research review: cache policy, MoE offloading and Rust storage I/O against the local documents](research/atlas-research-review.md)
-  - Sources: [cache policy](research/atlas-research-cache-policy-sources.md),
-    [MoE offloading](research/atlas-research-moe-offloading-sources.md),
-    [Rust storage I/O](research/atlas-research-rust-storage-io-sources.md)
-- [Optimization review: ranked per-token latency candidates at 338 ms](research/atlas-optimizations-review.md)
-  - [Raw hunter findings](research/atlas-optimization-hunt-raw-findings.md)
-- [General performance techniques: 93 techniques judged against this runtime](research/atlas-general-performance-techniques.md)
-  - [Raw research notes](research/atlas-general-performance-techniques-raw.md)
-- [Competitive position: speed and features against comparable systems](research/atlas-competitive-position.md)
-  - Sources: [mainstream runtimes](research/comparison-mainstream-runtimes.md),
-    [expert-aware systems](research/comparison-expert-aware-systems.md),
-    [AMD and Rust engines](research/comparison-amd-and-rust-engines.md)
-- [DeepSeek-V4.1-Flash facts (unverified researcher notes)](research/model-deepseek-v4-1-facts.md)
-- [Architecture review: the ten worst structural problems and the seams for a second backend or model](research/architecture-review.md)
-- [Deep code review: confirmed defects, duplication and leftovers](research/deep-code-review.md)
-  - Audits: [backend neutrality](research/cleanup-audit-backend-neutrality.md),
-    [model specificity](research/cleanup-audit-model-specificity.md),
-    [code quality](research/cleanup-audit-code-quality.md)
-- [Device allocation pool patch (measured, no gain, not applied)](research/atlas-allocation-pool.patch)
-
-## Implementation briefs
-
-[`briefs/`](briefs/) holds the briefs handed to implementers, one per task.
-They record the design as specified at the time and are left as written.
 
 ## Architecture decisions
 
@@ -83,6 +46,3 @@ Each ADR line 3 is `Status: <value>`, where the value is one of `Proposed`,
 `Accepted`, `Superseded by ADR NNNN` or `Deprecated`. Documents dated before
 ADR 0016 use the old crate names (`atlas-backends`, `atlas-utils`) and file
 paths; they are left as written.
-
-Future documentation should link from this index and keep model-specific facts
-inside the relevant adapter documentation.

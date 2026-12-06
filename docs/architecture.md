@@ -1,0 +1,204 @@
+# Atlas architecture
+
+Atlas runs DeepSeek-V4-Flash, a mixture-of-experts model whose checkpoint is
+about 149 GiB, on a single 24 GB GPU. The checkpoint does not fit in GPU memory
+or in host memory, so Atlas keeps the weights in three tiers and moves expert
+weights between them while it generates.
+
+This page describes the design as built. The reasons behind each decision are
+in the [architecture decision records](README.md#architecture-decisions).
+
+## The problem
+
+Each of the 43 layers has 256 routed experts, and a token uses 6 of them per
+layer. One expert is a group of six tensors, about 12.75 MiB as stored. There
+are 11,008 such groups, about 137 GiB in total. A token needs 258 of them
+(6 × 43), which is about 3.2 GiB. Which 258 is decided by the router, one layer
+at a time, while the token is being computed.
+
+Everything else (attention, routers, shared experts, embedding and head) is
+needed by every token and stays on the GPU.
+
+| Quantity | Value |
+| --- | --- |
+| Layers | 43 |
+| Hidden size | 4096 |
+| Vocabulary | 129,280 |
+| Routed experts per layer | 256 |
+| Experts used per token per layer | 6 |
+| Shared experts per layer | 1 |
+| Expert weight format | FP4 (E2M1), two values per byte, with UE8M0 block scales |
+| Other weight format | FP8 (E4M3), 128 × 128 block scales |
+| Stored size of one routed expert | 13,369,344 bytes |
+
+Atlas executes the weights as DeepSeek ships them. It does not convert or
+re-quantise the checkpoint.
+
+## Three weight tiers
+
+![Three weight tiers](diagrams/weight-tiers.png)
+
+A weight group is in one of three places:
+
+* **GPU memory.** The group can be used at once.
+* **Host memory.** The group has been read and needs one host-to-device copy.
+* **NVMe.** The group must be read from the checkpoint first.
+
+Atlas tracks the host and device state of every group separately (ADR 0004).
+Each tier state is one of `Absent`, `Loading`, `Resident`, `Evicting` or
+`Failed`.
+
+Weight groups come in two kinds (ADR 0003):
+
+* **Required groups** are needed by every token. They are loaded once and are
+  never evicted.
+* **Routed groups** are the experts. A layer lists its 256 candidates, and the
+  router's decision names the 6 to prepare.
+
+### When a selected expert is not on the GPU
+
+1. The router scores are read back to the host and the 6 experts are chosen.
+2. The 6 groups, and the layer's required groups, are protected from eviction
+   for the duration of the layer.
+3. Groups that are on NVMe are read by a small pool of reader threads. Reads use
+   `O_DIRECT` into page-aligned buffers taken from a bounded pool, so the page
+   cache is bypassed and no buffer is allocated per read. If the filesystem
+   refuses direct I/O, the same bytes are read through the buffered descriptor.
+4. The group is committed to the host store, then copied to a device
+   allocation and committed to the device store.
+5. If a store is full, the least recently used routed groups are evicted until
+   the new group fits (ADR 0024). Victims are chosen before anything is
+   evicted. If the victims cannot cover the shortfall, nothing is evicted and
+   the original error is returned.
+6. The device allocations of an evicted group are kept as spares and reused by
+   the next upload of the same size, instead of being freed and allocated again.
+
+A group evicted from the host is read again from the checkpoint the next time
+it is selected. A group evicted from the GPU usually still has its host copy.
+
+### Memory budget
+
+`atlas-cli` sizes the stores from free memory at start-up. On a discrete GPU the
+device store gets free device memory less the KV cache, an activation budget
+(256 MiB) and a margin (1 GiB). The host store gets available host memory less
+a 4 GiB margin. On a device that shares host memory, the host store is only a
+staging area and the device store gets the rest.
+
+## The life of a token
+
+![Token flow](diagrams/token-flow.png)
+
+A model adapter turns the checkpoint configuration into a `ModelPlan`: an
+ordered list of operations with the weight groups each one needs. The runtime
+walks the plan in order. One layer is seven operations:
+
+1. mix the residual streams (hyper-connection)
+2. attention
+3. combine the streams
+4. mix the residual streams
+5. routing: score the experts and select 6
+6. the selected experts and the shared expert
+7. combine the streams
+
+After the last layer come the stream collapse, the final normalisation and the
+language-model head. The logits are read back to the host, where the next token
+is chosen by greedy argmax or by seeded temperature, top-k and top-p sampling.
+
+All tensor arithmetic runs on the device. The host reads back two things per
+token: the router scores of each layer and the final logits. Prompt tokens
+other than the last skip the head and the logits.
+
+### Attention
+
+DeepSeek-V4-Flash uses three kinds of attention, chosen per layer by its
+compression ratio:
+
+| Ratio | Layers | What the layer attends to |
+| --- | --- | --- |
+| 0 | 2 | a sliding window of the last 128 positions |
+| 128 | 20 | the window and a compressed summary of older positions |
+| 4 | 21 | the window and compressed rows chosen by an indexer (top 512) |
+
+Each kind has its own KV cache (ADR 0017, 0018, 0021, 0023). Caches belong to
+one generation request and are released when it ends.
+
+### Synchronisation
+
+A token launches a few thousand GPU kernels. Waiting for the device after each
+one is safe but slow. The runtime can instead defer the wait to the end of a
+stage or of the token. Activations retired while launches are still in flight
+are held, and still counted against capacity, until one wait confirms the
+launches have finished. A host readback, and any upload of new weights, forces
+that wait first.
+
+## Crates
+
+| Crate | Role | Depends on |
+| --- | --- | --- |
+| `atlas-core` | Model plans, identifiers and execution contracts | none |
+| `atlas-checkpoint` | Checkpoint index and payload reading | core |
+| `atlas-models` | Model-family adapters; builds the plan | core, checkpoint |
+| `atlas-backend` | Backend-neutral traits and types | core |
+| `atlas-backend-cpu` | Scalar reference backend | core, backend |
+| `atlas-backend-rocm` | ROCm/HIP backend and its native kernels | core, backend |
+| `atlas-runtime` | Scheduling, weight stores, eviction and forward execution | core, checkpoint, backend |
+| `atlas-tokenizer` | Tokenizer | none |
+| `atlas-cli` | Command-line front end | all of the above |
+| `atlas-oracle` | Independent reference implementation | none |
+| `atlas-testkit` | Test fixtures (dev-dependency only) | |
+
+The runtime does not depend on a concrete backend or on a model family. It is
+generic over the backend traits and executes whatever plan the adapter built.
+
+## Backends
+
+A backend implements a set of small traits in `atlas-backend`, one per
+operation: embedding, linear, block-scaled FP8 linear, packed FP4, RMS
+normalisation, rotary embedding, the attention variants, compressor pooling,
+indexer scoring, hyper-connections, the expert activation kernels, and bounded
+readback of scores and logits.
+
+* **`atlas-backend-cpu`** is a scalar reference. It favours clarity over speed.
+* **`atlas-backend-rocm`** runs on AMD GPUs through HIP. Its kernels are in
+  `crates/atlas-backend-rocm/native/` and are compiled with `hipcc` when the
+  `rocm` feature is on. Floating-point contraction is disabled
+  (`-ffp-contract=off`) so that results match the reference.
+
+`unsafe` is confined to `atlas-backend-rocm`.
+
+## Correctness
+
+`atlas-oracle` is a separate scalar implementation of the model, translated
+from DeepSeek's reference code. It shares no code with the engine and depends
+on no Atlas crate.
+
+Atlas has two numerics policies. `F32` computes in single precision with no
+activation quantisation. `UpstreamQat` follows the upstream reference: FP8
+activation quantisation before quantised matrix products and BF16 rounding at
+the same points. Under `UpstreamQat`, single-position execution on real weights
+is bit-identical to the oracle on both backends. Generation is checked against
+the oracle over short sequences.
+
+Performance work is held to the same rule: a change must not alter the order or
+grouping of any floating-point reduction, and the generated token ids must be
+unchanged. `atlas-cli bench-compare` checks this between two runs.
+
+## Observability
+
+Every token emits a `token routing summary` tracing event with:
+
+* how many selected experts were found on the GPU, in host memory or on NVMe
+* bytes read from the checkpoint and bytes copied to the device
+* device and host evictions
+* time spent reading, allocating, copying, evicting, executing and waiting
+
+`atlas-cli bench` turns these into a JSON report. See
+[benchmarks](benchmarks.md).
+
+## Limits
+
+* One model family: DeepSeek-V4-Flash.
+* One GPU backend: ROCm. There is no CUDA or Metal backend.
+* The prompt is processed one token at a time, so time to first token grows
+  with prompt length.
+* One request at a time. There is no batching and no server.

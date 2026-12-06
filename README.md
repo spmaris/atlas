@@ -106,7 +106,9 @@ See `docs/runbooks/benchmarks.md`.
 
 ## Documentation
 
-* `docs/README.md`: index of designs, runbooks and architecture decisions.
+* `docs/architecture.md`: how Atlas works, with diagrams.
+* `docs/benchmarks.md`: measured speed and how it compares.
+* `docs/README.md`: index of runbooks and architecture decisions.
 * `docs/runbooks/real-deepseek-single-token-runbook.md`: running the real-model
   tests and the release gate.
 * `docs/adr/0016-workspace-layout-and-test-placement.md`: workspace layout,
