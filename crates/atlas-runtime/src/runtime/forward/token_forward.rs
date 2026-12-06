@@ -42,6 +42,11 @@ impl ForwardOutcome {
     }
 }
 
+enum TokenForward {
+    Selected(ForwardOutcome),
+    Prefilled(TokenSummary),
+}
+
 /// Selects the next token deterministically from host `F32` logits.
 ///
 /// Every element is checked for finiteness before a selection is published so
@@ -89,6 +94,41 @@ where
         caches: Option<&[LayerCaches]>,
         choice: crate::TokenChoice,
     ) -> Result<ForwardOutcome, RuntimeError> {
+        match self.forward_token(execution, caches, choice, false) {
+            Ok(TokenForward::Selected(outcome)) => Ok(outcome),
+            Ok(TokenForward::Prefilled(_)) => Err(RuntimeError::ForwardContract),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The forward of a non-final prompt token over the run's caches: it walks
+    /// the plan only up to and including the last attention operation, the only
+    /// operations later positions read, and skips the rest of the last layer,
+    /// the stream collapse, final normalization, LM head, logits readback and
+    /// selection. A plan without an attention operation runs the full forward
+    /// and releases its logits.
+    pub(super) fn execute_prefill_forward(
+        &mut self,
+        execution: ExecutionContext,
+        caches: &[LayerCaches],
+    ) -> Result<TokenSummary, RuntimeError> {
+        match self.forward_token(execution, Some(caches), crate::TokenChoice::Greedy, true) {
+            Ok(TokenForward::Prefilled(summary)) => Ok(summary),
+            Ok(TokenForward::Selected(outcome)) => match self.evict_activation(outcome.logits()) {
+                Ok(_) => Ok(outcome.into_summary()),
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        }
+    }
+
+    fn forward_token(
+        &mut self,
+        execution: ExecutionContext,
+        caches: Option<&[LayerCaches]>,
+        choice: crate::TokenChoice,
+        prefill: bool,
+    ) -> Result<TokenForward, RuntimeError> {
         let mut token = TokenExecution::new(execution);
         token.choice = choice;
         let before_activation_quarantine = self.activation_store.quarantined_bytes();
@@ -105,12 +145,13 @@ where
         // Bytes a failed barrier of an earlier token left retiring are
         // released before the walk starts, while nothing is in flight.
         let result = match self.flush_before_staging(0) {
-            Ok(()) => self.run_forward_plan(execution, &mut token, &mut slots, caches),
+            Ok(()) => self.run_forward_plan(execution, &mut token, &mut slots, caches, prefill),
             Err(error) => Err(error),
         };
         let result = self.settle_token_window(result, &mut slots, &mut token);
         match result {
-            Ok((logits, selected_token)) => {
+            Ok(None) => Ok(TokenForward::Prefilled(token.finish())),
+            Ok(Some((logits, selected_token))) => {
                 let (selected_logit, logits_digest) = match token.logits {
                     Some(value) => value,
                     None => {
@@ -123,13 +164,13 @@ where
                     }
                 };
                 let summary = token.finish();
-                Ok(ForwardOutcome {
+                Ok(TokenForward::Selected(ForwardOutcome {
                     logits,
                     selected_token,
                     summary,
                     selected_logit,
                     logits_digest,
-                })
+                }))
             }
             Err(primary) => {
                 token.summary.failed = true;

@@ -209,6 +209,10 @@ impl GenerationOutcome {
         self.prompt_tokens
     }
 
+    /// Wall-clock nanoseconds of the prefill forwards, that is every prompt
+    /// token but the last, which stop after the last attention operation and
+    /// produce no logits. The last prompt
+    /// token's forward is the first step's `latency_nanoseconds`.
     #[must_use]
     pub const fn prompt_nanoseconds(&self) -> u64 {
         self.prompt_nanoseconds

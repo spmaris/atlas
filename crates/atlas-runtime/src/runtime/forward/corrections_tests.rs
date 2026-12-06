@@ -316,7 +316,7 @@ fn forward_failure_summary_records_embedding_sync_without_counting_preparation()
     let mut token = TokenExecution::new(context());
     let mut slots = [None; 4];
     let error = runtime
-        .run_forward_plan(context(), &mut token, &mut slots, None)
+        .run_forward_plan(context(), &mut token, &mut slots, None, false)
         .expect_err("embedding sync");
     assert!(matches!(error, RuntimeError::EmbeddingSynchronize { .. }));
     assert_eq!(token.summary.preparation_nanoseconds, 0);

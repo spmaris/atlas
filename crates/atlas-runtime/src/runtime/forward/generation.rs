@@ -6,6 +6,8 @@ use crate::{
 
 mod caches;
 mod kv_sizing;
+#[cfg(test)]
+mod prefill_tests;
 pub(in crate::runtime::forward) use self::caches::LayerCaches;
 pub use self::kv_sizing::{generation_kv_bytes, generation_kv_geometries};
 
@@ -222,6 +224,13 @@ where
         }
     }
 
+    /// Prefills the prompt, then runs every generation step. An error carries
+    /// the failing position. The output vectors were reserved to the full
+    /// count, so pushes never reallocate. Returns why the run ended and the
+    /// nanoseconds of the logits-free prefill forwards. The observer is
+    /// polled before each prompt token's forward; a stop there ends the run as
+    /// [`GenerationStopReason::Observer`] with no generated step, and the
+    /// nanoseconds cover only the prefill done so far.
     fn generation_loop(
         &mut self,
         request: &GenerationRequest,
@@ -242,17 +251,10 @@ where
                     nanoseconds(prefill_started.elapsed()),
                 ));
             }
-            match self.forward_position(
-                request,
-                caches,
-                *token,
-                position,
-                crate::TokenChoice::Greedy,
-            ) {
-                Ok((outcome, _)) => match self.evict_activation(outcome.logits()) {
-                    Ok(_) => {}
-                    Err(error) => return Err((position, error)),
-                },
+            // A prompt token selects nothing: its forward stops after the last
+            // attention operation, so no logits exist to release.
+            match self.forward_prefill_position(request, caches, *token, position) {
+                Ok(()) => {}
                 Err(error) => return Err((position, error)),
             }
         }
@@ -321,6 +323,20 @@ where
             input_token = selected_token;
         }
         Ok((GenerationStopReason::TokenLimit, prompt_nanoseconds))
+    }
+
+    fn forward_prefill_position(
+        &mut self,
+        request: &GenerationRequest,
+        caches: &[LayerCaches],
+        token: TokenId,
+        position: u64,
+    ) -> Result<(), RuntimeError> {
+        let execution = ExecutionContext::new(request.trace(), token, TokenPosition::new(position));
+        match self.execute_prefill_forward(execution, caches) {
+            Ok(_summary) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     fn forward_position(

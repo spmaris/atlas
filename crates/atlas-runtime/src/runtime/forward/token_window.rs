@@ -1,22 +1,39 @@
 use super::*;
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
+    /// Closes the token window opened before the forward walk. The final flush
+    /// confirms every launch of the token finished and releases what it
+    /// retired; a prefill walk has no logits to release. A failed walk drains
+    /// its slots first (they retire under the window) and reports a failed
+    /// flush only, so the walk's error wins. With no window open the result
+    /// passes through untouched.
     pub(super) fn settle_token_window(
         &mut self,
-        result: Result<(ActivationId, TokenId), RuntimeError>,
+        result: Result<Option<(ActivationId, TokenId)>, RuntimeError>,
         slots: &mut [Option<ActivationId>; 4],
         token: &mut TokenExecution,
-    ) -> Result<(ActivationId, TokenId), RuntimeError> {
+    ) -> Result<Option<(ActivationId, TokenId)>, RuntimeError> {
         if !self.token_deferral_open() {
             return result;
         }
         let last_operation = self.plan.operations().len().saturating_sub(1);
         match result {
-            Ok((logits, selected_token)) => {
+            Ok(None) => {
                 let flushed = self.flush_into_token(last_operation);
                 self.end_token_window(token);
                 match flushed {
-                    Ok(()) => Ok((logits, selected_token)),
+                    Ok(()) => Ok(None),
+                    Err(error) => {
+                        token.summary.failed = true;
+                        Err(error)
+                    }
+                }
+            }
+            Ok(Some((logits, selected_token))) => {
+                let flushed = self.flush_into_token(last_operation);
+                self.end_token_window(token);
+                match flushed {
+                    Ok(()) => Ok(Some((logits, selected_token))),
                     Err(error) => {
                         token.summary.failed = true;
                         // The window is closed: the logits release at once. The

@@ -4,19 +4,43 @@ impl<B> Runtime<B>
 where
     B: ModelBackend,
 {
+    /// Walks the plan. With `prefill` the walk ends right after the plan's
+    /// last attention operation, the only one whose effects later positions
+    /// read: every live slot is retired and the result is `Ok(None)`. A plan
+    /// without an attention operation, and every non-prefill walk, runs to the
+    /// logits and returns `Ok(Some((logits, selected token)))`.
     pub(super) fn run_forward_plan(
         &mut self,
         execution: ExecutionContext,
         token: &mut TokenExecution,
         slots: &mut [Option<ActivationId>; 4],
         caches: Option<&[LayerCaches]>,
-    ) -> Result<(ActivationId, TokenId), RuntimeError> {
+        prefill: bool,
+    ) -> Result<Option<(ActivationId, TokenId)>, RuntimeError> {
         let operation_count = self.plan.operations().len();
         if operation_count == 0 {
             return Err(RuntimeError::ForwardContract);
         }
+        let stop = if prefill {
+            self.plan
+                .operations()
+                .iter()
+                .rposition(|operation| matches!(operation.kind(), OperationKind::Attention { .. }))
+                .map(|last| last + 1)
+        } else {
+            None
+        };
         let mut index = 0_usize;
         while index < operation_count {
+            if stop == Some(index) {
+                for slot_index in 0..slots.len() {
+                    match self.retire_forward_slot(slots, slot_index, token) {
+                        Ok(()) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                return Ok(None);
+            }
             let kind = match self.plan.operations().get(index) {
                 Some(operation) => operation.kind().clone(),
                 None => return Err(RuntimeError::ForwardContract),
@@ -453,7 +477,7 @@ where
                         Err(error) => return Err(error),
                     };
                     slots[0] = None;
-                    return Ok((logits_activation, selected_token));
+                    return Ok(Some((logits_activation, selected_token)));
                 }
             }
         }
