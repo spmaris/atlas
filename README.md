@@ -18,10 +18,24 @@ cargo run --release -p atlas-cli --features rocm -- chat \
 # The capital of France is Paris.
 ```
 
-Routed expert weights do not all fit in device memory, so the chat evicts the
-least recently used ones and reloads them from host memory or disk as needed.
-On a 24 GB RX 7900 XTX with 64 GB of host memory this takes about 170 to 180 ms
-per generated token (roughly 5.5 tokens per second) once the caches are warm.
+The checkpoint is about 149 GiB and the routed expert weights do not fit in
+device memory, so Atlas keeps them in three tiers (device memory, host memory
+and the checkpoint on disk), evicts the least recently used and reloads them as
+needed.
+
+Measured with `atlas-cli bench` (six prompts, up to 96 new tokens each, greedy)
+on a Radeon RX 7900 XTX (24 GB) with 64 GB of host memory and the checkpoint on
+NVMe:
+
+| | |
+| --- | --- |
+| Steady-state generation | about 6 tokens per second (4.0 to 7.7 by prompt) |
+| Per-token latency after warm-up | 159 ms median, 206 ms 90th percentile |
+| Time to first token | 5 to 11 seconds for prompts of 17 to 55 tokens |
+
+Known limits: the prompt is processed one token at a time, which is why the
+first token is slow; DeepSeek-V4-Flash is the only supported model; ROCm is the
+only GPU backend; a run holds about 54 GiB of host memory.
 
 Generation is greedy by default. `--temperature`, `--top-k` and `--top-p`
 switch the chat to seeded sampling (temperature defaults to 1.0); `--seed`
@@ -55,6 +69,7 @@ short sequences only.
 | `atlas-backend` | Backend-neutral traits and types |
 | `atlas-backend-cpu` | Scalar reference backend |
 | `atlas-backend-rocm` | ROCm/HIP backend, native sources and the `rocm` feature |
+| `atlas-tokenizer` | Byte-level BPE tokenizer; depends on no Atlas crate |
 | `atlas-runtime` | Scheduling, ownership and forward execution |
 | `atlas-cli` | Command-line front end |
 | `atlas-oracle` | Independent scalar oracle; depends on no Atlas crate |
