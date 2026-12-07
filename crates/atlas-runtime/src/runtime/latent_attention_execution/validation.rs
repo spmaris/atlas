@@ -34,6 +34,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 operation,
             }));
         }
+        // The plan constructor guarantees the compressor's head dimension equals
+        // the layer's, so only the coefficient can differ.
         if let (true, Some((_, geometry))) = (cache_set, plan.compressor_only())
             && geometry.coefficient() != 1
         {

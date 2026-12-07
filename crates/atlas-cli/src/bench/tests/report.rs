@@ -73,3 +73,23 @@ fn a_report_round_trips_through_json() {
     assert_eq!(original.summary.runs, 2);
     assert_eq!(original.summary.total_generated_tokens, 4);
 }
+
+#[test]
+fn the_required_weight_load_is_a_top_level_field() {
+    let original = report(vec![run(0, &[5], 2)]);
+    let value: serde_json::Value = ok(serde_json::to_value(&original));
+    assert_eq!(value["required_weight_load_ms"], serde_json::json!(12.5));
+}
+
+#[test]
+fn a_report_without_the_required_weight_load_still_parses() {
+    let original = report(vec![run(0, &[5], 2)]);
+    let mut value: serde_json::Value = ok(serde_json::to_value(&original));
+    let removed = value
+        .as_object_mut()
+        .and_then(|object| object.remove("required_weight_load_ms"));
+    assert!(removed.is_some());
+    let parsed: Report = ok(serde_json::from_value(value));
+    assert_eq!(parsed.required_weight_load_ms, 0.0);
+    assert_eq!(parsed.runs, original.runs);
+}

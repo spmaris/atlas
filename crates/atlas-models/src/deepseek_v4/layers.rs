@@ -244,6 +244,10 @@ pub(super) fn append_layer_operations(
     Ok(())
 }
 
+/// The latent-sink attention of `layer`. Compression comes from
+/// `compress_ratios[layer]`: ratio 0 is pure
+/// sliding-window attention with the plain rope base and no YaRN; otherwise the
+/// compressed rope base with YaRN, a compressor, and (ratio 4 only) an indexer.
 fn latent_attention_plan(
     config: &DeepSeekV4FlashConfig,
     layer: u32,
@@ -329,6 +333,11 @@ fn latent_attention_plan(
     }
 }
 
+/// The routing of `layer`: the first `num_hash_layers` layers
+/// select through the `tid2eid` table, later layers by biased score. Selected
+/// weights are normalized by their sum whenever the score is not softmax, then
+/// scaled by `routed_scaling_factor`. `validate` guarantees `norm_topk_prob`
+/// agrees with that rule.
 fn routing_plan(
     config: &DeepSeekV4FlashConfig,
     layer: u32,

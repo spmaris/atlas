@@ -7,6 +7,7 @@
 // Thread count of every kernel that calls `atlas_block_dot`: the launch must use exactly this
 // block size so the shared partial buffer is large enough.
 #define ATLAS_DOT_THREADS 256u
+// Elements summed sequentially inside one partial.
 #define ATLAS_DOT_BLOCK 128u
 
 // Block-parallel version of the reference blocked sum, bit-identical to the sequential form

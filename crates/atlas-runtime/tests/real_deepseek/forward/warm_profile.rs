@@ -1,3 +1,7 @@
+//! Every public execute action synchronizes its device work before returning, so a step's wall
+//! time includes its GPU work. A routing step covers `Routing` and `SparseExperts` together
+//! (`route_and_execute`).
+
 #![allow(
     clippy::question_mark,
     reason = "Atlas requires explicit match-based Result propagation at subsystem boundaries"

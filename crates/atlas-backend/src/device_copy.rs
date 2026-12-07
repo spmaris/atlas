@@ -4,6 +4,9 @@ use crate::{
     DeviceMemoryBackend,
 };
 
+/// Both spans must be nonzero and of equal length. They belong to different
+/// allocations (a shared and a unique borrow cannot alias), so no overlap
+/// handling exists.
 pub trait DeviceCopyExecutionBackend: DeviceMemoryBackend {
     fn execute_device_copy(
         &mut self,

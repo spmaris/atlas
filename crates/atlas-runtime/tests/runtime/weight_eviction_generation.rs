@@ -199,6 +199,9 @@ fn lru_generation_under_tight_device_and_host_capacity_equals_the_oracle() {
     let t = adapter_fixture::adapter_tiny(SEED);
     let ample = generate(&t, 1 << 26, 1 << 26, WeightEvictionPolicy::Refuse);
     let device = ample.non_routed_bytes + ample.top_k * ample.largest_expert;
+    // Under LRU the host copies of non-routed groups are released after their
+    // device transfer, so the host tier needs
+    // room for the routed experts only, plus the largest group while it is in flight.
     let host = ample.top_k * ample.largest_expert + ample.largest_required;
     assert!(host < ample.host_resident);
 

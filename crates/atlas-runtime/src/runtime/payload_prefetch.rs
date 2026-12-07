@@ -1,4 +1,17 @@
 //! Read-ahead of the checkpoint payloads of one routed operation.
+//!
+//! The selected groups of a routed operation are known before any is loaded,
+//! and a storage miss is dominated by checkpoint reads
+//! that were strictly serial. Starting the read-ahead only queues the reads on
+//! the persistent reader threads (`payload_readers`); it does not wait. A host
+//! load that claims a group of the batch blocks only until the reads of that
+//! group have replied, keeping the replies of later groups, so the device
+//! upload of one group overlaps the reads of the groups after it. The ordinary
+//! per-group host load then consumes the payloads in the order it would have
+//! read them. Threads perform positioned file reads into private buffers and
+//! nothing else: reservation, admission, eviction, commit, logging and
+//! measurement all stay on the calling thread, so every observable decision is
+//! unchanged.
 
 use std::{
     collections::{BTreeMap, VecDeque},

@@ -1,5 +1,8 @@
 use atlas_backend::PrefixAttentionGeometry;
 
+/// `heads * head_dimension` values; the weighted sum starts from the first
+/// term, not from zero, so one key reproduces the single-token operation bit
+/// for bit.
 pub(crate) fn reference_prefix_attention(
     g: PrefixAttentionGeometry,
     query: &[f32],

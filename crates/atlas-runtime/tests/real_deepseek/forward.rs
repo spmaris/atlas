@@ -206,6 +206,9 @@ fn audit_plan_policy(plan: &ModelPlan, gaps: &mut Vec<ContractGap>) {
     match plan.quantized_input_policy() {
         QuantizedInputPolicy::NoneF32 => {}
         QuantizedInputPolicy::DynamicBlockFp8Ue8m0(policy) => {
+            // Mirrors `Runtime::new`: the activation block is tied to the 128-wide FP8
+            // weight scale block, and the quantizing policy is defined for the latent-sink
+            // attention and the stream operations, not for dense attention or the plain residual.
             let undefined_operation = plan.operations().iter().any(|entry| match entry.kind() {
                 OperationKind::Residual { .. } => true,
                 OperationKind::Attention { .. } => !matches!(
@@ -477,6 +480,18 @@ pub(crate) struct Capacities {
     pub(crate) activation_bytes: u64,
 }
 
+/// * Host and device weight bytes (identical): the sum over every required
+///   (non-routed) weight group of its stored bytes, plus, per `SparseExperts`
+///   operation, the `max_active` largest candidate groups. The stores keep every
+///   staged group (no eviction) and account exactly the plan's
+///   stored bytes: `build_expected_groups` sums `ceil(elements * bits / 8)` per
+///   tensor, the device store reserves that same group total, and the runtime
+///   allocates one device buffer per tensor of exactly its stored length. The
+///   store applies no alignment or padding; whatever the driver pads per
+///   allocation is outside the accounting (the device-total check has the
+///   headroom for it).
+/// * Activation bytes: the largest live activation set of any operation (see
+///   `activation_requirement`). The activation store accounts exact bytes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CapacityRequirement {
     non_routed_weight_bytes: u64,
@@ -1007,7 +1022,6 @@ fn load_plan() -> Result<(CheckpointIndex, ModelPlan), HarnessError> {
     Ok((checkpoint, plan))
 }
 
-/// Upstream QAT: 1x128 activation blocks, 1x64 KV non-RoPE blocks, BF16 sublayer outputs.
 fn qat_policy() -> QuantizedInputPolicy {
     match DynamicBlockFp8Ue8m0Policy::new(128, 64, OutputRounding::Bf16) {
         Ok(policy) => QuantizedInputPolicy::DynamicBlockFp8Ue8m0(policy),
@@ -1257,7 +1271,6 @@ fn run_forward<B: ForwardBackend>(
     })
 }
 
-/// The `count` largest logits, ties toward the lower token id.
 fn top_logits(logits: &[f32], count: usize) -> Vec<(usize, f32)> {
     let mut order: Vec<usize> = (0..logits.len()).collect();
     order.sort_by(|left, right| {
@@ -2364,6 +2377,8 @@ mod tests {
                 .contains(&ContractGap::UnsupportedNumericsPolicy)
         );
 
+        // The upstream QAT policy is executable over a plan without dense attention
+        // or a plain residual.
         let qat = match DynamicBlockFp8Ue8m0Policy::new(128, 64, OutputRounding::Bf16) {
             Ok(value) => value,
             Err(error) => panic!("policy rejected: {error:?}"),

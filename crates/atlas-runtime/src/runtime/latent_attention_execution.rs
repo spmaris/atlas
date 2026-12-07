@@ -1,3 +1,6 @@
+//! Consumes the normalized mixed row and produces the sublayer output; no norm
+//! and no residual, the hyper-connection operations own both.
+//!
 //! Sequence (each step publishes one `[1, width]` F32 activation):
 //!
 //! ```text

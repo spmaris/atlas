@@ -1,6 +1,7 @@
 use super::*;
 
 mod embedding_execution;
+mod embedding_row;
 mod embedding_staging;
 mod embedding_validation;
 
@@ -29,6 +30,12 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         B: EmbeddingExecutionBackend,
     {
         let started = Instant::now();
+        if self.reads_checkpoint_row(operation_index) {
+            match self.load_embedding_row(operation_index, input) {
+                Ok(()) => {}
+                Err(error) => return Err(error),
+            }
+        }
         let operation = match self.plan.operations().get(operation_index) {
             Some(value) => value,
             None => {
@@ -52,6 +59,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             residency: &self.weights.residency,
             device_store: &self.weights.device_store,
             device_id: self.device_memory.device().id(),
+            row: self.embedding.active_row(),
         }) {
             Ok(value) => value,
             Err(error) => return Err(error),

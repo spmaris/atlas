@@ -1,3 +1,5 @@
+//! The backend API borrows inputs and output disjointly, so an aliased output cannot be expressed
+//! here; the kernels are elementwise after the reduction, which keeps in-place use safe.
 use atlas_backend::*;
 use atlas_backend_cpu::*;
 use atlas_backend_rocm::*;

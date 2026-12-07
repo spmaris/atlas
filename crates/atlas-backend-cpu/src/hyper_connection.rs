@@ -25,7 +25,6 @@ pub(crate) fn dot_blocked(a: &[f32], b: &[f32]) -> f32 {
     total
 }
 
-/// `rsqrt(mean(x^2) + norm_eps)` over the flattened streams.
 fn norm_factor(streams: &[f32], norm_eps: f32) -> f32 {
     let mean_square = dot_blocked(streams, streams) / streams.len() as f32;
     rsqrt(mean_square + norm_eps)

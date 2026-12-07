@@ -141,6 +141,7 @@ fn quantise_element(x: f32, scale: f32) -> f32 {
     e4m3_decode(e4m3_encode(clamped))
 }
 
+/// Callers guarantee `x.len()` is a multiple of `block` (the kernel asserts).
 pub fn act_quant(x: &[f32], block: usize) -> ActQuant {
     let mut values = Vec::with_capacity(x.len());
     let mut scales = Vec::with_capacity(x.len().div_ceil(block));

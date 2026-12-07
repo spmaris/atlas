@@ -71,6 +71,9 @@ pub(super) fn load_fp4(
     })
 }
 
+/// Binds and shape-checks the compressor / indexer tensors (headers only, no
+/// data is read). They are unused at position 0 but must be present and
+/// geometrically consistent.
 pub(crate) fn check_compression_geometry(
     checkpoint: &Checkpoint,
     args: &ModelArgs,

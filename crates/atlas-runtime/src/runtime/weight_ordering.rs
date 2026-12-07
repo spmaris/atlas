@@ -1,3 +1,6 @@
+//! The eviction ordering key of routed weight groups and the per-tier indexes
+//! sorted by it.
+//!
 //! Both evicting policies order victims by one `u64` key per group, smallest
 //! first, never-keyed groups (key 0) before all others:
 //!

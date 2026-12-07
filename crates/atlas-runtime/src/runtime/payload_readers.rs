@@ -1,4 +1,9 @@
 //! Persistent reader threads for checkpoint payload read-ahead.
+//!
+//! Threads are started lazily on the first batch and live as long as the
+//! runtime. A job is one positioned tensor read into an owned buffer; the
+//! thread does nothing else. Each batch has its own reply channel,
+//! so results never mix between batches.
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},

@@ -246,6 +246,9 @@ pub struct DeviceStore<A> {
     quarantined_bytes: u64,
     reservation: Option<DeviceReservation>,
     groups: BTreeMap<WeightGroupId, DeviceWeightGroup<A>>,
+    /// Allocations of evicted groups kept for the next upload. They are
+    /// physically live, so their bytes are part of the accounting: see
+    /// `spares.rs`.
     spares: Vec<OwnedDeviceAllocation<A>>,
     spare_bytes: u64,
 }

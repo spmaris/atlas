@@ -170,8 +170,6 @@ fn waits_so_far(r: &Runtime<ReferenceDeviceMemory>) -> u64 {
         .filter(|event| event.operation() == DeviceMemoryOperation::Synchronize)
         .count() as u64
 }
-/// The wait indices (counted over every wait of the backend, fixture setup
-/// included) that one fault-free `run` issues.
 fn run_wait_calls() -> std::ops::RangeInclusive<u64> {
     let (_d, mut r) = fixture(80, ReferenceFaultPlan::new());
     let input = prepare(&mut r);

@@ -1,4 +1,10 @@
 //! Opt-in eviction of routed expert weight groups under capacity pressure.
+//!
+//! Capacity refusal stays ordinary backpressure. With
+//! an evicting `WeightEvictionPolicy` the routed preparation path
+//! answers a refusal by choosing every unprotected routed victim it needs
+//! first, then evicting them through the same explicit eviction functions
+//! callers already use; if the victims cannot free enough, none is evicted.
 
 use super::weight_ordering::EvictionOrder;
 use super::weight_residency::WeightResidency;
@@ -90,6 +96,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         self.weights.weight_eviction_policy()
     }
 
+    /// Preparation of any group in `tier`. Under the policy a capacity
+    /// refusal is answered once: every victim is chosen first, and they are
+    /// evicted only if together they make the group fit.
+    /// Otherwise the refusal is returned as is and nothing is evicted. A
+    /// refusal of the other tier's capacity is never retried.
     pub(super) fn ensure_weight_group(
         &mut self,
         tier: Tier,
@@ -191,6 +202,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         }
     }
 
+    /// Under the policy, releases the host copy of a `host_released` group
+    /// once both its tiers are resident. The device load has succeeded and
+    /// stands whatever happens here: a failed release is reported as a
+    /// warning and leaves the host tier failed.
     fn release_host_copy_after_device(
         &mut self,
         group: WeightGroupId,
@@ -353,6 +368,12 @@ impl<A> WeightResidency<A> {
         state.order.touch_recency(group);
     }
 
+    /// The routed group to evict from `tier`: unprotected, resident in the
+    /// tier, and legal to evict. The victim has the smallest ordering key
+    /// (never-keyed groups first), then the smallest id. Residency in the
+    /// other tier does not matter, except that a host victim is never one
+    /// whose device copy is `Loading` or `Evicting`. Walks the tier's ordering index; if that finds nothing it
+    /// falls back to a full scan and repairs the index.
     fn choose_victim(
         &mut self,
         tier: Tier,

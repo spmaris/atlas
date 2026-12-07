@@ -267,7 +267,7 @@ impl crate::TokenExecution {
                         Err(e) => primary = Some(e),
                     }
                 }
-                SchedulerAction::ExecuteRouted { .. } => {} // No expert MLP runs in Milestone 3.
+                SchedulerAction::ExecuteRouted { .. } => {}
                 other => {
                     if primary.is_none() {
                         match runtime.execute_router_scheduler_action(other, measurements) {

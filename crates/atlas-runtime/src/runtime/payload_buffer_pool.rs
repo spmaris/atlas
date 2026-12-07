@@ -1,4 +1,14 @@
 //! Bounded pool of host payload buffers recycled between weight-group loads.
+//!
+//! A direct checkpoint read into a freshly allocated buffer is dominated by
+//! page faults, while a read into a buffer that was already touched is not
+//! Host eviction therefore hands the evicted group's buffers here
+//! instead of freeing them, and the next load takes them back, but only a
+//! buffer whose window is exactly the size the read needs: a larger one would
+//! back a small tensor and stay resident unaccounted by the host store. The pool only
+//! holds memory that was already resident in the host store, and never more
+//! than `PAYLOAD_POOL_CAPACITY_BYTES`; a buffer that would exceed the bound is
+//! simply dropped.
 
 use std::collections::BTreeMap;
 

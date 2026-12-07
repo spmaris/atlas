@@ -1,3 +1,13 @@
+//! The plan's candidates are the
+//! selected experts in ascending expert id, so a candidate ordinal order is the
+//! oracle's expert id order. The decision handed to the experts keeps the oracle
+//! ranks and weights; its `raw_score` is a descending placeholder, because a plan
+//! without a router operation validates dense evidence (descending scores) while a
+//! biased or hashed router ranks by something else. Normalized weights never read it.
+//! The CPU reference must match bit for
+//! bit. On ROCm the only expected difference is the GPU `expf` inside SiLU; a stage
+//! that is not bit-identical is held to the repository tolerance
+//! `1e-5 * (1 + |reference|)`. Requires `ATLAS_DEEPSEEK_V4_ROOT`; never prints paths.
 #[allow(
     dead_code,
     reason = "this target uses a small part of the shared oracle"
@@ -828,13 +838,13 @@ fn check_real_moe(qat: bool) {
         assert_eq!(
             picks.iter().map(|p| p.expert).collect::<Vec<_>>(),
             oracle_ids,
-            "layer {layer}: the 6.2.6 decision ids"
+            "layer {layer}: the decision ids"
         );
         for pick in &picks {
             assert_eq!(
                 pick.weight.to_bits(),
                 oracle_weights[pick.rank].to_bits(),
-                "layer {layer}: the 6.2.6 decision weights"
+                "layer {layer}: the decision weights"
             );
         }
         assert!(picks.iter().enumerate().all(|(rank, p)| p.rank == rank));

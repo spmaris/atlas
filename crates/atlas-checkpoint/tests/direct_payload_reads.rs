@@ -154,3 +154,62 @@ fn a_truncated_shard_is_a_short_read_on_the_direct_path() {
         Ok(_) => panic!("truncated read unexpectedly succeeded"),
     }
 }
+
+#[test]
+fn range_reads_equal_the_same_slice_of_a_whole_tensor_read() {
+    let fixture = fixture(build_directory_tempdir());
+    let total = fixture.big.len() as u64;
+    for (offset, length) in [(0, 100_u64), (4090, 200), (total - 100, 100), (0, total)] {
+        let bytes = require_ok(
+            fixture
+                .index
+                .read_tensor_range_exact("big", total, offset, length),
+        );
+        let begin = offset as usize;
+        assert_eq!(
+            bytes.as_slice(),
+            &fixture.big[begin..begin + length as usize],
+            "offset {offset} length {length}"
+        );
+    }
+    assert!(
+        require_ok(
+            fixture
+                .index
+                .read_tensor_range_exact("big", total, total, 0)
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn range_reads_refuse_ranges_outside_the_tensor() {
+    let fixture = fixture(build_directory_tempdir());
+    let total = fixture.big.len() as u64;
+    for (offset, length) in [
+        (total - 99, 100_u64),
+        (total + 1, 0),
+        (u64::MAX, 2),
+        (1, u64::MAX),
+    ] {
+        match fixture
+            .index
+            .read_tensor_range_exact("big", total, offset, length)
+        {
+            Err(CheckpointError::PayloadRangeOutOfBounds { .. }) => {}
+            other => panic!("expected out-of-bounds for {offset}+{length}, got {other:?}"),
+        }
+    }
+    assert!(matches!(
+        fixture
+            .index
+            .read_tensor_range_exact("big", total - 1, 0, 1),
+        Err(CheckpointError::PayloadLengthMismatch { .. })
+    ));
+    assert!(matches!(
+        fixture
+            .index
+            .read_tensor_range_exact("missing", total, 0, 1),
+        Err(CheckpointError::UnknownTensor { .. })
+    ));
+}

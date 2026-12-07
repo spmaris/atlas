@@ -10,6 +10,10 @@ pub const SCHEMA: u32 = 1;
 pub struct Report {
     pub schema: u32,
     pub meta: Meta,
+    /// Start-up load of the required weights, outside every run's timing;
+    /// reports written before it existed read as zero.
+    #[serde(default)]
+    pub required_weight_load_ms: f64,
     pub runs: Vec<Run>,
     pub summary: Summary,
 }

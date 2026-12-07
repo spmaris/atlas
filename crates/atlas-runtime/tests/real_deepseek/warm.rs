@@ -1,3 +1,8 @@
+//! One `Runtime` runs token `INPUT_TOKEN` at position 0 repeatedly with the weights it already
+//! holds. Position 0 every time: the real model refuses a position above 0 here, and repeating
+//! the same token keeps its routed experts resident, which is the BEST case for a warm token.
+//! A last run with a different token shows the cost of new routed experts.
+
 #![allow(
     clippy::question_mark,
     reason = "Atlas requires explicit match-based Result propagation at subsystem boundaries"
@@ -192,6 +197,9 @@ fn check_runs(label: &str, runs: &[Run], refusal: Option<String>, cold_fnv: u64,
     }
 }
 
+/// `extra_routed_selections` more tokens' worth of routed experts on top of the one-token
+/// derivation: the stores never evict, so a token that selects new experts is
+/// refused unless the capacity has room for them.
 pub(crate) fn capacities_for(
     plan: &ModelPlan,
     extra_routed_selections: u64,

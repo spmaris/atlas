@@ -1,6 +1,7 @@
 use crate::{BackendError, DeviceAllocation, DeviceAllocationView, DeviceId, DeviceMemoryBackend};
 
 pub trait BoundedF32ReadbackBackend: DeviceMemoryBackend {
+    /// The caller must `wait` before publishing any token selection derived from `output`.
     fn read_f32_slice(
         &mut self,
         source: DeviceAllocationView<'_, Self::Allocation>,

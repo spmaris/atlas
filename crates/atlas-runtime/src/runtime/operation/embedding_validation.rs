@@ -1,3 +1,4 @@
+use super::embedding_row::stored_row_bytes;
 use super::*;
 use atlas_backend::DeviceId;
 use atlas_core::{ExecutionContext, Operation, TokenId};
@@ -15,7 +16,27 @@ pub(super) struct EmbeddingRequest<'a, A> {
     pub(super) residency: &'a ResidencyManager,
     pub(super) device_store: &'a DeviceStore<A>,
     pub(super) device_id: DeviceId,
+    pub(super) row: Option<&'a A>,
 }
+
+pub(super) enum EmbeddingWeights<'a, A> {
+    Table {
+        group: &'a DeviceWeightGroup<A>,
+        tensor: &'a DeviceTensorBuffer,
+    },
+    Row {
+        allocation: &'a A,
+        bytes: u64,
+    },
+}
+
+impl<A> Clone for EmbeddingWeights<'_, A> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<A> Copy for EmbeddingWeights<'_, A> {}
 
 pub(super) struct EmbeddingContext<'a, A> {
     pub(super) execution: ExecutionContext,
@@ -23,8 +44,7 @@ pub(super) struct EmbeddingContext<'a, A> {
     pub(super) token: TokenId,
     pub(super) group: WeightGroupId,
     pub(super) tensor: &'a ExpectedWeightTensor,
-    pub(super) stored_group: &'a DeviceWeightGroup<A>,
-    pub(super) stored_tensor: &'a DeviceTensorBuffer,
+    pub(super) weights: EmbeddingWeights<'a, A>,
     pub(super) hidden_size: u64,
     pub(super) streams: u64,
     pub(super) row_bytes: u64,
@@ -43,6 +63,7 @@ pub(super) fn check_embedding<'a, A: DeviceAllocation>(
         residency,
         device_store,
         device_id,
+        row,
     } = request;
     let execution = input.execution();
     let token = execution.token_id();
@@ -55,16 +76,24 @@ pub(super) fn check_embedding<'a, A: DeviceAllocation>(
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-    let (stored_group, stored_tensor) = match embedding_device_tensor(
-        residency,
-        device_store,
-        device_id,
-        group,
-        expected,
-        tensor,
-    ) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
+    let weights = match row {
+        Some(allocation) => match stored_row_bytes(tensor) {
+            Ok(bytes) => EmbeddingWeights::Row { allocation, bytes },
+            Err(error) => return Err(error),
+        },
+        None => {
+            match embedding_device_tensor(
+                residency,
+                device_store,
+                device_id,
+                group,
+                expected,
+                tensor,
+            ) {
+                Ok((group, tensor)) => EmbeddingWeights::Table { group, tensor },
+                Err(error) => return Err(error),
+            }
+        }
     };
     let hidden_size = tensor.shape[1];
     let streams = u64::from(plan.residual_streams().get());
@@ -82,8 +111,7 @@ pub(super) fn check_embedding<'a, A: DeviceAllocation>(
         token,
         group,
         tensor,
-        stored_group,
-        stored_tensor,
+        weights,
         hidden_size,
         streams,
         row_bytes,
@@ -91,7 +119,7 @@ pub(super) fn check_embedding<'a, A: DeviceAllocation>(
     })
 }
 
-fn embedding_group(
+pub(super) fn embedding_group(
     operation: &Operation,
     operation_index: usize,
     input: OperationInput,
@@ -120,7 +148,7 @@ fn embedding_group(
     Ok(groups[0])
 }
 
-fn embedding_plan_tensor(
+pub(super) fn embedding_plan_tensor(
     expected_groups: &BTreeMap<WeightGroupId, ExpectedWeightGroup>,
     operation_index: usize,
     token: TokenId,

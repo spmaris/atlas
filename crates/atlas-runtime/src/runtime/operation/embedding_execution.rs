@@ -1,4 +1,4 @@
-use super::embedding_validation::EmbeddingContext;
+use super::embedding_validation::{EmbeddingContext, EmbeddingWeights};
 use super::*;
 use crate::runtime::wait_unless_deferred;
 
@@ -18,40 +18,63 @@ pub(super) fn execute_embedding_rows<B: DeviceMemoryBackend + EmbeddingExecution
         token,
         group,
         tensor,
-        stored_group,
-        stored_tensor,
+        weights,
         hidden_size,
         streams,
         row_bytes,
         output_bytes,
     } = *context;
-    let weight_span = *stored_tensor.span();
-    let weight_allocation = match stored_group
-        .allocations()
-        .get(weight_span.allocation_index())
-    {
-        Some(value) => value.allocation(),
-        None => {
-            let primary = RuntimeError::DeviceStoreContentsMismatch {
-                group,
-                device: TierState::Resident,
-                source: DeviceStoreError::MissingAllocation {
-                    group,
-                    tensor: tensor.id,
-                    allocation_index: weight_span.allocation_index(),
-                },
-            };
-            return Err(cleanup_staged_activation(
-                activation_store,
-                device_memory,
-                activation,
-                staged,
-                primary,
-                execution,
-                operation_index,
-            ));
-        }
-    };
+    // The resident table is read at the token's row. A checkpoint row buffer
+    // holds that one row: the same kernel reads it as row 0 of a one-row table.
+    let row_shape = [1_u64, hidden_size];
+    let (weight_allocation, weight_offset, weight_length, weight_shape, kernel_token) =
+        match weights {
+            EmbeddingWeights::Table {
+                group: stored_group,
+                tensor: stored_tensor,
+            } => {
+                let weight_span = *stored_tensor.span();
+                match stored_group
+                    .allocations()
+                    .get(weight_span.allocation_index())
+                {
+                    Some(value) => (
+                        value.allocation(),
+                        weight_span.offset(),
+                        weight_span.length(),
+                        tensor.shape.as_slice(),
+                        token,
+                    ),
+                    None => {
+                        let primary = RuntimeError::DeviceStoreContentsMismatch {
+                            group,
+                            device: TierState::Resident,
+                            source: DeviceStoreError::MissingAllocation {
+                                group,
+                                tensor: tensor.id,
+                                allocation_index: weight_span.allocation_index(),
+                            },
+                        };
+                        return Err(cleanup_staged_activation(
+                            activation_store,
+                            device_memory,
+                            activation,
+                            staged,
+                            primary,
+                            execution,
+                            operation_index,
+                        ));
+                    }
+                }
+            }
+            EmbeddingWeights::Row { allocation, bytes } => (
+                allocation,
+                0,
+                bytes,
+                row_shape.as_slice(),
+                atlas_core::TokenId::new(0),
+            ),
+        };
     tracing::info!(
         execution_trace_id = execution.execution_trace_id().value(),
         token_position = execution.token_position().value(),
@@ -74,30 +97,27 @@ pub(super) fn execute_embedding_rows<B: DeviceMemoryBackend + EmbeddingExecution
     // into its own sub-span of the single output allocation. A plan with
     // one stream performs exactly one execution into the whole allocation.
     for stream_row in 0..streams {
-        let weight_view = match DeviceAllocationView::new(
-            weight_allocation,
-            weight_span.offset(),
-            weight_span.length(),
-        ) {
-            Ok(value) => value,
-            Err(source) => {
-                let primary = RuntimeError::EmbeddingExecution {
-                    operation: operation_index,
-                    token,
-                    activation,
-                    source,
-                };
-                return Err(cleanup_staged_activation(
-                    activation_store,
-                    device_memory,
-                    activation,
-                    staged,
-                    primary,
-                    execution,
-                    operation_index,
-                ));
-            }
-        };
+        let weight_view =
+            match DeviceAllocationView::new(weight_allocation, weight_offset, weight_length) {
+                Ok(value) => value,
+                Err(source) => {
+                    let primary = RuntimeError::EmbeddingExecution {
+                        operation: operation_index,
+                        token,
+                        activation,
+                        source,
+                    };
+                    return Err(cleanup_staged_activation(
+                        activation_store,
+                        device_memory,
+                        activation,
+                        staged,
+                        primary,
+                        execution,
+                        operation_index,
+                    ));
+                }
+            };
         let output_allocation = match staged.allocation_mut(output_index) {
             Some(value) => value,
             None => {
@@ -145,9 +165,9 @@ pub(super) fn execute_embedding_rows<B: DeviceMemoryBackend + EmbeddingExecution
         let execution_started = Instant::now();
         let result = device_memory.execute_embedding_to_f32(
             weight_view,
-            &tensor.shape,
+            weight_shape,
             tensor.stored_dtype,
-            token,
+            kernel_token,
             output_view,
         );
         crate::observability::add_time(

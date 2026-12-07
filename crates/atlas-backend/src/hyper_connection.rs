@@ -342,6 +342,10 @@ impl StreamCollapseGeometry {
     }
 }
 
+/// All activations are F32. Every long dot product (`mean(x^2)` and each row of
+/// `hc_fn @ x`) sums sequentially inside 128-element blocks and then adds the
+/// block partials in ascending order; multiply and add are never fused. The
+/// coefficients never leave the device.
 pub trait HyperConnectionExecutionBackend: DeviceMemoryBackend {
     fn execute_hyper_connection_coefficients(
         &mut self,

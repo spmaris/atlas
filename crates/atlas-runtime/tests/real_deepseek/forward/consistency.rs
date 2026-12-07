@@ -198,6 +198,8 @@ pub(super) struct StageTolerance {
     pub(super) hidden: f64,
 }
 
+/// `tolerance` is `None` for a bit-exact backend, else the scaled bounds
+/// `|d| <= bound * (1 + |ref|)` for the logits (and router values) and for the hidden-state stages.
 pub(super) fn assert_stepped(
     label: &str,
     stepped: &SteppedEvidence,

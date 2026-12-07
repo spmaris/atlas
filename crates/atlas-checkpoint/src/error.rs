@@ -83,6 +83,15 @@ pub enum CheckpointError {
         requested: u64,
         indexed: u64,
     },
+    #[error(
+        "checkpoint tensor {tensor} range of {length} bytes at offset {offset} does not fit its {tensor_bytes} bytes"
+    )]
+    PayloadRangeOutOfBounds {
+        tensor: String,
+        offset: u64,
+        length: u64,
+        tensor_bytes: u64,
+    },
     #[error("checkpoint tensor {tensor} payload length {length} cannot be represented in memory")]
     PayloadLengthConversion { tensor: String, length: u64 },
     #[error("checkpoint tensor {tensor} payload read offset overflowed from {offset} by {read}")]

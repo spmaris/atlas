@@ -62,6 +62,7 @@ pub fn report(runs: Vec<Run>) -> Report {
             warmup_tokens: 1,
             prompt_source: "builtin".to_owned(),
         },
+        required_weight_load_ms: 12.5,
         runs,
         summary,
     }

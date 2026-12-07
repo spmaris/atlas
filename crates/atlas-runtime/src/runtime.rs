@@ -31,6 +31,8 @@ mod latent_attention_execution;
 mod routing_execution;
 pub use routing_execution::RouterActionOutcome;
 mod capacity;
+mod embedding_source;
+pub use self::embedding_source::EmbeddingSource;
 mod eviction;
 mod host_residency;
 mod host_staging;
@@ -42,6 +44,8 @@ mod payload_buffer_pool;
 mod payload_prefetch;
 mod payload_readers;
 mod payload_source;
+mod required_preload;
+pub use self::required_preload::RequiredPreloadSummary;
 mod stage_synchronization;
 mod weight_eviction;
 mod weight_ordering;
@@ -129,6 +133,7 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     device_memory: B,
     stage_sync: stage_synchronization::StageSynchronizationState<B::Allocation>,
     payloads: payload_source::PayloadSource,
+    embedding: embedding_source::EmbeddingState<B::Allocation>,
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
@@ -212,6 +217,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 readers: payload_readers,
                 pool: payload_buffer_pool::PayloadBufferPool::default(),
             },
+            embedding: embedding_source::EmbeddingState::new(),
         })
     }
 
@@ -251,6 +257,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         input: Option<OperationInput>,
         routing: Option<&RoutingDecision>,
     ) -> Result<Vec<SchedulerAction>, RuntimeError> {
+        // Sequence-state attention exists only at position 0,
+        // except a window-only latent layer that reads its own KV cache.
+        // Refuse before any weight group is scheduled for staging.
         if let (Some(input), Some(operation)) = (input, self.plan.operations().get(operation_index))
         {
             let position = input.execution().token_position().value();
@@ -285,7 +294,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             input,
             routing,
         ) {
-            Ok(value) => Ok(value),
+            Ok(value) => Ok(self.embedding.retain_loaded(value)),
             Err(source) => Err(RuntimeError::Scheduler(source)),
         }
     }

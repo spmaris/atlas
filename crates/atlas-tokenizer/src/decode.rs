@@ -39,6 +39,7 @@ impl<'a> DecodeStream<'a> {
         }
     }
 
+    /// Trailing bytes of an unfinished character stay pending.
     pub fn step(&mut self, id: u32) -> Result<String, TokenizerError> {
         let entry = match self.tokenizer.entries.get(id as usize) {
             Some(entry) => entry,

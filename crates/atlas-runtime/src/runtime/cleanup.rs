@@ -344,6 +344,7 @@ impl<B: DeviceMemoryBackend> Drop for Runtime<B> {
                 ),
             }
         }
+        self.release_embedding_row_at_shutdown();
         for group in self.weights.device_store.resident_groups() {
             match self.weights.device_store.remove_group_unchecked(group) {
                 Ok(stored) => {

@@ -1,5 +1,6 @@
 use super::*;
 
+/// of any further cleanup failures, so nothing is hidden behind a summary.
 #[derive(Debug, Error)]
 pub enum GenerationError {
     #[error("generation must produce at least one token")]

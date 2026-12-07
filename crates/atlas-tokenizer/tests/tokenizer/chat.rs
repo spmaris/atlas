@@ -1,3 +1,6 @@
+//! The string cases need no model files; the id cases need
+//! `ATLAS_DEEPSEEK_V4_ROOT`.
+
 use std::path::PathBuf;
 
 use atlas_tokenizer::{

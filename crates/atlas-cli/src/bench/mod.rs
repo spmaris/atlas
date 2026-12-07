@@ -44,6 +44,7 @@ fn build_report(
     args: &BenchArgs,
     source: &str,
     device: &DeviceReport,
+    required_weight_load_ms: f64,
     runs: Vec<report::Run>,
 ) -> Report {
     let summary = Summary::from_runs(&runs, args.warmup_tokens);
@@ -60,6 +61,7 @@ fn build_report(
             warmup_tokens: args.warmup_tokens,
             prompt_source: source.to_owned(),
         },
+        required_weight_load_ms,
         runs,
         summary,
     }
@@ -96,20 +98,30 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
         numerics: args.numerics,
     };
     let mut finished: Option<Report> = None;
-    let driven = build::run_target(&target, &mut |generate, device| match run::run_prompts(
-        &settings,
-        &tokenizer,
-        generate,
-        &set.prompts,
-        args.repeats,
-        args.warmup_tokens,
-    ) {
-        Ok(runs) => {
-            finished = Some(build_report(args, &set.source, device, runs));
-            Ok(())
-        }
-        Err(error) => Err(error),
-    });
+    let driven = build::run_target(
+        &target,
+        &mut |generate, device, preload| match run::run_prompts(
+            &settings,
+            &tokenizer,
+            generate,
+            &set.prompts,
+            args.repeats,
+            args.warmup_tokens,
+        ) {
+            Ok(runs) => {
+                let required_weight_load_ms = stats::nanoseconds_to_ms(preload.elapsed_nanoseconds);
+                finished = Some(build_report(
+                    args,
+                    &set.source,
+                    device,
+                    required_weight_load_ms,
+                    runs,
+                ));
+                Ok(())
+            }
+            Err(error) => Err(error),
+        },
+    );
     if let Err(error) = driven {
         return Err(error);
     }

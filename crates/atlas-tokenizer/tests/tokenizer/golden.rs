@@ -1,3 +1,6 @@
+//! The fixture is produced by a generator script kept outside the repository.
+//! Requires `ATLAS_DEEPSEEK_V4_ROOT`; never prints paths.
+
 use std::{path::PathBuf, time::Instant};
 
 use atlas_tokenizer::Tokenizer;

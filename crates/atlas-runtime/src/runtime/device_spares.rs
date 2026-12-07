@@ -1,5 +1,8 @@
 //! Spare device allocations handed from an evicted group to the next upload.
 //!
+//! Every routed expert group has the same tensor sizes, so under capacity
+//! pressure the allocations of the evicted group fit the incoming group
+//! exactly. Spares stay owned: one allocation each, never cloned.
 //!
 //! The device store holds the spares and counts their bytes, so
 //! `resident + reserved + quarantined + spare <= capacity` (see

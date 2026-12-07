@@ -14,9 +14,10 @@ use atlas_models::{
     deepseek_v4::{DeepSeekV4FlashAdapter, DeepSeekV4FlashConfig},
 };
 use atlas_runtime::{
-    ActivationStoreCapacity, DeviceStoreCapacity, GenerationControl, GenerationObserver,
-    GenerationOutcome, GenerationRequest, GenerationStep, HostStoreCapacity, KvCacheStoreCapacity,
-    Runtime, RuntimeDeviceCapacity, StageSynchronization, WeightEvictionPolicy,
+    ActivationStoreCapacity, DeviceStoreCapacity, EmbeddingSource, GenerationControl,
+    GenerationObserver, GenerationOutcome, GenerationRequest, GenerationStep, HostStoreCapacity,
+    KvCacheStoreCapacity, RequiredPreloadSummary, Runtime, RuntimeDeviceCapacity,
+    StageSynchronization, WeightEvictionPolicy,
 };
 use atlas_tokenizer::{END_OF_SENTENCE_TOKEN, Tokenizer};
 
@@ -94,7 +95,8 @@ impl DeviceReport {
     }
 }
 
-pub type Driver<'a> = dyn FnMut(&mut GenerateFn<'_>, &DeviceReport) -> Result<(), CliError> + 'a;
+pub type Driver<'a> = dyn FnMut(&mut GenerateFn<'_>, &DeviceReport, &RequiredPreloadSummary) -> Result<(), CliError>
+    + 'a;
 
 pub fn load_tokenizer(root: &Path) -> Result<(Tokenizer, u32), CliError> {
     let tokenizer = match Tokenizer::from_file(&root.join("tokenizer.json")) {
@@ -188,7 +190,14 @@ fn run_on<B: ModelBackend>(
     let mut runtime = match Runtime::new(plan, checkpoint, host_capacity, device_capacity, memory) {
         Ok(value) => value
             .with_weight_eviction(WeightEvictionPolicy::DecayedFrequency)
+            .with_embedding_source(EmbeddingSource::CheckpointRow)
             .with_stage_synchronization(CHAT_SYNCHRONIZATION),
+        Err(source) => return Err(CliError::Runtime(source)),
+    };
+    // Required weights load here, through the reader pool, so the first
+    // prompt's time to first token does not include them.
+    let preload = match runtime.preload_required_weights() {
+        Ok(value) => value,
         Err(source) => return Err(CliError::Runtime(source)),
     };
     let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| match runtime
@@ -197,7 +206,7 @@ fn run_on<B: ModelBackend>(
         Ok(outcome) => Ok(stats(&outcome)),
         Err(source) => Err(CliError::Generation(source)),
     };
-    drive(&mut generate, device)
+    drive(&mut generate, device, &preload)
 }
 
 pub fn run(args: &ChatArgs) -> Result<(), CliError> {
@@ -223,7 +232,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         select: args.select,
         numerics: args.numerics,
     };
-    run_target(&target, &mut |generate, device| {
+    run_target(&target, &mut |generate, device, _preload| {
         super::drive(&settings, &tokenizer, generate, device.backend)
     })
 }

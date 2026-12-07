@@ -119,6 +119,8 @@ pub trait ActivationQuantizationExecutionBackend: DeviceMemoryBackend {
     ) -> Result<(), BackendError>;
 }
 
+/// `block`: the KV non-RoPE features. Values are rounded to BF16 as the
+/// reference's fused in-place kernel does.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct KvFakeQuantizationGeometry {
     elements: u64,

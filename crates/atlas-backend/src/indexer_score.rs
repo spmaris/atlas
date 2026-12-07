@@ -11,6 +11,12 @@ use crate::{
 /// With `bf` the BF16 round under [`IndexerNumerics::UpstreamQat`] and the
 /// identity under `F32`, per row, in `f32` and never fused:
 ///
+/// 1. per head `h`: `dot = bf(dot_blocked(query[h], row))`, where the dot is
+///    summed in 128-element blocks, each block from `0.0` in ascending order,
+///    and the block partials added ascending from `0.0`;
+/// 2. `total += bf(max(dot, 0.0) * head_weights[h])` over heads ascending from
+///    `0.0`, `max` being `f32::max`;
+/// 3. `score = bf(total)`.
 ///
 /// Selecting the top-k stays on the host: the caller reads the scores back and
 /// sorts by score descending, ties by ascending row index.

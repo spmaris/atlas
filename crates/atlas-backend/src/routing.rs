@@ -5,6 +5,7 @@ pub enum RouterReadbackOperation {
     Synchronize,
 }
 pub trait RouterScoreReadbackBackend: DeviceMemoryBackend {
+    /// The caller must `wait` before publishing a routing decision.
     fn read_router_scores(
         &mut self,
         scores: DeviceAllocationView<'_, Self::Allocation>,

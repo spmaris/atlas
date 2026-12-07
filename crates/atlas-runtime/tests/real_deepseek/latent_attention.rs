@@ -144,6 +144,10 @@ fn stage_values(output: &model::ForwardOutput, name: &str) -> Vec<f32> {
     }
 }
 
+/// the oracle's row. Every payload is read from the real checkpoint with the
+/// production exact-length read, then written byte for byte into one scratch
+/// SafeTensors file (the production index refuses shard links that escape its
+/// root, so the real shards cannot simply be linked in).
 struct Scratch {
     _dir: tempfile::TempDir,
     path: std::path::PathBuf,

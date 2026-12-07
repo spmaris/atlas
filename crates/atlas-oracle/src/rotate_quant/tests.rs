@@ -55,6 +55,8 @@ fn quant(values: &[(usize, f32)]) -> Vec<f32> {
     row
 }
 
+/// E2M1 grid 0, 0.5, 1, 1.5, 2, 3, 4, 6 with scale 1 (amax 6). Ties round to
+/// the even code (assumed round-to-nearest-even of the PTX cvt).
 #[test]
 fn fp4_snaps_to_the_e2m1_grid_with_ties_to_even() {
     let row = quant(&[

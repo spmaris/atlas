@@ -20,6 +20,10 @@ use crate::{
     payload_buffer::{PAYLOAD_PAGE_BYTES, PayloadBuffer, payload_length_to_usize},
 };
 
+/// The descriptor is reopened through `/proc/self/fd/<fd>`, which names the
+/// open file itself rather than its pathname, so the shard pathname is never
+/// resolved a second time. Any failure, such as a filesystem that
+/// refuses `O_DIRECT`, yields `None` and reads stay buffered.
 pub(crate) fn open_direct_descriptor(file: &File) -> Option<File> {
     let path = format!("/proc/self/fd/{}", file.as_raw_fd());
     File::options()

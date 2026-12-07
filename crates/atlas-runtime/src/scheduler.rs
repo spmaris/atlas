@@ -122,7 +122,6 @@ impl Scheduler {
             Some(value) => value,
             None => return Err(SchedulerError::UnknownOperation { operation_index }),
         };
-        let groups: Vec<WeightGroupId> = operation.required_weight_groups().collect();
         match (operation.routed_weight_groups(), routing) {
             (Some(_), None) => {
                 return Err(SchedulerError::MissingRoutingDecision {
@@ -238,35 +237,15 @@ impl Scheduler {
             }
         }
 
-        // A scored router with a selection bias, and a hashed router, read that
-        // data from the host store, so the host copy is required even while the
-        // device copy is resident.
-        let host_required = matches!(operation.kind(), OperationKind::Routing { .. })
-            && operation.routing().is_some_and(router_reads_host_data);
-        let mut actions = Vec::new();
-        for group in groups {
-            let state = match residency.state(group) {
-                Some(value) => value,
-                None => {
-                    return Err(SchedulerError::UnknownWeightGroup {
-                        operation: operation_index,
-                        group,
-                    });
-                }
-            };
-            match append_residency_actions(
-                operation_index,
-                input.execution(),
-                group,
-                state.host(),
-                state.device(),
-                host_required,
-                &mut actions,
-            ) {
-                Ok(()) => {}
-                Err(error) => return Err(error),
-            }
-        }
+        let mut actions = match required_group_actions(
+            operation,
+            operation_index,
+            input.execution(),
+            residency,
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
         if let (OperationKind::SparseExperts { layer }, Some(decision)) =
             (operation.kind(), routing)
         {
@@ -308,6 +287,44 @@ impl Scheduler {
         }
         Ok(actions)
     }
+}
+
+pub(crate) fn required_group_actions(
+    operation: &atlas_core::Operation,
+    operation_index: usize,
+    execution: ExecutionContext,
+    residency: &ResidencyManager,
+) -> Result<Vec<SchedulerAction>, SchedulerError> {
+    // A scored router with a selection bias, and a hashed router, read that
+    // data from the host store, so the host copy is required even while the
+    // device copy is resident.
+    let host_required = matches!(operation.kind(), OperationKind::Routing { .. })
+        && operation.routing().is_some_and(router_reads_host_data);
+    let mut actions = Vec::new();
+    for group in operation.required_weight_groups() {
+        let state = match residency.state(group) {
+            Some(value) => value,
+            None => {
+                return Err(SchedulerError::UnknownWeightGroup {
+                    operation: operation_index,
+                    group,
+                });
+            }
+        };
+        match append_residency_actions(
+            operation_index,
+            execution,
+            group,
+            state.host(),
+            state.device(),
+            host_required,
+            &mut actions,
+        ) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(actions)
 }
 
 pub(crate) fn router_reads_host_data(routing: &atlas_core::RoutingPlan) -> bool {

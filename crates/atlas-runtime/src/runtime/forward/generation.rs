@@ -57,6 +57,15 @@ where
 {
     /// Generates up to `request.max_generated_tokens()` tokens, one forward
     /// per token, feeding each selection back as the next input.
+    ///
+    /// Every prompt token but the last walks the plan only up to its last
+    /// attention operation and produces no logits. The run needs
+    /// `prompt + max_generated_tokens - 1` KV rows per cache.
+    ///
+    /// All caches are evicted before returning, on success and on failure.
+    /// Cached attention commits per layer, not per token, so a token that fails
+    /// at a later layer leaves earlier layers with a committed row; evicting
+    /// the whole set removes that state.
     pub fn generate(
         &mut self,
         request: GenerationRequest,

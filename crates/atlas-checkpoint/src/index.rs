@@ -15,6 +15,7 @@ use crate::{
 };
 
 mod read;
+mod read_range;
 
 #[derive(Clone, Debug)]
 pub enum CheckpointSource {

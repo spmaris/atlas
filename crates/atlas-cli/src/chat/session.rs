@@ -76,6 +76,7 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// A failed turn leaves the conversation as it was.
     pub fn turn(
         &mut self,
         generate: &mut GenerateFn<'_>,

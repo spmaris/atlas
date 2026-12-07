@@ -57,6 +57,8 @@ pub use residency::{
     BackingState, FailureKind, ResidencyManager, ResidencyState, ResidencyTier,
     ResidencyTransition, TierFailure, TierState,
 };
+pub use runtime::EmbeddingSource;
+pub use runtime::RequiredPreloadSummary;
 pub use runtime::RouterActionOutcome;
 pub use runtime::StageSynchronization;
 pub use runtime::WeightEvictionPolicy;
