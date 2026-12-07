@@ -5,8 +5,7 @@ about 149 GiB, on a single 24 GB GPU. The checkpoint does not fit in GPU memory
 or in host memory, so Atlas keeps the weights in three tiers and moves expert
 weights between them while it generates.
 
-This page describes the design as built. The reasons behind each decision are
-in the [architecture decision records](README.md#architecture-decisions).
+This page describes the design as built.
 
 ## The problem
 
@@ -16,8 +15,9 @@ are 11,008 such groups, about 137 GiB in total. A token needs 258 of them
 (6 × 43), which is about 3.2 GiB. Which 258 is decided by the router, one layer
 at a time, while the token is being computed.
 
-Everything else (attention, routers, shared experts, embedding and head) is
-needed by every token and stays on the GPU.
+Everything else (attention, routers, shared experts and the head) is needed by
+every token and stays on the GPU. The embedding table does not: a token needs
+one row of it, which is read from the checkpoint.
 
 | Quantity | Value |
 | --- | --- |
@@ -44,11 +44,11 @@ A weight group is in one of three places:
 * **Host memory.** The group has been read and needs one host-to-device copy.
 * **NVMe.** The group must be read from the checkpoint first.
 
-Atlas tracks the host and device state of every group separately (ADR 0004).
+Atlas tracks the host and device state of every group separately.
 Each tier state is one of `Absent`, `Loading`, `Resident`, `Evicting` or
 `Failed`.
 
-Weight groups come in two kinds (ADR 0003):
+Weight groups come in two kinds:
 
 * **Required groups** are needed by every token. They are loaded once and are
   never evicted.
@@ -66,8 +66,8 @@ Weight groups come in two kinds (ADR 0003):
    refuses direct I/O, the same bytes are read through the buffered descriptor.
 4. The group is committed to the host store, then copied to a device
    allocation and committed to the device store.
-5. If a store is full, the least recently used routed groups are evicted until
-   the new group fits (ADR 0024). Victims are chosen before anything is
+5. If a store is full, the routed groups used least often in the recent past
+   are evicted until the new group fits. Victims are chosen before anything is
    evicted. If the victims cannot cover the shortfall, nothing is evicted and
    the original error is returned.
 6. The device allocations of an evicted group are kept as spares and reused by
@@ -119,7 +119,7 @@ compression ratio:
 | 128 | 20 | the window and a compressed summary of older positions |
 | 4 | 21 | the window and compressed rows chosen by an indexer (top 512) |
 
-Each kind has its own KV cache (ADR 0017, 0018, 0021, 0023). Caches belong to
+Each kind has its own KV cache. Caches belong to
 one generation request and are released when it ends.
 
 ### Synchronisation

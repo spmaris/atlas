@@ -149,7 +149,7 @@ Milestone 8), so the stores keep everything one token stages.
   of every layer are the same size (the harness asserts it and reports
   `uniform_candidates`); the "top `max_active`" rule would be the correct sum even if
   they were not.
-- **Device accounting (ADR 0008).** The device store reserves the same group total as the
+- **Device accounting.** The device store reserves the same group total as the
   host store (`ExpectedWeightGroup::byte_len`) and the runtime allocates one buffer per
   tensor of exactly its stored length. The store applies no alignment or per-allocation
   padding, so the device figure is exact in store accounting. Whatever the HIP driver
@@ -639,8 +639,7 @@ single-thread pointwise kernels.
 
 ### After the order-preserving parallel kernels (2026-12-02)
 
-The single-thread `dim3(1), dim3(1)` kernels were made parallel without changing a bit (ADR 0015
-decision 3 kept): `atlas_block_dot` (`native/atlas_hip_block_dot.h`) gives one thread per 128-element
+The single-thread `dim3(1), dim3(1)` kernels were made parallel without changing a bit: `atlas_block_dot` (`native/atlas_hip_block_dot.h`) gives one thread per 128-element
 block the same sequential inner loop, then thread 0 adds the partials in ascending block order
 starting from 0.0f (more than 256 blocks run in consecutive rounds, so the order is unchanged and
 shared memory is fixed). hc coefficients: one GPU block per mixing row (raw mixes parked in the
@@ -765,9 +764,9 @@ Causes (file:line under `crates/atlas-backend-rocm/native/`):
   minor next to the single-thread kernels. No allocation or readback was observed inside a warm
   step (activation eviction totals under 0.5 ms).
 
-Parity constraint and whether an order-preserving parallel form exists (ADR 0015 decision 3: the
+Parity constraint and whether an order-preserving parallel form exists. The
 mHC and attention kernels are bit-exact with the CPU reference; only `expf`, `sinf`, `cosf` may
-differ in the last bit; multiply and add are never fused, `#pragma clang fp contract(off)`):
+differ in the last bit; multiply and add are never fused, `#pragma clang fp contract(off)`:
 
 - FP8 linear, packed F4 and LM head: the fixed order is per output row (128-element block partial
   summed sequentially, partial times scale added to the row accumulator, blocks ascending; 32
@@ -790,7 +789,7 @@ differ in the last bit; multiply and add are never fused, `#pragma clang fp cont
   (rms keeps the blocked dot order per row).
 - No kernel here needs a tolerance instead of bit equality if the per-row block partial order is
   kept; a different reduction tree (for example a wavefront tree sum inside a 128-block) would
-  change the rounding and would need a tolerance and a new ADR decision.
+  change the rounding and would need a tolerance and a new decision.
 
 Reading: the warm token is at least about 70 % (micro-timing estimate) in kernels that run on a single GPU thread (hc coefficients,
 mix, post, sink attention, head rms, rotary, pointwise) and most of the rest in row-per-thread

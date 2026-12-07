@@ -29,9 +29,9 @@ NVMe:
 
 | | |
 | --- | --- |
-| Steady-state generation | about 6 tokens per second (4.0 to 7.7 by prompt) |
-| Per-token latency after warm-up | 159 ms median, 206 ms 90th percentile |
-| Time to first token | 5 to 11 seconds for prompts of 17 to 55 tokens |
+| Steady-state generation | about 6.3 tokens per second (5.5 to 7.8 by prompt) |
+| Per-token latency after warm-up | 155 ms median, 200 ms 90th percentile |
+| Time to first token | 4 to 10 seconds for prompts of 17 to 55 tokens |
 
 Known limits: the prompt is processed one token at a time, which is why the
 first token is slow; DeepSeek-V4-Flash is the only supported model; ROCm is the
@@ -108,11 +108,9 @@ See `docs/runbooks/benchmarks.md`.
 
 * `docs/architecture.md`: how Atlas works, with diagrams.
 * `docs/benchmarks.md`: measured speed and how it compares.
-* `docs/README.md`: index of runbooks and architecture decisions.
+* `docs/README.md`: index of runbooks.
 * `docs/runbooks/real-deepseek-single-token-runbook.md`: running the real-model
   tests and the release gate.
-* `docs/adr/0016-workspace-layout-and-test-placement.md`: workspace layout,
-  file-size cap and where tests go.
 
 ## License
 

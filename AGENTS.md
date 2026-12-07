@@ -186,9 +186,7 @@ independent reference          -> atlas-oracle
 
 `atlas-oracle` has no Atlas dependencies.
 
-A genuinely subsystem-independent facility needs an ADR before it gets a crate.
-
-Workspace layout and test placement are defined in `docs/adr/0016-workspace-layout-and-test-placement.md`.
+Production files are capped at 500 lines (`cargo xtask check-size`), and tests live in each crate's `tests/` directory or in sibling `*_tests.rs` files, never inline in production files.
 
 ---
 
@@ -1012,11 +1010,8 @@ docs/
 ├── memory-hierarchy.md
 ├── scheduler.md
 ├── model-adapters.md
-├── backends.md
-└── adr/
+└── backends.md
 ```
-
-Use Architecture Decision Records for important decisions whose reasoning may otherwise be lost.
 
 Keep `AGENTS.md` focused on durable engineering rules and agent behavior.
 
@@ -1098,7 +1093,7 @@ When adding an abstraction, ensure it has one clear responsibility.
 
 When handling an error, handle it explicitly.
 
-When sharing functionality, keep it with the subsystem that owns it; a genuinely subsystem-independent facility needs an ADR before it gets a crate.
+When sharing functionality, keep it with the subsystem that owns it.
 
 Atlas should remain understandable even as the runtime becomes highly optimized.
 

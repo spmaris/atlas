@@ -26,30 +26,32 @@ Two full runs, generated token ids identical between them:
 
 | | Run A | Run B |
 | --- | --- | --- |
-| Warm tokens per second | 5.99 | 6.16 |
-| Warm token latency, median | 158.5 ms | 158.5 ms |
-| Warm token latency, p90 | 206.1 ms | 208.7 ms |
-| Warm token latency, p99 | 421.2 ms | 335.7 ms |
-| Time to first token, mean | 8.36 s | 8.27 s |
+| Warm tokens per second | 6.32 | 6.37 |
+| Warm token latency, median | 155.7 ms | 154.9 ms |
+| Warm token latency, p90 | 201.9 ms | 200.1 ms |
+| Warm token latency, p99 | 258.5 ms | 253.0 ms |
+| Time to first token, mean | 7.10 s | 7.12 s |
 
-Per prompt, run A:
+The weights every token needs are loaded once before the first prompt. That
+takes about 1.3 s and is not part of time to first token.
+
+Per prompt, run B:
 
 | Prompt tokens | Time to first token | Warm tokens per second |
 | --- | --- | --- |
-| 17 | 10.3 s | 3.96 |
-| 24 | 6.1 s | 5.55 |
-| 36 | 9.3 s | 5.89 |
-| 21 | 4.9 s | 6.67 |
-| 55 | 11.0 s | 6.53 |
-| 36 | 8.6 s | 7.69 |
+| 17 | 6.5 s | 5.48 |
+| 24 | 5.5 s | 5.81 |
+| 36 | 8.3 s | 5.95 |
+| 21 | 4.4 s | 6.86 |
+| 55 | 10.4 s | 6.65 |
+| 36 | 7.7 s | 7.81 |
 
 ### Reading the numbers
 
 * The spread between prompts is mostly cache state. The first prompt starts
   with nothing loaded and reads the most from NVMe.
 * The slow tail (p99) is tokens whose experts were neither on the GPU nor in
-  host memory. A token needs 258 experts; on a warm run about 22 of them are
-  read from NVMe.
+  host memory and had to be read from NVMe. A token needs 258 experts.
 * Time to first token is the weak spot. The prompt is processed one token at a
   time, and the first tokens of a session load the most weights.
 
@@ -61,7 +63,7 @@ context and not a ranking.
 
 | System | Hardware | Weights | Tokens per second |
 | --- | --- | --- | --- |
-| Atlas | RX 7900 XTX 24 GB, 64 GB RAM | as shipped, 149 GiB, streamed from NVMe | about 6 |
+| Atlas | RX 7900 XTX 24 GB, 64 GB RAM | as shipped, 149 GiB, streamed from NVMe | 6.3–6.4 |
 | SGLang SSD Expert Pack [1] | RTX 5090 32 GB, 32 GB RAM | MXFP4 GGUF, 155 GB, streamed from NVMe | 1.85–1.99 |
 | Ollama 0.33.1 [1] | same machine | same file | 0.28–0.29 |
 | llama.cpp, `--n-cpu-moe` [2] | RTX 3090 24 GB, 128 GB RAM | IQ4_XS GGUF, 138 GB, held in RAM | 9.9 |
