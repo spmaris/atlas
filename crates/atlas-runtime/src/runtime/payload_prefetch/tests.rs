@@ -1,0 +1,138 @@
+use std::sync::{Arc, mpsc::channel};
+
+use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
+use tempfile::TempDir;
+
+use super::*;
+use crate::runtime::payload_buffer_pool::PayloadBufferPool;
+use crate::runtime::payload_readers::PayloadReaders;
+
+const LENGTH: usize = 100;
+
+fn require_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("unexpected error: {error:?}"),
+    }
+}
+
+fn fixture() -> (TempDir, Arc<CheckpointIndex>) {
+    let directory = require_ok(tempfile::tempdir());
+    let header = format!(
+        "{{\"t\":{{\"dtype\":\"U8\",\"shape\":[{LENGTH}],\"data_offsets\":[0,{LENGTH}]}}}}"
+    );
+    let mut file = (header.len() as u64).to_le_bytes().to_vec();
+    file.extend_from_slice(header.as_bytes());
+    file.extend_from_slice(&[7_u8; LENGTH]);
+    let path = directory.path().join("m.safetensors");
+    require_ok(std::fs::write(&path, file));
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(path)));
+    (directory, Arc::new(index))
+}
+
+fn read_of(index: &CheckpointIndex) -> PayloadRead {
+    index.read_tensor_payload_exact_timed("t", LENGTH as u64)
+}
+
+fn group(value: u64) -> WeightGroupId {
+    WeightGroupId::new(value)
+}
+
+fn present(slots: &VecDeque<Option<PayloadRead>>) -> Vec<bool> {
+    slots.iter().map(Option::is_some).collect()
+}
+
+#[test]
+fn a_group_is_taken_while_a_later_group_has_not_replied() {
+    let (_directory, index) = fixture();
+    let (reply, results) = channel();
+    let mut prefetch = PayloadPrefetch {
+        in_flight: Some(InFlight::new(
+            results,
+            vec![(group(1), 2), (group(2), 1)],
+            3,
+        )),
+        ..PayloadPrefetch::default()
+    };
+    require_ok(reply.send((1, read_of(&index))));
+    require_ok(reply.send((0, read_of(&index))));
+    let first = prefetch.take_group(group(1));
+    assert_eq!(present(&first), vec![true, true]);
+    assert!(prefetch.in_flight.is_some());
+
+    require_ok(reply.send((2, read_of(&index))));
+    drop(reply);
+    let second = prefetch.take_group(group(2));
+    assert_eq!(present(&second), vec![true]);
+    assert!(prefetch.in_flight.is_none());
+    assert!(prefetch.take_group(group(2)).is_empty());
+}
+
+#[test]
+fn replies_of_later_groups_are_kept_when_they_arrive_first() {
+    let (_directory, index) = fixture();
+    let (reply, results) = channel();
+    let mut prefetch = PayloadPrefetch {
+        in_flight: Some(InFlight::new(
+            results,
+            vec![(group(1), 1), (group(2), 1)],
+            2,
+        )),
+        ..PayloadPrefetch::default()
+    };
+    require_ok(reply.send((1, read_of(&index))));
+    require_ok(reply.send((0, read_of(&index))));
+    assert_eq!(present(&prefetch.take_group(group(1))), vec![true]);
+    assert_eq!(present(&prefetch.take_group(group(2))), vec![true]);
+    drop(reply);
+}
+
+#[test]
+fn a_disconnected_channel_leaves_the_missing_slots_empty() {
+    let (_directory, index) = fixture();
+    let (reply, results) = channel();
+    let mut prefetch = PayloadPrefetch {
+        in_flight: Some(InFlight::new(
+            results,
+            vec![(group(1), 2), (group(2), 1)],
+            3,
+        )),
+        ..PayloadPrefetch::default()
+    };
+    require_ok(reply.send((0, read_of(&index))));
+    drop(reply);
+    assert_eq!(present(&prefetch.take_group(group(1))), vec![true, false]);
+    assert_eq!(present(&prefetch.take_group(group(2))), vec![false]);
+}
+
+#[test]
+fn clearing_after_a_partial_take_returns_the_other_buffers_to_the_pool() {
+    let (_directory, index) = fixture();
+    let capacity = match read_of(&index) {
+        Ok((payload, _)) => payload.into_buffer().capacity(),
+        Err(error) => panic!("unexpected error: {error:?}"),
+    };
+    let (reply, results) = channel();
+    let mut source = PayloadSource {
+        checkpoint: Arc::clone(&index),
+        prefetch: PayloadPrefetch {
+            in_flight: Some(InFlight::new(
+                results,
+                vec![(group(1), 1), (group(2), 1), (group(3), 1)],
+                3,
+            )),
+            ..PayloadPrefetch::default()
+        },
+        readers: PayloadReaders::new(Arc::clone(&index)),
+        pool: PayloadBufferPool::with_cap(10 * capacity),
+    };
+    for position in 0..3 {
+        require_ok(reply.send((position, read_of(&index))));
+    }
+    drop(reply);
+    assert_eq!(present(&source.prefetch.take_group(group(1))), vec![true]);
+    source.clear_prefetch();
+    assert_eq!(source.pool.bytes(), 2 * capacity);
+    assert!(source.prefetch.in_flight.is_none());
+    assert!(source.prefetch.take_group(group(2)).is_empty());
+}

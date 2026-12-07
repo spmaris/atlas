@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    ops::Range,
     sync::mpsc::Receiver,
     time::Instant,
 };
@@ -14,8 +15,53 @@ use super::*;
 
 struct InFlight {
     results: Receiver<(usize, PayloadRead)>,
-    groups: Vec<(WeightGroupId, usize)>,
-    reads: usize,
+    groups: Vec<(WeightGroupId, Range<usize>)>,
+    slots: Vec<Option<PayloadRead>>,
+    arrived: Vec<bool>,
+}
+
+impl InFlight {
+    fn new(
+        results: Receiver<(usize, PayloadRead)>,
+        selected: Vec<(WeightGroupId, usize)>,
+        reads: usize,
+    ) -> Self {
+        let mut start = 0_usize;
+        let mut groups = Vec::with_capacity(selected.len());
+        for (group, count) in selected {
+            let end = start.saturating_add(count);
+            groups.push((group, start..end));
+            start = end;
+        }
+        Self {
+            results,
+            groups,
+            slots: (0..reads).map(|_| None).collect(),
+            arrived: vec![false; reads],
+        }
+    }
+
+    fn store(&mut self, index: usize, read: PayloadRead) {
+        if let (Some(slot), Some(seen)) = (self.slots.get_mut(index), self.arrived.get_mut(index)) {
+            *slot = Some(read);
+            *seen = true;
+        }
+    }
+
+    fn take_range(&mut self, range: Range<usize>) -> VecDeque<Option<PayloadRead>> {
+        while !range
+            .clone()
+            .all(|index| self.arrived.get(index).copied().unwrap_or(true))
+        {
+            match self.results.recv() {
+                Ok((index, read)) => self.store(index, read),
+                Err(_) => break,
+            }
+        }
+        range
+            .map(|index| self.slots.get_mut(index).and_then(Option::take))
+            .collect()
+    }
 }
 
 /// Read-ahead results keyed by group, one slot per tensor in group order. A
@@ -29,37 +75,49 @@ pub(super) struct PayloadPrefetch {
 
 impl PayloadPrefetch {
     pub(super) fn collect(&mut self) {
-        let Some(batch) = self.in_flight.take() else {
+        let Some(mut batch) = self.in_flight.take() else {
             return;
         };
         let started = Instant::now();
-        let mut slots: Vec<Option<PayloadRead>> = (0..batch.reads).map(|_| None).collect();
         while let Ok((index, read)) = batch.results.recv() {
-            if let Some(slot) = slots.get_mut(index) {
-                *slot = Some(read);
-            }
+            batch.store(index, read);
         }
-        let mut slots = slots.into_iter();
-        for (group, count) in batch.groups {
-            self.groups
-                .insert(group, slots.by_ref().take(count).collect());
+        for (group, range) in std::mem::take(&mut batch.groups) {
+            let slots = batch.take_range(range);
+            self.groups.insert(group, slots);
         }
+        self.add_nanoseconds(started);
+    }
+
+    pub(super) fn take_group(&mut self, group: WeightGroupId) -> VecDeque<Option<PayloadRead>> {
+        let Some(batch) = self.in_flight.as_mut() else {
+            return self.groups.remove(&group).unwrap_or_default();
+        };
+        let Some(position) = batch.groups.iter().position(|(id, _)| *id == group) else {
+            return self.groups.remove(&group).unwrap_or_default();
+        };
+        let (_, range) = batch.groups.remove(position);
+        let started = Instant::now();
+        let slots = batch.take_range(range);
+        if batch.groups.is_empty() {
+            // Every read of the batch belongs to a taken group, so every reply
+            // has arrived unless the readers are gone.
+            self.in_flight = None;
+        }
+        self.add_nanoseconds(started);
+        slots
+    }
+
+    fn add_nanoseconds(&mut self, started: Instant) {
         self.nanoseconds = self
             .nanoseconds
             .saturating_add(started.elapsed().as_nanos());
     }
 
-    pub(super) fn take_group(&mut self, group: WeightGroupId) -> VecDeque<Option<PayloadRead>> {
-        if self
-            .in_flight
-            .as_ref()
-            .is_some_and(|batch| batch.groups.iter().any(|(id, _)| *id == group))
-        {
-            self.collect();
-        }
-        self.groups.remove(&group).unwrap_or_default()
-    }
-
+    /// Read-ahead wall time since it was last taken: submission plus the time
+    /// blocked waiting for reads in `take_group`. Each group loaded from
+    /// storage takes what accumulated since the previous one, so
+    /// `payload_wait_nanoseconds` covers the wait of the group that blocked.
     pub(super) fn take_nanoseconds(&mut self) -> u128 {
         std::mem::take(&mut self.nanoseconds)
     }
@@ -123,11 +181,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             .collect();
         match self.payloads.readers.submit(jobs) {
             Ok(results) => {
-                self.payloads.prefetch.in_flight = Some(InFlight {
-                    results,
-                    groups: selected,
-                    reads,
-                });
+                self.payloads.prefetch.in_flight = Some(InFlight::new(results, selected, reads));
             }
             Err(returned) => {
                 for job in returned {
@@ -160,3 +214,6 @@ impl PayloadSource {
         self.prefetch.nanoseconds = 0;
     }
 }
+
+#[cfg(test)]
+mod tests;

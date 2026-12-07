@@ -22,11 +22,16 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             work,
             &mut measurements,
         );
+        // The read-ahead wait belongs to the group loaded from storage that
+        // blocked for it; each group takes what accumulated since the last.
         let prefetch_nanoseconds = if work == crate::SelectedWeightWork::LoadAndTransfer {
             self.payloads.prefetch.take_nanoseconds()
         } else {
             0
         };
+        // The group's reads are awaited inside the resolution above, so the
+        // elapsed time already covers the blocked part of the read-ahead; adding
+        // `prefetch_nanoseconds` here would count it twice.
         measurements.preparation_nanoseconds = started
             .elapsed()
             .as_nanos()
