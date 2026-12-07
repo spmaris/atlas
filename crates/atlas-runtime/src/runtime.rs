@@ -44,6 +44,7 @@ mod payload_readers;
 mod payload_source;
 mod stage_synchronization;
 mod weight_eviction;
+mod weight_ordering;
 mod weight_residency;
 pub use self::host_staging::host_staging_bytes;
 pub use self::stage_synchronization::StageSynchronization;
@@ -431,3 +432,6 @@ mod device_invariant_tests;
 
 #[cfg(test)]
 mod payload_buffer_pool_tests;
+
+#[cfg(test)]
+mod weight_ordering_tests;

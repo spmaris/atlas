@@ -19,6 +19,9 @@ pub(super) fn host_read_groups(plan: &ModelPlan) -> BTreeSet<WeightGroupId> {
     host_read
 }
 
+/// Host store bytes that suffice under an evicting `WeightEvictionPolicy`
+/// when the host tier is only a staging area for the device tier.
+///
 /// The sum of the groups a router keeps on the host, the routed groups one
 /// operation may have active at once, and the largest required group while it
 /// is in flight to the device.

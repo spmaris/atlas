@@ -187,7 +187,7 @@ fn run_on<B: ModelBackend>(
 ) -> Result<(), CliError> {
     let mut runtime = match Runtime::new(plan, checkpoint, host_capacity, device_capacity, memory) {
         Ok(value) => value
-            .with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed)
+            .with_weight_eviction(WeightEvictionPolicy::DecayedFrequency)
             .with_stage_synchronization(CHAT_SYNCHRONIZATION),
         Err(source) => return Err(CliError::Runtime(source)),
     };

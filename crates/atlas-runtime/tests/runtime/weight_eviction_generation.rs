@@ -178,6 +178,23 @@ fn lru_generation_under_tight_device_capacity_equals_the_oracle() {
 }
 
 #[test]
+fn decayed_frequency_generation_under_tight_capacity_equals_the_oracle() {
+    let t = adapter_fixture::adapter_tiny(SEED);
+    let ample = generate(&t, 1 << 26, 1 << 26, WeightEvictionPolicy::Refuse);
+    let device = ample.non_routed_bytes + ample.top_k * ample.largest_expert;
+    let host = ample.top_k * ample.largest_expert + ample.largest_required;
+    assert!(device < ample.device_resident);
+
+    let tight = generate(&t, device, host, WeightEvictionPolicy::DecayedFrequency);
+    let outcome = ok(tight.outcome);
+    assert_oracle(&t, &outcome);
+    assert!(tight.device_evictions > 0);
+    assert!(tight.host_evictions > 0);
+    assert!(tight.device_resident <= device);
+    assert!(tight.host_resident <= host);
+}
+
+#[test]
 fn lru_generation_under_tight_device_and_host_capacity_equals_the_oracle() {
     let t = adapter_fixture::adapter_tiny(SEED);
     let ample = generate(&t, 1 << 26, 1 << 26, WeightEvictionPolicy::Refuse);

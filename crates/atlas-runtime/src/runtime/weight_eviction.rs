@@ -1,5 +1,6 @@
 //! Opt-in eviction of routed expert weight groups under capacity pressure.
 
+use super::weight_ordering::EvictionOrder;
 use super::weight_residency::WeightResidency;
 use super::*;
 
@@ -11,37 +12,36 @@ pub enum WeightEvictionPolicy {
     /// Evict the least recently used unprotected routed groups until the
     /// refused group fits; ties break by ascending group id.
     LeastRecentlyUsed,
+    /// Evict the unprotected routed groups with the lowest exponentially
+    /// decayed use count until the refused group fits; a group never used
+    /// goes first, ties break by ascending group id. One routing decision
+    /// counts as one use of each routed group it selects.
+    DecayedFrequency,
+}
+
+impl WeightEvictionPolicy {
+    #[must_use]
+    pub const fn evicts(self) -> bool {
+        matches!(self, Self::LeastRecentlyUsed | Self::DecayedFrequency)
+    }
 }
 
 #[derive(Default)]
 pub(super) struct WeightEvictionState {
     policy: WeightEvictionPolicy,
     routed: BTreeSet<WeightGroupId>,
+    /// Under eviction: required groups whose host copy no execution reads, so it is
+    /// released once the group is device-resident. Empty under `Refuse`.
     host_released: BTreeSet<WeightGroupId>,
     protected: BTreeSet<WeightGroupId>,
-    stamps: BTreeMap<WeightGroupId, u64>,
-    clock: u64,
-    device_recency: BTreeSet<(u64, WeightGroupId)>,
-    host_recency: BTreeSet<(u64, WeightGroupId)>,
+    order: EvictionOrder,
 }
 
 impl WeightEvictionState {
-    fn recency(&self, tier: Tier) -> &BTreeSet<(u64, WeightGroupId)> {
-        match tier {
-            Tier::Device => &self.device_recency,
-            Tier::Host => &self.host_recency,
-        }
-    }
-
     fn index_resident(&mut self, tier: Tier, group: WeightGroupId) {
-        if !self.routed.contains(&group) {
-            return;
+        if self.routed.contains(&group) {
+            self.order.index(tier, group);
         }
-        let key = (self.stamps.get(&group).copied().unwrap_or(0), group);
-        match tier {
-            Tier::Device => self.device_recency.insert(key),
-            Tier::Host => self.host_recency.insert(key),
-        };
     }
 }
 
@@ -65,13 +65,12 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let host_read = super::host_staging::host_read_groups(&self.plan);
         self.weights.eviction.policy = policy;
         self.weights.eviction.routed = candidates.difference(&required).copied().collect();
-        self.weights.eviction.host_released = if policy == WeightEvictionPolicy::LeastRecentlyUsed {
+        self.weights.eviction.host_released = if policy.evicts() {
             required.difference(&host_read).copied().collect()
         } else {
             BTreeSet::new()
         };
-        self.weights.eviction.device_recency.clear();
-        self.weights.eviction.host_recency.clear();
+        self.weights.eviction.order.clear_indexes();
         let routed: Vec<WeightGroupId> = self.weights.eviction.routed.iter().copied().collect();
         for group in routed {
             if let Some(state) = self.weights.residency.state(group) {
@@ -118,11 +117,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 }
             };
             let retry = match &result {
-                Err(error)
-                    if !evicted
-                        && self.weights.eviction.policy
-                            == WeightEvictionPolicy::LeastRecentlyUsed =>
-                {
+                Err(error) if !evicted && self.weights.eviction.policy.evicts() => {
                     self.retryable_refusal(tier, error)
                 }
                 _ => None,
@@ -132,7 +127,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 (_, other) => {
                     if other.is_ok() {
                         self.weights.touch_weight_group(group);
-                        if self.weights.eviction.policy == WeightEvictionPolicy::LeastRecentlyUsed {
+                        if self.weights.eviction.policy.evicts() {
                             self.weights.eviction.index_resident(tier, group);
                         }
                         if tier == Tier::Device {
@@ -229,6 +224,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         }
     }
 
+    /// Evicts from `tier` the lowest-ordered victims that together free
+    /// at least `deficit` bytes. The whole set is chosen before anything is
+    /// evicted; `Ok(false)` means no such set exists and nothing was evicted.
+    /// The victims are those the one-at-a-time selection would pick, in the
+    /// same order.
     fn evict_victims(
         &mut self,
         tier: Tier,
@@ -295,16 +295,35 @@ impl<A> WeightResidency<A> {
         self.eviction.policy
     }
 
+    /// Protects every group of the decision being prepared. Replaces any
+    /// earlier protection. Under `DecayedFrequency` this is also the decision
+    /// that records one use of each routed group in the set.
     pub(super) fn protect_weight_groups(
         &mut self,
         groups: impl IntoIterator<Item = WeightGroupId>,
     ) {
         self.eviction.protected = groups.into_iter().collect();
+        if self.eviction.policy == WeightEvictionPolicy::DecayedFrequency {
+            let state = &mut self.eviction;
+            state.order.record_decision(
+                state
+                    .protected
+                    .iter()
+                    .copied()
+                    .filter(|group| state.routed.contains(group)),
+            );
+        }
     }
 
+    /// Upper bound on the bytes the host store could admit right now: its
+    /// free space plus, under eviction, every unprotected routed host-resident
+    /// group an eviction could release. Never smaller than what admission can
+    /// actually achieve, so bytes read ahead within it are never refused.
+    /// Exact whenever it is below `wanted`; otherwise it is some value at
+    /// least `wanted`, computed only as far as `wanted`.
     pub(super) fn host_admission_bound(&self, wanted: u64) -> u64 {
         let mut bound = self.host_store.available_bytes();
-        if bound >= wanted || self.eviction.policy != WeightEvictionPolicy::LeastRecentlyUsed {
+        if bound >= wanted || !self.eviction.policy.evicts() {
             return bound;
         }
         for resident in self.host_store.groups() {
@@ -324,18 +343,14 @@ impl<A> WeightResidency<A> {
         self.eviction.protected.clear();
     }
 
+    /// Under LRU, records a use of `group`. Under `DecayedFrequency` uses are
+    /// recorded by the decision instead, so the key stays as it is.
     pub(super) fn touch_weight_group(&mut self, group: WeightGroupId) {
         let state = &mut self.eviction;
         if state.policy != WeightEvictionPolicy::LeastRecentlyUsed {
             return;
         }
-        state.clock = state.clock.saturating_add(1);
-        let old = state.stamps.insert(group, state.clock).unwrap_or(0);
-        for set in [&mut state.device_recency, &mut state.host_recency] {
-            if set.remove(&(old, group)) {
-                set.insert((state.clock, group));
-            }
-        }
+        state.order.touch_recency(group);
     }
 
     fn choose_victim(
@@ -347,7 +362,7 @@ impl<A> WeightResidency<A> {
         let state = &self.eviction;
         let mut stale = Vec::new();
         let mut found = None;
-        for &(stamp, group) in state.recency(tier) {
+        for &(stamp, group) in state.order.indexed(tier) {
             if group == wanted || state.protected.contains(&group) || chosen.contains(&group) {
                 continue;
             }
@@ -375,10 +390,7 @@ impl<A> WeightResidency<A> {
             break;
         }
         for key in stale {
-            match tier {
-                Tier::Device => self.eviction.device_recency.remove(&key),
-                Tier::Host => self.eviction.host_recency.remove(&key),
-            };
+            self.eviction.order.unindex(tier, &key);
         }
         if found.is_some() {
             return found;
@@ -422,7 +434,7 @@ impl<A> WeightResidency<A> {
                     }
                 }
             }
-            let key = (state.stamps.get(&group).copied().unwrap_or(0), group);
+            let key = (state.order.key(group), group);
             if best.is_none_or(|current| key < current) {
                 best = Some(key);
             }
