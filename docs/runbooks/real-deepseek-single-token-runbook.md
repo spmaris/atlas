@@ -740,7 +740,7 @@ Removing the per-action synchronization (queue a layer's launches, synchronize o
 most of the remaining non-kernel time (queued launch floor 0.004 ms vs 0.02 to 0.05 ms synchronized);
 that changes the runtime execution contract and was not done.
 
-Causes (file:line under `crates/atlas-backend-rocm/native/`):
+Causes (file:line under `crates/backends/rocm/native/`):
 
 - `atlas_hyper_connection.hip:58-100`, launched `dim3(1), dim3(1)` at `:173`: ONE thread computes
   the norm factor over 16384 values and 24 dot products of length 16384 (`dot_blocked`, `:16-25`)

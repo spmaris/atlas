@@ -137,7 +137,11 @@ that wait first.
 | --- | --- | --- |
 | `atlas-core` | Model plans, identifiers and execution contracts | none |
 | `atlas-checkpoint` | Checkpoint index and payload reading | core |
-| `atlas-models` | Model-family adapters; builds the plan | core, checkpoint |
+| `atlas-models` | Facade re-exporting the model crates under `crates/models/` | model crates |
+| `atlas-model-api` | Adapter trait, tensor resolution, shared error type | core, checkpoint |
+| `atlas-model-deepseek-v4` | DeepSeek V4 Flash adapter; builds the plan | core, checkpoint, model-api |
+| `atlas-model-qwen4` | Qwen4 config, tensor inventory, weight groups | core, checkpoint, model-api |
+| `atlas-model-synthetic` | Synthetic MoE adapter for tests | core, checkpoint, model-api |
 | `atlas-backend` | Backend-neutral traits and types | core |
 | `atlas-backend-cpu` | Scalar reference backend | core, backend |
 | `atlas-backend-rocm` | ROCm/HIP backend and its native kernels | core, backend |
@@ -160,7 +164,7 @@ readback of scores and logits.
 
 * **`atlas-backend-cpu`** is a scalar reference. It favours clarity over speed.
 * **`atlas-backend-rocm`** runs on AMD GPUs through HIP. Its kernels are in
-  `crates/atlas-backend-rocm/native/` and are compiled with `hipcc` when the
+  `crates/backends/rocm/native/` and are compiled with `hipcc` when the
   `rocm` feature is on. Floating-point contraction is disabled
   (`-ffp-contract=off`) so that results match the reference.
 

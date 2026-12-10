@@ -308,8 +308,12 @@ Model-specific code belongs in model adapters.
 Initially:
 
 ```text
-crates/atlas-models/src/
-└── deepseek_v4/
+crates/models/
+├── api/
+├── deepseek-v4/
+├── qwen4/
+├── synthetic/
+└── registry/
 ```
 
 Future adapters may include:

@@ -1,0 +1,22 @@
+[package]
+name = "atlas-models"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+atlas-model-api = { path = "../api" }
+atlas-model-deepseek-v4 = { path = "../deepseek-v4" }
+atlas-model-qwen4 = { path = "../qwen4" }
+atlas-model-synthetic = { path = "../synthetic" }
+
+[dev-dependencies]
+atlas-checkpoint = { path = "../../atlas-checkpoint" }
+atlas-core = { path = "../../atlas-core" }
+atlas-testkit = { path = "../../atlas-testkit" }
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,14 @@
+[package]
+name = "atlas-model-api"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+atlas-checkpoint = { path = "../../atlas-checkpoint" }
+atlas-core = { path = "../../atlas-core" }
+thiserror.workspace = true
+
+[lints]
+workspace = true

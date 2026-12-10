@@ -156,16 +156,60 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-model-api"
+version = "0.1.0"
+dependencies = [
+ "atlas-checkpoint",
+ "atlas-core",
+ "thiserror",
+]
+
+[[package]]
+name = "atlas-model-deepseek-v4"
+version = "0.1.0"
+dependencies = [
+ "atlas-checkpoint",
+ "atlas-core",
+ "atlas-model-api",
+ "serde",
+]
+
+[[package]]
+name = "atlas-model-qwen4"
+version = "0.1.0"
+dependencies = [
+ "atlas-checkpoint",
+ "atlas-core",
+ "atlas-model-api",
+ "atlas-testkit",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "atlas-model-synthetic"
+version = "0.1.0"
+dependencies = [
+ "atlas-checkpoint",
+ "atlas-core",
+ "atlas-model-api",
+ "serde",
+]
+
+[[package]]
 name = "atlas-models"
 version = "0.1.0"
 dependencies = [
  "atlas-checkpoint",
  "atlas-core",
+ "atlas-model-api",
+ "atlas-model-deepseek-v4",
+ "atlas-model-qwen4",
+ "atlas-model-synthetic",
  "atlas-testkit",
- "serde",
  "serde_json",
  "tempfile",
- "thiserror",
 ]
 
 [[package]]
