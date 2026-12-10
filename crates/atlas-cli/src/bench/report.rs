@@ -14,8 +14,18 @@ pub struct Report {
     /// reports written before it existed read as zero.
     #[serde(default)]
     pub required_weight_load_ms: f64,
+    /// Start-up load of every routed expert group under a packed expert pack
+    /// (zero otherwise), and the bytes it uploaded.
+    #[serde(default)]
+    pub resident_weight_load_ms: f64,
+    #[serde(default)]
+    pub resident_weight_bytes: u64,
     pub runs: Vec<Run>,
     pub summary: Summary,
+}
+
+fn sequential() -> String {
+    "sequential".to_owned()
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -23,6 +33,9 @@ pub struct Meta {
     pub atlas_version: String,
     pub backend: String,
     pub numerics: String,
+    /// `sequential` or `parallel`; reports written before the field existed read as `sequential`.
+    #[serde(default = "sequential")]
+    pub summation: String,
     pub device_name: String,
     pub device_memory_bytes: u64,
     pub max_new_tokens: u64,
@@ -43,15 +56,44 @@ pub struct Routing {
     pub preparation_ms: f64,
     pub payload_read_ms: f64,
     pub payload_wait_ms: f64,
+    #[serde(default)]
+    pub device_allocation_ms: f64,
     pub h2d_copy_ms: f64,
     pub eviction_ms: f64,
     pub execution_ms: f64,
     pub synchronization_ms: f64,
     pub barrier_ms: f64,
     pub logits_readback_ms: f64,
+    #[serde(default)]
+    pub score_readback_ms: f64,
 }
 
 impl Routing {
+    pub fn of(step: &StepRecord) -> Self {
+        Self {
+            storage_hits: step.summary.storage_hits as f64,
+            ram_hits: step.summary.ram_hits as f64,
+            vram_hits: step.summary.vram_hits as f64,
+            device_evictions: step.summary.device_evictions as f64,
+            host_evictions: step.summary.host_evictions as f64,
+            checkpoint_bytes: step.summary.checkpoint_bytes as f64,
+            h2d_bytes: step.summary.h2d_bytes as f64,
+            preparation_ms: stats::nanoseconds_to_ms(step.summary.preparation_nanoseconds),
+            payload_read_ms: stats::nanoseconds_to_ms(step.summary.payload_read_nanoseconds),
+            payload_wait_ms: stats::nanoseconds_to_ms(step.summary.payload_wait_nanoseconds),
+            device_allocation_ms: stats::nanoseconds_to_ms(
+                step.summary.device_allocation_nanoseconds,
+            ),
+            h2d_copy_ms: stats::nanoseconds_to_ms(step.summary.h2d_copy_nanoseconds),
+            eviction_ms: stats::nanoseconds_to_ms(step.summary.eviction_nanoseconds),
+            execution_ms: stats::nanoseconds_to_ms(step.summary.execution_nanoseconds),
+            synchronization_ms: stats::nanoseconds_to_ms(step.summary.synchronization_nanoseconds),
+            barrier_ms: stats::nanoseconds_to_ms(step.summary.barrier_nanoseconds),
+            logits_readback_ms: stats::nanoseconds_to_ms(step.summary.logits_readback_nanoseconds),
+            score_readback_ms: stats::nanoseconds_to_ms(step.summary.score_readback_nanoseconds),
+        }
+    }
+
     pub fn mean(steps: &[StepRecord]) -> Option<Self> {
         if steps.is_empty() {
             return None;
@@ -78,12 +120,14 @@ impl Routing {
             preparation_ms: time_mean(|step| step.summary.preparation_nanoseconds),
             payload_read_ms: time_mean(|step| step.summary.payload_read_nanoseconds),
             payload_wait_ms: time_mean(|step| step.summary.payload_wait_nanoseconds),
+            device_allocation_ms: time_mean(|step| step.summary.device_allocation_nanoseconds),
             h2d_copy_ms: time_mean(|step| step.summary.h2d_copy_nanoseconds),
             eviction_ms: time_mean(|step| step.summary.eviction_nanoseconds),
             execution_ms: time_mean(|step| step.summary.execution_nanoseconds),
             synchronization_ms: time_mean(|step| step.summary.synchronization_nanoseconds),
             barrier_ms: time_mean(|step| step.summary.barrier_nanoseconds),
             logits_readback_ms: time_mean(|step| step.summary.logits_readback_nanoseconds),
+            score_readback_ms: time_mean(|step| step.summary.score_readback_nanoseconds),
         })
     }
 }
@@ -110,6 +154,9 @@ pub struct Run {
     pub token_ids: Vec<u64>,
     pub token_latencies_ms: Vec<f64>,
     pub routing_per_token: Option<Routing>,
+    /// One entry per generated token, in step order (same indexing as token_latencies_ms).
+    #[serde(default)]
+    pub routing_series: Vec<Routing>,
 }
 
 fn warm<T>(values: &[T], warmup: u64) -> &[T] {
@@ -152,6 +199,7 @@ impl Run {
             token_ids,
             token_latencies_ms,
             routing_per_token: Routing::mean(&turn.steps),
+            routing_series: turn.steps.iter().map(Routing::of).collect(),
         }
     }
 }
@@ -212,7 +260,8 @@ fn cell(value: Option<f64>) -> String {
 }
 
 pub fn table(report: &Report) -> String {
-    let mut text = String::from(
+    let mut text = format!("summation: {}\n", report.meta.summation);
+    text.push_str(
         "run  prompt  rep  prompt_tok  gen_tok  ttft_ms  warm_p50_ms  warm_p90_ms  tok/s  warm_tok/s  digest\n",
     );
     for (index, run) in report.runs.iter().enumerate() {

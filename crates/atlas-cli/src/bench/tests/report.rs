@@ -93,3 +93,56 @@ fn a_report_without_the_required_weight_load_still_parses() {
     assert_eq!(parsed.required_weight_load_ms, 0.0);
     assert_eq!(parsed.runs, original.runs);
 }
+
+#[test]
+fn the_routing_series_has_one_entry_per_step() {
+    let mut first = step(10, 4_000_000, 2);
+    first.summary.h2d_copy_nanoseconds = 1_000_000;
+    first.summary.device_allocation_nanoseconds = 3_000_000;
+    let mut second = step(11, 2_000_000, 4);
+    second.summary.h2d_copy_nanoseconds = 500_000;
+    second.summary.device_allocation_nanoseconds = 250_000;
+    let source = turn(vec![first, second], 0);
+    let run = Run::from_turn(0, 0, "p", String::new(), &source, 0);
+    assert_eq!(run.routing_series.len(), source.steps.len());
+    let expected = [(2.0, 1.0, 3.0), (4.0, 0.5, 0.25)];
+    for (routing, (storage_hits, h2d_copy_ms, device_allocation_ms)) in
+        run.routing_series.iter().zip(expected)
+    {
+        assert_eq!(routing.storage_hits, storage_hits);
+        assert_eq!(routing.h2d_copy_ms, h2d_copy_ms);
+        assert_eq!(routing.device_allocation_ms, device_allocation_ms);
+    }
+}
+
+#[test]
+fn a_report_without_the_routing_series_or_device_allocation_still_parses() {
+    let original = report(vec![run(0, &[5, 6], 2)]);
+    let mut value: serde_json::Value = ok(serde_json::to_value(&original));
+    let run_value = &mut value["runs"][0];
+    let removed = run_value
+        .as_object_mut()
+        .and_then(|object| object.remove("routing_series"));
+    assert!(removed.is_some());
+    let removed = run_value["routing_per_token"]
+        .as_object_mut()
+        .and_then(|object| object.remove("device_allocation_ms"));
+    assert!(removed.is_some());
+    let parsed: Report = ok(serde_json::from_value(value));
+    assert!(parsed.runs[0].routing_series.is_empty());
+    assert_eq!(
+        parsed.runs[0]
+            .routing_per_token
+            .as_ref()
+            .map(|routing| routing.device_allocation_ms),
+        Some(0.0)
+    );
+}
+
+#[test]
+fn the_table_header_shows_the_summation_order() {
+    let mut report = report(vec![run(0, &[1], 2)]);
+    assert!(super::super::report::table(&report).starts_with("summation: sequential\n"));
+    report.meta.summation = "parallel".to_owned();
+    assert!(super::super::report::table(&report).starts_with("summation: parallel\n"));
+}
