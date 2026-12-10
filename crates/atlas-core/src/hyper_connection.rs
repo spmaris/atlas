@@ -176,7 +176,7 @@ impl HyperConnectionPlan {
         let mut found_scale = false;
         let mut found_norm = false;
         for member in group.members() {
-            let tensor = match tensors.get(&member.tensor()) {
+            let tensor = match member.effective_spec(tensors) {
                 Some(value) => value,
                 None => return Err(HyperConnectionPlanError::Contract),
             };
@@ -287,7 +287,7 @@ impl StreamCollapsePlan {
         let mut found_base = false;
         let mut found_scale = false;
         for member in group.members() {
-            let tensor = match tensors.get(&member.tensor()) {
+            let tensor = match member.effective_spec(tensors) {
                 Some(value) => value,
                 None => return Err(HyperConnectionPlanError::Contract),
             };

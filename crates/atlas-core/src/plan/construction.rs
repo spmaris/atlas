@@ -5,6 +5,7 @@ use super::layout::{
     validate_dense_attention, validate_latent_attention, validate_packed_layout,
     validate_quantization, validate_rms_normalization,
 };
+use super::mixers::{validate_grouped_attention, validate_ngram, validate_token_mix};
 use super::routing::{
     ScoredRouter, validate_dense_routing, validate_scored_routing, validate_stream_operation,
 };
@@ -53,12 +54,26 @@ impl ModelPlan {
         let mut indexed_groups = BTreeMap::new();
         for group in weight_groups {
             let group_id = group.id();
-            for tensor in group.tensors() {
-                if !indexed_tensors.contains_key(&tensor) {
-                    return Err(PlanError::UnknownTensor {
-                        group: group_id,
-                        tensor,
-                    });
+            for member in group.members() {
+                let tensor = member.tensor();
+                let spec = match indexed_tensors.get(&tensor) {
+                    Some(value) => value,
+                    None => {
+                        return Err(PlanError::UnknownTensor {
+                            group: group_id,
+                            tensor,
+                        });
+                    }
+                };
+                match member.resolve(spec) {
+                    Ok(_) => {}
+                    Err(source) => {
+                        return Err(PlanError::InvalidMember {
+                            group: group_id,
+                            tensor,
+                            source,
+                        });
+                    }
                 }
             }
             match group.kind() {
@@ -76,7 +91,9 @@ impl ModelPlan {
                 | WeightGroupKind::HyperConnection { .. }
                 | WeightGroupKind::StreamCollapse
                 | WeightGroupKind::Normalization
-                | WeightGroupKind::LanguageModelHead => {}
+                | WeightGroupKind::LanguageModelHead
+                | WeightGroupKind::TokenMixer { .. }
+                | WeightGroupKind::NgramEmbedding { .. } => {}
             }
             if indexed_groups.insert(group_id, group).is_some() {
                 return Err(PlanError::DuplicateWeightGroup { id: group_id });
@@ -160,6 +177,48 @@ impl ModelPlan {
                     Ok(()) => {}
                     Err(source) => {
                         return Err(PlanError::Attention {
+                            operation: operation_index,
+                            source,
+                        });
+                    }
+                }
+            }
+            if let Some(crate::AttentionPlan::Grouped(metadata)) = operation.attention() {
+                match validate_grouped_attention(
+                    operation,
+                    metadata,
+                    &indexed_groups,
+                    &indexed_tensors,
+                ) {
+                    Ok(()) => {}
+                    Err(source) => {
+                        return Err(PlanError::Attention {
+                            operation: operation_index,
+                            source,
+                        });
+                    }
+                }
+            }
+            if matches!(operation.kind(), OperationKind::TokenMix { .. })
+                || operation.token_mix().is_some()
+            {
+                match validate_token_mix(operation, &indexed_groups, &indexed_tensors) {
+                    Ok(()) => {}
+                    Err(source) => {
+                        return Err(PlanError::TokenMix {
+                            operation: operation_index,
+                            source,
+                        });
+                    }
+                }
+            }
+            if matches!(operation.kind(), OperationKind::NgramEmbedding { .. })
+                || operation.ngram_embedding().is_some()
+            {
+                match validate_ngram(operation, &indexed_groups, &indexed_tensors) {
+                    Ok(()) => {}
+                    Err(source) => {
+                        return Err(PlanError::Ngram {
                             operation: operation_index,
                             source,
                         });
@@ -254,7 +313,9 @@ impl ModelPlan {
                     | OperationKind::LanguageModelHead
                     | OperationKind::StreamMix { .. }
                     | OperationKind::StreamCombine { .. }
-                    | OperationKind::StreamCollapse,
+                    | OperationKind::StreamCollapse
+                    | OperationKind::TokenMix { .. }
+                    | OperationKind::NgramEmbedding { .. },
                     Some(_),
                 ) => {
                     return Err(PlanError::UnexpectedRoutedWeightGroups {
@@ -270,7 +331,9 @@ impl ModelPlan {
                     | OperationKind::LanguageModelHead
                     | OperationKind::StreamMix { .. }
                     | OperationKind::StreamCombine { .. }
-                    | OperationKind::StreamCollapse,
+                    | OperationKind::StreamCollapse
+                    | OperationKind::TokenMix { .. }
+                    | OperationKind::NgramEmbedding { .. },
                     None,
                 ) => {}
             }
@@ -337,6 +400,7 @@ impl ModelPlan {
             operations,
             exclusions,
             quantized_input_policy: crate::QuantizedInputPolicy::NoneF32,
+            activation_precision: crate::ActivationPrecision::F32,
             residual_streams: crate::ResidualStreams::SINGLE,
         })
     }

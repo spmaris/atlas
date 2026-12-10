@@ -5,6 +5,8 @@ use crate::{PlanError, TensorId, TensorSpec, WeightGroup, WeightGroupId};
 mod construction;
 mod experts;
 mod layout;
+mod low_rank;
+mod mixers;
 mod operation;
 mod routing;
 
@@ -20,6 +22,7 @@ pub struct ModelPlan {
     operations: Vec<Operation>,
     exclusions: Vec<PlanExclusion>,
     quantized_input_policy: crate::QuantizedInputPolicy,
+    activation_precision: crate::ActivationPrecision,
     residual_streams: crate::ResidualStreams,
 }
 
@@ -43,6 +46,18 @@ impl ModelPlan {
     }
 
     #[must_use]
+    pub const fn with_activation_precision(
+        mut self,
+        precision: crate::ActivationPrecision,
+    ) -> Self {
+        self.activation_precision = precision;
+        self
+    }
+    #[must_use]
+    pub const fn activation_precision(&self) -> crate::ActivationPrecision {
+        self.activation_precision
+    }
+    #[must_use]
     pub const fn quantized_input_policy(&self) -> crate::QuantizedInputPolicy {
         self.quantized_input_policy
     }
@@ -64,10 +79,15 @@ impl ModelPlan {
     pub fn validate_stream_topology(&self) -> Result<(), PlanError> {
         let declared = self.residual_streams.get();
         for (operation, entry) in self.operations.iter().enumerate() {
-            let plan_streams = match (entry.hyper_connection(), entry.stream_collapse()) {
-                (Some(plan), _) => plan.streams(),
-                (None, Some(plan)) => plan.streams(),
-                (None, None) => continue,
+            let plan_streams = match (
+                entry.hyper_connection(),
+                entry.stream_collapse(),
+                entry.low_rank_hyper_connection(),
+            ) {
+                (Some(plan), _, _) => plan.streams(),
+                (None, Some(plan), _) => plan.streams(),
+                (None, None, Some(plan)) => plan.streams(),
+                (None, None, None) => continue,
             };
             if plan_streams != declared {
                 return Err(PlanError::HyperConnection {
@@ -99,6 +119,15 @@ impl ModelPlan {
     #[must_use]
     pub fn weight_group(&self, id: WeightGroupId) -> Option<&WeightGroup> {
         self.weight_groups.get(&id)
+    }
+    /// Whether the plan's routed groups hold packed 4-bit expert matrices.
+    #[must_use]
+    pub fn holds_packed_experts(&self) -> bool {
+        self.weight_groups().any(|group| {
+            group
+                .members()
+                .any(|member| member.role() == crate::TensorRole::ExpertGateUpTensorScale)
+        })
     }
     #[must_use]
     pub fn operations(&self) -> &[Operation] {

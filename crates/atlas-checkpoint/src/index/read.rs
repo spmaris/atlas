@@ -7,7 +7,7 @@ use crate::{
     payload_read::{PayloadSpan, ShardFiles, read_payload_into},
 };
 
-use super::{CheckpointIndex, payload_range_length};
+use super::{CheckpointIndex, PayloadRangeRequest, payload_range_length};
 
 impl CheckpointIndex {
     pub fn read_tensor_payload_exact(
@@ -41,6 +41,33 @@ impl CheckpointIndex {
         expected_byte_len: u64,
         recycled: Option<PayloadBuffer>,
     ) -> Result<(OwnedTensorPayload, PayloadReadTiming), CheckpointError> {
+        self.read_payload_window_into(logical_name, expected_byte_len, None, recycled)
+    }
+
+    /// `read_tensor_payload_exact_into` for `length` bytes at `offset` within
+    /// the tensor (`expected_byte_len` is still the whole tensor, checked as
+    /// there). The payload carries `shape` and the range's own absolute range;
+    /// its bytes equal that range of a whole-tensor read. The buffer needs no
+    /// more room than a whole-tensor buffer of `length` bytes: the aligned
+    /// superset read of any range fits its spare page. A range that overflows
+    /// or ends past the tensor is refused before any read.
+    pub fn read_tensor_payload_range_into(
+        &self,
+        logical_name: &str,
+        expected_byte_len: u64,
+        range: PayloadRangeRequest<'_>,
+        recycled: Option<PayloadBuffer>,
+    ) -> Result<(OwnedTensorPayload, PayloadReadTiming), CheckpointError> {
+        self.read_payload_window_into(logical_name, expected_byte_len, Some(range), recycled)
+    }
+
+    fn read_payload_window_into(
+        &self,
+        logical_name: &str,
+        expected_byte_len: u64,
+        window: Option<PayloadRangeRequest<'_>>,
+        recycled: Option<PayloadBuffer>,
+    ) -> Result<(OwnedTensorPayload, PayloadReadTiming), CheckpointError> {
         let mut timing = PayloadReadTiming::default();
         let indexed = match self.tensors_by_name.get(logical_name) {
             Some(value) => value,
@@ -62,6 +89,29 @@ impl CheckpointIndex {
                 indexed: indexed_byte_len,
             });
         }
+        let (absolute_range, shape, indexed_byte_len) = match window {
+            None => (absolute_range, indexed.shape.clone(), indexed_byte_len),
+            Some(request) => {
+                match request.offset.checked_add(request.length) {
+                    Some(end) if end <= indexed_byte_len => {}
+                    _ => {
+                        return Err(CheckpointError::PayloadRangeOutOfBounds {
+                            tensor: logical_name.to_owned(),
+                            offset: request.offset,
+                            length: request.length,
+                            tensor_bytes: indexed_byte_len,
+                        });
+                    }
+                }
+                // Cannot overflow: the range fits the tensor, which ends at a `u64`.
+                let start = absolute_range.start + request.offset;
+                (
+                    start..start + request.length,
+                    request.shape.to_vec(),
+                    request.length,
+                )
+            }
+        };
         let shard = match self
             .shards
             .iter()
@@ -137,7 +187,7 @@ impl CheckpointIndex {
             shard.id,
             absolute_range,
             indexed.dtype,
-            indexed.shape.clone(),
+            shape,
             buffer,
             data_offset..data_offset + indexed_byte_len as usize,
         );

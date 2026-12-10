@@ -26,6 +26,12 @@ pub enum OperationKind {
         site: crate::HyperConnectionSite,
     },
     StreamCollapse,
+    TokenMix {
+        layer: u32,
+    },
+    NgramEmbedding {
+        layer: u32,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,6 +45,9 @@ pub struct Operation {
     normalization: Option<crate::NormalizationPlan>,
     hyper_connection: Option<crate::HyperConnectionPlan>,
     stream_collapse: Option<crate::StreamCollapsePlan>,
+    low_rank_hyper_connection: Option<crate::LowRankHyperConnectionPlan>,
+    token_mix: Option<crate::TokenMixPlan>,
+    ngram: Option<crate::NgramEmbeddingPlan>,
 }
 
 impl Operation {
@@ -54,6 +63,9 @@ impl Operation {
             normalization: None,
             hyper_connection: None,
             stream_collapse: None,
+            low_rank_hyper_connection: None,
+            token_mix: None,
+            ngram: None,
         }
     }
 
@@ -77,6 +89,9 @@ impl Operation {
             normalization: None,
             hyper_connection: None,
             stream_collapse: None,
+            low_rank_hyper_connection: None,
+            token_mix: None,
+            ngram: None,
         }
     }
 
@@ -101,6 +116,9 @@ impl Operation {
             normalization: None,
             hyper_connection: None,
             stream_collapse: None,
+            low_rank_hyper_connection: None,
+            token_mix: None,
+            ngram: None,
         }
     }
     #[must_use]
@@ -119,6 +137,9 @@ impl Operation {
             normalization: None,
             hyper_connection: None,
             stream_collapse: None,
+            low_rank_hyper_connection: None,
+            token_mix: None,
+            ngram: None,
         }
     }
     #[must_use]
@@ -149,6 +170,9 @@ impl Operation {
             normalization: Some(normalization),
             hyper_connection: None,
             stream_collapse: None,
+            low_rank_hyper_connection: None,
+            token_mix: None,
+            ngram: None,
         }
     }
     #[must_use]
@@ -172,6 +196,9 @@ impl Operation {
             normalization: None,
             hyper_connection: Some(plan),
             stream_collapse: None,
+            low_rank_hyper_connection: None,
+            token_mix: None,
+            ngram: None,
         }
     }
     #[must_use]
@@ -190,6 +217,9 @@ impl Operation {
             normalization: None,
             hyper_connection: Some(plan),
             stream_collapse: None,
+            low_rank_hyper_connection: None,
+            token_mix: None,
+            ngram: None,
         }
     }
     #[must_use]
@@ -204,6 +234,9 @@ impl Operation {
             normalization: None,
             hyper_connection: None,
             stream_collapse: Some(plan),
+            low_rank_hyper_connection: None,
+            token_mix: None,
+            ngram: None,
         }
     }
     #[must_use]
@@ -213,6 +246,64 @@ impl Operation {
     #[must_use]
     pub const fn stream_collapse(&self) -> Option<crate::StreamCollapsePlan> {
         self.stream_collapse
+    }
+    #[must_use]
+    pub fn with_token_mix(layer: u32, group: WeightGroupId, plan: crate::TokenMixPlan) -> Self {
+        let mut operation = Self::new(OperationKind::TokenMix { layer }, vec![group]);
+        operation.token_mix = Some(plan);
+        operation
+    }
+    #[must_use]
+    pub const fn token_mix(&self) -> Option<crate::TokenMixPlan> {
+        self.token_mix
+    }
+    #[must_use]
+    pub fn with_ngram_embedding(
+        layer: u32,
+        group: WeightGroupId,
+        plan: crate::NgramEmbeddingPlan,
+    ) -> Self {
+        let mut operation = Self::new(OperationKind::NgramEmbedding { layer }, vec![group]);
+        operation.ngram = Some(plan);
+        operation
+    }
+    #[must_use]
+    pub const fn ngram_embedding(&self) -> Option<&crate::NgramEmbeddingPlan> {
+        self.ngram.as_ref()
+    }
+    #[must_use]
+    pub fn with_low_rank_stream_mix(
+        layer: u32,
+        site: crate::HyperConnectionSite,
+        group: WeightGroupId,
+        plan: crate::LowRankHyperConnectionPlan,
+    ) -> Self {
+        let mut operation = Self::new(OperationKind::StreamMix { layer, site }, vec![group]);
+        operation.low_rank_hyper_connection = Some(plan);
+        operation
+    }
+    #[must_use]
+    pub fn with_low_rank_stream_combine(
+        layer: u32,
+        site: crate::HyperConnectionSite,
+        plan: crate::LowRankHyperConnectionPlan,
+    ) -> Self {
+        let mut operation = Self::new(OperationKind::StreamCombine { layer, site }, Vec::new());
+        operation.low_rank_hyper_connection = Some(plan);
+        operation
+    }
+    #[must_use]
+    pub fn with_low_rank_stream_collapse(
+        group: WeightGroupId,
+        plan: crate::LowRankHyperConnectionPlan,
+    ) -> Self {
+        let mut operation = Self::new(OperationKind::StreamCollapse, vec![group]);
+        operation.low_rank_hyper_connection = Some(plan);
+        operation
+    }
+    #[must_use]
+    pub const fn low_rank_hyper_connection(&self) -> Option<crate::LowRankHyperConnectionPlan> {
+        self.low_rank_hyper_connection
     }
     pub fn required_weight_groups(&self) -> impl ExactSizeIterator<Item = WeightGroupId> + '_ {
         self.required_weight_groups.iter().copied()

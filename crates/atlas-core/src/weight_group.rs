@@ -42,18 +42,73 @@ pub enum TensorRole {
     IndexerCompressorNormalization,
     RouterSelectionBias,
     RouterHashTable,
+    AttentionGatedQueryWeight,
+    AttentionQueryHeadNormalization,
+    AttentionKeyHeadNormalization,
+    IndexerQueryKeyWeight,
+    IndexerQueryNormalization,
+    IndexerKeyNormalization,
+    LinearAttentionQkvWeight,
+    LinearAttentionGateWeight,
+    LinearAttentionBetaWeight,
+    LinearAttentionDecayInputWeight,
+    LinearAttentionConvWeight,
+    LinearAttentionDecayLog,
+    LinearAttentionDecayBias,
+    LinearAttentionOutputNormalization,
+    LinearAttentionOutputWeight,
+    ExpertGateUpWeight,
+    ExpertGateUpScale,
+    ExpertGateUpTensorScale,
+    ExpertDownTensorScale,
+    SharedExpertGateWeight,
+    HyperConnectionNormalization,
+    HyperConnectionDownWeight,
+    HyperConnectionUpWeight,
+    HyperConnectionInjectWeight,
+    NgramTable,
+    NgramKeyProjectionWeight,
+    NgramValueProjectionWeight,
+    NgramConvWeight,
+    NgramConvNormalization,
+    NgramKeyNormalization,
+    NgramQueryNormalization,
+    NgramMultipliers,
+    NgramHeadVocabularySizes,
+    NgramHeadOffsets,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WeightGroupMember {
     tensor: TensorId,
     role: TensorRole,
+    leading_index: Option<u64>,
 }
 
 impl WeightGroupMember {
     #[must_use]
     pub const fn new(tensor: TensorId, role: TensorRole) -> Self {
-        Self { tensor, role }
+        Self {
+            tensor,
+            role,
+            leading_index: None,
+        }
+    }
+
+    /// One index along the leading axis of `tensor`, with the leading axis
+    /// removed from its shape (a fused `[experts, ..]` tensor member).
+    #[must_use]
+    pub const fn slice(tensor: TensorId, role: TensorRole, index: u64) -> Self {
+        Self {
+            tensor,
+            role,
+            leading_index: Some(index),
+        }
+    }
+
+    #[must_use]
+    pub const fn leading_index(&self) -> Option<u64> {
+        self.leading_index
     }
 
     #[must_use]
@@ -99,6 +154,15 @@ pub enum WeightGroupKind {
     StreamCollapse,
     Normalization,
     LanguageModelHead,
+    /// A recurrent (linear-attention) token mixer of one layer.
+    TokenMixer {
+        layer: u32,
+    },
+    /// The small always-resident tensors of one layer's n-gram embedding
+    /// (projections, convolution, norms, hashing buffers), not its table.
+    NgramEmbedding {
+        layer: u32,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

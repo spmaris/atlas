@@ -454,3 +454,45 @@ fn timed_payload_read_returns_the_same_payload_as_the_untimed_read() {
         Err(CheckpointError::PayloadLengthMismatch { .. })
     ));
 }
+
+#[cfg(unix)]
+#[test]
+fn manifest_accepts_a_symlinked_shard_that_resolves_outside_the_root() {
+    let outside = require_ok(tempfile::tempdir());
+    let target = outside.path().join("original.safetensors");
+    write_safetensors(&target, &[("weight", "F16", &[1_u64], &[0, 0])]);
+    let root = require_ok(tempfile::tempdir());
+    require_ok(std::os::unix::fs::symlink(
+        &target,
+        root.path().join("model.safetensors"),
+    ));
+    let manifest = root.path().join("model.safetensors.index.json");
+    require_ok(fs::write(
+        &manifest,
+        r#"{"weight_map":{"weight":"model.safetensors"}}"#,
+    ));
+
+    let index = require_ok(CheckpointIndex::open(CheckpointSource::Manifest(manifest)));
+    assert_eq!(index.tensors().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_still_rejects_a_dotdot_name_that_points_at_a_symlink() {
+    let outside = require_ok(tempfile::tempdir());
+    write_safetensors(
+        &outside.path().join("original.safetensors"),
+        &[("weight", "F16", &[1_u64], &[0, 0])],
+    );
+    let root = outside.path().join("root");
+    require_ok(fs::create_dir(&root));
+    let manifest = root.join("model.safetensors.index.json");
+    require_ok(fs::write(
+        &manifest,
+        r#"{"weight_map":{"weight":"../original.safetensors"}}"#,
+    ));
+    assert!(matches!(
+        CheckpointIndex::open(CheckpointSource::Manifest(manifest)),
+        Err(CheckpointError::ShardPathEscape { .. })
+    ));
+}

@@ -21,6 +21,18 @@ pub enum PlanError {
         #[source]
         source: crate::ExpertPlanError,
     },
+    #[error("token-mix operation {operation} is invalid")]
+    TokenMix {
+        operation: usize,
+        #[source]
+        source: crate::TokenMixPlanError,
+    },
+    #[error("n-gram embedding operation {operation} is invalid")]
+    Ngram {
+        operation: usize,
+        #[source]
+        source: crate::NgramPlanError,
+    },
     #[error("routing operation {operation} has invalid metadata")]
     Routing {
         operation: usize,
@@ -49,6 +61,13 @@ pub enum PlanError {
     UnknownTensor {
         group: WeightGroupId,
         tensor: TensorId,
+    },
+    #[error("weight group {group:?} member of tensor {tensor:?} is invalid")]
+    InvalidMember {
+        group: WeightGroupId,
+        tensor: TensorId,
+        #[source]
+        source: crate::MemberError,
     },
     #[error("operation {operation} references unknown weight group {group:?}")]
     UnknownWeightGroup {

@@ -17,6 +17,14 @@ use crate::{
 mod read;
 mod read_range;
 
+/// A byte range of one tensor payload and the shape its bytes are read as.
+#[derive(Clone, Copy, Debug)]
+pub struct PayloadRangeRequest<'a> {
+    pub offset: u64,
+    pub length: u64,
+    pub shape: &'a [u64],
+}
+
 #[derive(Clone, Debug)]
 pub enum CheckpointSource {
     Manifest(PathBuf),
@@ -175,7 +183,7 @@ impl CheckpointIndex {
                 Err(error) => return Err(error),
             };
             canonical_shards.insert(shard_name.clone(), canonical.clone());
-            if !canonical.starts_with(&root) {
+            if !canonical.starts_with(&root) && !is_symlink(&joined) {
                 return Err(CheckpointError::ShardPathEscape {
                     root: root.clone(),
                     shard: canonical,
@@ -359,6 +367,15 @@ fn next_tensor_count(current: u64) -> Result<u64, CheckpointError> {
     match current.checked_add(1) {
         Some(value) => Ok(value),
         None => Err(CheckpointError::TooManyTensors { count: current }),
+    }
+}
+
+/// True when the in-root path is itself a symlink, which the checkpoint
+/// directory owner placed deliberately (e.g. a pack reusing original shards).
+fn is_symlink(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata.file_type().is_symlink(),
+        Err(_) => false,
     }
 }
 

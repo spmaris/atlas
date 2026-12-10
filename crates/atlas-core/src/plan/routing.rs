@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use super::{Operation, OperationKind};
 use crate::{
     StoredDType, TensorId, TensorRole, TensorSpec, WeightGroup, WeightGroupId, WeightGroupKind,
+    WeightGroupMember,
 };
 
 pub(super) fn validate_stream_operation(
@@ -13,6 +14,15 @@ pub(super) fn validate_stream_operation(
     tensors: &BTreeMap<TensorId, TensorSpec>,
 ) -> Result<(), crate::HyperConnectionPlanError> {
     use crate::HyperConnectionPlanError as Error;
+    if operation.low_rank_hyper_connection().is_some() {
+        return super::low_rank::validate_low_rank_stream(
+            operation_index,
+            operation,
+            operations,
+            groups,
+            tensors,
+        );
+    }
     let single_group = || -> Result<&WeightGroup, Error> {
         if operation.routed_weight_groups().is_some() {
             return Err(Error::Contract);
@@ -88,6 +98,8 @@ pub(super) fn validate_stream_operation(
         | OperationKind::SparseExperts { .. }
         | OperationKind::Residual { .. }
         | OperationKind::FinalNormalization
+        | OperationKind::TokenMix { .. }
+        | OperationKind::NgramEmbedding { .. }
         | OperationKind::LanguageModelHead => Ok(()),
     }
 }
@@ -114,7 +126,7 @@ pub(super) fn validate_dense_routing(
         Some(m) if members.next().is_none() && m.role() == TensorRole::Weight => m,
         _ => return Err(invalid),
     };
-    let tensor = match tensors.get(&member.tensor()) {
+    let tensor = match member.effective_spec(tensors) {
         Some(t) => t,
         None => return Err(invalid),
     };
@@ -180,7 +192,7 @@ pub(super) fn validate_scored_routing(
             TensorRole::RouterHashTable => (&mut table, router.vocabulary.is_some()),
             role => return Err(RoutingError::RouterTensorRole { role }),
         };
-        if !allowed || slot.replace(member.tensor()).is_some() {
+        if !allowed || slot.replace(member).is_some() {
             return Err(RoutingError::RouterTensorRole {
                 role: member.role(),
             });
@@ -188,11 +200,11 @@ pub(super) fn validate_scored_routing(
     }
     let experts = router.candidates.len() as u64;
     let check = |role: TensorRole,
-                 id: Option<TensorId>,
+                 member: Option<&WeightGroupMember>,
                  shape: &[u64],
                  dtypes: &[StoredDType]|
      -> Result<(), RoutingError> {
-        let tensor = match id.and_then(|id| tensors.get(&id)) {
+        let tensor = match member.and_then(|member| member.effective_spec(tensors)) {
             Some(t) => t,
             None => return Err(RoutingError::RouterTensorRole { role }),
         };

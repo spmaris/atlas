@@ -37,6 +37,8 @@ pub struct ExpertPlan {
     weight_source: RoutingWeightSource,
     placement: RoutingWeightPlacement,
     shared: Option<WeightGroupId>,
+    fused_gate_up: bool,
+    gated_shared: bool,
 }
 impl ExpertPlan {
     pub fn new(
@@ -65,12 +67,35 @@ impl ExpertPlan {
             weight_source,
             placement,
             shared: None,
+            fused_gate_up: false,
+            gated_shared: false,
         })
     }
     #[must_use]
     pub const fn with_shared_group(mut self, group: WeightGroupId) -> Self {
         self.shared = Some(group);
         self
+    }
+    /// Routed experts store gate and up as one `ExpertGateUpWeight`
+    /// (`[2 * intermediate, hidden]`, gate rows first).
+    #[must_use]
+    pub const fn with_fused_gate_up(mut self) -> Self {
+        self.fused_gate_up = true;
+        self
+    }
+    /// The shared expert output is scaled by `sigmoid(shared_expert_gate . x)`.
+    #[must_use]
+    pub const fn with_gated_shared_expert(mut self) -> Self {
+        self.gated_shared = true;
+        self
+    }
+    #[must_use]
+    pub const fn has_fused_gate_up(self) -> bool {
+        self.fused_gate_up
+    }
+    #[must_use]
+    pub const fn has_gated_shared_expert(self) -> bool {
+        self.gated_shared
     }
     #[must_use]
     pub const fn shared_group(self) -> Option<WeightGroupId> {
@@ -102,8 +127,14 @@ impl ExpertPlan {
         tensor: &TensorSpec,
     ) -> Result<(), ExpertPlanError> {
         let shape = match role {
-            TensorRole::ExpertGateWeight | TensorRole::ExpertUpWeight => {
+            TensorRole::ExpertGateWeight | TensorRole::ExpertUpWeight if !self.fused_gate_up => {
                 [self.intermediate, self.hidden]
+            }
+            TensorRole::ExpertGateUpWeight if self.fused_gate_up => {
+                match self.intermediate.checked_mul(2) {
+                    Some(rows) => [rows, self.hidden],
+                    None => return Err(ExpertPlanError::Geometry),
+                }
             }
             TensorRole::ExpertDownWeight => [self.hidden, self.intermediate],
             _ => return Err(ExpertPlanError::Contract),
@@ -124,7 +155,7 @@ impl ExpertPlan {
                     && p.elements_per_storage_element() == 2
                     && p.element_order() == PackedElementOrder::LowThenHigh
                     && shape[1].is_multiple_of(2)
-                    && q.block_size() == [1, 32]
+                    && matches!(q.block_size(), [1, 16 | 32])
                     && q.scale().is_some() =>
             {
                 Ok(())

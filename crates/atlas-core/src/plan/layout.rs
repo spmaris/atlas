@@ -38,7 +38,7 @@ pub(super) fn validate_dense_attention(
         if !identities.insert(member.tensor()) {
             return Err(AttentionPlanError::TensorRole { role });
         }
-        let tensor = match tensors.get(&member.tensor()) {
+        let tensor = match member.effective_spec(tensors) {
             Some(t) => t,
             None => return Err(AttentionPlanError::TensorShape { role }),
         };
@@ -96,7 +96,7 @@ pub(super) fn validate_packed_layout(tensor: &TensorSpec) -> Result<(), PlanErro
             logical_element_kind: layout.logical_element_kind(),
         });
     }
-    if tensor.stored_dtype() != StoredDType::I8 {
+    if !matches!(tensor.stored_dtype(), StoredDType::I8 | StoredDType::U8) {
         return Err(PlanError::InvalidPackedStorageDType {
             tensor: tensor.id(),
             stored_dtype: tensor.stored_dtype(),
@@ -177,7 +177,12 @@ pub(super) fn validate_quantization(
             });
         }
     };
-    let block_size = quantization.block_size();
+    // A rank-3 tensor with a 2-D block fuses a leading axis (experts) that is
+    // never blocked: block 1 on axis 0.
+    let block_size = match (quantization.block_size(), tensor.logical_shape().len()) {
+        (block, 3) => vec![1, block[0], block[1]],
+        (block, _) => block.to_vec(),
+    };
     if tensor.logical_shape().len() != block_size.len() {
         return Err(PlanError::QuantizationRankMismatch {
             tensor: tensor.id(),
@@ -198,7 +203,7 @@ pub(super) fn validate_quantization(
         .logical_shape()
         .iter()
         .copied()
-        .zip(block_size)
+        .zip(block_size.iter().copied())
         .enumerate()
     {
         if block == 0 {
@@ -259,9 +264,9 @@ pub(super) fn validate_rms_normalization(
         Some(member) if members.next().is_none() => member,
         _ => return Err(crate::NormalizationPlanError::Contract),
     };
-    let tensor = match tensors.get(&member.tensor()) {
+    let tensor = match member.effective_spec(tensors) {
         Some(tensor) => tensor,
         None => return Err(crate::NormalizationPlanError::Contract),
     };
-    metadata.validate_weight(member.role(), tensor)
+    metadata.validate_weight(member.role(), &tensor)
 }

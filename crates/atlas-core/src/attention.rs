@@ -29,6 +29,22 @@ pub enum AttentionPlanError {
         dtype: StoredDType,
     },
     #[error(
+        "grouped attention dimensions must be nonzero, kv heads must divide heads, and byte geometry must not overflow"
+    )]
+    GroupedGeometry,
+    #[error("grouped attention rotary width must be positive, even, and at most the head width")]
+    GroupedRotary,
+    #[error(
+        "grouped attention epsilon must be finite and positive and rotary base finite and greater than one"
+    )]
+    GroupedNumerical,
+    #[error("grouped attention requires one matching attention weight group")]
+    GroupedWeightGroup,
+    #[error(
+        "grouped attention role {role:?} is missing, repeated, unknown or has an invalid shape or dtype"
+    )]
+    GroupedTensorRole { role: TensorRole },
+    #[error(
         "latent-sink attention dimensions must be nonzero, heads times head width and output groups must divide evenly, and byte geometry must not overflow"
     )]
     LatentGeometry,
@@ -67,6 +83,7 @@ pub enum AttentionPlanError {
 pub enum AttentionPlan {
     DensePrefix(DenseAttentionPlan),
     LatentSink(LatentSinkAttentionPlan),
+    Grouped(crate::GroupedAttentionPlan),
     Unsupported,
 }
 
@@ -166,7 +183,7 @@ impl AttentionPlan {
     #[must_use]
     pub const fn requires_sequence_state(self) -> bool {
         match self {
-            Self::LatentSink(_) => true,
+            Self::LatentSink(_) | Self::Grouped(_) => true,
             Self::DensePrefix(_) | Self::Unsupported => false,
         }
     }

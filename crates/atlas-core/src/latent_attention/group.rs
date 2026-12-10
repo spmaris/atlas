@@ -1,8 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use crate::{
     AttentionPlanError, BlockScaledFp8Pair, StoredDType, TensorId, TensorRole, TensorSpec,
-    WeightGroup, WeightGroupKind,
+    WeightGroup, WeightGroupKind, WeightGroupMember,
 };
 
 use super::{AttentionCompression, LatentSinkAttentionPlan};
@@ -31,10 +34,10 @@ impl LatentSinkAttentionPlan {
                 actual: group.members().len(),
             });
         }
-        let mut by_role: BTreeMap<TensorRole, TensorId> = BTreeMap::new();
+        let mut by_role: BTreeMap<TensorRole, &WeightGroupMember> = BTreeMap::new();
         let mut identities = BTreeSet::new();
         for member in group.members() {
-            if by_role.insert(member.role(), member.tensor()).is_some()
+            if by_role.insert(member.role(), member).is_some()
                 || !identities.insert(member.tensor())
             {
                 return Err(AttentionPlanError::LatentTensorRole {
@@ -42,9 +45,9 @@ impl LatentSinkAttentionPlan {
                 });
             }
         }
-        let find = |role: TensorRole| -> Result<&TensorSpec, AttentionPlanError> {
+        let find = |role: TensorRole| -> Result<Cow<'_, TensorSpec>, AttentionPlanError> {
             match by_role.get(&role) {
-                Some(id) => match tensors.get(id) {
+                Some(member) => match member.effective_spec(tensors) {
                     Some(spec) => Ok(spec),
                     None => Err(AttentionPlanError::LatentTensorShape { role }),
                 },
@@ -85,7 +88,7 @@ impl LatentSinkAttentionPlan {
                         Ok(value) => value,
                         Err(error) => return Err(error),
                     };
-                    let pair = match BlockScaledFp8Pair::new(weight_spec, scale_spec) {
+                    let pair = match BlockScaledFp8Pair::new(&weight_spec, &scale_spec) {
                         Ok(value) => value,
                         Err(source) => {
                             return Err(AttentionPlanError::LatentFp8 {
