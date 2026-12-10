@@ -14,7 +14,12 @@ pub(crate) struct AttentionDims {
 }
 
 /// `(cos, sin)` of `position`, each `rotary_dim` wide (`cat(freqs, freqs)`).
-fn cos_sin(base: f32, rotary_dim: usize, position: usize, r: Rounding) -> (Vec<f32>, Vec<f32>) {
+pub(super) fn cos_sin(
+    base: f32,
+    rotary_dim: usize,
+    position: usize,
+    r: Rounding,
+) -> (Vec<f32>, Vec<f32>) {
     let angles: Vec<f32> = (0..rotary_dim / 2)
         .map(|i| {
             let inv = 1.0 / base.powf((2 * i) as f32 / rotary_dim as f32);
@@ -32,7 +37,7 @@ fn cos_sin(base: f32, rotary_dim: usize, position: usize, r: Rounding) -> (Vec<f
 }
 
 /// Rotate-half on the first `cos.len()` dims; the rest stay untouched.
-fn apply_rope(x: &mut [f32], cos: &[f32], sin: &[f32], r: Rounding) {
+pub(super) fn apply_rope(x: &mut [f32], cos: &[f32], sin: &[f32], r: Rounding) {
     let rotary = cos.len();
     let half = rotary / 2;
     let src: Vec<f32> = x[..rotary].to_vec();
@@ -46,7 +51,7 @@ fn apply_rope(x: &mut [f32], cos: &[f32], sin: &[f32], r: Rounding) {
     }
 }
 
-fn dot(a: &[f32], b: &[f32]) -> f32 {
+pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut acc = 0.0_f32;
     for (x, y) in a.iter().zip(b) {
         acc += x * y;
@@ -54,21 +59,21 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     acc
 }
 
-/// One query head over `len` cached positions of its kv head.
 fn attend_head(
     keys: &[f32],
     values: &[f32],
     kv_heads: usize,
     kv_head: usize,
-    len: usize,
+    positions: &[usize],
     q: &[f32],
     r: Rounding,
 ) -> Vec<f32> {
     let hd = q.len();
     let at = |t: usize| (t * kv_heads + kv_head) * hd;
     let scale = (hd as f64).powf(-0.5) as f32;
-    let mut scores: Vec<f32> = (0..len)
-        .map(|t| r.r(r.r(dot(&keys[at(t)..at(t) + hd], q)) * scale))
+    let mut scores: Vec<f32> = positions
+        .iter()
+        .map(|&t| r.r(r.r(dot(&keys[at(t)..at(t) + hd], q)) * scale))
         .collect();
     let max = scores.iter().fold(f32::NEG_INFINITY, |m, s| m.max(*s));
     for s in &mut scores {
@@ -81,7 +86,7 @@ fn attend_head(
     (0..hd)
         .map(|j| {
             let mut acc = 0.0_f32;
-            for (t, p) in scores.iter().enumerate() {
+            for (&t, p) in positions.iter().zip(&scores) {
                 acc += p * values[at(t) + j];
             }
             r.r(acc)
@@ -90,7 +95,6 @@ fn attend_head(
 }
 
 /// Gated attention output `[heads * head_dim]` of the token at `position`.
-/// `keys` and `values` hold positions `0..position` and receive the new row.
 #[allow(
     clippy::too_many_arguments,
     reason = "one argument per operand of the operation"
@@ -103,6 +107,7 @@ pub(crate) fn attend_token(
     norm_query: &[f32],
     norm_key: &[f32],
     position: usize,
+    visible: Option<&[usize]>,
     keys: &mut [f32],
     values: &mut [f32],
     r: Rounding,
@@ -140,6 +145,14 @@ pub(crate) fn attend_token(
     let row = d.kv_heads * hd;
     keys[position * row..(position + 1) * row].copy_from_slice(&key);
     values[position * row..(position + 1) * row].copy_from_slice(value);
+    let all: Vec<usize>;
+    let positions = match visible {
+        Some(list) => list,
+        None => {
+            all = (0..=position).collect();
+            &all
+        }
+    };
     let group = d.heads / d.kv_heads;
     let mut out = Vec::with_capacity(d.heads * hd);
     for h in 0..d.heads {
@@ -148,7 +161,7 @@ pub(crate) fn attend_token(
             values,
             d.kv_heads,
             h / group,
-            position + 1,
+            positions,
             &query[h * hd..(h + 1) * hd],
             r,
         ));

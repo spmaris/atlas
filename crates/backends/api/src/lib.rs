@@ -35,6 +35,7 @@ mod packed_f4;
 mod packed_routed_experts;
 mod prefix_attention;
 mod quantization;
+mod qwen4_indexer;
 mod readback;
 mod rotary;
 mod rounded_elementwise;
@@ -114,6 +115,7 @@ pub use quantization::{
     Bf16RoundingExecutionBackend, Bf16RoundingGeometry, KvFakeQuantizationExecutionBackend,
     KvFakeQuantizationGeometry,
 };
+pub use qwen4_indexer::{GroupedAttentionSelection, Qwen4IndexerGeometry, Qwen4IndexerKeys};
 pub use readback::BoundedF32ReadbackBackend;
 pub use rotary::{RotaryExecutionBackend, RotaryParameters};
 pub use rounded_elementwise::RoundedElementwiseExecutionBackend;

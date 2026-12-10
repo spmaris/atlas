@@ -23,6 +23,7 @@ fn args() -> BenchArgs {
         numerics: ChatNumerics::F32,
         parallel_sum: false,
         max_new_tokens: 4,
+        context: None,
         prompts: None,
         repeats: 2,
         warmup_tokens: 1,

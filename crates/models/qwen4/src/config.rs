@@ -69,6 +69,8 @@ pub(crate) struct TextConfig {
     pub(crate) indexer_head_dim: u32,
     pub(crate) indexer_budget: u32,
     pub(crate) indexer_compress_ratio: u32,
+    #[serde(default)]
+    pub(crate) max_position_embeddings: Option<u32>,
     pub(crate) linear_conv_kernel_dim: u32,
     pub(crate) linear_key_head_dim: u32,
     pub(crate) linear_num_key_heads: u32,

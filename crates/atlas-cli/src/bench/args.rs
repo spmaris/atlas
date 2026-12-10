@@ -30,6 +30,10 @@ pub struct BenchArgs {
     /// Without it the built-in set runs.
     #[arg(long)]
     pub prompts: Option<PathBuf>,
+    /// Context rows the sequence state is sized for (default 4096, at most
+    /// the model's `max_position_embeddings`); refused when it does not fit.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    pub context: Option<u64>,
     /// Times every prompt runs.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
     pub repeats: u64,

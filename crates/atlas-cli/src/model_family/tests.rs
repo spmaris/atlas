@@ -110,8 +110,12 @@ fn deepseek_description_keeps_the_original_constants() {
     );
     let root = PathBuf::from("unused");
     assert_eq!(
-        require_ok(ModelFamily::DeepSeekV4.context_rows(&root)),
+        require_ok(ModelFamily::DeepSeekV4.context_rows(&root, None)),
         capacity::CONTEXT_ROWS
+    );
+    assert_eq!(
+        require_ok(ModelFamily::DeepSeekV4.context_rows(&root, Some(9000))),
+        9000
     );
 }
 
@@ -136,12 +140,25 @@ fn qwen4_description_values() {
 }
 
 #[test]
-fn qwen4_context_rows_come_from_the_config() {
+fn qwen4_context_rows_default_and_are_bounded_by_the_config() {
     let root = root_with(TINY_QWEN4_CONFIG);
+    let family = ModelFamily::Qwen4;
+    assert_eq!(require_ok(family.context_rows(root.path(), None)), 4096);
     assert_eq!(
-        require_ok(ModelFamily::Qwen4.context_rows(root.path())),
-        2048
+        require_ok(family.context_rows(root.path(), Some(6000))),
+        6000
     );
+    let limited = root_with(&TINY_QWEN4_CONFIG.replace(
+        "\"indexer_budget\": 2048,",
+        "\"indexer_budget\": 2048, \"max_position_embeddings\": 3000,",
+    ));
+    assert_eq!(require_ok(family.context_rows(limited.path(), None)), 3000);
+    match family.context_rows(limited.path(), Some(3001)) {
+        Err(CliError::ContextBeyondModel { requested, limit }) => {
+            assert_eq!((requested, limit), (3001, 3000));
+        }
+        other => panic!("expected the context refusal, got {other:?}"),
+    }
 }
 
 #[derive(Deserialize)]
@@ -226,13 +243,25 @@ fn both_families_plan_capacity_and_qwen4_reserves_its_state_bytes() {
 
     let tiny = adapter_tiny(0x5eed_adab);
     let index = tiny.index();
-    let deepseek = budget(&tiny.plan(&index), 1 << 40, 1 << 40, MemoryModel::Split);
+    let deepseek = budget(
+        &tiny.plan(&index),
+        CONTEXT_ROWS,
+        1 << 40,
+        1 << 40,
+        MemoryModel::Split,
+    );
     assert!(require_ok(deepseek).kv_cache_bytes > 0);
 
     let root = require_ok(tempfile::tempdir());
     require_ok(write_tiny_qwen4_checkpoint(root.path()));
     let (_, plan) = require_ok(ModelFamily::Qwen4.load_plan(root.path(), ChatNumerics::F32));
-    let planned = require_ok(budget(&plan, 1 << 40, 1 << 40, MemoryModel::Split));
+    let planned = require_ok(budget(
+        &plan,
+        CONTEXT_ROWS,
+        1 << 40,
+        1 << 40,
+        MemoryModel::Split,
+    ));
     let state = require_ok(generation_state_bytes(&plan, CONTEXT_ROWS));
     assert!(state > 0);
     assert_eq!(planned.kv_cache_bytes, state);

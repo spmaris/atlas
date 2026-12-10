@@ -1,7 +1,7 @@
 use atlas_backend::{
     DeviceAllocationViewMut, GatedDeltaNetGeometry, GatedDeltaNetInputs, GatedDeltaNetState,
     GatedDeltaNetWeights, GroupedAttentionCache, GroupedAttentionGeometry, GroupedAttentionInputs,
-    GroupedAttentionNorms, ModelBackend,
+    GroupedAttentionNorms, GroupedAttentionSelection, ModelBackend,
 };
 use atlas_core::{GroupedAttentionPlan, TensorRole, TokenMixPlan, WeightGroupId};
 
@@ -134,9 +134,23 @@ impl<B: ModelBackend> Kernels<'_, B> {
         x: &B::Allocation,
         keys: &mut B::Allocation,
         values: &mut B::Allocation,
+        index: &mut [B::Allocation],
         capacity: u64,
         position: u64,
     ) -> Result<B::Allocation, RuntimeError> {
+        let selected = match plan.indexer() {
+            Some(_) => step!(self.index_keys(group, plan, x, index, capacity, position)),
+            None => None,
+        };
+        let mut held = Vec::new();
+        let selected = match selected {
+            Some(s) => {
+                let parts = (s.count, s.ratio, s.tail_start);
+                held.push(s.groups);
+                Some(parts)
+            }
+            None => None,
+        };
         let hidden = plan.hidden_size();
         let head_dim = u64::from(plan.head_dim());
         let query_width = u64::from(plan.heads()) * head_dim;
@@ -144,16 +158,21 @@ impl<B: ModelBackend> Kernels<'_, B> {
         let query = step!(self.weight(group, TensorRole::AttentionGatedQueryWeight));
         let key = step!(self.weight(group, TensorRole::AttentionKeyWeight));
         let value = step!(self.weight(group, TensorRole::AttentionValueWeight));
-        // Held temporaries: gated query, key, value.
-        let mut held = step!(self.lin_group(
-            x,
-            &[
-                (&query, 2 * query_width),
-                (&key, kv_width),
-                (&value, kv_width)
-            ],
-            hidden
-        ));
+        let mut projected = undo!(
+            self,
+            held,
+            self.lin_group(
+                x,
+                &[
+                    (&query, 2 * query_width),
+                    (&key, kv_width),
+                    (&value, kv_width)
+                ],
+                hidden
+            )
+        );
+        projected.append(&mut held);
+        let mut held = projected;
         let query_norm = undo!(
             self,
             held,
@@ -199,13 +218,30 @@ impl<B: ModelBackend> Kernels<'_, B> {
             held + out,
             view_mut(Site::Attention, self.op, &mut out)
         );
-        undo_bk!(
-            self,
-            held + out,
-            Site::Attention,
-            self.memory
-                .execute_grouped_attention(inputs, norms, geometry, position, cache, output)
-        );
+        let run = match selected {
+            Some((count, ratio, tail_start)) => match view(Site::Attention, self.op, &held[3]) {
+                Ok(groups) => {
+                    let selection = GroupedAttentionSelection {
+                        groups,
+                        count,
+                        ratio,
+                        tail_start,
+                    };
+                    self.memory.execute_grouped_attention_selected(
+                        inputs, norms, geometry, position, selection, cache, output,
+                    )
+                }
+                Err(e) => {
+                    held.push(out);
+                    self.recycle(&mut held);
+                    return Err(e);
+                }
+            },
+            None => self
+                .memory
+                .execute_grouped_attention(inputs, norms, geometry, position, cache, output),
+        };
+        undo_bk!(self, held + out, Site::Attention, run);
         self.recycle(&mut held);
         let w = undo!(
             self,

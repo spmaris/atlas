@@ -41,9 +41,16 @@ pub(super) fn qwen4_state_bytes(plan: &ModelPlan, rows: u64) -> Result<u64, Gene
                 .checked_add(mix.state_elements())
                 .and_then(|elements| elements.checked_mul(4))
         } else if let Some(AttentionPlan::Grouped(grouped)) = operation.attention() {
+            let indexer = match grouped.indexer() {
+                Some(indexer) => indexer
+                    .state_elements(rows)
+                    .and_then(|[a, b, c]| a.checked_add(b)?.checked_add(c)?.checked_mul(4)),
+                None => Some(0),
+            };
             rows.checked_mul(u64::from(grouped.kv_heads()))
                 .and_then(|value| value.checked_mul(u64::from(grouped.head_dim())))
                 .and_then(|value| value.checked_mul(8))
+                .and_then(|value| value.checked_add(indexer?))
         } else if let Some(ngram) = operation.ngram_embedding() {
             ngram.conv_history_elements().checked_mul(4)
         } else {

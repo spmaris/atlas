@@ -166,6 +166,46 @@ pub trait GroupedAttentionExecutionBackend: DeviceMemoryBackend {
         cache: GroupedAttentionCache<'_, Self::Allocation>,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the operation is the explicit geometry plus its operand views"
+    )]
+    fn execute_grouped_attention_selected(
+        &mut self,
+        inputs: GroupedAttentionInputs<'_, Self::Allocation>,
+        norms: GroupedAttentionNorms<'_, Self::Allocation>,
+        geometry: GroupedAttentionGeometry,
+        position: u64,
+        selection: crate::GroupedAttentionSelection<'_, Self::Allocation>,
+        cache: GroupedAttentionCache<'_, Self::Allocation>,
+        output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError>;
+
+    /// Pool: in-order F32 sum, `/ ratio`, rounded; `(1 + w)` RMS norm (sequential sum); RoPE.
+    fn execute_qwen4_indexer_append(
+        &mut self,
+        key: DeviceAllocationView<'_, Self::Allocation>,
+        norm: DeviceAllocationView<'_, Self::Allocation>,
+        geometry: crate::Qwen4IndexerGeometry,
+        position: u64,
+        state: crate::Qwen4IndexerKeys<'_, Self::Allocation>,
+    ) -> Result<(), BackendError>;
+
+    /// Group score: in-order head sum of `max(dot, 0)` (sequential unfused dots) / sqrt(head_dim).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the operation is the explicit geometry plus its operand views"
+    )]
+    fn execute_qwen4_indexer_score(
+        &mut self,
+        query: DeviceAllocationView<'_, Self::Allocation>,
+        norm: DeviceAllocationView<'_, Self::Allocation>,
+        geometry: crate::Qwen4IndexerGeometry,
+        position: u64,
+        pooled: DeviceAllocationView<'_, Self::Allocation>,
+        scores: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError>;
 }
 
 pub fn validate_grouped_attention<A: DeviceAllocation>(

@@ -13,6 +13,7 @@ mod indexed_generation;
 mod kv_cache_planes;
 mod kv_cache_store;
 mod memory_only_execution_boundary;
+mod qwen4_indexed;
 mod qwen4_parallel_sum;
 mod qwen4_resident;
 mod qwen4_synthetic;

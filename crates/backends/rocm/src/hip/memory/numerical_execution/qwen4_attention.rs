@@ -1,5 +1,11 @@
 use super::*;
-use atlas_backend::implementer::qwen4::validate_grouped_attention;
+use atlas_backend::implementer::qwen4::{
+    validate_grouped_attention, validate_grouped_attention_selected,
+};
+
+mod indexer;
+
+type GroupList = (*const c_void, u64, u64, u64, u64);
 
 impl GroupedAttentionExecutionBackend for RocmDeviceMemory {
     fn execute_grouped_attention(
@@ -8,8 +14,8 @@ impl GroupedAttentionExecutionBackend for RocmDeviceMemory {
         norms: GroupedAttentionNorms<'_, Self::Allocation>,
         g: GroupedAttentionGeometry,
         position: u64,
-        mut cache: GroupedAttentionCache<'_, Self::Allocation>,
-        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+        cache: GroupedAttentionCache<'_, Self::Allocation>,
+        output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError> {
         match validate_grouped_attention(
             self.device.id(),
@@ -23,6 +29,85 @@ impl GroupedAttentionExecutionBackend for RocmDeviceMemory {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
+        self.grouped(inputs, norms, g, position, None, cache, output)
+    }
+
+    fn execute_grouped_attention_selected(
+        &mut self,
+        inputs: GroupedAttentionInputs<'_, Self::Allocation>,
+        norms: GroupedAttentionNorms<'_, Self::Allocation>,
+        g: GroupedAttentionGeometry,
+        position: u64,
+        selection: GroupedAttentionSelection<'_, Self::Allocation>,
+        cache: GroupedAttentionCache<'_, Self::Allocation>,
+        output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match validate_grouped_attention_selected(
+            self.device.id(),
+            &inputs,
+            &norms,
+            &g,
+            position,
+            &selection,
+            &cache,
+            &output,
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let groups = match source(&selection.groups) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let list = (
+            groups,
+            selection.groups.offset(),
+            selection.count,
+            selection.ratio,
+            selection.tail_start,
+        );
+        self.grouped(inputs, norms, g, position, Some(list), cache, output)
+    }
+
+    fn execute_qwen4_indexer_append(
+        &mut self,
+        key: DeviceAllocationView<'_, Self::Allocation>,
+        norm: DeviceAllocationView<'_, Self::Allocation>,
+        g: Qwen4IndexerGeometry,
+        position: u64,
+        state: Qwen4IndexerKeys<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        indexer::append(self, key, norm, g, position, state)
+    }
+
+    fn execute_qwen4_indexer_score(
+        &mut self,
+        query: DeviceAllocationView<'_, Self::Allocation>,
+        norm: DeviceAllocationView<'_, Self::Allocation>,
+        g: Qwen4IndexerGeometry,
+        position: u64,
+        pooled: DeviceAllocationView<'_, Self::Allocation>,
+        scores: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        indexer::score(self, query, norm, g, position, pooled, scores)
+    }
+}
+
+impl RocmDeviceMemory {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per operand of the operation"
+    )]
+    fn grouped(
+        &mut self,
+        inputs: GroupedAttentionInputs<'_, RocmAllocation>,
+        norms: GroupedAttentionNorms<'_, RocmAllocation>,
+        g: GroupedAttentionGeometry,
+        position: u64,
+        list: Option<GroupList>,
+        mut cache: GroupedAttentionCache<'_, RocmAllocation>,
+        mut output: DeviceAllocationViewMut<'_, RocmAllocation>,
+    ) -> Result<(), BackendError> {
         let activations = match (
             source(&inputs.gated_query),
             source(&inputs.key),
@@ -50,44 +135,85 @@ impl GroupedAttentionExecutionBackend for RocmDeviceMemory {
             Err(e) => return Err(e),
         }
         let scale = (g.head_dim() as f64).powf(-0.5) as f32;
+        let dtype = if g.weight_dtype() == StoredDType::F32 {
+            1
+        } else {
+            2
+        };
         // SAFETY: validated geometry proves every activation, norm, cache and output
         // span on the bound device and `position < max_context`; the caches (the row of
         // `position` is written in place) and the output are unique exclusive borrows.
         // Owners survive launch and sync.
-        let value = unsafe {
-            ffi::atlas_hip_grouped_attention_v1(
-                activations.0,
-                inputs.gated_query.offset(),
-                activations.1,
-                inputs.key.offset(),
-                activations.2,
-                inputs.value.offset(),
-                query_norm,
-                norms.query.offset(),
-                key_norm,
-                norms.key.offset(),
-                g.heads(),
-                g.kv_heads(),
-                g.head_dim(),
-                g.rotary_dim(),
-                g.epsilon(),
-                g.rope_base(),
-                scale,
-                position,
-                g.max_context(),
-                if g.weight_dtype() == StoredDType::F32 {
-                    1
-                } else {
-                    2
-                },
-                u32::from(numerical::rounds_to_bf16(g.precision())),
-                targets.0,
-                keys_offset,
-                targets.1,
-                values_offset,
-                targets.2,
-                output_offset,
-            )
+        let value = match list {
+            // SAFETY: see above.
+            None => unsafe {
+                ffi::atlas_hip_grouped_attention_v1(
+                    activations.0,
+                    inputs.gated_query.offset(),
+                    activations.1,
+                    inputs.key.offset(),
+                    activations.2,
+                    inputs.value.offset(),
+                    query_norm,
+                    norms.query.offset(),
+                    key_norm,
+                    norms.key.offset(),
+                    g.heads(),
+                    g.kv_heads(),
+                    g.head_dim(),
+                    g.rotary_dim(),
+                    g.epsilon(),
+                    g.rope_base(),
+                    scale,
+                    position,
+                    g.max_context(),
+                    dtype,
+                    u32::from(numerical::rounds_to_bf16(g.precision())),
+                    targets.0,
+                    keys_offset,
+                    targets.1,
+                    values_offset,
+                    targets.2,
+                    output_offset,
+                )
+            },
+            // SAFETY: see above; the group list is a validated span of `count` u32 indices.
+            Some((groups, groups_offset, count, ratio, tail_start)) => unsafe {
+                ffi::atlas_hip_grouped_attention_selected_v1(
+                    activations.0,
+                    inputs.gated_query.offset(),
+                    activations.1,
+                    inputs.key.offset(),
+                    activations.2,
+                    inputs.value.offset(),
+                    query_norm,
+                    norms.query.offset(),
+                    key_norm,
+                    norms.key.offset(),
+                    g.heads(),
+                    g.kv_heads(),
+                    g.head_dim(),
+                    g.rotary_dim(),
+                    g.epsilon(),
+                    g.rope_base(),
+                    scale,
+                    position,
+                    g.max_context(),
+                    dtype,
+                    u32::from(numerical::rounds_to_bf16(g.precision())),
+                    groups,
+                    groups_offset,
+                    count,
+                    ratio,
+                    tail_start,
+                    targets.0,
+                    keys_offset,
+                    targets.1,
+                    values_offset,
+                    targets.2,
+                    output_offset,
+                )
+            },
         };
         status(Primitive::GroupedAttention, Stage::Execute, value)
     }

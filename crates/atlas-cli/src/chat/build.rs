@@ -70,6 +70,7 @@ pub struct Target<'a> {
     pub select: u32,
     pub numerics: ChatNumerics,
     pub summation: Summation,
+    pub context_rows: u64,
 }
 
 pub struct DeviceReport {
@@ -198,7 +199,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let context_rows = match family.context_rows(&args.checkpoint) {
+    let context_rows = match family.context_rows(&args.checkpoint, args.context) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
@@ -218,6 +219,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         select: args.select,
         numerics: args.numerics,
         summation: summation_of(args.parallel_sum),
+        context_rows,
     };
     run_target(&target, &mut |generate, device, _preload, _resident| {
         super::drive(&settings, &tokenizer, generate, device.backend)
@@ -246,6 +248,7 @@ pub fn run_target(target: &Target<'_>, drive: &mut Driver<'_>) -> Result<(), Cli
             // The CPU reference reports no device memory: it draws on host memory.
             let budget = match capacity::budget(
                 &plan,
+                target.context_rows,
                 host_available,
                 host_available,
                 device.kind().memory_model(),
@@ -308,6 +311,7 @@ fn run_rocm(
     let device_free = device.total_memory().saturating_sub(used);
     let budget = match capacity::budget(
         &plan,
+        target.context_rows,
         device_free,
         host_available,
         device.kind().memory_model(),

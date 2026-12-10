@@ -38,6 +38,10 @@ pub struct ChatArgs {
     /// Most tokens one answer may generate.
     #[arg(long, default_value_t = 128, value_parser = clap::value_parser!(u64).range(1..))]
     pub max_new_tokens: u64,
+    /// Context rows the sequence state is sized for (default 4096, at most
+    /// the model's `max_position_embeddings`); refused when it does not fit.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    pub context: Option<u64>,
     #[arg(long)]
     pub system: Option<String>,
     /// Answer this one prompt and exit. Without it, lines are read from stdin

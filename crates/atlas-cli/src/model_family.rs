@@ -103,14 +103,21 @@ impl ModelFamily {
         }
     }
 
-    /// KV rows one conversation may hold.
-    pub fn context_rows(self, root: &Path) -> Result<u64, CliError> {
-        match self {
-            Self::DeepSeekV4 => Ok(capacity::CONTEXT_ROWS),
+    pub fn context_rows(self, root: &Path, requested: Option<u64>) -> Result<u64, CliError> {
+        let limit = match self {
+            Self::DeepSeekV4 => None,
             Self::Qwen4 => match cli::read_config::<Qwen4Config>(&root.join("config.json")) {
-                Ok(config) => Ok(u64::from(config.max_context())),
-                Err(error) => Err(error),
+                Ok(config) => Some(u64::from(config.max_context())),
+                Err(error) => return Err(error),
             },
+        };
+        match (requested, limit) {
+            (Some(requested), Some(limit)) if requested > limit => {
+                Err(CliError::ContextBeyondModel { requested, limit })
+            }
+            (Some(requested), _) => Ok(requested),
+            (None, Some(limit)) => Ok(capacity::CONTEXT_ROWS.min(limit)),
+            (None, None) => Ok(capacity::CONTEXT_ROWS),
         }
     }
 

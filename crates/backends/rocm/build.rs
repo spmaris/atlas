@@ -41,6 +41,8 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_qwen4_hyper.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_gdn.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_attention.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_head.h".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_indexer.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_ngram.hip".to_owned(),
         format!(
             "cargo:rustc-link-search=native={}",
@@ -86,6 +88,7 @@ fn main() {
         .file("native/atlas_qwen4_hyper.hip")
         .file("native/atlas_qwen4_gdn.hip")
         .file("native/atlas_qwen4_attention.hip")
+        .file("native/atlas_qwen4_indexer.hip")
         .file("native/atlas_qwen4_ngram.hip")
         .try_compile("atlas_hip_bridge");
     match compile_result {

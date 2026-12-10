@@ -40,6 +40,9 @@ pub mod qwen4 {
     pub use crate::low_rank_hyper_connection::{validate_low_rank_combine, validate_low_rank_mix};
     pub use crate::ngram_embedding::validate_ngram_embedding;
     pub use crate::packed_routed_experts::validate_packed_routed_experts;
+    pub use crate::qwen4_indexer::{
+        validate_grouped_attention_selected, validate_indexer_append, validate_indexer_score,
+    };
     pub use crate::rounded_elementwise::{
         validate_binary, validate_gated_add, validate_weighted_accumulate,
     };

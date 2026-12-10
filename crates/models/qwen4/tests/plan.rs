@@ -91,7 +91,7 @@ fn tiny_plan_builds_with_the_designed_operation_order() {
 }
 
 #[test]
-fn tiny_plan_attention_layer_is_grouped_with_the_indexer_budget() {
+fn tiny_plan_attention_layer_is_grouped_with_the_indexer() {
     let plan = tiny_plan();
     let attention = plan
         .operations()
@@ -99,7 +99,11 @@ fn tiny_plan_attention_layer_is_grouped_with_the_indexer_budget() {
         .find(|op| op.kind() == &OperationKind::Attention { layer: 3 });
     match attention.and_then(Operation::attention) {
         Some(AttentionPlan::Grouped(grouped)) => {
-            assert_eq!(grouped.max_context(), 8);
+            assert_eq!(grouped.max_context(), u64::from(u32::MAX));
+            let ix = grouped
+                .indexer()
+                .map(|ix| (ix.heads, ix.head_dim, ix.ratio, ix.budget));
+            assert_eq!(ix, Some((2, 8, 4, 8)));
             assert_eq!(grouped.heads(), 4);
             assert_eq!(grouped.kv_heads(), 2);
         }

@@ -79,9 +79,19 @@ pub enum CliError {
         margin: u64,
     },
     #[error(
-        "the 4-bit expert pack needs {required} bytes of device memory for all experts, but only {available} bytes are available for weights"
+        "the 4-bit expert pack needs {required} bytes of device memory for all experts, but only {available} bytes are available for weights next to the sequence state (a smaller --context leaves more)"
     )]
     ResidentExpertsDoNotFit { required: u64, available: u64 },
+    #[error(
+        "a context of {rows} rows needs {state_bytes} bytes of sequence state, more than the {available} bytes of device memory left after activations and the safety margin (pass a smaller --context)"
+    )]
+    ContextDoesNotFit {
+        rows: u64,
+        state_bytes: u64,
+        available: u64,
+    },
+    #[error("--context {requested} exceeds the {limit} positions the model supports")]
+    ContextBeyondModel { requested: u64, limit: u64 },
     #[error("available host memory could not be read from /proc/meminfo")]
     HostMemoryUnknown,
     #[error("quantized numerics policy is invalid")]

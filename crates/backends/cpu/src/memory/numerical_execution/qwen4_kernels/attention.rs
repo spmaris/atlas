@@ -1,5 +1,8 @@
 use super::*;
-use crate::qwen4::{AttentionDims, attend_token};
+use crate::qwen4::{AttentionDims, IndexerDims, attend_token, indexer_append, indexer_scores};
+use atlas_backend::{GroupedAttentionSelection, Qwen4IndexerGeometry, Qwen4IndexerKeys};
+
+mod indexer;
 
 impl GroupedAttentionExecutionBackend for ReferenceDeviceMemory {
     fn execute_grouped_attention(
@@ -8,8 +11,8 @@ impl GroupedAttentionExecutionBackend for ReferenceDeviceMemory {
         norms: GroupedAttentionNorms<'_, Self::Allocation>,
         g: GroupedAttentionGeometry,
         position: u64,
-        mut cache: GroupedAttentionCache<'_, Self::Allocation>,
-        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+        cache: GroupedAttentionCache<'_, Self::Allocation>,
+        output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError> {
         match qwen4::validate_grouped_attention(
             self.device.id(),
@@ -23,6 +26,78 @@ impl GroupedAttentionExecutionBackend for ReferenceDeviceMemory {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
+        self.grouped(inputs, norms, g, position, None, cache, output)
+    }
+
+    fn execute_grouped_attention_selected(
+        &mut self,
+        inputs: GroupedAttentionInputs<'_, Self::Allocation>,
+        norms: GroupedAttentionNorms<'_, Self::Allocation>,
+        g: GroupedAttentionGeometry,
+        position: u64,
+        selection: GroupedAttentionSelection<'_, Self::Allocation>,
+        cache: GroupedAttentionCache<'_, Self::Allocation>,
+        output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match qwen4::validate_grouped_attention_selected(
+            self.device.id(),
+            &inputs,
+            &norms,
+            &g,
+            position,
+            &selection,
+            &cache,
+            &output,
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let visible = match indexer::visible_positions(&selection, position) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        self.grouped(inputs, norms, g, position, Some(visible), cache, output)
+    }
+
+    fn execute_qwen4_indexer_append(
+        &mut self,
+        key: DeviceAllocationView<'_, Self::Allocation>,
+        norm: DeviceAllocationView<'_, Self::Allocation>,
+        g: Qwen4IndexerGeometry,
+        position: u64,
+        state: Qwen4IndexerKeys<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        indexer::append(self, key, norm, g, position, state)
+    }
+
+    fn execute_qwen4_indexer_score(
+        &mut self,
+        query: DeviceAllocationView<'_, Self::Allocation>,
+        norm: DeviceAllocationView<'_, Self::Allocation>,
+        g: Qwen4IndexerGeometry,
+        position: u64,
+        pooled: DeviceAllocationView<'_, Self::Allocation>,
+        scores: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        indexer::score(self, query, norm, g, position, pooled, scores)
+    }
+}
+
+impl ReferenceDeviceMemory {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per operand of the operation"
+    )]
+    fn grouped(
+        &mut self,
+        inputs: GroupedAttentionInputs<'_, ReferenceAllocation>,
+        norms: GroupedAttentionNorms<'_, ReferenceAllocation>,
+        g: GroupedAttentionGeometry,
+        position: u64,
+        visible: Option<Vec<usize>>,
+        mut cache: GroupedAttentionCache<'_, ReferenceAllocation>,
+        mut output: DeviceAllocationViewMut<'_, ReferenceAllocation>,
+    ) -> Result<(), BackendError> {
         let dtype = g.weight_dtype();
         let activations = match (
             read_f32(&inputs.gated_query),
@@ -83,6 +158,7 @@ impl GroupedAttentionExecutionBackend for ReferenceDeviceMemory {
             &norm_weights.0,
             &norm_weights.1,
             sizes.4,
+            visible.as_deref(),
             &mut keys,
             &mut values,
             rounding(g.precision()),

@@ -91,14 +91,27 @@ impl<B: ModelBackend> Runtime<B> {
                 let bytes =
                     context_capacity * u64::from(plan.kv_heads()) * u64::from(plan.head_dim()) * 4;
                 let keys = step!(kernels.zeros(Site::Attention, bytes));
-                let values = match kernels.zeros(Site::Attention, bytes) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        kernels.put(keys);
-                        return Err(error);
-                    }
+                let mut held = vec![keys];
+                let sizes = match plan.indexer() {
+                    Some(indexer) => need(indexer.state_elements(context_capacity))?.to_vec(),
+                    None => Vec::new(),
                 };
-                LayerState::Attention { keys, values }
+                for elements in std::iter::once(bytes / 4).chain(sizes) {
+                    match kernels.zeros(Site::Attention, elements * 4) {
+                        Ok(value) => held.push(value),
+                        Err(error) => {
+                            kernels.recycle(&mut held);
+                            return Err(error);
+                        }
+                    }
+                }
+                let mut parts = held.into_iter();
+                let (keys, values) = (need(parts.next())?, need(parts.next())?);
+                LayerState::Attention {
+                    keys,
+                    values,
+                    index: parts.collect(),
+                }
             } else if let (Some(plan), Some((multipliers, head_sizes, head_offsets))) =
                 (operation.ngram_embedding(), tables)
             {

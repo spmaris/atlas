@@ -33,7 +33,7 @@ pub use block_scaled_fp8::{BLOCK_SCALED_FP8_BLOCK_EDGE, BlockScaledFp8Error, Blo
 pub use dtype::StoredDType;
 pub use error::PlanError;
 pub use expert::{ExpertPlan, ExpertPlanError, RoutingWeightPlacement, RoutingWeightSource};
-pub use grouped_attention::GroupedAttentionPlan;
+pub use grouped_attention::{GroupedAttentionPlan, GroupedIndexer};
 pub use hyper_connection::{
     HyperConnectionEpsilon, HyperConnectionPlan, HyperConnectionPlanError, StreamCollapsePlan,
 };

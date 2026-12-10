@@ -152,7 +152,8 @@ fn mixer_operation(
                     config.rms_norm_eps(),
                     config.rope_theta() as f32,
                     u64::from(config.max_context()),
-                ),
+                )
+                .and_then(|plan| plan.with_indexer(config.indexer())),
                 "grouped attention geometry is invalid",
             );
             match plan {

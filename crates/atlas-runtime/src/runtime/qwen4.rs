@@ -3,6 +3,7 @@
 //! embeddings, fused-gate-up experts with a gated shared expert).
 
 mod forward;
+mod indexer;
 mod kernels;
 mod lifecycle;
 mod linear_group;

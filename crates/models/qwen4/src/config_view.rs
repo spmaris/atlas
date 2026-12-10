@@ -99,10 +99,21 @@ impl Qwen4Config {
 }
 
 impl Qwen4Config {
-    /// Longest context for which attending to every cached row is exact: the
-    /// indexer budget, since the indexer is not executed.
     #[must_use]
     pub const fn max_context(&self) -> u32 {
-        self.text.indexer_budget
+        match self.text.max_position_embeddings {
+            Some(rows) => rows,
+            None => u32::MAX,
+        }
+    }
+
+    #[must_use]
+    pub const fn indexer(&self) -> atlas_core::GroupedIndexer {
+        atlas_core::GroupedIndexer {
+            heads: self.text.indexer_n_heads,
+            head_dim: self.text.indexer_head_dim,
+            ratio: self.text.indexer_compress_ratio,
+            budget: self.text.indexer_budget,
+        }
     }
 }

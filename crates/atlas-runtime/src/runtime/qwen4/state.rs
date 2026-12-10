@@ -31,9 +31,11 @@ pub(super) enum LayerState<A> {
         conv: A,
         recurrent: A,
     },
+    /// `index` is empty without an indexer (layout: `GroupedIndexer::state_elements`).
     Attention {
         keys: A,
         values: A,
+        index: Vec<A>,
     },
     Ngram {
         history: A,
@@ -73,7 +75,14 @@ impl<A: DeviceAllocation> Qwen4State<A> {
             total += match layer {
                 LayerState::None => 0,
                 LayerState::TokenMix { conv, recurrent } => conv.byte_len() + recurrent.byte_len(),
-                LayerState::Attention { keys, values } => keys.byte_len() + values.byte_len(),
+                LayerState::Attention {
+                    keys,
+                    values,
+                    index,
+                } => {
+                    let indexer: u64 = index.iter().map(DeviceAllocation::byte_len).sum();
+                    keys.byte_len() + values.byte_len() + indexer
+                }
                 LayerState::Ngram { history, .. } => history.byte_len(),
             };
         }
@@ -89,7 +98,14 @@ impl<A: DeviceAllocation> Qwen4State<A> {
             match layer {
                 LayerState::None => {}
                 LayerState::TokenMix { conv, recurrent } => all.extend([conv, recurrent]),
-                LayerState::Attention { keys, values } => all.extend([keys, values]),
+                LayerState::Attention {
+                    keys,
+                    values,
+                    index,
+                } => {
+                    all.extend([keys, values]);
+                    all.extend(index);
+                }
                 LayerState::Ngram { history, .. } => all.push(history),
             }
         }

@@ -92,7 +92,12 @@ fn official_checkpoint_builds_and_validates_the_full_plan() {
         }
     }
     assert_eq!(candidates, 10_240);
-    assert_eq!(config.max_context(), 2048);
+    assert_eq!(config.max_context(), 1_048_576);
+    let ix = config.indexer();
+    assert_eq!(
+        (ix.heads, ix.head_dim, ix.ratio, ix.budget),
+        (4, 128, 4, 2048)
+    );
 }
 
 #[test]

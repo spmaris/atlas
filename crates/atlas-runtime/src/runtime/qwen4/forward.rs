@@ -304,7 +304,12 @@ impl<B: ModelBackend> Runtime<B> {
                         return Err(RuntimeError::ForwardContract);
                     };
                     let group = need(group)?;
-                    let LayerState::Attention { keys, values } = &mut layers[index] else {
+                    let LayerState::Attention {
+                        keys,
+                        values,
+                        index: indexer,
+                    } = &mut layers[index]
+                    else {
                         return Err(RuntimeError::ForwardContract);
                     };
                     let mut k = kernels!();
@@ -314,6 +319,7 @@ impl<B: ModelBackend> Runtime<B> {
                         need(mixed.as_ref())?,
                         keys,
                         values,
+                        indexer,
                         capacity,
                         current
                     )));

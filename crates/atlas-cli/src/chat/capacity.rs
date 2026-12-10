@@ -34,6 +34,7 @@ pub struct Budget {
 /// policy chat runs with) and the device store gets all the rest.
 pub fn budget(
     plan: &ModelPlan,
+    context_rows: u64,
     device_free: u64,
     host_available: u64,
     memory: MemoryModel,
@@ -73,7 +74,7 @@ pub fn budget(
     };
     // Compressed and indexed layers cache pre-pool and compressed rows as well, and Qwen4 keeps
     // recurrent states; the runtime sizes them, so the budget asks it.
-    let kv_cache_bytes = match generation_state_bytes(plan, CONTEXT_ROWS) {
+    let kv_cache_bytes = match generation_state_bytes(plan, context_rows) {
         Ok(value) => value,
         Err(_) => {
             return Err(CliError::BudgetOverflow {
@@ -92,8 +93,16 @@ pub fn budget(
             });
         }
     };
+    let fixed = ACTIVATION_BYTES + DEVICE_MARGIN_BYTES;
     let device_weight_bytes = match device_bytes.checked_sub(reserved) {
         Some(value) => value,
+        None if device_bytes > fixed => {
+            return Err(CliError::ContextDoesNotFit {
+                rows: context_rows,
+                state_bytes: kv_cache_bytes,
+                available: device_bytes - fixed,
+            });
+        }
         None => {
             return Err(CliError::NotEnoughMemory {
                 what: "device memory",

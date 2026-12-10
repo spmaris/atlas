@@ -8,9 +8,7 @@ use crate::{
 /// Grouped-query attention with a sigmoid output gate packed into the query
 /// projection (rows per head: query then gate), per-head RMS norms on query
 /// and key, rotate-half RoPE on the first `rotary_dim` dimensions and
-/// `head_dim^-0.5` score scaling. Every causal key within `max_context` is
-/// attended (the indexer, whose tensors may sit in the group, selects all of
-/// them at that budget).
+/// `head_dim^-0.5` score scaling.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GroupedAttentionPlan {
     hidden: u64,
@@ -21,6 +19,47 @@ pub struct GroupedAttentionPlan {
     epsilon_bits: u32,
     rope_base_bits: u32,
     max_context: u64,
+    indexer: Option<GroupedIndexer>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GroupedIndexer {
+    pub heads: u32,
+    pub head_dim: u32,
+    pub ratio: u32,
+    pub budget: u32,
+}
+
+impl GroupedIndexer {
+    #[must_use]
+    pub const fn groups(self, rows: u64) -> u64 {
+        match self.ratio {
+            0 => 0,
+            ratio => rows.div_ceil(ratio as u64),
+        }
+    }
+
+    /// F32 state elements for `rows`: tail `[ratio][head_dim]`, pooled keys, then group scores.
+    #[must_use]
+    pub fn state_elements(self, rows: u64) -> Option<[u64; 3]> {
+        let head_dim = u64::from(self.head_dim);
+        let groups = self.groups(rows);
+        match (
+            u64::from(self.ratio).checked_mul(head_dim),
+            groups.checked_mul(head_dim),
+        ) {
+            (Some(tail), Some(pooled)) => Some([tail, pooled, groups]),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn group_budget(self) -> u32 {
+        match self.ratio {
+            0 => 0,
+            ratio => self.budget / ratio,
+        }
+    }
 }
 
 impl GroupedAttentionPlan {
@@ -70,7 +109,32 @@ impl GroupedAttentionPlan {
             epsilon_bits: epsilon.to_bits(),
             rope_base_bits: rope_base.to_bits(),
             max_context,
+            indexer: None,
         })
+    }
+
+    /// The indexer RoPE is the attention one, so `head_dim` must hold it.
+    pub fn with_indexer(self, indexer: GroupedIndexer) -> Result<Self, AttentionPlanError> {
+        if indexer.heads == 0
+            || indexer.head_dim < self.rotary_dim
+            || indexer.group_budget() == 0
+            || u64::from(indexer.heads + 1)
+                .checked_mul(u64::from(indexer.head_dim))
+                .and_then(|rows| rows.checked_mul(self.hidden))
+                .and_then(|elements| elements.checked_mul(4))
+                .is_none()
+        {
+            return Err(AttentionPlanError::GroupedGeometry);
+        }
+        Ok(Self {
+            indexer: Some(indexer),
+            ..self
+        })
+    }
+
+    #[must_use]
+    pub const fn indexer(self) -> Option<GroupedIndexer> {
+        self.indexer
     }
 
     #[must_use]
@@ -156,24 +220,39 @@ impl GroupedAttentionPlan {
                 FLOAT_DTYPES,
             ),
         ];
-        // Indexer tensors are carried but never executed; their geometry is
-        // the checkpoint's own, so only the role set and dtype are bound.
+        let mut required = required.to_vec();
         let mut optional = Vec::new();
-        for member in group.members() {
-            if matches!(
-                member.role(),
-                TensorRole::IndexerQueryKeyWeight
-                    | TensorRole::IndexerQueryNormalization
-                    | TensorRole::IndexerKeyNormalization
-            ) {
-                match member.effective_spec(tensors) {
-                    Some(spec) => {
-                        optional.push((member.role(), spec.shape().to_vec(), FLOAT_DTYPES))
-                    }
-                    None => {
-                        return Err(AttentionPlanError::GroupedTensorRole {
-                            role: member.role(),
-                        });
+        match self.indexer {
+            Some(ix) => {
+                let (n, d) = (u64::from(ix.heads), u64::from(ix.head_dim));
+                required.extend([
+                    (
+                        TensorRole::IndexerQueryKeyWeight,
+                        vec![(n + 1) * d, self.hidden],
+                        FLOAT_DTYPES,
+                    ),
+                    (TensorRole::IndexerQueryNormalization, vec![d], FLOAT_DTYPES),
+                    (TensorRole::IndexerKeyNormalization, vec![d], FLOAT_DTYPES),
+                ]);
+            }
+            None => {
+                for member in group.members() {
+                    if matches!(
+                        member.role(),
+                        TensorRole::IndexerQueryKeyWeight
+                            | TensorRole::IndexerQueryNormalization
+                            | TensorRole::IndexerKeyNormalization
+                    ) {
+                        match member.effective_spec(tensors) {
+                            Some(spec) => {
+                                optional.push((member.role(), spec.shape().to_vec(), FLOAT_DTYPES))
+                            }
+                            None => {
+                                return Err(AttentionPlanError::GroupedTensorRole {
+                                    role: member.role(),
+                                });
+                            }
+                        }
                     }
                 }
             }

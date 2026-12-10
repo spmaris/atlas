@@ -1,0 +1,280 @@
+//! Shapes and operand checks of the Qwen4 attention indexer and selected-group attention.
+
+use crate::numerical::{
+    check_mut, check_reads, checked_eps, float_weight_bytes, invalid, span_bytes,
+};
+use crate::{
+    BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
+    GroupedAttentionCache, GroupedAttentionGeometry, GroupedAttentionInputs, GroupedAttentionNorms,
+    NumericalGeometryFailure, NumericalOperand, NumericalPrimitive,
+    grouped_attention::validate_grouped_attention,
+};
+use atlas_core::{ActivationPrecision, StoredDType};
+
+const PRIMITIVE: NumericalPrimitive = NumericalPrimitive::GroupedAttention;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Qwen4IndexerGeometry {
+    heads: u64,
+    head_dim: u64,
+    ratio: u64,
+    rotary_dim: u64,
+    epsilon: f32,
+    rope_base: f32,
+    groups: u64,
+    precision: ActivationPrecision,
+    weight_dtype: StoredDType,
+}
+
+impl Qwen4IndexerGeometry {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the geometry is the explicit, validated shape of one operation"
+    )]
+    pub fn new(
+        heads: u64,
+        head_dim: u64,
+        ratio: u64,
+        rotary_dim: u64,
+        epsilon: f32,
+        rope_base: f32,
+        groups: u64,
+        precision: ActivationPrecision,
+        weight_dtype: StoredDType,
+    ) -> Result<Self, BackendError> {
+        match checked_eps(epsilon, PRIMITIVE) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        match float_weight_bytes(weight_dtype) {
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+        if rotary_dim == 0 || !rotary_dim.is_multiple_of(2) || rotary_dim > head_dim {
+            return Err(invalid(
+                PRIMITIVE,
+                NumericalGeometryFailure::RotaryDimensions,
+            ));
+        }
+        if !rope_base.is_finite() || rope_base <= 1. {
+            return Err(invalid(PRIMITIVE, NumericalGeometryFailure::RotaryBase));
+        }
+        let geometry = Self {
+            heads,
+            head_dim,
+            ratio,
+            rotary_dim,
+            epsilon,
+            rope_base,
+            groups,
+            precision,
+            weight_dtype,
+        };
+        let sizes = (
+            geometry.tail_bytes(),
+            geometry.pooled_bytes(),
+            span_bytes(&[heads, head_dim], 4, PRIMITIVE),
+        );
+        match sizes {
+            (Ok(_), Ok(_), Ok(_)) => Ok(geometry),
+            (Err(e), ..) | (_, Err(e), _) | (_, _, Err(e)) => Err(e),
+        }
+    }
+
+    #[must_use]
+    pub const fn heads(&self) -> u64 {
+        self.heads
+    }
+    #[must_use]
+    pub const fn head_dim(&self) -> u64 {
+        self.head_dim
+    }
+    #[must_use]
+    pub const fn ratio(&self) -> u64 {
+        self.ratio
+    }
+    #[must_use]
+    pub const fn rotary_dim(&self) -> u64 {
+        self.rotary_dim
+    }
+    #[must_use]
+    pub const fn epsilon(&self) -> f32 {
+        self.epsilon
+    }
+    #[must_use]
+    pub const fn rope_base(&self) -> f32 {
+        self.rope_base
+    }
+    #[must_use]
+    pub const fn groups(&self) -> u64 {
+        self.groups
+    }
+    #[must_use]
+    pub const fn precision(&self) -> ActivationPrecision {
+        self.precision
+    }
+    #[must_use]
+    pub const fn weight_dtype(&self) -> StoredDType {
+        self.weight_dtype
+    }
+    #[must_use]
+    pub const fn complete_groups(&self, position: u64) -> u64 {
+        (position + 1) / self.ratio
+    }
+    pub fn tail_bytes(&self) -> Result<u64, BackendError> {
+        span_bytes(&[self.ratio, self.head_dim], 4, PRIMITIVE)
+    }
+    pub fn pooled_bytes(&self) -> Result<u64, BackendError> {
+        span_bytes(&[self.groups, self.head_dim], 4, PRIMITIVE)
+    }
+    pub fn scores_bytes(&self) -> Result<u64, BackendError> {
+        span_bytes(&[self.groups], 4, PRIMITIVE)
+    }
+}
+
+pub struct Qwen4IndexerKeys<'a, A: DeviceAllocation> {
+    pub tail: DeviceAllocationViewMut<'a, A>,
+    pub pooled: DeviceAllocationViewMut<'a, A>,
+}
+
+/// Attended keys: `count` ascending groups of `ratio` positions, then `tail_start..=position`.
+pub struct GroupedAttentionSelection<'a, A: DeviceAllocation> {
+    pub groups: DeviceAllocationView<'a, A>,
+    pub count: u64,
+    pub ratio: u64,
+    pub tail_start: u64,
+}
+
+fn group_bound(g: &Qwen4IndexerGeometry, position: u64) -> Result<(), BackendError> {
+    if g.ratio == 0 || g.heads == 0 || position / g.ratio >= g.groups {
+        return Err(invalid(PRIMITIVE, NumericalGeometryFailure::Position));
+    }
+    Ok(())
+}
+
+pub fn validate_indexer_append<A: DeviceAllocation>(
+    device: DeviceId,
+    key: &DeviceAllocationView<'_, A>,
+    norm: &DeviceAllocationView<'_, A>,
+    g: &Qwen4IndexerGeometry,
+    position: u64,
+    state: &Qwen4IndexerKeys<'_, A>,
+) -> Result<(), BackendError> {
+    match group_bound(g, position) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let element = match float_weight_bytes(g.weight_dtype) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let sizes = (g.tail_bytes(), g.pooled_bytes());
+    let (tail, pooled) = match sizes {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => return Err(e),
+    };
+    let row = g.head_dim * 4;
+    match check_reads(
+        device,
+        &[
+            (key, row, 4, NumericalOperand::Key),
+            (
+                norm,
+                g.head_dim * element,
+                element,
+                NumericalOperand::NormWeight,
+            ),
+        ],
+    ) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match check_mut(device, &state.tail, tail, NumericalOperand::Cache) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    check_mut(device, &state.pooled, pooled, NumericalOperand::Cache)
+}
+
+pub fn validate_indexer_score<A: DeviceAllocation>(
+    device: DeviceId,
+    query: &DeviceAllocationView<'_, A>,
+    norm: &DeviceAllocationView<'_, A>,
+    g: &Qwen4IndexerGeometry,
+    position: u64,
+    pooled: &DeviceAllocationView<'_, A>,
+    scores: &DeviceAllocationViewMut<'_, A>,
+) -> Result<(), BackendError> {
+    match group_bound(g, position) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    if g.complete_groups(position) == 0 {
+        return Err(invalid(PRIMITIVE, NumericalGeometryFailure::KeyCount));
+    }
+    let element = match float_weight_bytes(g.weight_dtype) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let sizes = (g.pooled_bytes(), g.scores_bytes());
+    let (pooled_bytes, scores_bytes) = match sizes {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => return Err(e),
+    };
+    match check_reads(
+        device,
+        &[
+            (query, g.heads * g.head_dim * 4, 4, NumericalOperand::Query),
+            (
+                norm,
+                g.head_dim * element,
+                element,
+                NumericalOperand::NormWeight,
+            ),
+            (pooled, pooled_bytes, 4, NumericalOperand::Cache),
+        ],
+    ) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    check_mut(device, scores, scores_bytes, NumericalOperand::Scores)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per operand of the operation"
+)]
+pub fn validate_grouped_attention_selected<A: DeviceAllocation>(
+    device: DeviceId,
+    inputs: &GroupedAttentionInputs<'_, A>,
+    norms: &GroupedAttentionNorms<'_, A>,
+    g: &GroupedAttentionGeometry,
+    position: u64,
+    selection: &GroupedAttentionSelection<'_, A>,
+    cache: &GroupedAttentionCache<'_, A>,
+    output: &DeviceAllocationViewMut<'_, A>,
+) -> Result<(), BackendError> {
+    let s = selection;
+    let selected = s.count.checked_mul(s.ratio);
+    let fits = match selected {
+        Some(keys) => {
+            s.ratio != 0
+                && s.count != 0
+                && s.tail_start.is_multiple_of(s.ratio)
+                && keys <= s.tail_start
+                && s.tail_start <= position + 1
+        }
+        None => false,
+    };
+    if !fits {
+        return Err(invalid(PRIMITIVE, NumericalGeometryFailure::KeyCount));
+    }
+    match check_reads(
+        device,
+        &[(&s.groups, s.count * 4, 4, NumericalOperand::Input)],
+    ) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    validate_grouped_attention(device, inputs, norms, g, position, cache, output)
+}

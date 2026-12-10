@@ -107,7 +107,7 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let context_rows = match family.context_rows(&args.checkpoint) {
+    let context_rows = match family.context_rows(&args.checkpoint, args.context) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
@@ -121,6 +121,7 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
         select: args.select,
         numerics: args.numerics,
         summation: summation_of(args.parallel_sum),
+        context_rows,
     };
     let mut finished: Option<Report> = None;
     let driven =

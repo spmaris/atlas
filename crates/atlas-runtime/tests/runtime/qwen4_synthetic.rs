@@ -38,7 +38,7 @@ pub(super) struct Fixture {
     pub(super) root: std::path::PathBuf,
 }
 
-fn fixture(json: &serde_json::Value) -> Fixture {
+pub(super) fn fixture(json: &serde_json::Value) -> Fixture {
     let directory = ok(tempfile::tempdir());
     ok(write_qwen4_checkpoint(directory.path(), json));
     Fixture {
@@ -249,7 +249,9 @@ fn state_is_released_through_the_backend_on_an_injected_failure() {
 
 #[test]
 fn a_request_beyond_the_context_limit_is_refused() {
-    let f = fixture(&tiny_config_json());
+    let mut json = tiny_config_json();
+    json["text_config"]["max_position_embeddings"] = serde_json::json!(ROWS);
+    let f = fixture(&json);
     let (mut runtime, probe) = runtime(&f.root, BIG, ReferenceFaultPlan::new());
     let before = ok(probe.events()).len();
     match runtime.generate(request(&[1, 2, 3, 4, 5, 6], 3)) {

@@ -43,8 +43,12 @@ generates about 18 tokens per second, its routed experts streaming from
 storage. A 4-bit expert pack (E2M1 codes with per-block scales, 4.5 bits per
 weight) keeps every expert in VRAM and generates about 60 tokens per second;
 `--parallel-sum` changes the summation order of the dense products for about
-73, with different but equally accurate output. Qwen4 context is limited to
-2,048 rows.
+73, with different but equally accurate output. `--context <rows>`
+(default 4,096) sizes the Qwen4 context; past 2,048 rows the attention indexer
+limits each query to the best-scoring key groups, and about 20,000 rows fit
+beside the resident pack. On long prompts ROCm logits can differ from the
+oracle in the last bit, because the kernels round `exp`, `cos` and `sin`
+from double precision.
 
 Generation is greedy by default. `--temperature`, `--top-k` and `--top-p`
 switch the chat to seeded sampling (temperature defaults to 1.0); `--seed`
