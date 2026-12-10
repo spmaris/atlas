@@ -1,0 +1,268 @@
+use super::*;
+
+pub(super) fn bf16(precision: atlas_core::ActivationPrecision) -> u32 {
+    u32::from(numerical::rounds_to_bf16(precision))
+}
+
+impl SequentialLinearExecutionBackend for RocmDeviceMemory {
+    fn execute_sequential_linear(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        input_features: u64,
+        output_features: u64,
+        stored_weight_dtype: StoredDType,
+        precision: atlas_core::ActivationPrecision,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match atlas_backend::implementer::qwen4::validate_sequential_linear(
+            self.device.id(),
+            &input,
+            &weights,
+            input_features,
+            output_features,
+            stored_weight_dtype,
+            &output,
+        ) {
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+        let x = match source(&input) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let w = match source(&weights) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let offset = output.offset();
+        let y = match destination(&mut output) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        // SAFETY: validated geometry proves the F32 input, the F32 or BF16 weight
+        // matrix and the F32 output span on the bound device; the output is a
+        // unique exclusive borrow and every owner survives launch and sync.
+        let value = unsafe {
+            ffi::atlas_hip_sequential_linear_v1(
+                x,
+                input.offset(),
+                w,
+                weights.offset(),
+                input_features,
+                output_features,
+                if stored_weight_dtype == StoredDType::F32 {
+                    1
+                } else {
+                    2
+                },
+                bf16(precision),
+                y,
+                offset,
+                parallel_flag(self.summation),
+            )
+        };
+        status(Primitive::SequentialLinear, Stage::Execute, value)
+    }
+}
+
+impl RoundedElementwiseExecutionBackend for RocmDeviceMemory {
+    fn execute_rounded_glu(
+        &mut self,
+        gate: DeviceAllocationView<'_, Self::Allocation>,
+        up: DeviceAllocationView<'_, Self::Allocation>,
+        features: u64,
+        precision: atlas_core::ActivationPrecision,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match atlas_backend::implementer::qwen4::validate_binary(
+            self.device.id(),
+            &gate,
+            &up,
+            features,
+            &output,
+        ) {
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+        let (a, b) = match (source(&gate), source(&up)) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(e), _) | (_, Err(e)) => return Err(e),
+        };
+        let offset = output.offset();
+        let y = match destination(&mut output) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        // SAFETY: validated geometry proves three exact F32 spans on the bound
+        // device; the output is a unique exclusive borrow. Owners survive launch and sync.
+        let value = unsafe {
+            ffi::atlas_hip_rounded_glu_v1(
+                a,
+                gate.offset(),
+                b,
+                up.offset(),
+                features,
+                bf16(precision),
+                y,
+                offset,
+            )
+        };
+        status(Primitive::RoundedElementwise, Stage::Execute, value)
+    }
+
+    fn execute_rounded_add(
+        &mut self,
+        left: DeviceAllocationView<'_, Self::Allocation>,
+        right: DeviceAllocationView<'_, Self::Allocation>,
+        features: u64,
+        precision: atlas_core::ActivationPrecision,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match atlas_backend::implementer::qwen4::validate_binary(
+            self.device.id(),
+            &left,
+            &right,
+            features,
+            &output,
+        ) {
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+        let (a, b) = match (source(&left), source(&right)) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(e), _) | (_, Err(e)) => return Err(e),
+        };
+        let offset = output.offset();
+        let y = match destination(&mut output) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        // SAFETY: validated geometry proves three exact F32 spans on the bound
+        // device; the output is a unique exclusive borrow. Owners survive launch and sync.
+        let value = unsafe {
+            ffi::atlas_hip_rounded_add_v1(
+                a,
+                left.offset(),
+                b,
+                right.offset(),
+                features,
+                bf16(precision),
+                y,
+                offset,
+            )
+        };
+        status(Primitive::RoundedElementwise, Stage::Execute, value)
+    }
+
+    fn execute_rounded_weighted_accumulate(
+        &mut self,
+        contribution: DeviceAllocationView<'_, Self::Allocation>,
+        weight: f32,
+        features: u64,
+        precision: atlas_core::ActivationPrecision,
+        mut accumulator: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match atlas_backend::implementer::qwen4::validate_weighted_accumulate(
+            self.device.id(),
+            &contribution,
+            weight,
+            features,
+            &accumulator,
+        ) {
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+        let c = match source(&contribution) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let offset = accumulator.offset();
+        let y = match destination(&mut accumulator) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        // SAFETY: validated geometry proves two exact F32 spans on the bound
+        // device; the accumulator is a unique exclusive borrow updated in place.
+        let value = unsafe {
+            ffi::atlas_hip_rounded_weighted_accumulate_v1(
+                c,
+                contribution.offset(),
+                weight,
+                features,
+                bf16(precision),
+                y,
+                offset,
+            )
+        };
+        status(Primitive::RoundedElementwise, Stage::Execute, value)
+    }
+
+    fn execute_rounded_gated_add(
+        &mut self,
+        base: DeviceAllocationView<'_, Self::Allocation>,
+        gated: DeviceAllocationView<'_, Self::Allocation>,
+        gate_logit: DeviceAllocationView<'_, Self::Allocation>,
+        features: u64,
+        precision: atlas_core::ActivationPrecision,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match atlas_backend::implementer::qwen4::validate_gated_add(
+            self.device.id(),
+            &base,
+            &gated,
+            &gate_logit,
+            features,
+            &output,
+        ) {
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+        let operands = match (source(&base), source(&gated), source(&gate_logit)) {
+            (Ok(a), Ok(b), Ok(c)) => (a, b, c),
+            (Err(e), ..) | (_, Err(e), _) | (_, _, Err(e)) => return Err(e),
+        };
+        let offset = output.offset();
+        let y = match destination(&mut output) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        // SAFETY: validated geometry proves the F32 spans and the one-element
+        // gate logit on the bound device; the output is a unique exclusive borrow.
+        let value = unsafe {
+            ffi::atlas_hip_rounded_gated_add_v1(
+                operands.0,
+                base.offset(),
+                operands.1,
+                gated.offset(),
+                operands.2,
+                gate_logit.offset(),
+                features,
+                bf16(precision),
+                y,
+                offset,
+            )
+        };
+        status(Primitive::RoundedElementwise, Stage::Execute, value)
+    }
+}
