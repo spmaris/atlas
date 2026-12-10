@@ -1,0 +1,60 @@
+pub mod attention {
+    pub use crate::attention::validate;
+}
+
+pub mod device_copy {
+    pub use crate::device_copy::validate_device_copy;
+}
+
+pub mod device_memory {
+    pub use crate::device_memory::{checked_span_end, device_length_to_usize};
+}
+
+pub mod elementwise {
+    pub use crate::elementwise::validate;
+}
+
+pub mod embedding {
+    pub use crate::embedding::{EmbeddingGeometry, validate_embedding_geometry};
+}
+
+pub mod expert {
+    pub use crate::expert::{validate, validate_gated_product};
+}
+
+pub mod normalization {
+    pub use crate::normalization::validate;
+}
+
+pub mod numerical {
+    pub use crate::numerical::{
+        NUMERICAL_PRIMITIVE_COUNT, check_mut, check_read, check_reads, rounds_to_bf16,
+    };
+}
+
+pub mod qwen4 {
+    pub use crate::block_scaled_e2m1::{E2M1_BLOCK, E2M1_LANES, validate_block_scaled_e2m1_linear};
+    pub use crate::gated_delta_net::validate_gated_delta_net;
+    pub use crate::glu_linear_gated_add::validate_glu_linear_gated_add;
+    pub use crate::grouped_attention::validate_grouped_attention;
+    pub use crate::low_rank_hyper_connection::{validate_low_rank_combine, validate_low_rank_mix};
+    pub use crate::ngram_embedding::validate_ngram_embedding;
+    pub use crate::packed_routed_experts::validate_packed_routed_experts;
+    pub use crate::rounded_elementwise::{
+        validate_binary, validate_gated_add, validate_weighted_accumulate,
+    };
+    pub use crate::sequential_linear::validate_sequential_linear;
+    pub use crate::sequential_linear_group::validate_sequential_linear_group;
+}
+
+pub mod readback {
+    pub use crate::readback::validate;
+}
+
+pub mod rotary {
+    pub use crate::rotary::validate;
+}
+
+pub mod routing {
+    pub use crate::routing::validate;
+}

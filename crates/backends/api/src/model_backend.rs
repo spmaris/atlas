@@ -1,0 +1,103 @@
+use crate::{
+    ActivationQuantizationExecutionBackend, AsyncF32ReadbackBackend, Bf16RoundingExecutionBackend,
+    BlockScaledE2m1LinearBackend, BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend,
+    CompressorPoolExecutionBackend, DeviceCopyExecutionBackend, EmbeddingExecutionBackend,
+    GatedDeltaNetExecutionBackend, GatedProductExecutionBackend, GluLinearGatedAddBackend,
+    GroupedAttentionExecutionBackend, HadamardFp4ExecutionBackend, HyperConnectionExecutionBackend,
+    IndexerScoreExecutionBackend, KvFakeQuantizationExecutionBackend, LinearExecutionBackend,
+    LowRankHyperConnectionExecutionBackend, MultiplyExecutionBackend,
+    NgramEmbeddingExecutionBackend, OverlappedCompressorPoolExecutionBackend,
+    PackedF4ExecutionBackend, PackedRoutedExpertsBackend, PrefixAttentionExecutionBackend,
+    ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
+    RoundedElementwiseExecutionBackend, RouterScoreReadbackBackend, RowGatherExecutionBackend,
+    ScaleExecutionBackend, SequentialLinearExecutionBackend, SequentialLinearGroupBackend,
+    SiluExecutionBackend, SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
+    TailRotaryExecutionBackend, UnweightedRmsNormalizationExecutionBackend,
+};
+
+pub trait ModelBackend:
+    ActivationQuantizationExecutionBackend
+    + AsyncF32ReadbackBackend
+    + Bf16RoundingExecutionBackend
+    + BlockScaledFp8LinearBackend
+    + BoundedF32ReadbackBackend
+    + CompressorPoolExecutionBackend
+    + DeviceCopyExecutionBackend
+    + EmbeddingExecutionBackend
+    + GatedProductExecutionBackend
+    + HadamardFp4ExecutionBackend
+    + HyperConnectionExecutionBackend
+    + IndexerScoreExecutionBackend
+    + KvFakeQuantizationExecutionBackend
+    + LinearExecutionBackend
+    + MultiplyExecutionBackend
+    + OverlappedCompressorPoolExecutionBackend
+    + PackedF4ExecutionBackend
+    + PrefixAttentionExecutionBackend
+    + ResidualExecutionBackend
+    + RmsNormalizationExecutionBackend
+    + RotaryExecutionBackend
+    + RouterScoreReadbackBackend
+    + RowGatherExecutionBackend
+    + ScaleExecutionBackend
+    + SiluExecutionBackend
+    + SingleTokenAttentionExecutionBackend
+    + SinkAttentionExecutionBackend
+    + TailRotaryExecutionBackend
+    + UnweightedRmsNormalizationExecutionBackend
+    + GatedDeltaNetExecutionBackend
+    + GroupedAttentionExecutionBackend
+    + LowRankHyperConnectionExecutionBackend
+    + NgramEmbeddingExecutionBackend
+    + RoundedElementwiseExecutionBackend
+    + SequentialLinearExecutionBackend
+    + SequentialLinearGroupBackend
+    + GluLinearGatedAddBackend
+    + BlockScaledE2m1LinearBackend
+    + PackedRoutedExpertsBackend
+{
+}
+
+impl<T> ModelBackend for T where
+    T: ActivationQuantizationExecutionBackend
+        + AsyncF32ReadbackBackend
+        + Bf16RoundingExecutionBackend
+        + BlockScaledFp8LinearBackend
+        + BoundedF32ReadbackBackend
+        + CompressorPoolExecutionBackend
+        + DeviceCopyExecutionBackend
+        + EmbeddingExecutionBackend
+        + GatedProductExecutionBackend
+        + HadamardFp4ExecutionBackend
+        + HyperConnectionExecutionBackend
+        + IndexerScoreExecutionBackend
+        + KvFakeQuantizationExecutionBackend
+        + LinearExecutionBackend
+        + MultiplyExecutionBackend
+        + OverlappedCompressorPoolExecutionBackend
+        + PackedF4ExecutionBackend
+        + PrefixAttentionExecutionBackend
+        + ResidualExecutionBackend
+        + RmsNormalizationExecutionBackend
+        + RotaryExecutionBackend
+        + RouterScoreReadbackBackend
+        + RowGatherExecutionBackend
+        + ScaleExecutionBackend
+        + SiluExecutionBackend
+        + SingleTokenAttentionExecutionBackend
+        + SinkAttentionExecutionBackend
+        + TailRotaryExecutionBackend
+        + UnweightedRmsNormalizationExecutionBackend
+        + GatedDeltaNetExecutionBackend
+        + GroupedAttentionExecutionBackend
+        + LowRankHyperConnectionExecutionBackend
+        + NgramEmbeddingExecutionBackend
+        + RoundedElementwiseExecutionBackend
+        + SequentialLinearExecutionBackend
+        + SequentialLinearGroupBackend
+        + GluLinearGatedAddBackend
+        + BlockScaledE2m1LinearBackend
+        + BlockScaledE2m1LinearBackend
+        + PackedRoutedExpertsBackend
+{
+}

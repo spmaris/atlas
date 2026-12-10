@@ -45,19 +45,21 @@ mod payload_prefetch;
 mod payload_readers;
 mod payload_source;
 mod required_preload;
+mod resident_routed;
 pub use self::required_preload::RequiredPreloadSummary;
 mod stage_synchronization;
+mod summation;
 mod weight_eviction;
 mod weight_ordering;
 mod weight_residency;
-pub use self::host_staging::host_staging_bytes;
+pub use self::host_staging::{host_staging_bytes, routed_weight_bytes};
 pub use self::stage_synchronization::StageSynchronization;
 pub(crate) use self::stage_synchronization::wait_unless_deferred;
 pub use self::weight_eviction::WeightEvictionPolicy;
 mod quantization_execution;
+mod qwen4;
 use self::host_residency::build_expected_groups;
-#[cfg(test)]
-use self::host_residency::stored_byte_len;
+pub use self::qwen4::Qwen4State;
 use self::weight_eviction::Tier;
 mod device_residency;
 mod device_spares;
@@ -112,9 +114,15 @@ pub enum SchedulerActionOutcome {
 struct ExpectedWeightTensor {
     id: TensorId,
     logical_name: String,
+    /// Bytes of the member (the tensor, or one leading index of it).
     byte_len: u64,
+    /// Where the member starts in the checkpoint tensor, and the bytes of
+    /// that whole tensor; zero and `byte_len` for a whole-tensor member.
+    byte_offset: u64,
+    tensor_byte_len: u64,
     role: TensorRole,
     stored_dtype: StoredDType,
+    /// The member's effective shape.
     shape: Vec<u64>,
 }
 
@@ -126,7 +134,7 @@ struct ExpectedWeightGroup {
 }
 
 pub struct Runtime<B: DeviceMemoryBackend> {
-    plan: ModelPlan,
+    plan: Arc<ModelPlan>,
     weights: weight_residency::WeightResidency<B::Allocation>,
     activation_store: DeviceActivationStore<B::Allocation>,
     kv_cache_store: KvCacheStore<B::Allocation>,
@@ -199,7 +207,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let checkpoint = Arc::new(checkpoint);
         let payload_readers = payload_readers::PayloadReaders::new(Arc::clone(&checkpoint));
         Ok(Self {
-            plan,
+            plan: Arc::new(plan),
             weights: weight_residency::WeightResidency {
                 residency,
                 host_store: HostStore::new(host_store_capacity),
@@ -222,7 +230,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     }
 
     #[must_use]
-    pub const fn plan(&self) -> &ModelPlan {
+    pub fn plan(&self) -> &ModelPlan {
         &self.plan
     }
 

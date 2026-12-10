@@ -140,6 +140,17 @@ where
         + atlas_backend::HadamardFp4ExecutionBackend
         + atlas_backend::IndexerScoreExecutionBackend
         + atlas_backend::RowGatherExecutionBackend
+        + atlas_backend::GatedDeltaNetExecutionBackend
+        + atlas_backend::GroupedAttentionExecutionBackend
+        + atlas_backend::LowRankHyperConnectionExecutionBackend
+        + atlas_backend::NgramEmbeddingExecutionBackend
+        + atlas_backend::RoundedElementwiseExecutionBackend
+        + atlas_backend::SequentialLinearExecutionBackend
+        + atlas_backend::SequentialLinearGroupBackend
+        + atlas_backend::GluLinearGatedAddBackend
+        + atlas_backend::BlockScaledE2m1LinearBackend
+        + atlas_backend::PackedRoutedExpertsBackend
+        + atlas_backend::AsyncF32ReadbackBackend
         + atlas_backend::BoundedF32ReadbackBackend,
 {
     let kind = runtime.plan().operations()[operation].kind().clone();

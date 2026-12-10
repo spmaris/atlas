@@ -66,6 +66,9 @@ pub(crate) enum ContractGap {
     UnsupportedNormalization {
         operation: usize,
     },
+    UnsupportedOperation {
+        operation: usize,
+    },
     MissingExpertPlan {
         operation: usize,
         layer: u32,
@@ -92,6 +95,7 @@ impl ContractGap {
             Self::UnsupportedAttention { .. } => "UnsupportedAttention",
             Self::UnsupportedRouting { .. } => "UnsupportedRouting",
             Self::UnsupportedNormalization { .. } => "UnsupportedNormalization",
+            Self::UnsupportedOperation { .. } => "UnsupportedOperation",
             Self::MissingExpertPlan { .. } => "MissingExpertPlan",
             Self::UnexecutedSharedExpert { .. } => "UnexecutedSharedExpert",
             Self::UnconsumedFeedForwardAuxiliary { .. } => "UnconsumedFeedForwardAuxiliary",
@@ -127,6 +131,10 @@ impl fmt::Display for ContractGap {
             Self::UnsupportedNormalization { operation } => write!(
                 formatter,
                 "operation {operation} (FinalNormalization) has no executable normalization contract"
+            ),
+            Self::UnsupportedOperation { operation } => write!(
+                formatter,
+                "operation {operation} is not executable by this harness"
             ),
             Self::MissingExpertPlan { operation, layer } => write!(
                 formatter,
@@ -297,6 +305,9 @@ fn audit_operations(plan: &ModelPlan, gaps: &mut Vec<ContractGap>) {
                 if !matches!(entry.normalization(), Some(NormalizationPlan::Rms(_))) {
                     gaps.push(ContractGap::UnsupportedNormalization { operation });
                 }
+            }
+            OperationKind::TokenMix { .. } | OperationKind::NgramEmbedding { .. } => {
+                gaps.push(ContractGap::UnsupportedOperation { operation });
             }
             OperationKind::Embedding | OperationKind::LanguageModelHead => {
                 audit_single_weight_group(plan, operation, entry, gaps);
@@ -814,6 +825,11 @@ fn activation_requirement(plan: &ModelPlan) -> Result<(u64, usize), HarnessError
                 Ok(value) => value,
                 Err(error) => return Err(error),
             },
+            OperationKind::TokenMix { .. } | OperationKind::NgramEmbedding { .. } => {
+                return Err(HarnessError::PlanGeometry {
+                    reason: "token-mix and n-gram operations are not executable",
+                });
+            }
             OperationKind::FinalNormalization => 2 * hidden,
             OperationKind::LanguageModelHead => {
                 let (vocabulary, columns) = match weight_matrix_shape(plan, entry) {
@@ -1091,6 +1107,17 @@ pub(crate) trait ForwardBackend:
     + atlas_backend::HadamardFp4ExecutionBackend
     + atlas_backend::IndexerScoreExecutionBackend
     + atlas_backend::RowGatherExecutionBackend
+    + atlas_backend::GatedDeltaNetExecutionBackend
+    + atlas_backend::GroupedAttentionExecutionBackend
+    + atlas_backend::LowRankHyperConnectionExecutionBackend
+    + atlas_backend::NgramEmbeddingExecutionBackend
+    + atlas_backend::RoundedElementwiseExecutionBackend
+    + atlas_backend::SequentialLinearExecutionBackend
+    + atlas_backend::SequentialLinearGroupBackend
+    + atlas_backend::GluLinearGatedAddBackend
+    + atlas_backend::BlockScaledE2m1LinearBackend
+    + atlas_backend::PackedRoutedExpertsBackend
+    + atlas_backend::AsyncF32ReadbackBackend
 {
 }
 
@@ -1124,6 +1151,17 @@ impl<T> ForwardBackend for T where
         + atlas_backend::HadamardFp4ExecutionBackend
         + atlas_backend::IndexerScoreExecutionBackend
         + atlas_backend::RowGatherExecutionBackend
+        + atlas_backend::GatedDeltaNetExecutionBackend
+        + atlas_backend::GroupedAttentionExecutionBackend
+        + atlas_backend::LowRankHyperConnectionExecutionBackend
+        + atlas_backend::NgramEmbeddingExecutionBackend
+        + atlas_backend::RoundedElementwiseExecutionBackend
+        + atlas_backend::SequentialLinearExecutionBackend
+        + atlas_backend::SequentialLinearGroupBackend
+        + atlas_backend::GluLinearGatedAddBackend
+        + atlas_backend::BlockScaledE2m1LinearBackend
+        + atlas_backend::PackedRoutedExpertsBackend
+        + atlas_backend::AsyncF32ReadbackBackend
 {
 }
 
