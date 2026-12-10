@@ -32,6 +32,8 @@ __global__ __launch_bounds__(atlas_q4_threads) void gated_delta_net(const float*
     __shared__ float v[kMaxDim];
     __shared__ float head_out[kMaxDim];
     __shared__ float inverse[2];
+    __shared__ float head_beta[kMaxDim];
+    __shared__ float head_decay[kMaxDim];
     const uint64_t kh = blockIdx.x;
     const uint64_t repeat = value_heads / key_heads;
     const uint64_t key_width = key_heads * key_dim;
@@ -48,6 +50,15 @@ __global__ __launch_bounds__(atlas_q4_threads) void gated_delta_net(const float*
 #pragma unroll
             for (uint32_t i = 0; i < kCachedDim; ++i) column[i] = state[i * value_dim + j];
         }
+    }
+
+    // Gate and decay (double exp) formed once by one lane; barriers after the conv publish them.
+    if (threadIdx.x < repeat) {
+        const uint64_t h = kh * repeat + threadIdx.x;
+        head_beta[threadIdx.x] = atlas_q4_round(atlas_q4_sigmoid(beta_logits[h]), bf16);
+        const float rate = __fmul_rn(-atlas_exp_rounded(atlas_q4_weight(a_log, h, dtype)),
+                                     softplus(__fadd_rn(alpha[h], atlas_q4_weight(dt_bias, h, dtype))));
+        head_decay[threadIdx.x] = atlas_exp_rounded(rate);
     }
 
     // Causal depthwise conv + SiLU of this block's channels; the tail shifts in place.
@@ -96,10 +107,8 @@ __global__ __launch_bounds__(atlas_q4_threads) void gated_delta_net(const float*
     __syncthreads();
 
     if (active) {
-        const float beta = atlas_q4_round(atlas_q4_sigmoid(beta_logits[head]), bf16);
-        const float rate = __fmul_rn(-atlas_exp_rounded(atlas_q4_weight(a_log, head, dtype)),
-                                     softplus(__fadd_rn(alpha[head], atlas_q4_weight(dt_bias, head, dtype))));
-        const float decay = atlas_exp_rounded(rate);
+        const float beta = head_beta[local];
+        const float decay = head_decay[local];
         float kv = 0.0f;
         float result = 0.0f;
         if constexpr (Cached) {

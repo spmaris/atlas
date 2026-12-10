@@ -216,6 +216,7 @@ impl<B: ModelBackend> Runtime<B> {
             acc,
             shared: shared_held,
         } = live;
+        let mut ngram_reads = step!(self.start_ngram_reads(operations, layers, token));
         let mut mix_group: Option<WeightGroupId> = None;
         let mut selection: Option<(Vec<usize>, Vec<f32>)> = None;
         let mut hidden = 0_u64;
@@ -256,10 +257,8 @@ impl<B: ModelBackend> Runtime<B> {
                 OperationKind::NgramEmbedding { .. } => {
                     let plan = need(operation.ngram_embedding())?;
                     let group = need(group)?;
-                    if let LayerState::Ngram { ids, .. } = &mut layers[index] {
-                        ids.push(token.value() as u32);
-                    }
-                    let rows = step!(self.ngram_rows(index, group, plan, &layers[index]));
+                    let pending = need(ngram_reads.get_mut(index).and_then(Option::take))?;
+                    let rows = step!(self.ngram_rows(group, pending));
                     let LayerState::Ngram { history, .. } = &mut layers[index] else {
                         return Err(RuntimeError::ForwardContract);
                     };

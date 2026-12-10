@@ -41,9 +41,9 @@ Qwen4 (35B, selected by `atlas-cli` from `config.json`) runs on both backends
 with logits bit-equal to the oracle. On the same card the BF16 checkpoint
 generates about 18 tokens per second, its routed experts streaming from
 storage. A 4-bit expert pack (E2M1 codes with per-block scales, 4.5 bits per
-weight) keeps every expert in VRAM and generates about 54 tokens per second;
+weight) keeps every expert in VRAM and generates about 60 tokens per second;
 `--parallel-sum` changes the summation order of the dense products for about
-64, with different but equally accurate output. Qwen4 context is limited to
+73, with different but equally accurate output. Qwen4 context is limited to
 2,048 rows.
 
 Generation is greedy by default. `--temperature`, `--top-k` and `--top-p`

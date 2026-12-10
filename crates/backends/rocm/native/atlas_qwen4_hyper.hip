@@ -287,9 +287,9 @@ __global__ __launch_bounds__(kUpBlock) void mix_up_short(const float* __restrict
 #pragma unroll
             for (uint32_t q = 0; q < cpg; ++q) w[u][q] = row[(active ? lane : 0u) * cpg + q];
         }
+        float sums[kUpStreamsInFlight];
 #pragma unroll
         for (uint32_t u = 0; u < kUpStreamsInFlight; ++u) {
-            if (first + u >= streams) continue;
             float partial = 0.0f;
             if (active) {
 #pragma unroll
@@ -297,8 +297,17 @@ __global__ __launch_bounds__(kUpBlock) void mix_up_short(const float* __restrict
                     partial = atlas_q4_chunk_dot<Dtype>(partial, as_uint4(w[u][q]), x + q * per);
                 }
             }
-            const float sum = team_sum<32u, kUpBlock>(partial);
-            const float gate = atlas_q4_round(atlas_q4_sigmoid(atlas_q4_round(sum, bf16)), bf16);
+            sums[u] = team_sum<32u, kUpBlock>(partial);
+        }
+        // Lane u forms stream u's gate (one double exp per wave); lane 0 sums in stream order.
+        float mine = sums[0];
+#pragma unroll
+        for (uint32_t u = 1; u < kUpStreamsInFlight; ++u) mine = lane == u ? sums[u] : mine;
+        const float gate_of_lane = atlas_q4_round(atlas_q4_sigmoid(atlas_q4_round(mine, bf16)), bf16);
+#pragma unroll
+        for (uint32_t u = 0; u < kUpStreamsInFlight; ++u) {
+            const float gate = __shfl(gate_of_lane, static_cast<int>(u), 32);
+            if (first + u >= streams) continue;
             accumulator = __fadd_rn(accumulator, atlas_q4_round(__fmul_rn(gate, hn[(first + u) * hidden + j]), bf16));
         }
     }
