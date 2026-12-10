@@ -63,6 +63,10 @@ pub enum OracleError {
         keys: usize,
     },
     EmptySequence,
+    ContextExceeded {
+        position: usize,
+        limit: usize,
+    },
     SequenceKeyCount {
         layer: usize,
         position: usize,
@@ -124,6 +128,10 @@ impl fmt::Display for OracleError {
                 "layer {layer} produced {keys} attention keys at position 0, expected 1"
             ),
             Self::EmptySequence => write!(f, "a sequence forward needs at least one token"),
+            Self::ContextExceeded { position, limit } => write!(
+                f,
+                "position {position} is beyond the supported context of {limit} tokens"
+            ),
             Self::SequenceKeyCount {
                 layer,
                 position,

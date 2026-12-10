@@ -11,6 +11,7 @@ pub mod formats;
 pub mod indexer;
 pub mod model;
 pub mod ops;
+pub mod qwen4;
 pub mod rotate_quant;
 pub mod safetensors;
 pub mod sequence;
