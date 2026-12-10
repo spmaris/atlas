@@ -5,6 +5,7 @@ use super::config::Qwen4Config;
 mod attention;
 mod gdn;
 mod hyper;
+mod indexer;
 mod math;
 mod moe;
 mod norms;
@@ -48,7 +49,12 @@ pub(super) fn tiny_config_json(mutate: &dyn Fn(&mut Value)) -> String {
         "ngram_vocab_size_base": 100,
         "split_ngram_parts": 4,
         "seed": 1234,
-        "indexer_budget": 3
+        "indexer_n_heads": 2,
+        "indexer_kv_heads": 1,
+        "indexer_head_dim": 4,
+        "indexer_compress_ratio": 2,
+        "indexer_budget": 4,
+        "max_position_embeddings": 12
     });
     mutate(&mut text);
     json!({"text_config": text}).to_string()

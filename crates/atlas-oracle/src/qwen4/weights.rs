@@ -2,9 +2,10 @@
 //! routed experts, embedding rows and PLE table rows are read per use as byte
 //! sub-ranges of their tensors so no shard is ever read whole.
 use super::attention::AttentionWeights;
-use super::config::{LayerKind, Qwen4Config};
+use super::config::{IndexerConfig, LayerKind, Qwen4Config};
 use super::gated_delta_net::GdnWeights;
 use super::hyper_connection::HyperWeights;
+use super::indexer::IndexerWeights;
 use super::math::Mat;
 use super::moe::{ExpertMat, ExpertWeights, MoeWeights, expert_byte_range};
 use super::ple::PleWeights;
@@ -19,7 +20,7 @@ const CHUNK_BYTES: usize = 64 << 20;
 
 pub enum Mixer {
     Gdn(GdnWeights),
-    Attention(AttentionWeights),
+    Attention(AttentionWeights, IndexerWeights),
 }
 
 pub struct LayerWeights {
@@ -188,6 +189,26 @@ fn load_attention(
     })
 }
 
+fn load_indexer(
+    ck: &Checkpoint,
+    cfg: &Qwen4Config,
+    icfg: &IndexerConfig,
+    p: &str,
+) -> Result<IndexerWeights, OracleError> {
+    let hd = icfg.head_dim;
+    let n = |s: &str| format!("{p}self_attn.indexer.{s}");
+    Ok(IndexerWeights {
+        qk_proj: load_mat(
+            ck,
+            &n("index_qk_proj.weight"),
+            (icfg.heads + 1) * hd,
+            cfg.hidden,
+        )?,
+        q_norm: load_vec(ck, &n("q_layernorm.weight"), &[hd])?,
+        k_norm: load_vec(ck, &n("k_layernorm.weight"), &[hd])?,
+    })
+}
+
 fn load_moe(ck: &Checkpoint, cfg: &Qwen4Config, p: &str) -> Result<MoeWeights, OracleError> {
     let (h, sf) = (cfg.hidden, cfg.shared_inter);
     let n = |s: &str| format!("{p}mlp.{s}");
@@ -256,13 +277,20 @@ pub fn read_ple_rows(
 }
 
 impl Weights {
-    pub fn load(ck: &Checkpoint, cfg: &Qwen4Config) -> Result<Self, OracleError> {
+    pub fn load(
+        ck: &Checkpoint,
+        cfg: &Qwen4Config,
+        icfg: &IndexerConfig,
+    ) -> Result<Self, OracleError> {
         let mut layers = Vec::new();
         for (i, kind) in cfg.layers.iter().enumerate() {
             let p = format!("{PREFIX}layers.{i}.");
             let mixer = match kind {
                 LayerKind::LinearAttention => Mixer::Gdn(load_gdn(ck, cfg, &p)?),
-                LayerKind::FullAttention => Mixer::Attention(load_attention(ck, cfg, &p)?),
+                LayerKind::FullAttention => Mixer::Attention(
+                    load_attention(ck, cfg, &p)?,
+                    load_indexer(ck, cfg, icfg, &p)?,
+                ),
             };
             let ple = match cfg.ple_layers.iter().position(|l| *l == i) {
                 Some(idx) => Some(load_ple(ck, cfg, &p, idx)?),

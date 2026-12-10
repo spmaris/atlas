@@ -1,10 +1,11 @@
 //! The model: checkpoint + resident dense weights, and the per-token step.
 use std::path::Path;
 
-use super::attention::{KvCache, attention_step};
-use super::config::{LayerKind, Qwen4Config};
+use super::attention::{KvCache, attention_step_keys};
+use super::config::{IndexerConfig, LayerKind, Qwen4Config};
 use super::gated_delta_net::{GdnState, gdn_step};
 use super::hyper_connection::{hyper_mix, hyper_residual};
+use super::indexer::{IndexerState, IndexerWeights, indexer_step};
 use super::math::{Precision, Summation};
 use super::moe::moe_step_forced;
 use super::packed::{detect_pack, load_packed_expert};
@@ -25,7 +26,7 @@ pub struct StepOutput {
     pub logits: Vec<f32>,
     /// Per-stage tensors in execution order when capture was requested:
     /// `embedding`, `L{ii}_attn_in|attn_out|mlp_in|router_logits|router_ids|
-    /// router_weights|moe_out|stream_out`, `L{ii}_ple`, `final_hidden`,
+    /// router_weights|moe_out|stream_out`, `L{ii}_ple`, `L{ii}_index_groups`, `final_hidden`,
     /// `logits`. Empty otherwise.
     pub stages: Vec<(String, StageData)>,
 }
@@ -39,7 +40,7 @@ impl StepOutput {
 #[derive(Clone)]
 enum LayerState {
     Gdn(GdnState),
-    Attention(KvCache),
+    Attention(KvCache, IndexerState),
 }
 
 /// Recurrent state of one sequence. After an `Err` from `step` the state is
@@ -66,6 +67,7 @@ impl Qwen4State {
 
 pub struct Qwen4Model {
     pub config: Qwen4Config,
+    pub indexer: IndexerConfig,
     pub mode: Precision,
     /// Order of the long reductions listed in `Summation`'s users (mat-vec
     /// products of every layer, lm head, hyper-connection mix and its norm).
@@ -93,17 +95,26 @@ impl Qwen4Model {
         let text = std::fs::read_to_string(root.join("config.json"))
             .map_err(|e| OracleError::io("read config", &e))?;
         let config = Qwen4Config::from_json(&text)?;
+        let indexer = IndexerConfig::from_json(&text)?;
         let packed = detect_pack(root)?;
         let checkpoint = Checkpoint::open(root)?;
-        let weights = Weights::load(&checkpoint, &config)?;
+        let weights = Weights::load(&checkpoint, &config, &indexer)?;
         Ok(Self {
             config,
+            indexer,
             mode,
             summation,
             checkpoint,
             weights,
             packed,
         })
+    }
+
+    pub fn indexer_weights(&self, layer: usize) -> Option<&IndexerWeights> {
+        match &self.weights.layers.get(layer)?.mixer {
+            Mixer::Attention(_, w) => Some(w),
+            Mixer::Gdn(_) => None,
+        }
     }
 
     pub fn new_state(&self) -> Qwen4State {
@@ -115,7 +126,9 @@ impl Qwen4Model {
                 .iter()
                 .map(|kind| match kind {
                     LayerKind::LinearAttention => LayerState::Gdn(GdnState::new(cfg)),
-                    LayerKind::FullAttention => LayerState::Attention(KvCache::default()),
+                    LayerKind::FullAttention => {
+                        LayerState::Attention(KvCache::default(), IndexerState::default())
+                    }
                 })
                 .collect(),
             ple: (0..cfg.layers.len())
@@ -231,8 +244,15 @@ impl Qwen4Model {
         });
         let attn = match (&lw.mixer, &mut state.layers[i]) {
             (Mixer::Gdn(w), LayerState::Gdn(st)) => gdn_step(cfg, w, st, &mix.mixed, mode, order),
-            (Mixer::Attention(w), LayerState::Attention(kv)) => {
-                attention_step(cfg, w, kv, &mix.mixed, state.position, mode, order)
+            (Mixer::Attention(w, iw), LayerState::Attention(kv, ist)) => {
+                let (x, pos) = (&mix.mixed, state.position);
+                let visible = indexer_step(cfg, &self.indexer, iw, ist, x, pos, mode, order);
+                if let Some(sel) = &ist.last {
+                    put(format!("{tag}index_groups"), &|| {
+                        StageData::I32(sel.groups.iter().map(|g| *g as i32).collect())
+                    });
+                }
+                attention_step_keys(cfg, w, kv, x, pos, visible.as_deref(), mode, order)
             }
             _ => {
                 return Err(OracleError::InvalidShape {

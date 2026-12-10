@@ -116,6 +116,10 @@ fn write_checkpoint(dir: &Path, cfg: &Qwen4Config) {
             b.bf16(&n("o_proj.weight"), &[h, nh * hd], 1.0);
             b.bf16(&n("q_norm.weight"), &[hd], 0.2);
             b.bf16(&n("k_norm.weight"), &[hd], 0.2);
+            let ih = 4;
+            b.bf16(&n("indexer.index_qk_proj.weight"), &[3 * ih, h], 1.0);
+            b.bf16(&n("indexer.q_layernorm.weight"), &[ih], 0.2);
+            b.bf16(&n("indexer.k_layernorm.weight"), &[ih], 0.2);
         }
         if i == 0 {
             let d = cfg.ple_embed_dim;
@@ -200,13 +204,24 @@ fn tiny_model_steps_deterministically_and_reports_typed_errors() {
             }
         }
         assert_eq!(a.position(), 3);
-        // indexer_budget is 3 in the tiny config: the fourth token is rejected.
+        for position in 3..12 {
+            let out = model.step(&mut a, (position % 7) as u32, true).unwrap();
+            assert!(out.logits.iter().all(|x| x.is_finite()));
+            match out.stage("L01_index_groups") {
+                Some(StageData::I32(groups)) => {
+                    assert!(position >= 5, "{position}");
+                    assert_eq!(groups.len(), 2);
+                }
+                None => assert!(position < 5, "{position}"),
+                other => panic!("index groups: {other:?}"),
+            }
+        }
         let err = model.step(&mut a, 1, false).unwrap_err();
         assert_eq!(
             err,
             OracleError::ContextExceeded {
-                position: 3,
-                limit: 3
+                position: 12,
+                limit: 12
             }
         );
         let mut c = model.new_state();

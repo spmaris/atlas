@@ -7,8 +7,7 @@ use crate::error::OracleError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayerKind {
     LinearAttention,
-    /// `full_attention` and `indexed_attention` (the indexer selects every
-    /// causal key within the 2048-token budget).
+    /// `full_attention` and `indexed_attention`.
     FullAttention,
 }
 
@@ -45,6 +44,46 @@ pub struct Qwen4Config {
     pub seed: u64,
     pub eos: u32,
     pub max_context: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexerConfig {
+    pub heads: usize,
+    pub head_dim: usize,
+    pub ratio: usize,
+    /// Tokens (not groups) selected per query.
+    pub budget: usize,
+}
+
+impl IndexerConfig {
+    pub fn from_json(text: &str) -> Result<Self, OracleError> {
+        let root: Value =
+            serde_json::from_str(text).map_err(|_| OracleError::Json { context: "config" })?;
+        let t = field(&root, "text_config")?;
+        let config = Self {
+            heads: size(t, "indexer_n_heads")?,
+            head_dim: size(t, "indexer_head_dim")?,
+            ratio: size(t, "indexer_compress_ratio")?,
+            budget: size(t, "indexer_budget")?,
+        };
+        if config.ratio == 0 || config.heads == 0 || config.group_budget() == 0 {
+            return Err(bad(
+                "indexer_budget",
+                "needs at least one group of a nonzero ratio",
+            ));
+        }
+        if size(t, "indexer_kv_heads")? != 1 {
+            return Err(bad(
+                "indexer_kv_heads",
+                "only one indexer key head is implemented",
+            ));
+        }
+        Ok(config)
+    }
+
+    pub fn group_budget(&self) -> usize {
+        self.budget.checked_div(self.ratio).unwrap_or(0)
+    }
 }
 
 fn field<'a>(v: &'a Value, name: &'static str) -> Result<&'a Value, OracleError> {
@@ -154,7 +193,10 @@ impl Qwen4Config {
             ngram_shards: size(t, "split_ngram_parts")?,
             seed: uint(t, "seed")?,
             eos: eos as u32,
-            max_context: size(t, "indexer_budget")?,
+            max_context: match t.get("max_position_embeddings") {
+                Some(_) => size(t, "max_position_embeddings")?,
+                None => usize::MAX,
+            },
         };
         config.validate()?;
         Ok(config)

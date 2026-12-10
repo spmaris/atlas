@@ -1,7 +1,7 @@
 //! Scalar reference forward of the Qwen4-35B-A3B text model: one sequence,
 //! token-by-token recurrent form (GDN state, conv tails, PLE history, KV cache
-//! of the full-attention layers), context at most `indexer_budget` (2048)
-//! tokens. Semantics follow the numpy reference (`qwen4_ref.py`) and upstream
+//! and indexer state of the attention layers). Semantics follow the numpy reference
+//! (`qwen4_ref.py`) and upstream
 //! `modeling_qwen4_moe.py`.
 //!
 //! Accumulation order (f32 everywhere, never f64, no fused multiply-add): every
@@ -18,6 +18,7 @@ pub mod attention;
 pub mod config;
 pub mod gated_delta_net;
 pub mod hyper_connection;
+pub mod indexer;
 pub mod math;
 pub mod model;
 pub mod moe;

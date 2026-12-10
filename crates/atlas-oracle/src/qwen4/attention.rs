@@ -1,5 +1,5 @@
 //! Gated full attention (GQA, partial rotate-half RoPE, per-head sigmoid
-//! output gate) over the whole causal KV cache.
+//! output gate) over the causal KV cache.
 use super::config::Qwen4Config;
 use super::math::{Mat, Precision, Summation, dot, sigmoid, sum};
 use super::norms::rms_norm;
@@ -52,10 +52,25 @@ pub fn head_attend(
     scale: f32,
     mode: Precision,
 ) -> Vec<f32> {
+    let all: Vec<usize> = (0..cache.len).collect();
+    head_attend_keys(cache, &all, kv_head, kv_heads, q, scale, mode)
+}
+
+/// Masked keys give exact zeros in the eager softmax and sum, so skipping them is bit-equal.
+pub fn head_attend_keys(
+    cache: &KvCache,
+    keys: &[usize],
+    kv_head: usize,
+    kv_heads: usize,
+    q: &[f32],
+    scale: f32,
+    mode: Precision,
+) -> Vec<f32> {
     let hd = q.len();
     let at = |t: usize| (t * kv_heads + kv_head) * hd;
-    let mut scores: Vec<f32> = (0..cache.len)
-        .map(|t| mode.r(mode.r(dot(&cache.k[at(t)..at(t) + hd], q)) * scale))
+    let mut scores: Vec<f32> = keys
+        .iter()
+        .map(|&t| mode.r(mode.r(dot(&cache.k[at(t)..at(t) + hd], q)) * scale))
         .collect();
     let max = scores.iter().fold(f32::NEG_INFINITY, |m, s| m.max(*s));
     for s in &mut scores {
@@ -68,7 +83,7 @@ pub fn head_attend(
     (0..hd)
         .map(|j| {
             let mut acc = 0.0_f32;
-            for (t, p) in scores.iter().enumerate() {
+            for (&t, p) in keys.iter().zip(&scores) {
                 acc += p * cache.v[at(t) + j];
             }
             mode.r(acc)
@@ -82,6 +97,20 @@ pub fn attention_step(
     cache: &mut KvCache,
     x: &[f32],
     position: usize,
+    mode: Precision,
+    order: Summation,
+) -> Vec<f32> {
+    attention_step_keys(cfg, w, cache, x, position, None, mode, order)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn attention_step_keys(
+    cfg: &Qwen4Config,
+    w: &AttentionWeights,
+    cache: &mut KvCache,
+    x: &[f32],
+    position: usize,
+    visible: Option<&[usize]>,
     mode: Precision,
     order: Summation,
 ) -> Vec<f32> {
@@ -101,10 +130,19 @@ pub fn attention_step(
     cache.v.extend_from_slice(&v);
     cache.len += 1;
     let scale = (hd as f64).powf(-0.5) as f32;
+    let all: Vec<usize>;
+    let keys = match visible {
+        Some(keys) => keys,
+        None => {
+            all = (0..cache.len).collect();
+            &all
+        }
+    };
     let mut out = Vec::with_capacity(nh * hd);
     for h in 0..nh {
-        out.extend(head_attend(
+        out.extend(head_attend_keys(
             cache,
+            keys,
             kv_head_for(h, nh, nkv),
             nkv,
             &q[h * hd..(h + 1) * hd],
