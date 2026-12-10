@@ -1,0 +1,106 @@
+use std::collections::BTreeSet;
+
+use atlas_checkpoint::CheckpointIndex;
+use atlas_core::{TensorSpec, WeightGroup};
+use atlas_model_api::{
+    ModelError,
+    tensor_spec::{ModelTensorDeclaration, resolve_tensor_spec},
+};
+
+use crate::{Qwen4Config, Qwen4ExpertFormat, Qwen4TensorEntry, declare::Declaration};
+
+/// Checkpoint tensors the text runtime never loads. Anything else the
+/// inventory does not declare is an error.
+pub const NON_TEXT_PREFIXES: [&str; 1] = ["model.visual."];
+
+/// Every text tensor the checkpoint must hold, including the n-gram table
+/// shards.
+pub fn tensor_inventory(config: &Qwen4Config) -> Result<Vec<Qwen4TensorEntry>, ModelError> {
+    tensor_inventory_for(config, Qwen4ExpertFormat::Bf16)
+}
+
+/// [`tensor_inventory`] for a given expert storage format.
+pub fn tensor_inventory_for(
+    config: &Qwen4Config,
+    format: Qwen4ExpertFormat,
+) -> Result<Vec<Qwen4TensorEntry>, ModelError> {
+    match Declaration::new(config, format) {
+        Ok(declaration) => Ok(declaration.entries),
+        Err(error) => Err(error),
+    }
+}
+
+/// The weight groups of the model: one group per routed expert, always-resident
+/// groups for everything else except the n-gram table shards, which belong to
+/// no group.
+pub fn weight_groups(config: &Qwen4Config) -> Result<Vec<WeightGroup>, ModelError> {
+    weight_groups_for(config, Qwen4ExpertFormat::Bf16)
+}
+
+/// [`weight_groups`] for a given expert storage format.
+pub fn weight_groups_for(
+    config: &Qwen4Config,
+    format: Qwen4ExpertFormat,
+) -> Result<Vec<WeightGroup>, ModelError> {
+    match Declaration::new(config, format) {
+        Ok(declaration) => Ok(declaration.weight_groups()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Resolves the whole inventory against `checkpoint` and refuses missing,
+/// mis-shaped or mis-typed tensors and any checkpoint tensor that is neither
+/// declared nor under a [`NON_TEXT_PREFIXES`] prefix.
+pub fn resolve_tensor_inventory(
+    config: &Qwen4Config,
+    checkpoint: &CheckpointIndex,
+) -> Result<Vec<TensorSpec>, ModelError> {
+    resolve_tensor_inventory_for(config, Qwen4ExpertFormat::Bf16, checkpoint)
+}
+
+/// [`resolve_tensor_inventory`] for a given expert storage format.
+pub fn resolve_tensor_inventory_for(
+    config: &Qwen4Config,
+    format: Qwen4ExpertFormat,
+    checkpoint: &CheckpointIndex,
+) -> Result<Vec<TensorSpec>, ModelError> {
+    let entries = match tensor_inventory_for(config, format) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let mut specs = Vec::with_capacity(entries.len());
+    let mut declared = BTreeSet::new();
+    for entry in &entries {
+        let declaration = match entry.packed_layout() {
+            Some(layout) => ModelTensorDeclaration::new_packed(
+                entry.name(),
+                entry.shape().to_vec(),
+                entry.dtype(),
+                entry.quantization().cloned(),
+                layout.clone(),
+            ),
+            None => ModelTensorDeclaration::new(
+                entry.name(),
+                entry.shape().to_vec(),
+                entry.dtype(),
+                entry.quantization().cloned(),
+            ),
+        };
+        match resolve_tensor_spec(checkpoint, declaration) {
+            Ok(spec) => specs.push(spec),
+            Err(error) => return Err(error),
+        }
+        declared.insert(entry.name());
+    }
+    for tensor in checkpoint.tensors() {
+        let excluded = NON_TEXT_PREFIXES
+            .iter()
+            .any(|prefix| tensor.name().starts_with(prefix));
+        if !excluded && !declared.contains(tensor.name()) {
+            return Err(ModelError::UnexpectedTensor {
+                name: tensor.name().to_owned(),
+            });
+        }
+    }
+    Ok(specs)
+}
