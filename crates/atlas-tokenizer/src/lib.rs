@@ -7,6 +7,7 @@ mod added_tokens;
 mod bpe;
 mod byte_level;
 mod chat;
+mod chat_ml;
 mod config;
 mod decode;
 mod error;
@@ -14,9 +15,10 @@ mod pre_tokenizer;
 mod tokenizer;
 
 pub use chat::{
-    ChatFeature, ChatMessage, ChatRenderOptions, ChatRole, ChatTemplateError,
+    ChatFeature, ChatFormat, ChatMessage, ChatRenderOptions, ChatRole, ChatTemplateError,
     END_OF_SENTENCE_TOKEN, ReasoningEffort, ThinkingMode, render_chat,
 };
+pub use chat_ml::{END_OF_TEXT_TOKEN, IM_END_TOKEN};
 pub use decode::DecodeStream;
 pub use error::TokenizerError;
 pub use tokenizer::Tokenizer;

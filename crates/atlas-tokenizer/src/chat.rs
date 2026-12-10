@@ -1,8 +1,11 @@
-//! DeepSeek-V4 chat prompt rendering: a port of `encode_messages` from the
-//! upstream `encoding_dsv4.py`, restricted to system, user and assistant
+//! Chat prompt rendering. [`ChatFormat::DeepSeekV4`] is a port of
+//! `encode_messages` from the upstream `encoding_dsv4.py`; [`ChatFormat::ChatMl`]
+//! lives in `chat_ml`. Both are restricted to system, user and assistant
 //! messages. Anything else upstream handles is refused with a typed error.
 
 use thiserror::Error;
+
+use crate::chat_ml::{self, END_OF_TEXT_TOKEN, IM_END_TOKEN};
 
 /// Text of the end-of-sentence token. It closes every assistant turn and is the
 /// stop text for generation.
@@ -14,6 +17,25 @@ const ASSISTANT_TOKEN: &str = "<｜Assistant｜>";
 const THINK_START_TOKEN: &str = "<think>";
 const THINK_END_TOKEN: &str = "</think>";
 const MERGED_USER_SEPARATOR: &str = "\n\n";
+
+/// Prompt layout of the model family being driven.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChatFormat {
+    #[default]
+    DeepSeekV4,
+    /// Qwen4: `<|im_start|>role\n...<|im_end|>\n` turns.
+    ChatMl,
+}
+
+impl ChatFormat {
+    /// Texts that end generation; the first is the one that closes a turn.
+    pub fn stop_tokens(self) -> &'static [&'static str] {
+        match self {
+            ChatFormat::DeepSeekV4 => &[END_OF_SENTENCE_TOKEN],
+            ChatFormat::ChatMl => &[IM_END_TOKEN, END_OF_TEXT_TOKEN],
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChatRole {
@@ -81,10 +103,10 @@ pub enum ChatTemplateError {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatMessage {
-    role: ChatRole,
-    content: String,
-    reasoning: Option<String>,
-    requested_features: Vec<ChatFeature>,
+    pub(crate) role: ChatRole,
+    pub(crate) content: String,
+    pub(crate) reasoning: Option<String>,
+    pub(crate) requested_features: Vec<ChatFeature>,
 }
 
 impl ChatMessage {
@@ -129,6 +151,7 @@ pub enum ThinkingMode {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatRenderOptions {
+    pub format: ChatFormat,
     pub thinking_mode: ThinkingMode,
     pub drop_thinking: bool,
     pub add_bos: bool,
@@ -141,6 +164,7 @@ pub struct ChatRenderOptions {
 impl Default for ChatRenderOptions {
     fn default() -> ChatRenderOptions {
         ChatRenderOptions {
+            format: ChatFormat::DeepSeekV4,
             thinking_mode: ThinkingMode::Chat,
             drop_thinking: true,
             add_bos: true,
@@ -219,7 +243,7 @@ fn lower_turns<'a>(
     Ok(turns)
 }
 
-/// Every assistant turn is closed by [`END_OF_SENTENCE_TOKEN`]. A user turn
+/// DeepSeek-V4: every assistant turn is closed by [`END_OF_SENTENCE_TOKEN`]. A user turn
 /// followed by an assistant turn, or ending the conversation, is followed by
 /// the assistant marker and `</think>` (chat mode) or `<think>` (thinking
 /// mode). A conversation ending in an assistant turn gets no generation prompt.
@@ -227,6 +251,9 @@ pub fn render_chat(
     messages: &[ChatMessage],
     options: &ChatRenderOptions,
 ) -> Result<String, ChatTemplateError> {
+    if options.format == ChatFormat::ChatMl {
+        return chat_ml::render(messages, options);
+    }
     let turns = match lower_turns(messages, options) {
         Ok(turns) => turns,
         Err(error) => return Err(error),

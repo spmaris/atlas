@@ -8,7 +8,9 @@
 //! `tokenizers` library and needs the real `tokenizer.json`.
 
 mod chat;
+mod chat_ml;
 mod golden;
+mod qwen;
 mod refusals;
 mod streaming;
 mod support;

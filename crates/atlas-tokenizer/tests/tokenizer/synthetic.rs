@@ -139,3 +139,31 @@ fn unknown_id_is_a_typed_error() {
         other => panic!("expected UnknownTokenId, got {other:?}"),
     }
 }
+
+fn with_lo_token(ignore_merges: Option<bool>) -> atlas_tokenizer::Tokenizer {
+    let mut definition = base_definition();
+    // "lo" is in the vocabulary but no merge rule produces it.
+    definition["model"]["vocab"]["lo"] = serde_json::json!(269);
+    definition["model"]["ignore_merges"] = serde_json::json!(ignore_merges);
+    build(&definition)
+}
+
+#[test]
+fn ignore_merges_emits_whole_vocabulary_words_unmerged() {
+    let off = with_lo_token(Some(false));
+    let on = with_lo_token(Some(true));
+    assert_eq!(ok(off.encode("lo")), vec![108, 111]);
+    assert_eq!(ok(on.encode("lo")), vec![269]);
+    assert_eq!(ok(with_lo_token(None).encode("lo")), vec![108, 111]);
+}
+
+#[test]
+fn ignore_merges_falls_back_to_merging_other_words() {
+    let on = with_lo_token(Some(true));
+    // "hello" is in the vocabulary, "helo" is not and merges normally.
+    assert_eq!(ok(on.encode("hello")), vec![HELLO]);
+    assert_eq!(ok(on.encode("helo")), vec![HE, 108, 111]);
+    assert_eq!(ok(on.encode("hello lo")), vec![HELLO, 32, 269]);
+    // Matching is per pre-token: "lo" inside a longer word is not a whole word.
+    assert_eq!(ok(on.encode("lol")), vec![108, 111, 108]);
+}

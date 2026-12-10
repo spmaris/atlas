@@ -151,7 +151,6 @@ fn unsupported_model_and_settings_are_refused() {
         ("end_of_word_suffix", json!("</w>"), "end_of_word_suffix"),
         ("fuse_unk", json!(true), "fuse_unk"),
         ("byte_fallback", json!(true), "byte_fallback"),
-        ("ignore_merges", json!(true), "ignore_merges"),
     ] {
         let mut definition = base_definition();
         definition["model"][key] = value;

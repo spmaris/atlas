@@ -11,6 +11,8 @@ type MergeEntry = (u32, u32);
 pub(crate) struct Bpe {
     byte_ids: [u32; 256],
     merges: HashMap<(u32, u32), MergeEntry>,
+    /// Vocabulary tokens by their bytes; filled only under `ignore_merges`.
+    whole_words: HashMap<Box<[u8]>, u32>,
 }
 
 struct Symbol {
@@ -83,12 +85,36 @@ impl Bpe {
                 }
             }
         }
-        Ok(Self { byte_ids, merges })
+        let mut whole_words = HashMap::new();
+        if model.ignore_merges == Some(true) {
+            whole_words.reserve(model.vocab.len());
+            for (token, &id) in &model.vocab {
+                let bytes: Option<Box<[u8]>> = token
+                    .chars()
+                    .map(|character| alphabet.byte_of(character))
+                    .collect();
+                if let Some(bytes) = bytes {
+                    whole_words.insert(bytes, id);
+                }
+            }
+        }
+        Ok(Self {
+            byte_ids,
+            merges,
+            whole_words,
+        })
     }
 
     /// Merges are applied lowest rank first, leftmost first, using a heap over
     /// a linked list of symbols, so a long word costs O(n log n).
+    ///
+    /// Under `ignore_merges` a word that is itself a vocabulary token is emitted
+    /// as that token without merging, as in Hugging Face.
     pub(crate) fn encode_word(&self, word: &[u8], out: &mut Vec<u32>) {
+        if let Some(&id) = self.whole_words.get(word) {
+            out.push(id);
+            return;
+        }
         let count = word.len();
         let mut symbols: Vec<Symbol> = word
             .iter()

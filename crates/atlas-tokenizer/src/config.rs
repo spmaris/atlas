@@ -286,7 +286,6 @@ pub(crate) fn require_plain_bpe(model: &RawModel) -> Result<(), TokenizerError> 
         ),
         (model.fuse_unk == Some(true), "fuse_unk"),
         (model.byte_fallback == Some(true), "byte_fallback"),
-        (model.ignore_merges == Some(true), "ignore_merges"),
     ];
     for (refused, setting) in refusals {
         if refused {
