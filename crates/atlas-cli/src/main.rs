@@ -9,6 +9,8 @@ mod cli;
 mod error;
 mod error_reporting;
 mod logging;
+mod model_family;
+mod plan;
 
 use std::process::ExitCode;
 

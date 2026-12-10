@@ -31,6 +31,8 @@ pub enum CliError {
     InvalidDeviceBackend { value: String },
     #[error("DeepSeek planning requires --config with the model config.json path")]
     MissingDeepSeekConfig,
+    #[error("Qwen4 planning requires --config with the model config.json path")]
+    MissingQwen4Config,
     #[error("failed to read model config {path}")]
     ConfigIo {
         path: PathBuf,
@@ -43,6 +45,13 @@ pub enum CliError {
         #[source]
         source: serde_json::Error,
     },
+    #[error("{path} does not belong to a supported model family (model_type {model_type:?})")]
+    UnknownModelFamily {
+        path: PathBuf,
+        model_type: Option<String>,
+    },
+    #[error("--numerics qat is defined only for DeepSeek-V4-Flash, not {model}")]
+    QatUnsupported { model: &'static str },
     #[error("chat template could not render the conversation")]
     ChatTemplate(#[source] atlas_tokenizer::ChatTemplateError),
     #[error("tokenizer failed")]
@@ -69,6 +78,10 @@ pub enum CliError {
         available: u64,
         margin: u64,
     },
+    #[error(
+        "the 4-bit expert pack needs {required} bytes of device memory for all experts, but only {available} bytes are available for weights"
+    )]
+    ResidentExpertsDoNotFit { required: u64, available: u64 },
     #[error("available host memory could not be read from /proc/meminfo")]
     HostMemoryUnknown,
     #[error("quantized numerics policy is invalid")]

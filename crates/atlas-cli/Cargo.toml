@@ -10,12 +10,12 @@ default = []
 rocm = ["dep:atlas-backend-rocm", "atlas-backend-rocm/rocm"]
 
 [dependencies]
-atlas-backend = { path = "../atlas-backend" }
-atlas-backend-cpu = { path = "../atlas-backend-cpu" }
-atlas-backend-rocm = { path = "../atlas-backend-rocm", optional = true }
+atlas-backend = { path = "../backends/api" }
+atlas-backend-cpu = { path = "../backends/cpu" }
+atlas-backend-rocm = { path = "../backends/rocm", optional = true }
 atlas-checkpoint = { path = "../atlas-checkpoint" }
 atlas-core = { path = "../atlas-core" }
-atlas-models = { path = "../atlas-models" }
+atlas-models = { path = "../models/registry" }
 atlas-runtime = { path = "../atlas-runtime" }
 atlas-tokenizer = { path = "../atlas-tokenizer" }
 clap.workspace = true

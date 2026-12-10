@@ -1,6 +1,14 @@
 use atlas_backend::MemoryModel;
-use atlas_runtime::{generation_kv_bytes, host_staging_bytes};
+use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
+use atlas_models::{
+    ModelAdapter,
+    qwen4::{Qwen4Adapter, Qwen4Config},
+};
+use atlas_runtime::{
+    generation_kv_bytes, generation_state_bytes, host_staging_bytes, routed_weight_bytes,
+};
 use atlas_testkit::deepseek_adapter_fixture as adapter_fixture;
+use atlas_testkit::qwen4_fixture::{tiny_config_json, write_packed_qwen4_checkpoint};
 
 use super::support::ok;
 use crate::chat::capacity::{CONTEXT_ROWS, budget, parse_mem_available};
@@ -119,4 +127,35 @@ fn unified_memory_too_small_for_the_staging_area_is_refused() {
             ..
         })
     ));
+}
+
+#[test]
+fn a_packed_plan_whose_experts_do_not_all_fit_the_device_is_refused() {
+    let mut json = tiny_config_json();
+    json["text_config"]["hidden_size"] = serde_json::json!(32);
+    json["text_config"]["moe_intermediate_size"] = serde_json::json!(16);
+    json["text_config"]["shared_expert_intermediate_size"] = serde_json::json!(16);
+    let directory = ok(tempfile::tempdir());
+    ok(write_packed_qwen4_checkpoint(directory.path(), &json));
+    let config: Qwen4Config = ok(serde_json::from_value(json));
+    let index = ok(CheckpointIndex::open(CheckpointSource::Manifest(
+        directory.path().join("model.safetensors.index.json"),
+    )));
+    let plan = ok(Qwen4Adapter.build_plan(&config, &index));
+    let routed = ok(routed_weight_bytes(&plan));
+    let reserved = ACTIVATION + DEVICE_MARGIN + ok(generation_state_bytes(&plan, CONTEXT_ROWS));
+    let fits = ok(budget(
+        &plan,
+        reserved + routed,
+        1 << 40,
+        MemoryModel::Split,
+    ));
+    assert_eq!(fits.device_weight_bytes, routed);
+    match budget(&plan, reserved + routed - 1, 1 << 40, MemoryModel::Split) {
+        Err(crate::error::CliError::ResidentExpertsDoNotFit {
+            required,
+            available,
+        }) => assert_eq!((required, available), (routed, routed - 1)),
+        other => panic!("expected the resident refusal, got {other:?}"),
+    }
 }

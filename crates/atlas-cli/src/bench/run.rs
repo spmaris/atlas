@@ -1,5 +1,5 @@
 use atlas_runtime::TokenSelection;
-use atlas_tokenizer::Tokenizer;
+use atlas_tokenizer::{ChatRenderOptions, Tokenizer};
 
 use super::{args::BenchArgs, report::Run};
 use crate::{
@@ -18,6 +18,7 @@ pub fn settings(args: &BenchArgs, stop_token: u32) -> Settings {
         stop_token,
         context_rows: capacity::CONTEXT_ROWS,
         selection: TokenSelection::Greedy,
+        render: ChatRenderOptions::default(),
     }
 }
 

@@ -4,7 +4,7 @@
 
 use atlas_backend::MemoryModel;
 use atlas_core::ModelPlan;
-use atlas_runtime::{generation_kv_bytes, host_staging_bytes};
+use atlas_runtime::{generation_state_bytes, host_staging_bytes, routed_weight_bytes};
 
 use crate::error::CliError;
 
@@ -71,9 +71,9 @@ pub fn budget(
             }
         }
     };
-    // Compressed and indexed layers cache pre-pool and compressed rows as well;
-    // the runtime sizes them, so the budget asks it.
-    let kv_cache_bytes = match generation_kv_bytes(plan, CONTEXT_ROWS) {
+    // Compressed and indexed layers cache pre-pool and compressed rows as well, and Qwen4 keeps
+    // recurrent states; the runtime sizes them, so the budget asks it.
+    let kv_cache_bytes = match generation_state_bytes(plan, CONTEXT_ROWS) {
         Ok(value) => value,
         Err(_) => {
             return Err(CliError::BudgetOverflow {
@@ -102,6 +102,24 @@ pub fn budget(
             });
         }
     };
+    // A 4-bit expert pack runs with every expert resident and never evicts: a
+    // device store that cannot hold them all is refused.
+    if plan.holds_packed_experts() {
+        let required = match routed_weight_bytes(plan) {
+            Ok(value) => value,
+            Err(_) => {
+                return Err(CliError::BudgetOverflow {
+                    quantity: "routed weight bytes",
+                });
+            }
+        };
+        if device_weight_bytes < required {
+            return Err(CliError::ResidentExpertsDoNotFit {
+                required,
+                available: device_weight_bytes,
+            });
+        }
+    }
     Ok(Budget {
         host_bytes,
         device_weight_bytes,

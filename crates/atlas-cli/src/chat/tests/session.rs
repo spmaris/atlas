@@ -1,6 +1,7 @@
 use std::io::Cursor;
 
 use atlas_runtime::{GenerationControl, GenerationRequest, GenerationStopReason, TokenSelection};
+use atlas_tokenizer::ChatRenderOptions;
 
 use super::support::{STOP, ok, tokenizer};
 use crate::{
@@ -19,6 +20,7 @@ fn settings(prompt: Option<&str>) -> Settings {
         stop_token: STOP,
         context_rows: 4096,
         selection: TokenSelection::Greedy,
+        render: ChatRenderOptions::default(),
     }
 }
 

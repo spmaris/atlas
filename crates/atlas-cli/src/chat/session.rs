@@ -2,7 +2,7 @@ use std::io::{BufRead, Write};
 
 use atlas_core::{ExecutionTraceId, TokenId};
 use atlas_runtime::{GenerationRequest, GenerationStopReason, TokenSelection, TokenSummary};
-use atlas_tokenizer::Tokenizer;
+use atlas_tokenizer::{ChatRenderOptions, Tokenizer};
 
 use super::{
     conversation::Conversation,
@@ -51,6 +51,7 @@ pub struct Settings {
     pub stop_token: u32,
     pub context_rows: u64,
     pub selection: TokenSelection,
+    pub render: ChatRenderOptions,
 }
 
 pub struct Session<'a> {
@@ -71,7 +72,10 @@ impl<'a> Session<'a> {
             stop_token: settings.stop_token,
             context_rows: settings.context_rows,
             selection: settings.selection,
-            conversation: Conversation::new(settings.system.as_deref()),
+            conversation: Conversation::with_options(
+                settings.system.as_deref(),
+                settings.render.clone(),
+            ),
             turn: 0,
         }
     }

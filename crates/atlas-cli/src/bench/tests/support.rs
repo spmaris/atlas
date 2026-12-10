@@ -55,6 +55,7 @@ pub fn report(runs: Vec<Run>) -> Report {
             atlas_version: "0.0.0".to_owned(),
             backend: "cpu".to_owned(),
             numerics: "f32".to_owned(),
+            summation: "sequential".to_owned(),
             device_name: "test".to_owned(),
             device_memory_bytes: 1,
             max_new_tokens: 4,
@@ -63,6 +64,8 @@ pub fn report(runs: Vec<Run>) -> Report {
             prompt_source: "builtin".to_owned(),
         },
         required_weight_load_ms: 12.5,
+        resident_weight_load_ms: 0.0,
+        resident_weight_bytes: 0,
         runs,
         summary,
     }

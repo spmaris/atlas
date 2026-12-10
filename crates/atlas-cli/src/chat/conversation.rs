@@ -8,16 +8,23 @@ use crate::error::CliError;
 #[derive(Debug, Default)]
 pub struct Conversation {
     messages: Vec<ChatMessage>,
+    options: ChatRenderOptions,
 }
 
 impl Conversation {
+    #[cfg(test)]
     #[must_use]
     pub fn new(system: Option<&str>) -> Self {
+        Self::with_options(system, ChatRenderOptions::default())
+    }
+
+    #[must_use]
+    pub fn with_options(system: Option<&str>, options: ChatRenderOptions) -> Self {
         let mut messages = Vec::new();
         if let Some(text) = system {
             messages.push(ChatMessage::system(text));
         }
-        Self { messages }
+        Self { messages, options }
     }
 
     pub fn push_user(&mut self, text: &str) {
@@ -35,7 +42,7 @@ impl Conversation {
     }
 
     pub fn render(&self) -> Result<String, CliError> {
-        match render_chat(&self.messages, &ChatRenderOptions::default()) {
+        match render_chat(&self.messages, &self.options) {
             Ok(text) => Ok(text),
             Err(source) => Err(CliError::ChatTemplate(source)),
         }
