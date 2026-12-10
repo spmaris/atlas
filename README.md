@@ -34,8 +34,17 @@ NVMe:
 | Time to first token | 4 to 10 seconds for prompts of 17 to 55 tokens |
 
 Known limits: the prompt is processed one token at a time, which is why the
-first token is slow; DeepSeek-V4-Flash is the only supported model; ROCm is the
+first token is slow; the figures above are for DeepSeek-V4-Flash; ROCm is the
 only GPU backend; a run holds about 54 GiB of host memory.
+
+Qwen4 (35B, selected by `atlas-cli` from `config.json`) runs on both backends
+with logits bit-equal to the oracle. On the same card the BF16 checkpoint
+generates about 18 tokens per second, its routed experts streaming from
+storage. A 4-bit expert pack (E2M1 codes with per-block scales, 4.5 bits per
+weight) keeps every expert in VRAM and generates about 54 tokens per second;
+`--parallel-sum` changes the summation order of the dense products for about
+64, with different but equally accurate output. Qwen4 context is limited to
+2,048 rows.
 
 Generation is greedy by default. `--temperature`, `--top-k` and `--top-p`
 switch the chat to seeded sampling (temperature defaults to 1.0); `--seed`
@@ -65,7 +74,11 @@ short sequences only.
 | --- | --- |
 | `atlas-core` | Model plans, identifiers and execution contracts |
 | `atlas-checkpoint` | Checkpoint index and payload reading |
-| `atlas-models` | Model-family adapters |
+| `atlas-models` | Facade re-exporting the model crates under `crates/models/` |
+| `atlas-model-api` | Model adapter trait, tensor resolution and the shared error type |
+| `atlas-model-deepseek-v4` | DeepSeek V4 Flash adapter |
+| `atlas-model-qwen4` | Qwen4 config, tensor inventory, weight groups and plan |
+| `atlas-model-synthetic` | Synthetic MoE adapter for tests |
 | `atlas-backend` | Backend-neutral traits and types |
 | `atlas-backend-cpu` | Scalar reference backend |
 | `atlas-backend-rocm` | ROCm/HIP backend, native sources and the `rocm` feature |

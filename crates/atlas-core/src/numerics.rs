@@ -14,6 +14,13 @@ pub enum OutputRounding {
     Bf16,
 }
 
+/// Precision every intermediate activation is rounded to between operations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActivationPrecision {
+    F32,
+    Bf16,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DynamicBlockFp8Ue8m0Policy {
     activation_block: u32,
@@ -60,4 +67,30 @@ impl DynamicBlockFp8Ue8m0Policy {
 pub enum QuantizedInputPolicy {
     NoneF32,
     DynamicBlockFp8Ue8m0(DynamicBlockFp8Ue8m0Policy),
+}
+
+/// Number of accumulator lanes of the parallel summation order. Must be a
+/// power of two; every implementation takes it from one constant.
+pub const SUMMATION_LANES: usize = 64;
+
+/// Number of consecutive terms one lane adds before the next lane takes over.
+pub const SUMMATION_GROUP: usize = 8;
+
+/// Order in which a long reduction adds its terms.
+///
+/// `Sequential` is one left-to-right f32 chain starting from +0.0.
+///
+/// `Parallel` over terms `t[0..n)` with `L = SUMMATION_LANES` and
+/// `G = SUMMATION_GROUP`: every one of `L` lanes starts at +0.0; term `k` is
+/// added (f32, round to nearest) to lane `(k / G) % L`, in increasing `k`;
+/// then the lanes are combined by the adjacent pairwise tree
+/// `((a0 + a1) + (a2 + a3)) + ...`, i.e. for `s = 1, 2, 4, ..` and
+/// `j` stepping by `2s`, `a[j] = a[j] + a[j + s]`; the result is `a[0]`.
+/// For a dot product the terms are `fl32(w[k] * x[k])` (no fused multiply-add);
+/// for a sum of squares they are `fl32(v[k] * v[k])`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Summation {
+    #[default]
+    Sequential,
+    Parallel,
 }

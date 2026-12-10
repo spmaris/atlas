@@ -2,36 +2,27 @@ use std::path::Path;
 
 use atlas_backend::{
     BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceSelection, ModelBackend,
-    select_device,
+    SummationOrderBackend, select_device,
 };
 use atlas_backend_cpu::{CPU_BACKEND, CpuBackend, ReferenceDeviceMemory};
 #[cfg(feature = "rocm")]
 use atlas_backend_rocm::{ROCM_BACKEND, RocmBackend, RocmDeviceMemory};
 use atlas_checkpoint::CheckpointIndex;
-use atlas_core::{DynamicBlockFp8Ue8m0Policy, ModelPlan, OutputRounding, QuantizedInputPolicy};
-use atlas_models::{
-    ModelAdapter,
-    deepseek_v4::{DeepSeekV4FlashAdapter, DeepSeekV4FlashConfig},
-};
+use atlas_core::{ModelPlan, Summation};
 use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, EmbeddingSource, GenerationControl,
     GenerationObserver, GenerationOutcome, GenerationRequest, GenerationStep, HostStoreCapacity,
-    KvCacheStoreCapacity, RequiredPreloadSummary, Runtime, RuntimeDeviceCapacity,
+    KvCacheStoreCapacity, RequiredPreloadSummary, Runtime, RuntimeDeviceCapacity, RuntimeError,
     StageSynchronization, WeightEvictionPolicy,
 };
-use atlas_tokenizer::{END_OF_SENTENCE_TOKEN, Tokenizer};
 
 use super::{
-    args::{ChatArgs, ChatBackend, ChatNumerics},
+    args::{ChatArgs, ChatBackend, ChatNumerics, summation_of},
     capacity::{self, Budget},
     session::{GenerateFn, Settings, StepRecord, TurnStats},
     stream::TokenSink,
 };
-use crate::{cli, error::CliError};
-
-/// Upstream QAT: 1x128 activation blocks, 1x64 KV non-RoPE blocks, BF16 sublayer outputs.
-const QAT_ACTIVATION_BLOCK: u32 = 128;
-const QAT_KV_BLOCK: u32 = 64;
+use crate::{error::CliError, model_family::ModelFamily};
 
 /// Chat defers the device waits of a token to one barrier; the output equals per-launch waits.
 const CHAT_SYNCHRONIZATION: StageSynchronization = StageSynchronization::Deferred {
@@ -73,10 +64,12 @@ fn stats(outcome: &GenerationOutcome) -> TurnStats {
 }
 
 pub struct Target<'a> {
+    pub family: ModelFamily,
     pub checkpoint: &'a Path,
     pub backend: ChatBackend,
     pub select: u32,
     pub numerics: ChatNumerics,
+    pub summation: Summation,
 }
 
 pub struct DeviceReport {
@@ -95,56 +88,15 @@ impl DeviceReport {
     }
 }
 
-pub type Driver<'a> = dyn FnMut(&mut GenerateFn<'_>, &DeviceReport, &RequiredPreloadSummary) -> Result<(), CliError>
+/// The start-up loads: the required groups, and under a packed expert pack the
+/// routed groups too.
+pub type Driver<'a> = dyn FnMut(
+        &mut GenerateFn<'_>,
+        &DeviceReport,
+        &RequiredPreloadSummary,
+        Option<&RequiredPreloadSummary>,
+    ) -> Result<(), CliError>
     + 'a;
-
-pub fn load_tokenizer(root: &Path) -> Result<(Tokenizer, u32), CliError> {
-    let tokenizer = match Tokenizer::from_file(&root.join("tokenizer.json")) {
-        Ok(value) => value,
-        Err(source) => return Err(CliError::Tokenizer(source)),
-    };
-    let stop_token = match tokenizer.token_id(END_OF_SENTENCE_TOKEN) {
-        Some(value) => value,
-        None => return Err(CliError::MissingStopToken),
-    };
-    Ok((tokenizer, stop_token))
-}
-
-fn load_plan(
-    root: &Path,
-    numerics: ChatNumerics,
-) -> Result<(CheckpointIndex, ModelPlan), CliError> {
-    let config = match cli::read_config::<DeepSeekV4FlashConfig>(&root.join("config.json")) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let checkpoint = match cli::open_checkpoint(&root.join("model.safetensors.index.json")) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let plan = match DeepSeekV4FlashAdapter.build_plan(&config, &checkpoint) {
-        Ok(value) => value,
-        Err(source) => return Err(CliError::Model(source)),
-    };
-    match numerics {
-        ChatNumerics::F32 => Ok((checkpoint, plan)),
-        ChatNumerics::Qat => {
-            match DynamicBlockFp8Ue8m0Policy::new(
-                QAT_ACTIVATION_BLOCK,
-                QAT_KV_BLOCK,
-                OutputRounding::Bf16,
-            ) {
-                Ok(policy) => Ok((
-                    checkpoint,
-                    plan.with_quantized_input_policy(QuantizedInputPolicy::DynamicBlockFp8Ue8m0(
-                        policy,
-                    )),
-                )),
-                Err(source) => Err(CliError::Numerics(source)),
-            }
-        }
-    }
-}
 
 fn device_capacity(budget: Budget) -> Result<RuntimeDeviceCapacity, CliError> {
     let partitions = match RuntimeDeviceCapacity::new(
@@ -178,20 +130,25 @@ fn select(
     clippy::too_many_arguments,
     reason = "each argument is a distinct input of the run"
 )]
-fn run_on<B: ModelBackend>(
+fn run_on<B: ModelBackend + SummationOrderBackend>(
     plan: ModelPlan,
     checkpoint: CheckpointIndex,
     host_capacity: HostStoreCapacity,
     device_capacity: RuntimeDeviceCapacity,
     memory: B,
+    summation: Summation,
     device: &DeviceReport,
     drive: &mut Driver<'_>,
 ) -> Result<(), CliError> {
-    let mut runtime = match Runtime::new(plan, checkpoint, host_capacity, device_capacity, memory) {
+    let runtime = match Runtime::new(plan, checkpoint, host_capacity, device_capacity, memory) {
         Ok(value) => value
             .with_weight_eviction(WeightEvictionPolicy::DecayedFrequency)
             .with_embedding_source(EmbeddingSource::CheckpointRow)
             .with_stage_synchronization(CHAT_SYNCHRONIZATION),
+        Err(source) => return Err(CliError::Runtime(source)),
+    };
+    let mut runtime = match runtime.with_summation(summation) {
+        Ok(value) => value,
         Err(source) => return Err(CliError::Runtime(source)),
     };
     // Required weights load here, through the reader pool, so the first
@@ -200,13 +157,32 @@ fn run_on<B: ModelBackend>(
         Ok(value) => value,
         Err(source) => return Err(CliError::Runtime(source)),
     };
+    // A packed expert pack keeps every expert resident: loaded once here, never
+    // evicted.
+    let resident = if runtime.plan().holds_packed_experts() {
+        match runtime.preload_routed_weights() {
+            Ok(value) => Some(value),
+            Err(RuntimeError::ResidentWeightsDoNotFit {
+                required,
+                available,
+            }) => {
+                return Err(CliError::ResidentExpertsDoNotFit {
+                    required,
+                    available,
+                });
+            }
+            Err(source) => return Err(CliError::Runtime(source)),
+        }
+    } else {
+        None
+    };
     let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| match runtime
         .generate_observed(request, &mut SinkObserver { sink })
     {
         Ok(outcome) => Ok(stats(&outcome)),
         Err(source) => Err(CliError::Generation(source)),
     };
-    drive(&mut generate, device, &preload)
+    drive(&mut generate, device, &preload, resident.as_ref())
 }
 
 pub fn run(args: &ChatArgs) -> Result<(), CliError> {
@@ -214,7 +190,15 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let (tokenizer, stop_token) = match load_tokenizer(&args.checkpoint) {
+    let family = match ModelFamily::detect(&args.checkpoint) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let (tokenizer, stop_token) = match family.load_tokenizer(&args.checkpoint) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let context_rows = match family.context_rows(&args.checkpoint) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
@@ -223,22 +207,25 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         prompt: args.prompt.clone(),
         max_new_tokens: args.max_new_tokens,
         stop_token,
-        context_rows: capacity::CONTEXT_ROWS,
+        context_rows,
         selection,
+        render: family.render_options(),
     };
     let target = Target {
+        family,
         checkpoint: &args.checkpoint,
         backend: args.backend,
         select: args.select,
         numerics: args.numerics,
+        summation: summation_of(args.parallel_sum),
     };
-    run_target(&target, &mut |generate, device, _preload| {
+    run_target(&target, &mut |generate, device, _preload, _resident| {
         super::drive(&settings, &tokenizer, generate, device.backend)
     })
 }
 
 pub fn run_target(target: &Target<'_>, drive: &mut Driver<'_>) -> Result<(), CliError> {
-    let (checkpoint, plan) = match load_plan(target.checkpoint, target.numerics) {
+    let (checkpoint, plan) = match target.family.load_plan(target.checkpoint, target.numerics) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
@@ -256,9 +243,10 @@ pub fn run_target(target: &Target<'_>, drive: &mut Driver<'_>) -> Result<(), Cli
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
+            // The CPU reference reports no device memory: it draws on host memory.
             let budget = match capacity::budget(
                 &plan,
-                device.total_memory(),
+                host_available,
                 host_available,
                 device.kind().memory_model(),
             ) {
@@ -278,6 +266,7 @@ pub fn run_target(target: &Target<'_>, drive: &mut Driver<'_>) -> Result<(), Cli
                 HostStoreCapacity::new(budget.host_bytes),
                 capacity,
                 memory,
+                target.summation,
                 &DeviceReport::of("cpu", &device),
                 drive,
             )
@@ -341,6 +330,7 @@ fn run_rocm(
         HostStoreCapacity::new(budget.host_bytes),
         capacity,
         memory,
+        target.summation,
         &report,
         drive,
     )

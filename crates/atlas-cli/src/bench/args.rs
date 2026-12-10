@@ -7,8 +7,9 @@ use crate::chat::args::{ChatBackend, ChatNumerics};
 /// Greedy generation over a fixed prompt set, written to a JSON report.
 #[derive(Args, Debug)]
 pub struct BenchArgs {
-    /// DeepSeek-V4-Flash checkpoint directory (config.json, tokenizer.json and
-    /// model.safetensors.index.json).
+    /// Checkpoint directory (config.json, the tokenizer and
+    /// model.safetensors.index.json). The model family is read from the
+    /// `model_type` of config.json: DeepSeek-V4-Flash or Qwen4.
     #[arg(long)]
     pub checkpoint: PathBuf,
     #[arg(long, value_enum)]
@@ -18,6 +19,10 @@ pub struct BenchArgs {
     pub select: u32,
     #[arg(long, value_enum, default_value_t = ChatNumerics::F32)]
     pub numerics: ChatNumerics,
+    /// Add long reductions in the fixed parallel order instead of one
+    /// left-to-right chain (4-bit pack only; changes logits).
+    #[arg(long)]
+    pub parallel_sum: bool,
     /// Most tokens one answer may generate.
     #[arg(long, default_value_t = 96, value_parser = clap::value_parser!(u64).range(1..))]
     pub max_new_tokens: u64,

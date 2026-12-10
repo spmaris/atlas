@@ -1,5 +1,6 @@
 use std::{num::NonZeroUsize, path::PathBuf};
 
+use atlas_core::Summation;
 use atlas_runtime::{SamplingConfig, TokenSelection};
 use clap::{Args, ValueEnum};
 
@@ -24,8 +25,9 @@ pub enum ChatNumerics {
 
 #[derive(Args, Debug)]
 pub struct ChatArgs {
-    /// DeepSeek-V4-Flash checkpoint directory (config.json, tokenizer.json and
-    /// model.safetensors.index.json).
+    /// Checkpoint directory (config.json, the tokenizer and
+    /// model.safetensors.index.json). The model family is read from the
+    /// `model_type` of config.json: DeepSeek-V4-Flash or Qwen4.
     #[arg(long)]
     pub checkpoint: PathBuf,
     #[arg(long, value_enum)]
@@ -44,6 +46,10 @@ pub struct ChatArgs {
     pub prompt: Option<String>,
     #[arg(long, value_enum, default_value_t = ChatNumerics::F32)]
     pub numerics: ChatNumerics,
+    /// Add long reductions in the fixed parallel order instead of one
+    /// left-to-right chain (4-bit pack only; changes logits).
+    #[arg(long)]
+    pub parallel_sum: bool,
     /// Sample the next token with this temperature (default 1.0 once any
     /// sampling flag is given). Without a sampling flag the chat is greedy.
     #[arg(long)]
@@ -59,6 +65,15 @@ pub struct ChatArgs {
     /// Needs --temperature, --top-k or --top-p.
     #[arg(long)]
     pub seed: Option<u64>,
+}
+
+/// The summation order a `--parallel-sum` flag selects.
+pub(crate) const fn summation_of(parallel_sum: bool) -> Summation {
+    if parallel_sum {
+        Summation::Parallel
+    } else {
+        Summation::Sequential
+    }
 }
 
 impl ChatArgs {

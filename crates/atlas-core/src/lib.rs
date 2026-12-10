@@ -8,18 +8,24 @@ mod block_scaled_fp8;
 mod dtype;
 mod error;
 mod expert;
+mod grouped_attention;
 mod hyper_connection;
 mod id;
 mod latent_attention;
 mod latent_indexer;
 mod latent_window;
+mod low_rank_hyper_connection;
+mod member;
+mod ngram_embedding;
 mod normalization;
 mod numerics;
 mod plan;
 mod residual_streams;
+mod role_check;
 mod routing;
 mod scored_routing;
 mod tensor;
+mod token_mix;
 mod weight_group;
 
 pub use attention::{AttentionPlan, AttentionPlanError, DENSE_ATTENTION_ROLES, DenseAttentionPlan};
@@ -27,6 +33,7 @@ pub use block_scaled_fp8::{BLOCK_SCALED_FP8_BLOCK_EDGE, BlockScaledFp8Error, Blo
 pub use dtype::StoredDType;
 pub use error::PlanError;
 pub use expert::{ExpertPlan, ExpertPlanError, RoutingWeightPlacement, RoutingWeightSource};
+pub use grouped_attention::GroupedAttentionPlan;
 pub use hyper_connection::{
     HyperConnectionEpsilon, HyperConnectionPlan, HyperConnectionPlanError, StreamCollapsePlan,
 };
@@ -38,9 +45,13 @@ pub use latent_attention::{
     AttentionCompression, CompressorGeometry, LatentSinkAttentionPlan, RopePlan, YarnPlan,
 };
 pub use latent_indexer::IndexerGeometry;
+pub use low_rank_hyper_connection::LowRankHyperConnectionPlan;
+pub use member::{MemberError, MemberView};
+pub use ngram_embedding::{NgramEmbeddingPlan, NgramPlanError};
 pub use normalization::{NormalizationPlan, NormalizationPlanError, RmsNormalizationPlan};
 pub use numerics::{
-    DynamicBlockFp8Ue8m0Policy, NumericsPolicyError, OutputRounding, QuantizedInputPolicy,
+    ActivationPrecision, DynamicBlockFp8Ue8m0Policy, NumericsPolicyError, OutputRounding,
+    QuantizedInputPolicy, SUMMATION_GROUP, SUMMATION_LANES, Summation,
 };
 pub use plan::{
     ModelPlan, Operation, OperationKind, PlanExclusion, PlanExclusionReason, RoutedWeightGroups,
@@ -56,6 +67,7 @@ pub use scored_routing::{
 pub use tensor::{
     LogicalElementKind, PackedElementOrder, PackedTensorLayout, QuantizationMetadata, TensorSpec,
 };
+pub use token_mix::{TokenMixPlan, TokenMixPlanError};
 pub use weight_group::{
     HyperConnectionSite, TensorRole, WeightGroup, WeightGroupKind, WeightGroupMember,
 };

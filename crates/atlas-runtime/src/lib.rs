@@ -39,9 +39,10 @@ pub use device_store::{
 };
 pub use error::{
     ActivationRowsViewError, ActivationStoreError, DeferredSynchronizeFailure,
-    DeviceCleanupFailure, DeviceStoreError, GenerationError, HostStoreError, KvAttentionError,
-    KvCacheFailure, KvCacheStoreError, KvCacheViewError, LinearContract, ResidencyError,
-    RuntimeDeviceCapacityError, RuntimeError, SchedulerError,
+    DeviceCleanupFailure, DeviceStoreError, GenerationError, HostStoreError, InvalidGroupMember,
+    KvAttentionError, KvCacheFailure, KvCacheStoreError, KvCacheViewError, LinearContract,
+    ParallelSummationRequiresPack, Qwen4StateMismatch, ResidencyError, RuntimeDeviceCapacityError,
+    RuntimeError, SchedulerError,
 };
 pub use generation::{
     GenerationControl, GenerationObserver, GenerationOutcome, GenerationRequest, GenerationStep,
@@ -58,18 +59,20 @@ pub use residency::{
     ResidencyTransition, TierFailure, TierState,
 };
 pub use runtime::EmbeddingSource;
+pub use runtime::Qwen4State;
 pub use runtime::RequiredPreloadSummary;
 pub use runtime::RouterActionOutcome;
 pub use runtime::StageSynchronization;
 pub use runtime::WeightEvictionPolicy;
 pub use runtime::forward::{
-    ForwardOutcome, generation_kv_bytes, generation_kv_geometries, select_next_token,
+    ForwardOutcome, generation_kv_bytes, generation_kv_geometries, generation_state_bytes,
+    select_next_token,
 };
-pub use runtime::host_staging_bytes;
 pub use runtime::{
     ActivationEvictionOutcome, DeviceEvictionOutcome, HostEvictionOutcome, KvCacheEvictionOutcome,
     Runtime, RuntimeDeviceCapacity, SchedulerActionOutcome,
 };
+pub use runtime::{host_staging_bytes, routed_weight_bytes};
 pub use sampling::{
     SamplingConfig, SamplingError, TokenChoice, TokenSampler, TokenSelection, sample_token,
 };

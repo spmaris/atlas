@@ -7,15 +7,21 @@ mod activation_store;
 mod deferred_synchronize;
 mod device_store;
 mod generation;
+mod invalid_group_member;
 mod kv_attention;
 mod kv_cache_store;
+mod parallel_summation;
+mod qwen4_state;
 mod runtime;
 pub use self::activation_store::{ActivationRowsViewError, ActivationStoreError};
 pub use self::deferred_synchronize::DeferredSynchronizeFailure;
 pub use self::device_store::DeviceStoreError;
 pub use self::generation::GenerationError;
+pub use self::invalid_group_member::InvalidGroupMember;
 pub use self::kv_attention::KvAttentionError;
 pub use self::kv_cache_store::{KvCacheFailure, KvCacheStoreError, KvCacheViewError};
+pub use self::parallel_summation::ParallelSummationRequiresPack;
+pub use self::qwen4_state::Qwen4StateMismatch;
 pub use self::runtime::RuntimeError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

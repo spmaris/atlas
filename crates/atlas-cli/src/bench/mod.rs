@@ -10,20 +10,29 @@ mod tests;
 use std::{fs, io::Write, path::Path};
 
 pub use args::{BenchArgs, BenchCompareArgs};
+use atlas_core::Summation;
 use report::{Meta, Report, SCHEMA, Summary};
 
 use crate::{
     chat::{
-        args::ChatNumerics,
+        args::{ChatNumerics, summation_of},
         build::{self, DeviceReport, Target},
     },
     error::CliError,
+    model_family::ModelFamily,
 };
 
 fn numerics_name(numerics: ChatNumerics) -> &'static str {
     match numerics {
         ChatNumerics::F32 => "f32",
         ChatNumerics::Qat => "qat",
+    }
+}
+
+fn summation_name(summation: Summation) -> &'static str {
+    match summation {
+        Summation::Sequential => "sequential",
+        Summation::Parallel => "parallel",
     }
 }
 
@@ -44,7 +53,8 @@ fn build_report(
     args: &BenchArgs,
     source: &str,
     device: &DeviceReport,
-    required_weight_load_ms: f64,
+    [required_weight_load_ms, resident_weight_load_ms]: [f64; 2],
+    resident_weight_bytes: u64,
     runs: Vec<report::Run>,
 ) -> Report {
     let summary = Summary::from_runs(&runs, args.warmup_tokens);
@@ -54,6 +64,7 @@ fn build_report(
             atlas_version: env!("CARGO_PKG_VERSION").to_owned(),
             backend: device.backend.to_owned(),
             numerics: numerics_name(args.numerics).to_owned(),
+            summation: summation_name(summation_of(args.parallel_sum)).to_owned(),
             device_name: device.name.clone(),
             device_memory_bytes: device.total_memory_bytes,
             max_new_tokens: args.max_new_tokens,
@@ -62,6 +73,8 @@ fn build_report(
             prompt_source: source.to_owned(),
         },
         required_weight_load_ms,
+        resident_weight_load_ms,
+        resident_weight_bytes,
         runs,
         summary,
     }
@@ -86,42 +99,60 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let (tokenizer, stop_token) = match build::load_tokenizer(&args.checkpoint) {
+    let family = match ModelFamily::detect(&args.checkpoint) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let settings = run::settings(args, stop_token);
+    let (tokenizer, stop_token) = match family.load_tokenizer(&args.checkpoint) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let context_rows = match family.context_rows(&args.checkpoint) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let mut settings = run::settings(args, stop_token);
+    settings.context_rows = context_rows;
+    settings.render = family.render_options();
     let target = Target {
+        family,
         checkpoint: &args.checkpoint,
         backend: args.backend,
         select: args.select,
         numerics: args.numerics,
+        summation: summation_of(args.parallel_sum),
     };
     let mut finished: Option<Report> = None;
-    let driven = build::run_target(
-        &target,
-        &mut |generate, device, preload| match run::run_prompts(
-            &settings,
-            &tokenizer,
-            generate,
-            &set.prompts,
-            args.repeats,
-            args.warmup_tokens,
-        ) {
-            Ok(runs) => {
-                let required_weight_load_ms = stats::nanoseconds_to_ms(preload.elapsed_nanoseconds);
-                finished = Some(build_report(
-                    args,
-                    &set.source,
-                    device,
-                    required_weight_load_ms,
-                    runs,
-                ));
-                Ok(())
-            }
-            Err(error) => Err(error),
-        },
-    );
+    let driven =
+        build::run_target(
+            &target,
+            &mut |generate, device, preload, resident| match run::run_prompts(
+                &settings,
+                &tokenizer,
+                generate,
+                &set.prompts,
+                args.repeats,
+                args.warmup_tokens,
+            ) {
+                Ok(runs) => {
+                    let required_weight_load_ms =
+                        stats::nanoseconds_to_ms(preload.elapsed_nanoseconds);
+                    let resident_weight_load_ms =
+                        resident.map_or(0.0, |r| stats::nanoseconds_to_ms(r.elapsed_nanoseconds));
+                    let resident_weight_bytes = resident.map_or(0, |r| r.h2d_bytes);
+                    finished = Some(build_report(
+                        args,
+                        &set.source,
+                        device,
+                        [required_weight_load_ms, resident_weight_load_ms],
+                        resident_weight_bytes,
+                        runs,
+                    ));
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            },
+        );
     if let Err(error) = driven {
         return Err(error);
     }

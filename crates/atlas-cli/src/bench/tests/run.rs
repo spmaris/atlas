@@ -21,6 +21,7 @@ fn args() -> BenchArgs {
         backend: ChatBackend::Cpu,
         select: 0,
         numerics: ChatNumerics::F32,
+        parallel_sum: false,
         max_new_tokens: 4,
         prompts: None,
         repeats: 2,

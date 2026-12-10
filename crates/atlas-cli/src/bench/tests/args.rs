@@ -49,3 +49,27 @@ fn the_output_is_required_and_zero_repeats_or_tokens_are_refused() {
         assert!(parse(&arguments).is_err());
     }
 }
+
+#[test]
+fn parallel_sum_is_off_unless_asked_for() {
+    let base = [
+        "--checkpoint",
+        "/m",
+        "--backend",
+        "cpu",
+        "--output",
+        "/r.json",
+    ];
+    let off = match parse(&base) {
+        Ok(value) => value,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(!off.parallel_sum);
+    let mut flagged = base.to_vec();
+    flagged.push("--parallel-sum");
+    let on = match parse(&flagged) {
+        Ok(value) => value,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(on.parallel_sum);
+}

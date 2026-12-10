@@ -101,9 +101,7 @@ pub enum RuntimeError {
     RoutingExecutionBackendRequired { operation: usize },
     #[error("operation {operation} has invalid or unsupported routing metadata/input")]
     RoutingContract { operation: usize },
-    #[error(
-        "operation {operation} router host tensor {tensor:?} is {actual:?}, expected {expected:?}"
-    )]
+    #[error("operation {operation} router tensor {tensor:?} is {actual:?}, expected {expected:?}")]
     RouterHostTensorDType {
         operation: usize,
         tensor: TensorId,
@@ -121,9 +119,7 @@ pub enum RuntimeError {
     },
     #[error("operation {operation} cannot execute selected experts in this milestone")]
     RoutedExecutionBackendRequired { operation: usize },
-    #[error(
-        "selected-group preparation requires resolve_selected_weights for operation {operation}"
-    )]
+    #[error("selected preparation requires resolve_selected_weights for operation {operation}")]
     SelectedWeightResolutionRequired { operation: usize },
     #[error("operation {operation} failed score selection")]
     RoutingSelection {
@@ -161,8 +157,7 @@ pub enum RuntimeError {
         #[source]
         source: BackendError,
     },
-    /// At most one owner per attention intermediate is drained (11 for latent-sink
-    /// attention), so this chain is bounded.
+    /// At most one owner per attention intermediate is drained (11 for latent-sink attention), so this chain is bounded.
     #[error("attention cleanup failed after the primary failure")]
     AttentionCleanup {
         #[source]
@@ -390,14 +385,14 @@ pub enum RuntimeError {
         #[source]
         source: DeviceStoreError,
     },
-    #[error(
-        "device group {group:?} needs {required} bytes but only {available} bytes are available"
-    )]
+    #[error("device group {group:?} needs {required} bytes but {available} bytes are available")]
     InsufficientDeviceCapacity {
         group: WeightGroupId,
         required: u64,
         available: u64,
     },
+    #[error("resident routed groups need {required} bytes but {available} bytes are free")]
+    ResidentWeightsDoNotFit { required: u64, available: u64 },
     #[error(
         "device residency/store invariant failed for {group:?}: state {device:?}, allocations present {store_present}"
     )]
@@ -494,4 +489,10 @@ pub enum RuntimeError {
     },
     #[error(transparent)]
     DeferredSynchronize(DeferredSynchronizeFailure),
+    #[error(transparent)]
+    InvalidGroupMember(InvalidGroupMember),
+    #[error(transparent)]
+    Qwen4StateMismatch(Qwen4StateMismatch),
+    #[error(transparent)]
+    ParallelSummationRequiresPack(ParallelSummationRequiresPack),
 }

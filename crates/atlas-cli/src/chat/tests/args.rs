@@ -153,3 +153,20 @@ fn a_seed_alone_and_invalid_sampling_values_are_refused() {
     assert!(parse(&["--checkpoint", "/m", "--backend", "cpu", "--top-k", "0"]).is_err());
     assert!(parse(&["--checkpoint", "/m", "--backend", "cpu", "--seed", "x"]).is_err());
 }
+
+#[test]
+fn parallel_sum_is_a_flag_that_defaults_off() {
+    let base = ["--checkpoint", "/models/x", "--backend", "cpu"];
+    let off = match parse(&base) {
+        Ok(value) => value,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(!off.chat_args().parallel_sum);
+    let mut flagged = base.to_vec();
+    flagged.push("--parallel-sum");
+    let on = match parse(&flagged) {
+        Ok(value) => value,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(on.chat_args().parallel_sum);
+}

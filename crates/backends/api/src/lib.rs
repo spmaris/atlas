@@ -1,0 +1,128 @@
+#![allow(
+    clippy::question_mark,
+    reason = "Atlas requires explicit match-based Result propagation at subsystem boundaries"
+)]
+
+mod async_readback;
+mod attention;
+mod backend;
+mod block_scaled_e2m1;
+mod block_scaled_fp8;
+mod compressor_pool;
+mod device;
+mod device_copy;
+mod device_memory;
+mod elementwise;
+mod embedding;
+mod error;
+mod expert;
+mod gated_delta_net;
+mod glu_linear_gated_add;
+mod grouped_attention;
+mod hadamard_fp4;
+mod hyper_connection;
+mod indexer_score;
+mod latent_attention;
+mod linear;
+mod low_rank_hyper_connection;
+mod model_backend;
+mod ngram_embedding;
+mod ngram_hash;
+mod normalization;
+mod numerical;
+mod overlapped_compressor_pool;
+mod packed_f4;
+mod packed_routed_experts;
+mod prefix_attention;
+mod quantization;
+mod readback;
+mod rotary;
+mod rounded_elementwise;
+mod routing;
+mod row_gather;
+mod selection;
+mod sequential_linear;
+mod sequential_linear_group;
+mod summation_order;
+
+pub mod implementer;
+
+pub use async_readback::{AsyncF32ReadbackBackend, AsyncReadbackOperation};
+pub use attention::SingleTokenAttentionExecutionBackend;
+pub use backend::DeviceDiscovery;
+pub use block_scaled_e2m1::{BlockScaledE2m1LinearBackend, E2M1_BLOCK, E2M1_LANES};
+pub use block_scaled_fp8::{BlockScaledFp8Geometry, BlockScaledFp8LinearBackend};
+pub use compressor_pool::{CompressorPoolExecutionBackend, CompressorPoolGeometry};
+pub use device::{BackendKind, DeviceId, DeviceInfo, DeviceKind, DeviceSelection, MemoryModel};
+pub use device_copy::DeviceCopyExecutionBackend;
+pub use device_memory::{DeviceAllocation, DeviceMemoryBackend, DeviceMemoryOperation};
+pub use elementwise::ResidualExecutionBackend;
+pub use embedding::{
+    DeviceAllocationView, DeviceAllocationViewMut, EmbeddingExecutionBackend,
+    EmbeddingExecutionOperation,
+};
+pub use error::BackendError;
+pub use expert::{
+    GatedProductExecutionBackend, MultiplyExecutionBackend, ScaleExecutionBackend,
+    SiluExecutionBackend,
+};
+pub use gated_delta_net::{
+    GatedDeltaNetExecutionBackend, GatedDeltaNetGeometry, GatedDeltaNetInputs, GatedDeltaNetState,
+    GatedDeltaNetWeights,
+};
+pub use glu_linear_gated_add::GluLinearGatedAddBackend;
+pub use grouped_attention::{
+    GroupedAttentionCache, GroupedAttentionExecutionBackend, GroupedAttentionGeometry,
+    GroupedAttentionInputs, GroupedAttentionNorms,
+};
+pub use hadamard_fp4::{
+    FP4_QUANT_BLOCK, HadamardFp4ExecutionBackend, HadamardFp4Geometry, IndexerNumerics,
+    MAX_HADAMARD_ROW,
+};
+pub use hyper_connection::{
+    HyperConnectionExecutionBackend, HyperConnectionGeometry, StreamCollapseGeometry,
+};
+pub use indexer_score::{IndexerScoreExecutionBackend, IndexerScoreGeometry};
+pub use latent_attention::{
+    MAX_TAIL_ROTARY_PAIRS, SinkAttentionExecutionBackend, SinkAttentionGeometry,
+    TailRotaryExecutionBackend, TailRotaryGeometry, UnweightedRmsGeometry,
+    UnweightedRmsNormalizationExecutionBackend, YarnParameters,
+};
+pub use linear::{LinearExecutionBackend, LinearExecutionOperation, LinearGeometry, LinearSpan};
+pub use low_rank_hyper_connection::{
+    HyperInject, LowRankHyperConnectionExecutionBackend, LowRankHyperGeometry, LowRankHyperWeights,
+};
+pub use model_backend::ModelBackend;
+pub use ngram_embedding::{
+    NgramEmbeddingExecutionBackend, NgramEmbeddingGeometry, NgramEmbeddingWeights,
+};
+pub use ngram_hash::{NgramHashTables, ngram_row_indices};
+pub use normalization::RmsNormalizationExecutionBackend;
+pub use numerical::{
+    NumericalExecutionOperation, NumericalGeometryFailure, NumericalOperand, NumericalPrimitive,
+};
+pub use overlapped_compressor_pool::{
+    OverlappedCompressorPoolExecutionBackend, OverlappedCompressorPoolGeometry, PreviousPoolGroup,
+};
+pub use packed_f4::{PackedF4ExecutionBackend, PackedF4Geometry};
+pub use packed_routed_experts::{
+    MAX_PACKED_ROUTED_EXPERTS, PackedExpertViews, PackedMatrixViews, PackedRoutedExpertsBackend,
+};
+pub use prefix_attention::{PrefixAttentionExecutionBackend, PrefixAttentionGeometry};
+pub use quantization::{
+    ActivationQuantizationExecutionBackend, ActivationQuantizationGeometry,
+    Bf16RoundingExecutionBackend, Bf16RoundingGeometry, KvFakeQuantizationExecutionBackend,
+    KvFakeQuantizationGeometry,
+};
+pub use readback::BoundedF32ReadbackBackend;
+pub use rotary::{RotaryExecutionBackend, RotaryParameters};
+pub use rounded_elementwise::RoundedElementwiseExecutionBackend;
+pub use routing::{RouterReadbackOperation, RouterScoreReadbackBackend};
+pub use row_gather::{MAX_GATHER_ROWS, RowGatherExecutionBackend, RowGatherGeometry};
+pub use selection::select_device;
+pub use sequential_linear::SequentialLinearExecutionBackend;
+pub use sequential_linear_group::{
+    MAX_LINEAR_SEGMENTS, SequentialLinearGroupBackend, SequentialLinearSegment,
+    execute_segments_individually,
+};
+pub use summation_order::SummationOrderBackend;
