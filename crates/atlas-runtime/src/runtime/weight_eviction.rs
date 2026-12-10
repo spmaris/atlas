@@ -41,6 +41,9 @@ pub(super) struct WeightEvictionState {
     host_released: BTreeSet<WeightGroupId>,
     protected: BTreeSet<WeightGroupId>,
     order: EvictionOrder,
+    /// Every routed group is device resident and stays so: nothing routed is
+    /// a victim and decisions record no use.
+    routed_resident: bool,
 }
 
 impl WeightEvictionState {
@@ -318,7 +321,9 @@ impl<A> WeightResidency<A> {
         groups: impl IntoIterator<Item = WeightGroupId>,
     ) {
         self.eviction.protected = groups.into_iter().collect();
-        if self.eviction.policy == WeightEvictionPolicy::DecayedFrequency {
+        if self.eviction.policy == WeightEvictionPolicy::DecayedFrequency
+            && !self.eviction.routed_resident
+        {
             let state = &mut self.eviction;
             state.order.record_decision(
                 state
@@ -354,6 +359,14 @@ impl<A> WeightResidency<A> {
         bound
     }
 
+    pub(super) const fn routed_resident(&self) -> bool {
+        self.eviction.routed_resident
+    }
+
+    pub(super) const fn set_routed_resident(&mut self, resident: bool) {
+        self.eviction.routed_resident = resident;
+    }
+
     pub(super) fn clear_weight_protection(&mut self) {
         self.eviction.protected.clear();
     }
@@ -380,6 +393,9 @@ impl<A> WeightResidency<A> {
         wanted: WeightGroupId,
         chosen: &[WeightGroupId],
     ) -> Option<WeightGroupId> {
+        if self.eviction.routed_resident {
+            return None;
+        }
         let state = &self.eviction;
         let mut stale = Vec::new();
         let mut found = None;

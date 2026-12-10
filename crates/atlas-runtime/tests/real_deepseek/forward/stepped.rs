@@ -403,6 +403,11 @@ pub(super) fn run_stepped<B: ForwardBackend>(
                 slots = [slots[3].take(), None, None, None];
                 index += 1;
             }
+            OperationKind::TokenMix { .. } | OperationKind::NgramEmbedding { .. } => {
+                return Err(HarnessError::Forward {
+                    reason: "token-mix and n-gram operations are not executable",
+                });
+            }
             OperationKind::StreamCollapse
             | OperationKind::FinalNormalization
             | OperationKind::LanguageModelHead => {

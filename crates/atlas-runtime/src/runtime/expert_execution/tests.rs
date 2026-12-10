@@ -468,7 +468,7 @@ fn raw_normalized_and_unit_weights_have_distinct_literal_effects() {
         ] {
             let (_d, mut r, input, _) = fixture(80, ReferenceFaultPlan::new());
             let p = ok(ExpertPlan::new(2, 3, 0., source, placement));
-            r.plan = ok(ModelPlan::new(
+            r.plan = std::sync::Arc::new(ok(ModelPlan::new(
                 "expert",
                 r.plan.tensors().cloned().collect(),
                 r.plan.weight_groups().cloned().collect(),
@@ -486,7 +486,7 @@ fn raw_normalized_and_unit_weights_have_distinct_literal_effects() {
                     )
                     .with_expert_execution(p),
                 ],
-            ));
+            )));
             let decision = RoutingDecision::new(vec![ExpertSelection::new(
                 WeightGroupId::new(1),
                 0,

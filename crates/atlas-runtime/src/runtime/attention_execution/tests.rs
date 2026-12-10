@@ -165,7 +165,7 @@ fn primary_and_secondary_failures_remain_typed() {
 fn unsupported_architecture_is_not_executed_as_dense_attention() {
     let (_d, mut r) = fixture(80, ReferenceFaultPlan::new());
     let input = prepare(&mut r);
-    r.plan = ok(ModelPlan::new(
+    r.plan = std::sync::Arc::new(ok(ModelPlan::new(
         "unsupported",
         r.plan.tensors().cloned().collect(),
         r.plan.weight_groups().cloned().collect(),
@@ -173,7 +173,7 @@ fn unsupported_architecture_is_not_executed_as_dense_attention() {
             Operation::new(OperationKind::Embedding, vec![WeightGroupId::new(0)]),
             Operation::with_attention(0, WeightGroupId::new(1), AttentionPlan::Unsupported),
         ],
-    ));
+    )));
     let before = ok(r.device_memory.probe().timeline()).len();
     assert!(matches!(
         run(&mut r, input),

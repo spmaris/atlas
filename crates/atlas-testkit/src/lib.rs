@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! This crate is dev-only: other crates may list it solely under
 //! `[dev-dependencies]`.
 //!
@@ -10,6 +11,7 @@ pub mod deepseek_adapter_fixture;
 pub mod forward_fixture;
 pub mod hc_fixture;
 pub mod latent_fixture;
+pub mod qwen4_fixture;
 
 #[track_caller]
 pub fn ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {

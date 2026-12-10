@@ -96,3 +96,30 @@ pub fn host_staging_bytes(plan: &ModelPlan) -> Result<u64, RuntimeError> {
     }
     Ok(total)
 }
+
+/// Bytes of every routed weight group of the plan: what holding all experts
+/// resident on the device takes.
+pub fn routed_weight_bytes(plan: &ModelPlan) -> Result<u64, RuntimeError> {
+    let expected = match build_expected_groups(plan) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let mut routed = BTreeSet::new();
+    for operation in plan.operations() {
+        if let Some(groups) = operation.routed_weight_groups() {
+            routed.extend(groups.candidates());
+        }
+    }
+    let mut total = 0_u64;
+    for group in routed {
+        let bytes = match expected.get(&group) {
+            Some(value) => value.byte_len,
+            None => return Err(RuntimeError::UnknownWeightGroup { group }),
+        };
+        total = match total.checked_add(bytes) {
+            Some(value) => value,
+            None => return Err(RuntimeError::GroupByteLengthOverflow { group }),
+        };
+    }
+    Ok(total)
+}

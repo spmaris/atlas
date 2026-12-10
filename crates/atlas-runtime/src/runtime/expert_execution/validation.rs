@@ -41,10 +41,23 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             None => return Err(contract(operation)),
         };
         for t in &expected.tensors {
-            let spec = match self.plan.tensor(t.id) {
+            let stored_spec = match self.plan.tensor(t.id) {
                 Some(v) => v,
                 None => return Err(contract(operation)),
             };
+            let member = match self
+                .plan
+                .weight_group(group)
+                .and_then(|g| g.members().find(|m| m.tensor() == t.id))
+            {
+                Some(v) => v,
+                None => return Err(contract(operation)),
+            };
+            let view = match member.resolve(stored_spec) {
+                Ok(v) => v,
+                Err(_) => return Err(contract(operation)),
+            };
+            let spec = view.spec();
             let a = match stored.tensor(t.id) {
                 Some(v) => v,
                 None => return Err(contract(operation)),

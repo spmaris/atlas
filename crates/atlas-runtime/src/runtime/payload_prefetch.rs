@@ -157,7 +157,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         }
         let mut budget = self.weights.host_admission_bound(wanted);
         let mut selected: Vec<(WeightGroupId, usize)> = Vec::new();
-        let mut tasks: Vec<(String, u64)> = Vec::new();
+        let mut tasks: Vec<ReadJob> = Vec::new();
         for group in groups {
             let Some(expected) = self.weights.expected_groups.get(group) else {
                 break;
@@ -173,7 +173,14 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             };
             selected.push((*group, expected.tensors.len()));
             for tensor in &expected.tensors {
-                tasks.push((tensor.logical_name.clone(), tensor.byte_len));
+                tasks.push(ReadJob {
+                    name: tensor.logical_name.clone(),
+                    tensor_byte_len: tensor.tensor_byte_len,
+                    byte_offset: tensor.byte_offset,
+                    byte_len: tensor.byte_len,
+                    shape: tensor.shape.clone(),
+                    buffer: None,
+                });
             }
         }
         if tasks.len() < 2 {
@@ -186,10 +193,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let reads = tasks.len();
         let jobs: Vec<ReadJob> = tasks
             .into_iter()
-            .map(|(name, byte_len)| ReadJob {
-                buffer: self.payloads.pool.take(byte_len),
-                name,
-                byte_len,
+            .map(|job| ReadJob {
+                buffer: self.payloads.pool.take(job.byte_len),
+                ..job
             })
             .collect();
         match self.payloads.readers.submit(jobs) {

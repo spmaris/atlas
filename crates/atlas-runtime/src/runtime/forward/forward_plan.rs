@@ -21,6 +21,14 @@ where
         if operation_count == 0 {
             return Err(RuntimeError::ForwardContract);
         }
+        for (position, operation) in self.plan.operations().iter().enumerate() {
+            if operation_is_qwen4_kind(operation) {
+                return Err(RuntimeError::UnsupportedOperation {
+                    operation: position,
+                    kind: operation.kind().clone(),
+                });
+            }
+        }
         let stop = if prefill {
             self.plan
                 .operations()
@@ -46,6 +54,12 @@ where
                 None => return Err(RuntimeError::ForwardContract),
             };
             match kind {
+                OperationKind::TokenMix { .. } | OperationKind::NgramEmbedding { .. } => {
+                    return Err(RuntimeError::UnsupportedOperation {
+                        operation: index,
+                        kind,
+                    });
+                }
                 OperationKind::Embedding => {
                     if index != 0 || slots[0].is_some() || slots[1].is_some() {
                         return Err(RuntimeError::ForwardContract);

@@ -11,11 +11,11 @@ pub struct RequiredPreloadSummary {
     pub elapsed_nanoseconds: u128,
 }
 
-struct PreloadItem {
-    group: WeightGroupId,
-    operation_index: usize,
-    host: bool,
-    device: bool,
+pub(super) struct PreloadItem {
+    pub(super) group: WeightGroupId,
+    pub(super) operation_index: usize,
+    pub(super) host: bool,
+    pub(super) device: bool,
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
@@ -39,10 +39,35 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
+        let summary = match self.load_preload_items(&items, execution, false, started) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        tracing::info!(
+            groups = summary.groups,
+            checkpoint_bytes = summary.checkpoint_bytes,
+            h2d_bytes = summary.h2d_bytes,
+            elapsed_nanoseconds = summary.elapsed_nanoseconds,
+            "required weight preload summary"
+        );
+        Ok(summary)
+    }
+
+    /// Loads `items` in batches that fit the host store: each batch's host
+    /// payloads are read through the reader pool, then every item is brought
+    /// to the tiers it needs. With `release_host` an item's host copy is freed
+    /// once its device copy is resident, so the next batch has the room.
+    pub(super) fn load_preload_items(
+        &mut self,
+        items: &[PreloadItem],
+        execution: atlas_core::ExecutionContext,
+        release_host: bool,
+        started: Instant,
+    ) -> Result<RequiredPreloadSummary, RuntimeError> {
         let mut measurements = crate::PreparationMeasurements::default();
         let mut next = 0;
         while next < items.len() {
-            let end = self.preload_batch_end(&items, next);
+            let end = self.preload_batch_end(items, next);
             let batch = &items[next..end];
             let host_groups: Vec<WeightGroupId> = batch
                 .iter()
@@ -69,23 +94,36 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                         Err(error) => return Err(error),
                     }
                 }
+                if release_host {
+                    match self.release_host_group_if_resident(item.group) {
+                        Ok(()) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
             }
             next = end;
         }
-        let summary = RequiredPreloadSummary {
+        Ok(RequiredPreloadSummary {
             groups: items.len() as u64,
             checkpoint_bytes: measurements.checkpoint_bytes,
             h2d_bytes: measurements.h2d_bytes,
             elapsed_nanoseconds: started.elapsed().as_nanos(),
-        };
-        tracing::info!(
-            groups = summary.groups,
-            checkpoint_bytes = summary.checkpoint_bytes,
-            h2d_bytes = summary.h2d_bytes,
-            elapsed_nanoseconds = summary.elapsed_nanoseconds,
-            "required weight preload summary"
-        );
-        Ok(summary)
+        })
+    }
+
+    fn release_host_group_if_resident(&mut self, group: WeightGroupId) -> Result<(), RuntimeError> {
+        let host_resident = self
+            .weights
+            .residency
+            .state(group)
+            .is_some_and(|state| state.host() == TierState::Resident);
+        if host_resident {
+            match self.release_host_group(group) {
+                Ok(_) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
     }
 
     fn required_preload_items(

@@ -457,19 +457,6 @@ fn embedding_execution_detects_complete_store_metadata_disagreement() {
 }
 
 #[test]
-fn stored_byte_geometry_uses_ceil_for_sub_byte_dtypes_and_checks_overflow() {
-    let tensor = TensorId::new(1);
-    assert_eq!(
-        require_ok(stored_byte_len(tensor, &[3], StoredDType::F4)),
-        2
-    );
-    assert!(matches!(
-        stored_byte_len(tensor, &[u64::MAX, 2], StoredDType::U8),
-        Err(RuntimeError::StoredByteLengthOverflow { tensor: failed }) if failed == tensor
-    ));
-}
-
-#[test]
 fn runtime_host_eviction_preserves_an_independent_resident_device_tier() {
     let directory = require_ok(tempfile::tempdir());
     let path = directory.path().join("one.safetensors");

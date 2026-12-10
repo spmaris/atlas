@@ -27,6 +27,8 @@ pub enum GenerationError {
     },
     #[error("KV caches need {requested} bytes but only {available} bytes are available")]
     KvCapacity { requested: u64, available: u64 },
+    #[error("the sequence needs {rows} rows but the model attends over at most {limit}")]
+    ContextLimit { rows: u64, limit: u64 },
     #[error("generation accounting overflowed while summing {quantity}")]
     AccountingOverflow { quantity: &'static str },
     #[error("creating the KV cache of layer {layer} failed")]
@@ -36,6 +38,12 @@ pub enum GenerationError {
         primary: Box<RuntimeError>,
         cleanup: Option<Box<RuntimeError>>,
         additional_cleanup_failures: u64,
+    },
+    #[error("creating the Qwen4 sequence state failed")]
+    StateCreation {
+        #[source]
+        primary: Box<RuntimeError>,
+        cleanup: Option<Box<RuntimeError>>,
     },
     #[error("generation failed at position {position} after {completed_steps} completed steps")]
     StepFailed {

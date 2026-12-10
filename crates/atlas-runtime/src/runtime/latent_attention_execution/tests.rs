@@ -716,7 +716,7 @@ fn measurements_cover_every_backend_call() {
 fn dense_attention_plans_are_untouched_by_latent_sink_dispatch() {
     let (_t, mut r) = setup(0, ReferenceFaultPlan::new(), ACTIVATION_CAPACITY);
     let input = prepare(&mut r);
-    r.plan = ok(ModelPlan::new(
+    r.plan = std::sync::Arc::new(ok(ModelPlan::new(
         "unsupported",
         r.plan.tensors().cloned().collect(),
         r.plan.weight_groups().cloned().collect(),
@@ -724,7 +724,7 @@ fn dense_attention_plans_are_untouched_by_latent_sink_dispatch() {
             Operation::new(OperationKind::Embedding, vec![WeightGroupId::new(0)]),
             Operation::with_attention(0, WeightGroupId::new(1), AttentionPlan::Unsupported),
         ],
-    ));
+    )));
     assert!(matches!(
         run(&mut r, input, 0),
         Err(RuntimeError::AttentionContract { operation: 1 })

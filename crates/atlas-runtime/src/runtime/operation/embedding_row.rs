@@ -55,7 +55,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        let (name, table_bytes, tensor_id, row_bytes) = match embedding_plan_tensor(
+        let (name, table_bytes, table_offset, tensor_id, row_bytes) = match embedding_plan_tensor(
             &self.weights.expected_groups,
             operation_index,
             token,
@@ -64,7 +64,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok((_, tensor)) => match stored_row_bytes(tensor) {
                 Ok(row_bytes) => (
                     tensor.logical_name.clone(),
-                    tensor.byte_len,
+                    tensor.tensor_byte_len,
+                    tensor.byte_offset,
                     tensor.id,
                     row_bytes,
                 ),
@@ -74,7 +75,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         };
         // `embedding_plan_tensor` checked `token < vocabulary`, and the table
         // length equals `vocabulary * row_bytes`, so this cannot overflow.
-        let offset = token.value().saturating_mul(row_bytes);
+        let offset = table_offset.saturating_add(token.value().saturating_mul(row_bytes));
         let bytes = match self.payloads.checkpoint.read_tensor_range_exact(
             &name,
             table_bytes,

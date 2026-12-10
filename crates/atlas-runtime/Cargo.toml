@@ -11,18 +11,18 @@ rocm = ["atlas-backend-rocm/rocm"]
 
 [dependencies]
 atlas-checkpoint = { path = "../atlas-checkpoint" }
-atlas-backend = { path = "../atlas-backend" }
+atlas-backend = { path = "../backends/api" }
 atlas-core = { path = "../atlas-core" }
 thiserror.workspace = true
 tracing = { workspace = true }
 
 [dev-dependencies]
-atlas-backend-rocm = { path = "../atlas-backend-rocm" }
-atlas-backend-cpu = { path = "../atlas-backend-cpu" }
+atlas-backend-rocm = { path = "../backends/rocm" }
+atlas-backend-cpu = { path = "../backends/cpu" }
 atlas-oracle = { path = "../atlas-oracle" }
 atlas-testkit = { path = "../atlas-testkit" }
 tracing-subscriber.workspace = true
-atlas-models = { path = "../atlas-models" }
+atlas-models = { path = "../models/registry" }
 serde_json.workspace = true
 tempfile.workspace = true
 

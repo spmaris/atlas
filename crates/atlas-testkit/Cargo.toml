@@ -9,8 +9,8 @@ publish = false
 [dependencies]
 atlas-core = { path = "../atlas-core" }
 atlas-checkpoint = { path = "../atlas-checkpoint" }
-atlas-backend = { path = "../atlas-backend" }
-atlas-models = { path = "../atlas-models" }
+atlas-backend = { path = "../backends/api" }
+atlas-models = { path = "../models/registry" }
 atlas-oracle = { path = "../atlas-oracle" }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

@@ -8,8 +8,11 @@ mod caches;
 mod kv_sizing;
 #[cfg(test)]
 mod prefill_tests;
+mod qwen4_run;
+mod qwen4_sizing;
 pub(in crate::runtime::forward) use self::caches::LayerCaches;
 pub use self::kv_sizing::{generation_kv_bytes, generation_kv_geometries};
+pub use self::qwen4_sizing::generation_state_bytes;
 
 struct AlwaysContinue;
 
@@ -49,6 +52,70 @@ fn totals(steps: &[GenerationStep]) -> Result<(u64, u64), GenerationError> {
         };
     }
     Ok((checkpoint, h2d))
+}
+
+/// What a generation run leaves behind once its state is released.
+struct Finished {
+    looped: Result<(GenerationStopReason, u64), (u64, RuntimeError)>,
+    cleanup: Option<Box<RuntimeError>>,
+    additional: u64,
+    tokens: Vec<TokenId>,
+    steps: Vec<GenerationStep>,
+    prompt_tokens: u64,
+    kv_cache_bytes: u64,
+    started: Instant,
+}
+
+fn conclude(finished: Finished) -> Result<GenerationOutcome, RuntimeError> {
+    let Finished {
+        looped,
+        cleanup,
+        additional,
+        tokens,
+        steps,
+        prompt_tokens,
+        kv_cache_bytes,
+        started,
+    } = finished;
+    let completed_steps = match u64::try_from(steps.len()) {
+        Ok(value) => value,
+        Err(_) => {
+            return Err(failure(GenerationError::AccountingOverflow {
+                quantity: "completed steps",
+            }));
+        }
+    };
+    match (looped, cleanup) {
+        (Err((position, primary)), cleanup) => Err(failure(GenerationError::StepFailed {
+            completed_steps,
+            position,
+            primary: Box::new(primary),
+            cleanup,
+            additional_cleanup_failures: additional,
+        })),
+        (Ok(_), Some(first)) => Err(failure(GenerationError::CacheEviction {
+            completed_steps,
+            first,
+            additional_failures: additional,
+        })),
+        (Ok((stop_reason, prompt_nanoseconds)), None) => {
+            let (checkpoint_bytes, h2d_bytes) = match totals(&steps) {
+                Ok(value) => value,
+                Err(error) => return Err(failure(error)),
+            };
+            Ok(GenerationOutcome {
+                tokens,
+                steps,
+                stop_reason,
+                prompt_tokens,
+                prompt_nanoseconds,
+                checkpoint_bytes,
+                h2d_bytes,
+                kv_cache_bytes,
+                total_nanoseconds: started.elapsed().as_nanos(),
+            })
+        }
+    }
 }
 
 impl<B> Runtime<B>
@@ -162,6 +229,14 @@ where
                 }));
             }
         };
+        if plan_is_qwen4_kind(&self.plan) {
+            return self.run_qwen4_generation(
+                request,
+                observer,
+                started,
+                (prompt_tokens, count, length),
+            );
+        }
         let plan = match self.plan_generation_caches(rows) {
             Ok(value) => value,
             Err(error) => return Err(failure(error)),
@@ -192,45 +267,16 @@ where
         };
         let looped = self.generation_loop(request, observer, &caches, &mut tokens, &mut steps);
         let (cleanup, additional) = self.evict_generation_caches(&caches);
-        let completed_steps = match u64::try_from(steps.len()) {
-            Ok(value) => value,
-            Err(_) => {
-                return Err(failure(GenerationError::AccountingOverflow {
-                    quantity: "completed steps",
-                }));
-            }
-        };
-        match (looped, cleanup) {
-            (Err((position, primary)), cleanup) => Err(failure(GenerationError::StepFailed {
-                completed_steps,
-                position,
-                primary: Box::new(primary),
-                cleanup,
-                additional_cleanup_failures: additional,
-            })),
-            (Ok(_), Some(first)) => Err(failure(GenerationError::CacheEviction {
-                completed_steps,
-                first,
-                additional_failures: additional,
-            })),
-            (Ok((stop_reason, prompt_nanoseconds)), None) => {
-                let (checkpoint_bytes, h2d_bytes) = match totals(&steps) {
-                    Ok(value) => value,
-                    Err(error) => return Err(failure(error)),
-                };
-                Ok(GenerationOutcome {
-                    tokens,
-                    steps,
-                    stop_reason,
-                    prompt_tokens,
-                    prompt_nanoseconds,
-                    checkpoint_bytes,
-                    h2d_bytes,
-                    kv_cache_bytes: plan.bytes,
-                    total_nanoseconds: started.elapsed().as_nanos(),
-                })
-            }
-        }
+        conclude(Finished {
+            looped,
+            cleanup,
+            additional,
+            tokens,
+            steps,
+            prompt_tokens,
+            kv_cache_bytes: plan.bytes,
+            started,
+        })
     }
 
     /// Prefills the prompt, then runs every generation step. An error carries

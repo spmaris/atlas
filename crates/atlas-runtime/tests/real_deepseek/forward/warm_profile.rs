@@ -292,7 +292,10 @@ fn profile_token<B: ForwardBackend>(
                 slots = [slots[1].take(), None, None, None];
                 (label, None, 1)
             }
-            OperationKind::SparseExperts { .. } | OperationKind::Residual { .. } => {
+            OperationKind::SparseExperts { .. }
+            | OperationKind::Residual { .. }
+            | OperationKind::TokenMix { .. }
+            | OperationKind::NgramEmbedding { .. } => {
                 return Err(HarnessError::Forward {
                     reason: "an operation kind outside the hyper-connection plan order",
                 });

@@ -137,9 +137,15 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 None => {
                     let wait_started = Instant::now();
                     let recycled = self.payloads.pool.take(tensor.byte_len);
-                    let serial = self.payloads.checkpoint.read_tensor_payload_exact_into(
+                    let range = atlas_checkpoint::PayloadRangeRequest {
+                        offset: tensor.byte_offset,
+                        length: tensor.byte_len,
+                        shape: &tensor.shape,
+                    };
+                    let serial = self.payloads.checkpoint.read_tensor_payload_range_into(
                         &tensor.logical_name,
-                        tensor.byte_len,
+                        tensor.tensor_byte_len,
+                        range,
                         recycled,
                     );
                     crate::observability::add_elapsed(
@@ -339,32 +345,6 @@ fn fail_committed_host_load(
     }
 }
 
-pub(super) fn stored_byte_len(
-    tensor: TensorId,
-    shape: &[u64],
-    dtype: StoredDType,
-) -> Result<u64, RuntimeError> {
-    let mut elements = 1_u64;
-    for dimension in shape {
-        elements = match elements.checked_mul(*dimension) {
-            Some(value) => value,
-            None => return Err(RuntimeError::StoredByteLengthOverflow { tensor }),
-        };
-    }
-    let bits = match elements.checked_mul(u64::from(dtype.bits_per_element())) {
-        Some(value) => value,
-        None => return Err(RuntimeError::StoredByteLengthOverflow { tensor }),
-    };
-    let whole_bytes = bits / 8;
-    if bits % 8 == 0 {
-        return Ok(whole_bytes);
-    }
-    match whole_bytes.checked_add(1) {
-        Some(value) => Ok(value),
-        None => Err(RuntimeError::StoredByteLengthOverflow { tensor }),
-    }
-}
-
 pub(super) fn build_expected_groups(
     plan: &ModelPlan,
 ) -> Result<BTreeMap<WeightGroupId, ExpectedWeightGroup>, RuntimeError> {
@@ -394,11 +374,22 @@ pub(super) fn build_expected_groups(
                     });
                 }
             };
-            let tensor_bytes =
-                match stored_byte_len(tensor.id(), tensor.shape(), tensor.stored_dtype()) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+            let view = match member.resolve(tensor) {
+                Ok(value) => value,
+                Err(atlas_core::MemberError::ByteLengthOverflow) => {
+                    return Err(RuntimeError::StoredByteLengthOverflow { tensor: tensor_id });
+                }
+                Err(source) => {
+                    return Err(RuntimeError::InvalidGroupMember(
+                        crate::InvalidGroupMember {
+                            group: group_id,
+                            tensor: tensor_id,
+                            source,
+                        },
+                    ));
+                }
+            };
+            let tensor_bytes = view.byte_len();
             byte_len = match byte_len.checked_add(tensor_bytes) {
                 Some(value) => value,
                 None => {
@@ -409,9 +400,11 @@ pub(super) fn build_expected_groups(
                 id: tensor.id(),
                 logical_name: tensor.name().to_owned(),
                 byte_len: tensor_bytes,
+                byte_offset: view.byte_offset(),
+                tensor_byte_len: view.tensor_byte_len(),
                 role: member.role(),
                 stored_dtype: tensor.stored_dtype(),
-                shape: tensor.shape().to_vec(),
+                shape: view.shape().to_vec(),
             });
         }
         let previous = expected_groups.insert(

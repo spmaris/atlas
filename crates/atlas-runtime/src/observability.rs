@@ -342,6 +342,10 @@ impl TokenExecution {
             1,
             &mut s.measurement_saturated,
         );
+        self.hit(source);
+    }
+    pub(crate) fn hit(&mut self, source: WeightSource) {
+        let s = &mut self.summary;
         let count = match source {
             WeightSource::DeviceResidentHit => &mut s.vram_hits,
             WeightSource::HostResidentHit => &mut s.ram_hits,

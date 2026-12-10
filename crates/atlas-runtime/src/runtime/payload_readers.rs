@@ -15,7 +15,8 @@ use std::{
 };
 
 use atlas_checkpoint::{
-    CheckpointError, CheckpointIndex, OwnedTensorPayload, PayloadBuffer, PayloadReadTiming,
+    CheckpointError, CheckpointIndex, OwnedTensorPayload, PayloadBuffer, PayloadRangeRequest,
+    PayloadReadTiming,
 };
 
 /// Reader threads. Eight is enough to saturate an NVMe device (measured: 6
@@ -31,7 +32,12 @@ type Reply = Sender<(usize, PayloadRead)>;
 
 pub(super) struct ReadJob {
     pub(super) name: String,
+    /// Bytes of the whole checkpoint tensor.
+    pub(super) tensor_byte_len: u64,
+    pub(super) byte_offset: u64,
+    /// Bytes of the member, which is also the buffer size wanted.
     pub(super) byte_len: u64,
+    pub(super) shape: Vec<u64>,
     pub(super) buffer: Option<PayloadBuffer>,
 }
 
@@ -137,13 +143,21 @@ fn reader_loop(checkpoint: &CheckpointIndex, receiver: &Mutex<Receiver<QueuedJob
         };
         let ReadJob {
             name,
+            tensor_byte_len,
+            byte_offset,
             byte_len,
+            shape,
             buffer,
         } = job;
         // A panicking read must not kill the thread: queued jobs would then
         // have no reader and their batch would never complete.
         let read = match catch_unwind(AssertUnwindSafe(|| {
-            checkpoint.read_tensor_payload_exact_into(&name, byte_len, buffer)
+            let range = PayloadRangeRequest {
+                offset: byte_offset,
+                length: byte_len,
+                shape: &shape,
+            };
+            checkpoint.read_tensor_payload_range_into(&name, tensor_byte_len, range, buffer)
         })) {
             Ok(value) => value,
             Err(_) => Err(CheckpointError::PayloadReaderPanicked { tensor: name }),
