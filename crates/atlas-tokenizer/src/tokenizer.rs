@@ -13,6 +13,7 @@ use crate::{
     },
     error::TokenizerError,
     pre_tokenizer::pre_tokenize,
+    prompt::PromptSegment,
 };
 
 pub(crate) enum DecodeEntry {
@@ -95,18 +96,67 @@ impl Tokenizer {
         for piece in self.added.split(text) {
             match piece {
                 Piece::Token(id) => ids.push(id),
-                Piece::Text(inner) => {
-                    let words = match pre_tokenize(&self.patterns, inner) {
-                        Ok(words) => words,
-                        Err(error) => return Err(error),
-                    };
-                    for word in words {
-                        self.bpe.encode_word(word.as_bytes(), &mut ids);
+                Piece::Text(inner) => match self.encode_ordinary(inner, &mut ids) {
+                    Ok(()) => {}
+                    Err(error) => return Err(error),
+                },
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Encodes `text` as ordinary text only: added and special tokens are not
+    /// matched, like `split_special_tokens=True` in `transformers`.
+    pub fn encode_plain(&self, text: &str) -> Result<Vec<u32>, TokenizerError> {
+        let mut ids = Vec::new();
+        match self.encode_ordinary(text, &mut ids) {
+            Ok(()) => Ok(ids),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Template segments match added tokens, content segments never do. Text
+    /// between tokens is tokenised as one run across segment boundaries, so
+    /// input without control-token text gets the ids [`Tokenizer::encode`]
+    /// gives the joined string.
+    pub fn encode_segments(&self, segments: &[PromptSegment]) -> Result<Vec<u32>, TokenizerError> {
+        let mut ids = Vec::new();
+        let mut run = String::new();
+        for segment in segments {
+            match segment {
+                PromptSegment::Content(text) => run.push_str(text),
+                PromptSegment::Template(text) => {
+                    for piece in self.added.split(text) {
+                        match piece {
+                            Piece::Text(inner) => run.push_str(inner),
+                            Piece::Token(id) => {
+                                match self.encode_ordinary(&run, &mut ids) {
+                                    Ok(()) => {}
+                                    Err(error) => return Err(error),
+                                }
+                                run.clear();
+                                ids.push(id);
+                            }
+                        }
                     }
                 }
             }
         }
-        Ok(ids)
+        match self.encode_ordinary(&run, &mut ids) {
+            Ok(()) => Ok(ids),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn encode_ordinary(&self, text: &str, ids: &mut Vec<u32>) -> Result<(), TokenizerError> {
+        let words = match pre_tokenize(&self.patterns, text) {
+            Ok(words) => words,
+            Err(error) => return Err(error),
+        };
+        for word in words {
+            self.bpe.encode_word(word.as_bytes(), ids);
+        }
+        Ok(())
     }
 
     pub fn token_id(&self, token: &str) -> Option<u32> {

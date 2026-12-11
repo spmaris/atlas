@@ -1,5 +1,7 @@
 use atlas_core::TokenId;
-use atlas_tokenizer::{ChatMessage, ChatRenderOptions, Tokenizer, render_chat};
+#[cfg(test)]
+use atlas_tokenizer::render_chat;
+use atlas_tokenizer::{ChatMessage, ChatRenderOptions, Tokenizer, render_chat_segments};
 
 use crate::error::CliError;
 
@@ -41,6 +43,7 @@ impl Conversation {
         self.messages.pop();
     }
 
+    #[cfg(test)]
     pub fn render(&self) -> Result<String, CliError> {
         match render_chat(&self.messages, &self.options) {
             Ok(text) => Ok(text),
@@ -49,11 +52,11 @@ impl Conversation {
     }
 
     pub fn prompt_tokens(&self, tokenizer: &Tokenizer) -> Result<Vec<TokenId>, CliError> {
-        let text = match self.render() {
+        let segments = match render_chat_segments(&self.messages, &self.options) {
             Ok(value) => value,
-            Err(error) => return Err(error),
+            Err(source) => return Err(CliError::ChatTemplate(source)),
         };
-        match tokenizer.encode(&text) {
+        match tokenizer.encode_segments(&segments) {
             Ok(ids) => Ok(ids
                 .into_iter()
                 .map(|id| TokenId::new(u64::from(id)))

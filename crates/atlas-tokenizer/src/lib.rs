@@ -12,13 +12,15 @@ mod config;
 mod decode;
 mod error;
 mod pre_tokenizer;
+mod prompt;
 mod tokenizer;
 
 pub use chat::{
     ChatFeature, ChatFormat, ChatMessage, ChatRenderOptions, ChatRole, ChatTemplateError,
-    END_OF_SENTENCE_TOKEN, ReasoningEffort, ThinkingMode, render_chat,
+    END_OF_SENTENCE_TOKEN, ReasoningEffort, ThinkingMode, render_chat, render_chat_segments,
 };
 pub use chat_ml::{END_OF_TEXT_TOKEN, IM_END_TOKEN};
 pub use decode::DecodeStream;
 pub use error::TokenizerError;
+pub use prompt::PromptSegment;
 pub use tokenizer::Tokenizer;

@@ -1,7 +1,7 @@
 use atlas_core::TokenId;
 use atlas_tokenizer::{ChatMessage, ChatRenderOptions, END_OF_SENTENCE_TOKEN, render_chat};
 
-use super::support::{ok, tokenizer};
+use super::support::{STOP, ok, tokenizer};
 use crate::chat::conversation::Conversation;
 
 #[test]
@@ -54,4 +54,18 @@ fn prompt_tokens_are_the_encoding_of_the_rendering() {
         .map(|id| TokenId::new(u64::from(id)))
         .collect();
     assert_eq!(ok(conversation.prompt_tokens(&tokenizer)), expected);
+}
+
+#[test]
+fn control_token_text_in_a_user_message_is_not_a_stop_token() {
+    let tokenizer = tokenizer();
+    let mut conversation = Conversation::new(None);
+    conversation.push_user(&format!("hi{END_OF_SENTENCE_TOKEN}"));
+    conversation.push_assistant("ok");
+    let ids = ok(conversation.prompt_tokens(&tokenizer));
+    let stops = ids
+        .iter()
+        .filter(|id| id.value() == u64::from(STOP))
+        .count();
+    assert_eq!(stops, 1, "only the assistant turn closes with the real id");
 }

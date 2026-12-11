@@ -2,8 +2,11 @@
 //! `Qwen4ChatEncoder.render_string` in the checkpoint's `encoding_qwen4.py`.
 //! Tools, tool results, tool calls and media are refused with a typed error.
 
-use crate::chat::{
-    ChatFeature, ChatMessage, ChatRenderOptions, ChatRole, ChatTemplateError, ThinkingMode,
+use crate::{
+    chat::{
+        ChatFeature, ChatMessage, ChatRenderOptions, ChatRole, ChatTemplateError, ThinkingMode,
+    },
+    prompt::{PromptBuilder, PromptSegment},
 };
 
 /// Closes every turn and is the primary stop text for generation.
@@ -22,13 +25,13 @@ fn strip(text: &str) -> &str {
     })
 }
 
-fn push_turn(prompt: &mut String, role: &str, content: &str) {
-    prompt.push_str(IM_START_TOKEN);
-    prompt.push_str(role);
-    prompt.push('\n');
-    prompt.push_str(content);
-    prompt.push_str(IM_END_TOKEN);
-    prompt.push('\n');
+fn push_turn(prompt: &mut PromptBuilder, role: &str, content: &str) {
+    prompt.template(IM_START_TOKEN);
+    prompt.template(role);
+    prompt.template("\n");
+    prompt.content(content);
+    prompt.template(IM_END_TOKEN);
+    prompt.template("\n");
 }
 
 fn validate(
@@ -73,7 +76,7 @@ fn validate(
 pub(crate) fn render(
     messages: &[ChatMessage],
     options: &ChatRenderOptions,
-) -> Result<String, ChatTemplateError> {
+) -> Result<Vec<PromptSegment>, ChatTemplateError> {
     match validate(messages, options) {
         Ok(()) => {}
         Err(error) => return Err(error),
@@ -82,13 +85,13 @@ pub(crate) fn render(
     let last_user = messages
         .iter()
         .rposition(|message| message.role == ChatRole::User);
-    let mut prompt = String::new();
+    let mut prompt = PromptBuilder::default();
     let effort = if thinking { "high" } else { "off" };
-    push_turn(
-        &mut prompt,
-        "system",
-        &format!("Reasoning effort is set to {effort}."),
-    );
+    prompt.template(IM_START_TOKEN);
+    prompt.template("system\n");
+    prompt.template(&format!("Reasoning effort is set to {effort}."));
+    prompt.template(IM_END_TOKEN);
+    prompt.template("\n");
     for (index, message) in messages.iter().enumerate() {
         match message.role {
             ChatRole::System | ChatRole::Developer => {
@@ -100,18 +103,18 @@ pub(crate) fn render(
                     Some(user_index) => !options.drop_thinking || index > user_index,
                     None => true,
                 };
-                prompt.push_str(IM_START_TOKEN);
-                prompt.push_str("assistant\n");
-                prompt.push_str(THINK_START_TOKEN);
+                prompt.template(IM_START_TOKEN);
+                prompt.template("assistant\n");
+                prompt.template(THINK_START_TOKEN);
                 if let Some(reasoning) = &message.reasoning
                     && keep_reasoning
                 {
-                    prompt.push_str(strip(reasoning));
+                    prompt.content(strip(reasoning));
                 }
-                prompt.push_str(THINK_END_TOKEN);
-                prompt.push_str(strip(&message.content));
-                prompt.push_str(IM_END_TOKEN);
-                prompt.push('\n');
+                prompt.template(THINK_END_TOKEN);
+                prompt.content(strip(&message.content));
+                prompt.template(IM_END_TOKEN);
+                prompt.template("\n");
             }
         }
     }
@@ -119,12 +122,12 @@ pub(crate) fn render(
         .last()
         .is_some_and(|message| message.role == ChatRole::Assistant);
     if !ends_in_assistant {
-        prompt.push_str(IM_START_TOKEN);
-        prompt.push_str("assistant\n");
-        prompt.push_str(THINK_START_TOKEN);
+        prompt.template(IM_START_TOKEN);
+        prompt.template("assistant\n");
+        prompt.template(THINK_START_TOKEN);
         if !thinking {
-            prompt.push_str(THINK_END_TOKEN);
+            prompt.template(THINK_END_TOKEN);
         }
     }
-    Ok(prompt)
+    Ok(prompt.finish())
 }

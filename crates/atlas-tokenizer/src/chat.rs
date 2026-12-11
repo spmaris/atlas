@@ -5,7 +5,10 @@
 
 use thiserror::Error;
 
-use crate::chat_ml::{self, END_OF_TEXT_TOKEN, IM_END_TOKEN};
+use crate::{
+    chat_ml::{self, END_OF_TEXT_TOKEN, IM_END_TOKEN},
+    prompt::{PromptBuilder, PromptSegment},
+};
 
 /// Text of the end-of-sentence token. It closes every assistant turn and is the
 /// stop text for generation.
@@ -247,10 +250,10 @@ fn lower_turns<'a>(
 /// followed by an assistant turn, or ending the conversation, is followed by
 /// the assistant marker and `</think>` (chat mode) or `<think>` (thinking
 /// mode). A conversation ending in an assistant turn gets no generation prompt.
-pub fn render_chat(
+pub fn render_chat_segments(
     messages: &[ChatMessage],
     options: &ChatRenderOptions,
-) -> Result<String, ChatTemplateError> {
+) -> Result<Vec<PromptSegment>, ChatTemplateError> {
     if options.format == ChatFormat::ChatMl {
         return chat_ml::render(messages, options);
     }
@@ -260,16 +263,16 @@ pub fn render_chat(
     };
     let thinking = options.thinking_mode == ThinkingMode::Thinking;
     let last_user = turns.iter().rposition(|turn| turn.kind == TurnKind::User);
-    let mut prompt = String::new();
+    let mut prompt = PromptBuilder::default();
     if options.add_bos {
-        prompt.push_str(BEGIN_OF_SENTENCE_TOKEN);
+        prompt.template(BEGIN_OF_SENTENCE_TOKEN);
     }
     for (index, turn) in turns.iter().enumerate() {
         match turn.kind {
-            TurnKind::System => prompt.push_str(&turn.content),
+            TurnKind::System => prompt.content(&turn.content),
             TurnKind::User => {
-                prompt.push_str(USER_TOKEN);
-                prompt.push_str(&turn.content);
+                prompt.template(USER_TOKEN);
+                prompt.content(&turn.content);
             }
             TurnKind::Assistant => {
                 let after_last_user = match last_user {
@@ -277,11 +280,11 @@ pub fn render_chat(
                     None => true,
                 };
                 if thinking && (!options.drop_thinking || after_last_user) {
-                    prompt.push_str(turn.reasoning);
-                    prompt.push_str(THINK_END_TOKEN);
+                    prompt.content(turn.reasoning);
+                    prompt.template(THINK_END_TOKEN);
                 }
-                prompt.push_str(&turn.content);
-                prompt.push_str(END_OF_SENTENCE_TOKEN);
+                prompt.content(&turn.content);
+                prompt.template(END_OF_SENTENCE_TOKEN);
             }
         }
         let followed_by_assistant_or_end = match turns.get(index.saturating_add(1)) {
@@ -289,17 +292,28 @@ pub fn render_chat(
             None => true,
         };
         if turn.kind == TurnKind::User && followed_by_assistant_or_end {
-            prompt.push_str(ASSISTANT_TOKEN);
+            prompt.template(ASSISTANT_TOKEN);
             let at_or_after_last_user = match last_user {
                 Some(user_index) => index >= user_index,
                 None => true,
             };
             if thinking && (!options.drop_thinking || at_or_after_last_user) {
-                prompt.push_str(THINK_START_TOKEN);
+                prompt.template(THINK_START_TOKEN);
             } else {
-                prompt.push_str(THINK_END_TOKEN);
+                prompt.template(THINK_END_TOKEN);
             }
         }
     }
-    Ok(prompt)
+    Ok(prompt.finish())
+}
+
+/// The prompt as one string, with content and template text joined.
+pub fn render_chat(
+    messages: &[ChatMessage],
+    options: &ChatRenderOptions,
+) -> Result<String, ChatTemplateError> {
+    match render_chat_segments(messages, options) {
+        Ok(segments) => Ok(segments.iter().map(PromptSegment::text).collect()),
+        Err(error) => Err(error),
+    }
 }
