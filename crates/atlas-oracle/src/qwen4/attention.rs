@@ -1,7 +1,7 @@
 //! Gated full attention (GQA, partial rotate-half RoPE, per-head sigmoid
 //! output gate) over the causal KV cache.
 use super::config::Qwen4Config;
-use super::math::{Mat, Precision, Summation, dot, sigmoid, sum};
+use super::math::{Mat, Precision, Summation, dot, exp, sigmoid, sum};
 use super::norms::rms_norm;
 use super::rope::{apply_rope, cos_sin, inv_freqs};
 
@@ -74,7 +74,7 @@ pub fn head_attend_keys(
         .collect();
     let max = scores.iter().fold(f32::NEG_INFINITY, |m, s| m.max(*s));
     for s in &mut scores {
-        *s = (*s - max).exp();
+        *s = exp(*s - max);
     }
     let total = sum(&scores);
     for s in &mut scores {

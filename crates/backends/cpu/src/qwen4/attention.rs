@@ -1,7 +1,7 @@
 use atlas_core::Summation;
 
 use super::norm::rms_norm;
-use super::{Rounding, sigmoid, sum};
+use super::{Rounding, cos, exp, powf, sigmoid, sin, sum};
 
 #[derive(Clone, Copy)]
 pub(crate) struct AttentionDims {
@@ -22,7 +22,7 @@ pub(super) fn cos_sin(
 ) -> (Vec<f32>, Vec<f32>) {
     let angles: Vec<f32> = (0..rotary_dim / 2)
         .map(|i| {
-            let inv = 1.0 / base.powf((2 * i) as f32 / rotary_dim as f32);
+            let inv = 1.0 / powf(base, (2 * i) as f32 / rotary_dim as f32);
             position as f32 * inv
         })
         .collect();
@@ -33,7 +33,7 @@ pub(super) fn cos_sin(
             .map(|a| r.r(f(*a)))
             .collect()
     };
-    (table(f32::cos), table(f32::sin))
+    (table(cos), table(sin))
 }
 
 /// Rotate-half on the first `cos.len()` dims; the rest stay untouched.
@@ -77,7 +77,7 @@ fn attend_head(
         .collect();
     let max = scores.iter().fold(f32::NEG_INFINITY, |m, s| m.max(*s));
     for s in &mut scores {
-        *s = (*s - max).exp();
+        *s = exp(*s - max);
     }
     let total = sum(&scores);
     for s in &mut scores {

@@ -10,13 +10,17 @@ fn round_bf16(value: f32) -> f32 {
     f32::from_bits(bits.wrapping_add(0x7FFF + lsb) >> 16 << 16)
 }
 
-/// Top-k experts of the router logits: f32 softmax, stable descending order
-/// (a tie goes to the lower expert id), renormalisation by the left-to-right
-/// sum of the selected probabilities, weights rounded to bf16. The expert ids
-/// are returned in selection order, not sorted.
+/// Top-k experts of the router logits: f32 softmax (exp in f64, rounded to
+/// f32, as the oracle), stable descending order (a tie goes to the lower expert
+/// id), renormalisation by the left-to-right sum of the selected probabilities,
+/// weights rounded to bf16. The expert ids are returned in selection order, not
+/// sorted.
 pub(super) fn select_experts(logits: &[f32], top_k: usize) -> (Vec<usize>, Vec<f32>) {
     let max = logits.iter().fold(f32::NEG_INFINITY, |m, l| m.max(*l));
-    let exps: Vec<f32> = logits.iter().map(|l| (l - max).exp()).collect();
+    let exps: Vec<f32> = logits
+        .iter()
+        .map(|l| f64::from(l - max).exp() as f32)
+        .collect();
     let total = exps.iter().fold(0.0_f32, |s, e| s + e);
     let probabilities: Vec<f32> = exps.iter().map(|e| e / total).collect();
     let mut order: Vec<usize> = (0..probabilities.len()).collect();

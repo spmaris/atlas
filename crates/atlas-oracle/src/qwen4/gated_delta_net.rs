@@ -1,7 +1,7 @@
 //! Gated DeltaNet decode step (one token). The recurrence state `S` is f32 per
 //! value head, laid out `[key_dim][value_dim]`, and is never rounded.
 use super::config::Qwen4Config;
-use super::math::{Mat, Precision, Summation, sigmoid, silu, softplus};
+use super::math::{Mat, Precision, Summation, exp, sigmoid, silu, softplus};
 use super::norms::{gated_rms_norm, l2_norm};
 
 #[derive(Debug, Clone)]
@@ -65,7 +65,7 @@ pub fn conv_step(
 /// out = S^T q`. Returns the unrounded output (callers round it).
 pub fn delta_step(s: &mut [f32], q: &[f32], k: &[f32], v: &[f32], g: f32, beta: f32) -> Vec<f32> {
     let dv = v.len();
-    let decay = g.exp();
+    let decay = exp(g);
     for x in s.iter_mut() {
         *x *= decay;
     }
@@ -120,7 +120,7 @@ pub fn gdn_step(
     for h in 0..nv {
         let kh = h / rep; // repeat_interleave: value head h uses key head h / rep
         let beta = mode.r(sigmoid(b[h]));
-        let g = -w.a_log[h].exp() * softplus(a[h] + w.dt_bias[h]);
+        let g = -exp(w.a_log[h]) * softplus(a[h] + w.dt_bias[h]);
         let q: Vec<f32> = l2_norm(&q_all[kh * dk..(kh + 1) * dk], 1e-6)
             .into_iter()
             .map(|v| v * q_scale)

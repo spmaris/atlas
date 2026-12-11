@@ -1,5 +1,5 @@
 use super::norm::{gated_rms_norm, l2_norm};
-use super::{Rounding, sigmoid, silu};
+use super::{Rounding, exp, ln_1p, sigmoid, silu};
 
 #[derive(Clone, Copy)]
 pub(crate) struct GdnDims {
@@ -30,7 +30,7 @@ pub(crate) struct GdnState<'a> {
 }
 
 fn softplus(x: f32) -> f32 {
-    if x > 20.0 { x } else { x.exp().ln_1p() }
+    if x > 20.0 { x } else { ln_1p(exp(x)) }
 }
 
 /// Causal depthwise conv + SiLU of one token; shifts the tail.
@@ -61,7 +61,7 @@ fn conv_step(
 /// `S *= exp(g); delta = (v - S^T k) * beta; S += k delta^T; out = S^T q`.
 fn delta_step(s: &mut [f32], q: &[f32], k: &[f32], v: &[f32], g: f32, beta: f32) -> Vec<f32> {
     let dv = v.len();
-    let decay = g.exp();
+    let decay = exp(g);
     for x in s.iter_mut() {
         *x *= decay;
     }
@@ -107,7 +107,7 @@ pub(crate) fn gated_delta_net_token(
     for h in 0..d.value_heads {
         let kh = h / repeat;
         let beta = r.r(sigmoid(p.beta[h]));
-        let g = -p.a_log[h].exp() * softplus(p.alpha[h] + p.dt_bias[h]);
+        let g = -exp(p.a_log[h]) * softplus(p.alpha[h] + p.dt_bias[h]);
         let q: Vec<f32> = l2_norm(&q_all[kh * d.key_dim..(kh + 1) * d.key_dim], d.l2_epsilon)
             .into_iter()
             .map(|v| v * q_scale)

@@ -1,12 +1,12 @@
 //! Rotate-half RoPE on the first `rotary_dim` dims of each head. All three
 //! mRoPE axes carry the same position for text, so the table is plain
-//! `cat(freqs, freqs)`. cos/sin are computed in f32 and rounded to bf16
+//! `cat(freqs, freqs)`. cos/sin are computed in f64, rounded to f32, then to bf16
 //! (under `Bf16`) before use.
-use super::math::Precision;
+use super::math::{Precision, cos, powf, sin};
 
 pub fn inv_freqs(theta: f32, rotary_dim: usize) -> Vec<f32> {
     (0..rotary_dim / 2)
-        .map(|i| 1.0 / theta.powf((2 * i) as f32 / rotary_dim as f32))
+        .map(|i| 1.0 / powf(theta, (2 * i) as f32 / rotary_dim as f32))
         .collect()
 }
 
@@ -20,7 +20,7 @@ pub fn cos_sin(inv: &[f32], position: usize, mode: Precision) -> (Vec<f32>, Vec<
             .map(|a| mode.r(f(*a)))
             .collect()
     };
-    (both(f32::cos), both(f32::sin))
+    (both(cos), both(sin))
 }
 
 /// Rotates one head in place: pairs `(i, i + rotary/2)`, dims past

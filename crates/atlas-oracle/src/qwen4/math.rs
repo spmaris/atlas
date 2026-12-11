@@ -26,8 +26,29 @@ impl Precision {
     }
 }
 
+/// `exp`, `cos`, `sin`, `ln_1p` and `powf` evaluated in f64 and rounded to f32, as the ROCm kernels do.
+pub fn exp(x: f32) -> f32 {
+    f64::from(x).exp() as f32
+}
+
+pub fn cos(x: f32) -> f32 {
+    f64::from(x).cos() as f32
+}
+
+pub fn sin(x: f32) -> f32 {
+    f64::from(x).sin() as f32
+}
+
+pub fn ln_1p(x: f32) -> f32 {
+    f64::from(x).ln_1p() as f32
+}
+
+pub fn powf(base: f32, exponent: f32) -> f32 {
+    f64::from(base).powf(f64::from(exponent)) as f32
+}
+
 pub fn sigmoid(x: f32) -> f32 {
-    1.0 / (1.0 + (-x).exp())
+    1.0 / (1.0 + exp(-x))
 }
 
 pub fn silu(x: f32) -> f32 {
@@ -36,7 +57,7 @@ pub fn silu(x: f32) -> f32 {
 
 /// `F.softplus` (beta 1, threshold 20: linear above the threshold).
 pub fn softplus(x: f32) -> f32 {
-    if x > 20.0 { x } else { x.exp().ln_1p() }
+    if x > 20.0 { x } else { ln_1p(exp(x)) }
 }
 
 /// Plain left-to-right f32 sum starting from 0.

@@ -41,8 +41,29 @@ impl Rounding {
     }
 }
 
+/// `exp`, `cos`, `sin`, `ln_1p` and `powf` evaluated in f64 and rounded to f32, as the ROCm kernels do.
+pub(crate) fn exp(x: f32) -> f32 {
+    f64::from(x).exp() as f32
+}
+
+pub(crate) fn cos(x: f32) -> f32 {
+    f64::from(x).cos() as f32
+}
+
+pub(crate) fn sin(x: f32) -> f32 {
+    f64::from(x).sin() as f32
+}
+
+pub(crate) fn ln_1p(x: f32) -> f32 {
+    f64::from(x).ln_1p() as f32
+}
+
+pub(crate) fn powf(base: f32, exponent: f32) -> f32 {
+    f64::from(base).powf(f64::from(exponent)) as f32
+}
+
 pub(crate) fn sigmoid(x: f32) -> f32 {
-    1.0 / (1.0 + (-x).exp())
+    1.0 / (1.0 + exp(-x))
 }
 
 pub(crate) fn silu(x: f32) -> f32 {

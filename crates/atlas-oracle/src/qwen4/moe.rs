@@ -2,7 +2,7 @@
 //! probabilities, renormalisation, routed experts accumulated in ascending
 //! expert-id order, then the sigmoid-gated shared expert.
 use super::config::Qwen4Config;
-use super::math::{Mat, Precision, Summation, sigmoid, silu, sum};
+use super::math::{Mat, Precision, Summation, exp, sigmoid, silu, sum};
 use super::packed::PackedMat;
 use crate::error::OracleError;
 
@@ -72,12 +72,12 @@ pub fn expert_byte_range(e: usize, rows: usize, cols: usize) -> (u64, usize) {
     ((e * len) as u64, len)
 }
 
-/// Softmax in f32 over the (rounded) logits, top-k by probability with a
+/// Softmax (f64-rounded exp) over the (rounded) logits, top-k by probability with a
 /// stable descending order, optional renormalisation by the left-to-right sum
 /// of the selected probabilities, then `rb`.
 pub fn route(logits: &[f32], k: usize, norm_topk: bool, mode: Precision) -> (Vec<usize>, Vec<f32>) {
     let max = logits.iter().fold(f32::NEG_INFINITY, |m, l| m.max(*l));
-    let exps: Vec<f32> = logits.iter().map(|l| (l - max).exp()).collect();
+    let exps: Vec<f32> = logits.iter().map(|l| exp(l - max)).collect();
     let total = sum(&exps);
     let probs: Vec<f32> = exps.iter().map(|e| e / total).collect();
     let mut order: Vec<usize> = (0..probs.len()).collect();
