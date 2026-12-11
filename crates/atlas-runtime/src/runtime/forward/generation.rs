@@ -8,11 +8,12 @@ mod caches;
 mod kv_sizing;
 #[cfg(test)]
 mod prefill_tests;
+mod qwen4_reuse;
 mod qwen4_run;
 mod qwen4_sizing;
 pub(in crate::runtime::forward) use self::caches::LayerCaches;
 pub use self::kv_sizing::{generation_kv_bytes, generation_kv_geometries};
-pub use self::qwen4_sizing::generation_state_bytes;
+pub use self::qwen4_sizing::{PROMPT_CHUNK_ROWS, generation_state_bytes, sequence_reuse_bytes};
 
 struct AlwaysContinue;
 
@@ -62,6 +63,7 @@ struct Finished {
     tokens: Vec<TokenId>,
     steps: Vec<GenerationStep>,
     prompt_tokens: u64,
+    reused_prompt_tokens: u64,
     kv_cache_bytes: u64,
     started: Instant,
 }
@@ -74,6 +76,7 @@ fn conclude(finished: Finished) -> Result<GenerationOutcome, RuntimeError> {
         tokens,
         steps,
         prompt_tokens,
+        reused_prompt_tokens,
         kv_cache_bytes,
         started,
     } = finished;
@@ -108,6 +111,7 @@ fn conclude(finished: Finished) -> Result<GenerationOutcome, RuntimeError> {
                 steps,
                 stop_reason,
                 prompt_tokens,
+                reused_prompt_tokens,
                 prompt_nanoseconds,
                 checkpoint_bytes,
                 h2d_bytes,
@@ -274,6 +278,7 @@ where
             tokens,
             steps,
             prompt_tokens,
+            reused_prompt_tokens: 0,
             kv_cache_bytes: plan.bytes,
             started,
         })

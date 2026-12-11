@@ -2,6 +2,7 @@ use atlas_backend::{DeviceAllocationView, ModelBackend};
 use atlas_core::{TensorRole, WeightGroupId};
 
 use super::kernels::{Kernels, Site, keep, step, undo, undo_bk, view, view_mut};
+use super::linear_group::members;
 use crate::RuntimeError;
 
 fn round_bf16(value: f32) -> f32 {
@@ -79,6 +80,49 @@ impl<B: ModelBackend> Kernels<'_, B> {
         Ok((logits, held))
     }
 
+    /// `router_logits` of several rows: one grouped linear, then the readbacks,
+    /// of which only the first waits on the device.
+    pub(super) fn router_logits_rows(
+        &mut self,
+        group: WeightGroupId,
+        inputs: &[&B::Allocation],
+    ) -> Result<Vec<Vec<f32>>, RuntimeError> {
+        let w = step!(self.weight(group, TensorRole::Weight));
+        let (rows, cols) = match w.shape {
+            [rows, cols] => (*rows, *cols),
+            _ => return Err(RuntimeError::ForwardContract),
+        };
+        let mut held: Vec<B::Allocation> = step!(self.lin_group_rows(inputs, &[(&w, rows)], cols))
+            .into_iter()
+            .flatten()
+            .collect();
+        let mut all = Vec::with_capacity(held.len());
+        for index in 0..held.len() {
+            let mut logits = undo!(self, held, self.host_f32(rows as usize));
+            let source = undo_bk!(
+                self,
+                held,
+                Site::Router,
+                DeviceAllocationView::new(&held[index], 0, rows * 4)
+            );
+            let read = undo_bk!(
+                self,
+                held,
+                Site::Router,
+                self.memory.begin_read_f32(source, rows as usize)
+            );
+            undo_bk!(
+                self,
+                held,
+                Site::Router,
+                self.memory.finish_read_f32(read, &mut logits)
+            );
+            all.push(logits);
+        }
+        self.recycle(&mut held);
+        Ok(all)
+    }
+
     pub(super) fn glu(
         &mut self,
         gate: &B::Allocation,
@@ -152,18 +196,8 @@ impl<B: ModelBackend> Kernels<'_, B> {
         group: WeightGroupId,
         x: &B::Allocation,
     ) -> Result<Vec<B::Allocation>, RuntimeError> {
-        let gate_proj = step!(self.weight(group, TensorRole::ExpertGateWeight));
-        let (inter, hidden) = match gate_proj.shape {
-            [inter, hidden] => (*inter, *hidden),
-            _ => return Err(RuntimeError::ForwardContract),
-        };
-        let up_proj = step!(self.weight(group, TensorRole::ExpertUpWeight));
-        let gate_weight = step!(self.weight(group, TensorRole::SharedExpertGateWeight));
-        self.lin_group(
-            x,
-            &[(&gate_proj, inter), (&up_proj, inter), (&gate_weight, 1)],
-            hidden,
-        )
+        let (weights, hidden) = self.shared_weights(group)?;
+        self.lin_group(x, &members(&weights), hidden)
     }
 
     /// The shared expert tail, gated and added to the routed sum `acc`; returns

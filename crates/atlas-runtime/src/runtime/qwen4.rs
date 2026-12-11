@@ -7,10 +7,15 @@ mod indexer;
 mod kernels;
 mod lifecycle;
 mod linear_group;
+mod mark;
 mod mixer;
 mod moe;
 mod ngram;
 mod packed;
+mod retained;
+mod row;
+mod rows;
 mod state;
 
+pub(crate) use retained::{Held, RetainedSequence};
 pub use state::Qwen4State;

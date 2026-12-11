@@ -122,6 +122,7 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
         numerics: args.numerics,
         summation: summation_of(args.parallel_sum),
         context_rows,
+        reuse: false,
     };
     let mut finished: Option<Report> = None;
     let driven =

@@ -4,6 +4,16 @@ use atlas_core::StoredDType;
 use super::kernels::{Kernels, Site, Weight, undo, undo_bk, view, view_mut};
 use crate::RuntimeError;
 
+/// Weights of a linear group with their output rows.
+pub(super) type Members<'a, A, const N: usize> = [(Weight<'a, A>, u64); N];
+
+/// `lin_group` members borrowed from owned `(weight, rows)` pairs.
+pub(super) fn members<'w, 'a, A: atlas_backend::DeviceAllocation>(
+    weights: &'w [(Weight<'a, A>, u64)],
+) -> Vec<(&'w Weight<'a, A>, u64)> {
+    weights.iter().map(|(w, rows)| (w, *rows)).collect()
+}
+
 impl<B: ModelBackend> Kernels<'_, B> {
     /// `lin(input, w, 0, rows, cols)` for each `(w, rows)` of `members`, which
     /// share `input`, in one backend call when they share a stored dtype. The outputs come
@@ -99,6 +109,100 @@ impl<B: ModelBackend> Kernels<'_, B> {
             Ok(()) => Ok(()),
             Err(e) => Err(Site::Linear.err(self.op, e)),
         }
+    }
+
+    /// `lin_group` of every input of `inputs` in one backend call: weights
+    /// are read once for all of them and the outputs come back per input,
+    /// bit-equal to one `lin_group` each.
+    pub(super) fn lin_group_rows(
+        &mut self,
+        inputs: &[&B::Allocation],
+        members: &[(&Weight<'_, B::Allocation>, u64)],
+        cols: u64,
+    ) -> Result<Vec<Vec<B::Allocation>>, RuntimeError> {
+        let dtype = match members.first() {
+            Some((w, _)) => w.dtype,
+            None => return Err(RuntimeError::ForwardContract),
+        };
+        let element = match dtype {
+            StoredDType::Bf16 => 2_u64,
+            StoredDType::F32 => 4_u64,
+            _ => return Err(RuntimeError::ForwardContract),
+        };
+        let mut outs: Vec<Vec<B::Allocation>> = Vec::with_capacity(inputs.len());
+        if members.iter().any(|(w, _)| w.dtype != dtype) {
+            for input in inputs {
+                match self.lin_group(*input, members, cols) {
+                    Ok(row) => outs.push(row),
+                    Err(e) => return Err(self.recycle_rows(outs, e)),
+                }
+            }
+            return Ok(outs);
+        }
+        for _ in inputs {
+            let mut row = Vec::with_capacity(members.len());
+            for (_, rows) in members {
+                match self.take(Site::Linear, rows * 4) {
+                    Ok(a) => row.push(a),
+                    Err(e) => {
+                        outs.push(row);
+                        return Err(self.recycle_rows(outs, e));
+                    }
+                }
+            }
+            outs.push(row);
+        }
+        match self.lin_group_rows_call(inputs, members, cols, dtype, element, &mut outs) {
+            Ok(()) => Ok(outs),
+            Err(e) => Err(self.recycle_rows(outs, e)),
+        }
+    }
+
+    fn recycle_rows(&mut self, outs: Vec<Vec<B::Allocation>>, error: RuntimeError) -> RuntimeError {
+        for mut row in outs {
+            self.recycle(&mut row);
+        }
+        error
+    }
+
+    fn lin_group_rows_call(
+        &mut self,
+        inputs: &[&B::Allocation],
+        members: &[(&Weight<'_, B::Allocation>, u64)],
+        cols: u64,
+        dtype: StoredDType,
+        element: u64,
+        outs: &mut [Vec<B::Allocation>],
+    ) -> Result<(), RuntimeError> {
+        let mut views = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            views.push(view(Site::Linear, self.op, *input)?);
+        }
+        let mut segments = Vec::with_capacity(inputs.len() * members.len());
+        for row in outs.iter_mut() {
+            for ((w, rows), out) in members.iter().zip(row.iter_mut()) {
+                let weights = DeviceAllocationView::new(
+                    w.view.allocation(),
+                    w.view.offset(),
+                    rows * cols * element,
+                )
+                .map_err(|e| Site::Linear.err(self.op, e))?;
+                segments.push(SequentialLinearSegment {
+                    weights,
+                    output_features: *rows,
+                    output: view_mut(Site::Linear, self.op, out)?,
+                });
+            }
+        }
+        self.memory
+            .execute_sequential_linear_group_rows(
+                &views,
+                &mut segments,
+                cols,
+                dtype,
+                self.precision,
+            )
+            .map_err(|e| Site::Linear.err(self.op, e))
     }
 
     /// The shared expert tail: `rounded_gated_add(base, lin(rounded_glu(gate, up), down), logit)`

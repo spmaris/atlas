@@ -24,6 +24,7 @@ pub fn step(token: u64, latency_nanoseconds: u128, storage_hits: u64) -> StepRec
 pub fn turn(steps: Vec<StepRecord>, prompt_nanoseconds: u64) -> TurnStats {
     TurnStats {
         prompt_tokens: 4,
+        reused_tokens: 0,
         generated_tokens: steps.len() as u64,
         stop_reason: GenerationStopReason::TokenLimit,
         prompt_nanoseconds,

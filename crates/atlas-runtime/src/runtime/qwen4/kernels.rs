@@ -291,7 +291,7 @@ impl<'a, B: ModelBackend> Kernels<'a, B> {
         Ok(host)
     }
 
-    fn hyper_geometry(
+    pub(super) fn hyper_geometry(
         &self,
         p: LowRankHyperConnectionPlan,
         dtype: StoredDType,

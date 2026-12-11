@@ -16,8 +16,8 @@ use atlas_models::{ModelAdapter, qwen4::Qwen4Adapter, qwen4::Qwen4Config};
 use atlas_oracle::qwen4::{Precision, Qwen4Model};
 use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, GenerationError, GenerationOutcome,
-    GenerationRequest, HostStoreCapacity, KvCacheStoreCapacity, Qwen4State, Runtime,
-    RuntimeDeviceCapacity, RuntimeError, WeightEvictionPolicy, generation_state_bytes,
+    GenerationRequest, HostStoreCapacity, KvCacheStoreCapacity, PROMPT_CHUNK_ROWS, Qwen4State,
+    Runtime, RuntimeDeviceCapacity, RuntimeError, WeightEvictionPolicy, generation_state_bytes,
     logits_digest, select_next_token,
 };
 use atlas_testkit::ok;
@@ -271,12 +271,20 @@ fn a_request_beyond_the_context_limit_is_refused() {
 fn reserved_state_bytes_equal_the_allocated_state() {
     let f = fixture(&tiny_config_json());
     let (mut runtime, _) = runtime(&f.root, BIG, ReferenceFaultPlan::new());
+    let mut chunk_row = None;
     for rows in [1, 5, ROWS] {
         let state = ok(runtime.new_qwen4_state(rows));
         let reserved = ok(generation_state_bytes(runtime.plan(), rows));
-        assert_eq!(state.state_bytes(), reserved, "rows {rows}");
+        let extra = reserved - state.state_bytes();
+        let chunk_rows = rows.min(PROMPT_CHUNK_ROWS) - 1;
+        let per_row = match chunk_rows {
+            0 => 0,
+            n => *chunk_row.get_or_insert(extra / n),
+        };
+        assert_eq!(extra, per_row * chunk_rows, "rows {rows}");
         ok(runtime.release_qwen4_state(state));
     }
+    assert!(chunk_row.is_some_and(|bytes| bytes > 0));
 }
 
 #[test]

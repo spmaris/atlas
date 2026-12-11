@@ -47,7 +47,7 @@ pub mod qwen4 {
         validate_binary, validate_gated_add, validate_weighted_accumulate,
     };
     pub use crate::sequential_linear::validate_sequential_linear;
-    pub use crate::sequential_linear_group::validate_sequential_linear_group;
+    pub use crate::sequential_linear_group::{group_width, validate_sequential_linear_group};
 }
 
 pub mod readback {

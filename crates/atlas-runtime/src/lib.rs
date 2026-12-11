@@ -65,8 +65,8 @@ pub use runtime::RouterActionOutcome;
 pub use runtime::StageSynchronization;
 pub use runtime::WeightEvictionPolicy;
 pub use runtime::forward::{
-    ForwardOutcome, generation_kv_bytes, generation_kv_geometries, generation_state_bytes,
-    select_next_token,
+    ForwardOutcome, PROMPT_CHUNK_ROWS, generation_kv_bytes, generation_kv_geometries,
+    generation_state_bytes, select_next_token, sequence_reuse_bytes,
 };
 pub use runtime::{
     ActivationEvictionOutcome, DeviceEvictionOutcome, HostEvictionOutcome, KvCacheEvictionOutcome,

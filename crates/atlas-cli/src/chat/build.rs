@@ -47,6 +47,7 @@ impl GenerationObserver for SinkObserver<'_> {
 fn stats(outcome: &GenerationOutcome) -> TurnStats {
     TurnStats {
         prompt_tokens: outcome.prompt_tokens(),
+        reused_tokens: outcome.reused_prompt_tokens(),
         generated_tokens: u64::try_from(outcome.tokens().len()).unwrap_or(u64::MAX),
         stop_reason: outcome.stop_reason(),
         prompt_nanoseconds: outcome.prompt_nanoseconds(),
@@ -71,6 +72,8 @@ pub struct Target<'a> {
     pub numerics: ChatNumerics,
     pub summation: Summation,
     pub context_rows: u64,
+    /// Keep the sequence state between generations (chat) or not (bench).
+    pub reuse: bool,
 }
 
 pub struct DeviceReport {
@@ -138,6 +141,7 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
     device_capacity: RuntimeDeviceCapacity,
     memory: B,
     summation: Summation,
+    reuse: Option<u64>,
     device: &DeviceReport,
     drive: &mut Driver<'_>,
 ) -> Result<(), CliError> {
@@ -147,6 +151,10 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
             .with_embedding_source(EmbeddingSource::CheckpointRow)
             .with_stage_synchronization(CHAT_SYNCHRONIZATION),
         Err(source) => return Err(CliError::Runtime(source)),
+    };
+    let runtime = match reuse {
+        Some(rows) => runtime.with_sequence_reuse(rows),
+        None => runtime,
     };
     let mut runtime = match runtime.with_summation(summation) {
         Ok(value) => value,
@@ -220,6 +228,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         numerics: args.numerics,
         summation: summation_of(args.parallel_sum),
         context_rows,
+        reuse: true,
     };
     run_target(&target, &mut |generate, device, _preload, _resident| {
         super::drive(&settings, &tokenizer, generate, device.backend)
@@ -246,9 +255,9 @@ pub fn run_target(target: &Target<'_>, drive: &mut Driver<'_>) -> Result<(), Cli
                 Err(error) => return Err(error),
             };
             // The CPU reference reports no device memory: it draws on host memory.
-            let budget = match capacity::budget(
+            let budget = match capacity::budget_with(
                 &plan,
-                target.context_rows,
+                (target.context_rows, target.reuse),
                 host_available,
                 host_available,
                 device.kind().memory_model(),
@@ -270,6 +279,7 @@ pub fn run_target(target: &Target<'_>, drive: &mut Driver<'_>) -> Result<(), Cli
                 capacity,
                 memory,
                 target.summation,
+                target.reuse.then_some(target.context_rows),
                 &DeviceReport::of("cpu", &device),
                 drive,
             )
@@ -309,9 +319,9 @@ fn run_rocm(
         }
     };
     let device_free = device.total_memory().saturating_sub(used);
-    let budget = match capacity::budget(
+    let budget = match capacity::budget_with(
         &plan,
-        target.context_rows,
+        (target.context_rows, target.reuse),
         device_free,
         host_available,
         device.kind().memory_model(),
@@ -335,6 +345,7 @@ fn run_rocm(
         capacity,
         memory,
         target.summation,
+        target.reuse.then_some(target.context_rows),
         &report,
         drive,
     )

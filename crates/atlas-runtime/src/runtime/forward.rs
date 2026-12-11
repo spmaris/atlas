@@ -47,7 +47,10 @@ mod final_normalization;
 mod forward_plan;
 mod generation;
 use self::generation::LayerCaches;
-pub use self::generation::{generation_kv_bytes, generation_kv_geometries, generation_state_bytes};
+pub use self::generation::{
+    PROMPT_CHUNK_ROWS, generation_kv_bytes, generation_kv_geometries, generation_state_bytes,
+    sequence_reuse_bytes,
+};
 mod residual;
 mod token_forward;
 mod token_window;

@@ -30,6 +30,7 @@ fn rows(buffer: &Buffer) -> Vec<String> {
 fn stats() -> TurnStats {
     TurnStats {
         prompt_tokens: 12,
+        reused_tokens: 0,
         generated_tokens: 3,
         stop_reason: GenerationStopReason::StopToken,
         prompt_nanoseconds: 0,

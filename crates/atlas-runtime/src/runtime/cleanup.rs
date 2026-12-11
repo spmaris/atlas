@@ -282,6 +282,19 @@ impl<B: DeviceMemoryBackend> Drop for Runtime<B> {
     /// once. Nothing here can be propagated, so only genuinely unrecoverable
     /// shutdown cleanup is reported.
     fn drop(&mut self) {
+        if let Some(held) = self.retained.held.take() {
+            let marks = held.mark.map(|mark| mark.into_allocations());
+            for mut allocation in held
+                .state
+                .into_allocations()
+                .into_iter()
+                .chain(marks.into_iter().flatten())
+            {
+                let _ = self
+                    .device_memory
+                    .release_device_allocation(&mut allocation);
+            }
+        }
         for activation in self.activation_store.resident_ids() {
             match self.activation_store.remove(activation) {
                 Ok(stored) => {

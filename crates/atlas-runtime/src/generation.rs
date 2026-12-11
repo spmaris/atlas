@@ -181,6 +181,7 @@ pub struct GenerationOutcome {
     pub(crate) steps: Vec<GenerationStep>,
     pub(crate) stop_reason: GenerationStopReason,
     pub(crate) prompt_tokens: u64,
+    pub(crate) reused_prompt_tokens: u64,
     pub(crate) prompt_nanoseconds: u64,
     pub(crate) checkpoint_bytes: u64,
     pub(crate) h2d_bytes: u64,
@@ -207,6 +208,12 @@ impl GenerationOutcome {
     #[must_use]
     pub const fn prompt_tokens(&self) -> u64 {
         self.prompt_tokens
+    }
+
+    /// Leading prompt tokens taken from a retained sequence instead of forwarded.
+    #[must_use]
+    pub const fn reused_prompt_tokens(&self) -> u64 {
+        self.reused_prompt_tokens
     }
 
     /// Wall-clock nanoseconds of the prefill forwards, that is every prompt

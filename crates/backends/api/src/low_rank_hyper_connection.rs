@@ -1,7 +1,9 @@
-use crate::numerical::{check_mut, check_reads, checked_eps, float_weight_bytes, span_bytes};
+use crate::numerical::{
+    check_mut, check_reads, checked_eps, float_weight_bytes, invalid, span_bytes,
+};
 use crate::{
     BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
-    DeviceMemoryBackend, NumericalOperand, NumericalPrimitive,
+    DeviceMemoryBackend, NumericalGeometryFailure, NumericalOperand, NumericalPrimitive,
 };
 use atlas_core::{ActivationPrecision, StoredDType};
 
@@ -113,6 +115,46 @@ pub trait LowRankHyperConnectionExecutionBackend: DeviceMemoryBackend {
         geometry: LowRankHyperGeometry,
         mixed: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
+
+    /// `execute_low_rank_hyper_mix` of several bundles with the same weights;
+    /// `inject_outputs` is empty or one per bundle, as is `mixed`. Every output
+    /// is bit-equal to the one-bundle call; the default makes those calls in order.
+    fn execute_low_rank_hyper_mix_rows(
+        &mut self,
+        streams: &[DeviceAllocationView<'_, Self::Allocation>],
+        weights: &LowRankHyperWeights<'_, Self::Allocation>,
+        inject_weights: Option<DeviceAllocationView<'_, Self::Allocation>>,
+        inject_outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+        geometry: LowRankHyperGeometry,
+        mixed: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        let injects = inject_weights.is_some();
+        if mixed.len() != streams.len() || (injects && inject_outputs.len() != streams.len()) {
+            return Err(invalid(PRIMITIVE, NumericalGeometryFailure::SegmentCount));
+        }
+        for (row, (bundle, out)) in streams.iter().zip(mixed.iter_mut()).enumerate() {
+            let inject = match (&inject_weights, inject_outputs.get_mut(row)) {
+                (Some(weights), Some(output)) => Some(HyperInject {
+                    weights: weights.reborrow(),
+                    output: output.reborrow(),
+                }),
+                _ => None,
+            };
+            let one = LowRankHyperWeights {
+                norm: weights.norm.reborrow(),
+                down: weights.down.reborrow(),
+                up: weights.up.reborrow(),
+            };
+            self.execute_low_rank_hyper_mix(
+                bundle.reborrow(),
+                one,
+                inject,
+                geometry,
+                out.reborrow(),
+            )?;
+        }
+        Ok(())
+    }
 
     /// Final collapse of the bundle to one hidden vector: the same mix with no
     /// inject output.

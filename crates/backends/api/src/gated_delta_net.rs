@@ -184,6 +184,68 @@ pub trait GatedDeltaNetExecutionBackend: DeviceMemoryBackend {
         state: GatedDeltaNetState<'_, Self::Allocation>,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
+
+    /// Advances `state` by the tokens of `inputs` in order, writing each
+    /// token's head outputs to the matching `outputs` entry; bit-equal to one
+    /// `execute_gated_delta_net` per token, which the default makes.
+    fn execute_gated_delta_net_rows(
+        &mut self,
+        inputs: &[GatedDeltaNetInputs<'_, Self::Allocation>],
+        weights: &GatedDeltaNetWeights<'_, Self::Allocation>,
+        geometry: GatedDeltaNetGeometry,
+        state: &mut GatedDeltaNetState<'_, Self::Allocation>,
+        outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        if inputs.is_empty() || inputs.len() != outputs.len() {
+            return Err(invalid(PRIMITIVE, NumericalGeometryFailure::SegmentCount));
+        }
+        for (input, output) in inputs.iter().zip(outputs.iter_mut()) {
+            self.execute_gated_delta_net(
+                input.reborrow(),
+                weights.reborrow(),
+                geometry,
+                state.reborrow(),
+                output.reborrow(),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl<A: DeviceAllocation> GatedDeltaNetInputs<'_, A> {
+    /// A second set of views of the same spans.
+    #[must_use]
+    pub const fn reborrow(&self) -> GatedDeltaNetInputs<'_, A> {
+        GatedDeltaNetInputs {
+            qkv: self.qkv.reborrow(),
+            z: self.z.reborrow(),
+            beta: self.beta.reborrow(),
+            alpha: self.alpha.reborrow(),
+        }
+    }
+}
+
+impl<A: DeviceAllocation> GatedDeltaNetWeights<'_, A> {
+    /// A second set of views of the same spans.
+    #[must_use]
+    pub const fn reborrow(&self) -> GatedDeltaNetWeights<'_, A> {
+        GatedDeltaNetWeights {
+            conv: self.conv.reborrow(),
+            a_log: self.a_log.reborrow(),
+            dt_bias: self.dt_bias.reborrow(),
+            norm: self.norm.reborrow(),
+        }
+    }
+}
+
+impl<A: DeviceAllocation> GatedDeltaNetState<'_, A> {
+    /// The same state, borrowed for a shorter lifetime.
+    pub const fn reborrow(&mut self) -> GatedDeltaNetState<'_, A> {
+        GatedDeltaNetState {
+            conv: self.conv.reborrow(),
+            recurrent: self.recurrent.reborrow(),
+        }
+    }
 }
 
 pub fn validate_gated_delta_net<A: DeviceAllocation>(

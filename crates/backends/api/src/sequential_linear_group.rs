@@ -32,6 +32,43 @@ pub trait SequentialLinearGroupBackend: SequentialLinearExecutionBackend {
         stored_weight_dtype: StoredDType,
         precision: ActivationPrecision,
     ) -> Result<(), BackendError>;
+
+    /// The grouped call for several inputs that share the weights: `segments`
+    /// holds one group per input, input-major, so its length is a multiple of
+    /// `inputs.len()`. Every output is bit-equal to the single-input call on
+    /// its input; the default makes those calls in input order.
+    fn execute_sequential_linear_group_rows(
+        &mut self,
+        inputs: &[DeviceAllocationView<'_, Self::Allocation>],
+        segments: &mut [SequentialLinearSegment<'_, Self::Allocation>],
+        input_features: u64,
+        stored_weight_dtype: StoredDType,
+        precision: ActivationPrecision,
+    ) -> Result<(), BackendError> {
+        let count = group_width(inputs.len(), segments.len())?;
+        for (input, group) in inputs.iter().zip(segments.chunks_mut(count)) {
+            self.execute_sequential_linear_group(
+                input.reborrow(),
+                group,
+                input_features,
+                stored_weight_dtype,
+                precision,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Segments per input of a grouped call over `inputs` inputs with `segments`
+/// segments in all.
+pub fn group_width(inputs: usize, segments: usize) -> Result<usize, BackendError> {
+    match segments.checked_div(inputs) {
+        Some(width) if width > 0 && width * inputs == segments => Ok(width),
+        _ => Err(invalid(
+            NumericalPrimitive::SequentialLinear,
+            NumericalGeometryFailure::SegmentCount,
+        )),
+    }
 }
 
 /// Checks the segment count and every segment as `validate_sequential_linear`

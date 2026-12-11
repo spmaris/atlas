@@ -4,7 +4,9 @@
 
 use atlas_backend::MemoryModel;
 use atlas_core::ModelPlan;
-use atlas_runtime::{generation_state_bytes, host_staging_bytes, routed_weight_bytes};
+use atlas_runtime::{
+    generation_state_bytes, host_staging_bytes, routed_weight_bytes, sequence_reuse_bytes,
+};
 
 use crate::error::CliError;
 
@@ -32,9 +34,27 @@ pub struct Budget {
 /// on host memory (CPU reference, integrated GPU): the host store then only
 /// stages weights (it is sized to `host_staging_bytes`, valid under the LRU
 /// policy chat runs with) and the device store gets all the rest.
+#[cfg(test)]
 pub fn budget(
     plan: &ModelPlan,
     context_rows: u64,
+    device_free: u64,
+    host_available: u64,
+    memory: MemoryModel,
+) -> Result<Budget, CliError> {
+    budget_with(
+        plan,
+        (context_rows, false),
+        device_free,
+        host_available,
+        memory,
+    )
+}
+
+/// [`budget`], with `reuse` adding the bytes a retained sequence's mark holds.
+pub fn budget_with(
+    plan: &ModelPlan,
+    (context_rows, reuse): (u64, bool),
     device_free: u64,
     host_available: u64,
     memory: MemoryModel,
@@ -74,8 +94,21 @@ pub fn budget(
     };
     // Compressed and indexed layers cache pre-pool and compressed rows as well, and Qwen4 keeps
     // recurrent states; the runtime sizes them, so the budget asks it.
-    let kv_cache_bytes = match generation_state_bytes(plan, context_rows) {
-        Ok(value) => value,
+    let mark_bytes = if reuse {
+        sequence_reuse_bytes(plan)
+    } else {
+        Ok(0)
+    };
+    let kv_cache_bytes = match generation_state_bytes(plan, context_rows)
+        .and_then(|state| Ok((state, mark_bytes?)))
+        .map(|(state, mark)| state.checked_add(mark))
+    {
+        Ok(Some(value)) => value,
+        Ok(None) => {
+            return Err(CliError::BudgetOverflow {
+                quantity: "KV cache bytes",
+            });
+        }
         Err(_) => {
             return Err(CliError::BudgetOverflow {
                 quantity: "KV cache bytes",

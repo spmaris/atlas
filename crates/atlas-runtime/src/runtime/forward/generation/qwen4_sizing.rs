@@ -13,6 +13,42 @@ pub fn generation_state_bytes(plan: &ModelPlan, rows: u64) -> Result<u64, Genera
     }
 }
 
+/// Extra device bytes sequence reuse holds on top of the state: the mark's
+/// copies of the fixed-size pieces. Zero for plans without reuse support.
+pub fn sequence_reuse_bytes(plan: &ModelPlan) -> Result<u64, GenerationError> {
+    if !plan_is_qwen4_kind(plan) {
+        return Ok(0);
+    }
+    let mut total = 0_u64;
+    for operation in plan.operations() {
+        let elements = if let Some(mix) = operation.token_mix() {
+            mix.conv_history_elements()
+                .checked_add(mix.state_elements())
+        } else if let Some(AttentionPlan::Grouped(grouped)) = operation.attention() {
+            match grouped.indexer() {
+                Some(indexer) => indexer.state_elements(1).map(|[tail, _, _]| tail),
+                None => Some(0),
+            }
+        } else if let Some(ngram) = operation.ngram_embedding() {
+            Some(ngram.conv_history_elements())
+        } else {
+            Some(0)
+        };
+        total = match elements
+            .and_then(|elements| elements.checked_mul(4))
+            .and_then(|bytes| total.checked_add(bytes))
+        {
+            Some(value) => value,
+            None => {
+                return Err(GenerationError::AccountingOverflow {
+                    quantity: "Qwen4 mark bytes",
+                });
+            }
+        };
+    }
+    Ok(total)
+}
+
 /// Rows the Qwen4 grouped-attention layers can attend over: the smallest
 /// `max_context` among them, or `None` when the plan has no such layer.
 pub(super) fn qwen4_context_limit(plan: &ModelPlan) -> Option<u64> {
@@ -25,16 +61,65 @@ pub(super) fn qwen4_context_limit(plan: &ModelPlan) -> Option<u64> {
         .min()
 }
 
-/// Device bytes of a Qwen4 sequence state for `rows` tokens: recurrent and
-/// convolution states, grouped-attention keys and values, n-gram histories.
-/// Scratch buffers come on top and are not counted here: they depend on the
-/// plan's widths, not on `rows`, and measure about 1.2 MB on the real
-/// checkpoint, far below the activation and device margins the CLI leaves.
+/// Prompt rows walked through the plan together unless the runtime is told otherwise.
+pub const PROMPT_CHUNK_ROWS: u64 = 16;
+
+/// Device bytes of a Qwen4 sequence state for `rows` tokens with the default
+/// prompt chunk; see `qwen4_state_bytes_with`.
 pub(super) fn qwen4_state_bytes(plan: &ModelPlan, rows: u64) -> Result<u64, GenerationError> {
-    let overflow = GenerationError::AccountingOverflow {
+    qwen4_state_bytes_with(plan, rows, PROMPT_CHUNK_ROWS)
+}
+
+/// Device bytes of a Qwen4 sequence state for `rows` tokens: recurrent and
+/// convolution states, grouped-attention keys and values, n-gram histories,
+/// and the buffers the extra rows of a prompt chunk of `chunk` rows hold (the
+/// bundle, the hidden-wide activations and the widest mixer's projections).
+/// One row's scratch comes on top and is not counted: it depends on the
+/// plan's widths, not on `rows`, and stays far below the activation and
+/// device margins the CLI leaves.
+pub(super) fn qwen4_state_bytes_with(
+    plan: &ModelPlan,
+    rows: u64,
+    chunk: u64,
+) -> Result<u64, GenerationError> {
+    let overflow = || GenerationError::AccountingOverflow {
         quantity: "Qwen4 state bytes",
     };
-    let mut total = 0_u64;
+    let mixer = plan
+        .operations()
+        .iter()
+        .filter_map(
+            |operation| match (operation.token_mix(), operation.attention()) {
+                (Some(mix), _) => {
+                    Some(mix.qkv_width() + 2 * mix.value_width() + 2 * u64::from(mix.value_heads()))
+                }
+                (None, Some(AttentionPlan::Grouped(attention))) => {
+                    let head = u64::from(attention.head_dim());
+                    Some(
+                        head * (3 * u64::from(attention.heads())
+                            + 2 * u64::from(attention.kv_heads())),
+                    )
+                }
+                _ => None,
+            },
+        )
+        .max()
+        .unwrap_or(0);
+    let mut total = match plan
+        .operations()
+        .iter()
+        .find_map(|operation| operation.low_rank_hyper_connection())
+    {
+        Some(mix) => mix
+            .stream_features()
+            .checked_mul(3)
+            .and_then(|features| mix.hidden().checked_mul(8)?.checked_add(features))
+            .and_then(|elements| elements.checked_add(mixer))
+            .and_then(|elements| elements.checked_mul(4))
+            .and_then(|row| row.checked_mul(chunk.min(rows).saturating_sub(1)))
+            .ok_or_else(overflow)?,
+        None => 0,
+    };
     for operation in plan.operations() {
         let bytes = if let Some(mix) = operation.token_mix() {
             mix.conv_history_elements()
@@ -58,7 +143,7 @@ pub(super) fn qwen4_state_bytes(plan: &ModelPlan, rows: u64) -> Result<u64, Gene
         };
         total = match bytes.and_then(|bytes| total.checked_add(bytes)) {
             Some(value) => value,
-            None => return Err(overflow),
+            None => return Err(overflow()),
         };
     }
     Ok(total)

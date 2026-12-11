@@ -1,17 +1,15 @@
-use super::qwen4_sizing::{qwen4_context_limit, qwen4_state_bytes};
+use super::qwen4_sizing::{qwen4_context_limit, qwen4_state_bytes_with};
 use super::*;
-use crate::{KvCacheGeometry, KvCacheRole, Qwen4State};
+use crate::KvCacheGeometry;
+use crate::KvCacheRole;
+use crate::runtime::qwen4::Held;
 use atlas_core::{KvCacheId, StoredDType};
 
-fn reservation_failure(source: crate::KvCacheStoreError) -> RuntimeError {
-    failure(GenerationError::KvGeometry { layer: 0, source })
-}
-
 impl<B: ModelBackend> Runtime<B> {
-    /// Generation of a Qwen4 plan: every prompt token runs the full pass one
-    /// at a time and updates the recurrent state, non-final prompt logits are
-    /// discarded. The state bytes are reserved in the KV store for the whole
-    /// run and the state is released on every exit.
+    /// Generation of a Qwen4 plan: prompt tokens run one at a time, those
+    /// before the last stop after the last state-carrying operation. With
+    /// sequence reuse on, the state is kept for the next generation and a
+    /// prompt that extends it forwards only its new tokens.
     pub(super) fn run_qwen4_generation(
         &mut self,
         request: &GenerationRequest,
@@ -28,12 +26,17 @@ impl<B: ModelBackend> Runtime<B> {
                 }));
             }
         };
-        if let Some(limit) = qwen4_context_limit(&self.plan)
+        let limit = qwen4_context_limit(&self.plan);
+        if let Some(limit) = limit
             && rows > limit
         {
             return Err(failure(GenerationError::ContextLimit { rows, limit }));
         }
-        let bytes = match qwen4_state_bytes(&self.plan, rows) {
+        let capacity = match self.retained.capacity {
+            Some(reuse) => reuse.max(rows).min(limit.unwrap_or(u64::MAX)),
+            None => rows,
+        };
+        let bytes = match qwen4_state_bytes_with(&self.plan, capacity, self.prompt_chunk) {
             Ok(value) => value,
             Err(error) => return Err(failure(error)),
         };
@@ -51,39 +54,29 @@ impl<B: ModelBackend> Runtime<B> {
                 source,
             }));
         }
-        let reservation = match self.reserve_state_bytes(bytes) {
-            Ok(value) => value,
-            Err(error) => return Err(failure(error)),
-        };
-        let mut state = match self.new_qwen4_state(rows) {
-            Ok(value) => value,
-            Err(primary) => {
-                let cancelled = self.kv_cache_store.cancel_reservation(reservation);
-                return Err(failure(GenerationError::StateCreation {
-                    primary: Box::new(primary),
-                    cleanup: cancelled
-                        .err()
-                        .map(|source| Box::new(reservation_failure(source))),
-                }));
-            }
-        };
-        let looped = self.qwen4_loop(request, observer, &mut state, &mut tokens, &mut steps);
-        let mut failures = Vec::new();
-        if let Err(error) = self.release_qwen4_state(state) {
-            failures.push(error);
+        let (mut held, reused) = self.acquire_sequence(request.prompt(), capacity, bytes)?;
+        let looped = self.qwen4_loop(
+            request,
+            observer,
+            &mut held,
+            reused,
+            &mut tokens,
+            &mut steps,
+        );
+        let mut cleanup = None;
+        if self.retained.capacity.is_some() && looped.is_ok() {
+            self.retained.held = Some(held);
+        } else if let Err(error) = self.release_held(held) {
+            cleanup = Some(Box::new(error));
         }
-        if let Err(source) = self.kv_cache_store.cancel_reservation(reservation) {
-            failures.push(reservation_failure(source));
-        }
-        let additional = u64::try_from(failures.len().saturating_sub(1)).unwrap_or(u64::MAX);
-        let cleanup = failures.into_iter().next().map(Box::new);
         conclude(Finished {
             looped,
             cleanup,
-            additional,
+            additional: 0,
             tokens,
             steps,
             prompt_tokens,
+            reused_prompt_tokens: reused,
             kv_cache_bytes: bytes,
             started,
         })
@@ -91,7 +84,7 @@ impl<B: ModelBackend> Runtime<B> {
 
     /// Holds `bytes` of the KV store as one reservation so the weight stores
     /// cannot take them; the geometry is an f32 row sequence of that size.
-    fn reserve_state_bytes(&mut self, bytes: u64) -> Result<KvCacheId, GenerationError> {
+    pub(super) fn reserve_state_bytes(&mut self, bytes: u64) -> Result<KvCacheId, GenerationError> {
         let available = self.kv_cache_store.available_bytes();
         if bytes > available {
             return Err(GenerationError::KvCapacity {
@@ -117,7 +110,8 @@ impl<B: ModelBackend> Runtime<B> {
         &mut self,
         request: &GenerationRequest,
         observer: &mut dyn GenerationObserver,
-        state: &mut Qwen4State<B::Allocation>,
+        held: &mut Held<B::Allocation>,
+        reused: u64,
         tokens: &mut Vec<TokenId>,
         steps: &mut Vec<GenerationStep>,
     ) -> Result<(GenerationStopReason, u64), (u64, RuntimeError)> {
@@ -125,18 +119,29 @@ impl<B: ModelBackend> Runtime<B> {
             Some(value) => value,
             None => return Err((0, RuntimeError::ForwardContract)),
         };
+        let skip = usize::try_from(reused).unwrap_or(usize::MAX);
+        let chunk = usize::try_from(self.prompt_chunk).unwrap_or(usize::MAX);
         let prefill_started = Instant::now();
-        for (position, token) in (0_u64..).zip(earlier) {
-            if observer.prompt_token(position) == GenerationControl::Stop {
+        let mut position = reused;
+        for rows in earlier.get(skip..).unwrap_or_default().chunks(chunk.max(1)) {
+            let taken = (position..)
+                .take(rows.len())
+                .position(|at| observer.prompt_token(at) == GenerationControl::Stop)
+                .unwrap_or(rows.len());
+            if let Some(run) = rows.get(..taken).filter(|run| !run.is_empty()) {
+                let at = TokenPosition::new(position);
+                match self.run_qwen4_prompt_chunk(run, at, &mut held.state) {
+                    Ok(()) => held.ids.extend_from_slice(run),
+                    Err(error) => return Err((position, error)),
+                }
+            }
+            if taken < rows.len() {
                 return Ok((
                     GenerationStopReason::Observer,
                     nanoseconds(prefill_started.elapsed()),
                 ));
             }
-            match self.run_qwen4_token(*token, TokenPosition::new(position), state) {
-                Ok(_) => {}
-                Err(error) => return Err((position, error)),
-            }
+            position += rows.len() as u64;
         }
         let first = match u64::try_from(earlier.len()) {
             Ok(value) => value,
@@ -156,11 +161,19 @@ impl<B: ModelBackend> Runtime<B> {
             let execution = ExecutionContext::new(request.trace(), input_token, at);
             let mut measured = TokenExecution::new(execution);
             let forward_started = Instant::now();
+            let state = &mut held.state;
             let logits = match self.run_qwen4_token_measured(input_token, at, state, &mut measured)
             {
                 Ok(value) => value,
                 Err(error) => return Err((position, error)),
             };
+            held.ids.push(input_token);
+            if position == first
+                && let Some(mark) = held.mark.as_mut()
+                && let Err(error) = self.take_qwen4_mark(&mut held.state, mark)
+            {
+                return Err((position, error));
+            }
             let latency_nanoseconds = forward_started.elapsed().as_nanos();
             measured.summary.execution_nanoseconds =
                 latency_nanoseconds.saturating_sub(measured.summary.preparation_nanoseconds);
@@ -184,8 +197,8 @@ impl<B: ModelBackend> Runtime<B> {
                 logits_digest: crate::logits_digest(&logits),
                 summary: measured.finish(),
                 latency_nanoseconds,
-                kv_committed_rows: state.position(),
-                kv_capacity_rows: state.context_capacity(),
+                kv_committed_rows: held.state.position(),
+                kv_capacity_rows: held.state.context_capacity(),
             });
             let control = match steps.last() {
                 Some(step) => observer.generated(step),

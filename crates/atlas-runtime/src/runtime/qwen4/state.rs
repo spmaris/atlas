@@ -92,7 +92,7 @@ impl<A: DeviceAllocation> Qwen4State<A> {
         total
     }
 
-    pub(super) fn into_allocations(self) -> Vec<A> {
+    pub(crate) fn into_allocations(self) -> Vec<A> {
         let mut all = Vec::new();
         for layer in self.layers {
             match layer {

@@ -7,6 +7,17 @@ namespace {
 constexpr uint32_t kMaxDim = 256u;
 constexpr uint32_t kMaxTaps = 8u;
 constexpr uint32_t kCachedDim = 128u;  // key dimension whose state column fits in registers
+constexpr uint32_t kGdnRowsMax = 16u;
+
+// Per-token activations and outputs of up to kGdnRowsMax consecutive tokens, walked in order.
+struct GdnRows {
+    const float* qkv[kGdnRowsMax];
+    const float* z[kGdnRowsMax];
+    const float* beta[kGdnRowsMax];
+    const float* alpha[kGdnRowsMax];
+    float* output[kGdnRowsMax];
+    uint32_t count;
+};
 
 __device__ inline float softplus(float x) {
     return x > 20.0f ? x : static_cast<float>(log1p(static_cast<double>(atlas_exp_rounded(x))));
@@ -19,14 +30,15 @@ __device__ inline float softplus(float x) {
 // dimension 128) a thread loads its whole state column before the conv phase, so those reads are in
 // flight while the conv runs, and writes the updated column once: the intermediate decayed store of the
 // uncached loop is dead (overwritten by the update of the same element) and its reload is the value
-// already in the register.
+// already in the register. The tokens of `rows` run one after another; a cached column stays in registers
+// between them and is stored once at the end.
 template <bool Cached>
-__global__ __launch_bounds__(atlas_q4_threads) void gated_delta_net(const float* qkv, const float* z, const float* beta_logits, const float* alpha,
+__global__ __launch_bounds__(atlas_q4_threads) void gated_delta_net(const GdnRows rows,
                                 const unsigned char* conv, const unsigned char* a_log, const unsigned char* dt_bias,
                                 const unsigned char* norm, uint64_t key_heads, uint64_t value_heads,
                                 uint64_t key_dim, uint64_t value_dim, uint64_t kernel, float l2_epsilon,
                                 float norm_epsilon, float query_scale, uint32_t dtype, uint32_t bf16,
-                                float* conv_state, float* recurrent, float* output) {
+                                float* conv_state, float* recurrent) {
     __shared__ float q[kMaxDim];
     __shared__ float k[kMaxDim];
     __shared__ float v[kMaxDim];
@@ -51,6 +63,13 @@ __global__ __launch_bounds__(atlas_q4_threads) void gated_delta_net(const float*
             for (uint32_t i = 0; i < kCachedDim; ++i) column[i] = state[i * value_dim + j];
         }
     }
+    for (uint32_t r = 0; r < rows.count; ++r) {
+    const float* qkv = rows.qkv[r];
+    const float* z = rows.z[r];
+    const float* beta_logits = rows.beta[r];
+    const float* alpha = rows.alpha[r];
+    float* output = rows.output[r];
+    if (r > 0u) __syncthreads();
 
     // Gate and decay (double exp) formed once by one lane; barriers after the conv publish them.
     if (threadIdx.x < repeat) {
@@ -122,7 +141,6 @@ __global__ __launch_bounds__(atlas_q4_threads) void gated_delta_net(const float*
 #pragma unroll
             for (uint32_t i = 0; i < kCachedDim; ++i) {
                 column[i] = __fadd_rn(column[i], __fmul_rn(k[i], delta));
-                state[i * value_dim + j] = column[i];
                 result = __fadd_rn(result, __fmul_rn(column[i], q[i]));
                 if ((i & 15u) == 15u) asm volatile("" ::: "memory");
             }
@@ -153,8 +171,76 @@ __global__ __launch_bounds__(atlas_q4_threads) void gated_delta_net(const float*
         const float scaled = atlas_q4_round(__fmul_rn(atlas_q4_weight(norm, j, dtype), normed), bf16);
         output[head * value_dim + j] = atlas_q4_round(__fmul_rn(scaled, atlas_q4_sigmoid(z[head * value_dim + j])), bf16);
     }
+    }
+    if constexpr (Cached) {
+        if (active) {
+#pragma unroll
+            for (uint32_t i = 0; i < kCachedDim; ++i) state[i * value_dim + j] = column[i];
+        }
+    }
 }
 }  // namespace
+
+extern "C" int32_t atlas_hip_gated_delta_net_rows_v1(
+    const void* const* qkv, const uint64_t* qkv_offsets, const void* const* z, const uint64_t* z_offsets,
+    const void* const* beta, const uint64_t* beta_offsets, const void* const* alpha, const uint64_t* alpha_offsets,
+    const void* conv, uint64_t conv_offset, const void* a_log, uint64_t a_log_offset, const void* dt_bias,
+    uint64_t dt_bias_offset, const void* norm, uint64_t norm_offset, uint64_t key_heads, uint64_t value_heads,
+    uint64_t key_dim, uint64_t value_dim, uint64_t kernel, float l2_epsilon, float norm_epsilon, float query_scale,
+    uint32_t dtype, uint32_t bf16_rounding, void* conv_state, uint64_t conv_state_offset, void* recurrent,
+    uint64_t recurrent_offset, void* const* outputs, const uint64_t* output_offsets, uint32_t used) {
+    const uint64_t element = dtype == 2u ? 2u : 4u;
+    if ((dtype != 1u && dtype != 2u) || bf16_rounding > 1u || key_heads == 0u || value_heads == 0u ||
+        value_heads % key_heads != 0u || key_dim == 0u || key_dim > kMaxDim || value_dim == 0u ||
+        value_heads / key_heads > kMaxDim / value_dim || kernel < 2u || kernel > kMaxTaps + 1u ||
+        !atlas_positive_finite(l2_epsilon) || !atlas_positive_finite(norm_epsilon) || !std::isfinite(query_scale) ||
+        value_heads > UINT64_MAX / (value_dim * key_dim) || used == 0u || qkv == nullptr || qkv_offsets == nullptr ||
+        z == nullptr || z_offsets == nullptr || beta == nullptr || beta_offsets == nullptr || alpha == nullptr ||
+        alpha_offsets == nullptr || outputs == nullptr || output_offsets == nullptr) {
+        return atlas_q4_invalid();
+    }
+    const uint64_t key_width = key_heads * key_dim;
+    const uint64_t value_width = value_heads * value_dim;
+    const uint64_t channels = 2u * key_width + value_width;
+    if (!atlas_q4_valid_span(conv, conv_offset, channels * kernel, element) ||
+        !atlas_q4_valid_span(a_log, a_log_offset, value_heads, element) ||
+        !atlas_q4_valid_span(dt_bias, dt_bias_offset, value_heads, element) ||
+        !atlas_q4_valid_span(norm, norm_offset, value_dim, element) ||
+        !atlas_q4_valid_span(conv_state, conv_state_offset, channels * (kernel - 1u), 4u) ||
+        !atlas_q4_valid_span(recurrent, recurrent_offset, value_heads * key_dim * value_dim, 4u)) {
+        return atlas_q4_invalid();
+    }
+    for (uint32_t n = 0; n < used; ++n) {
+        if (!atlas_q4_valid_span(qkv[n], qkv_offsets[n], channels, 4u) ||
+            !atlas_q4_valid_span(z[n], z_offsets[n], value_width, 4u) ||
+            !atlas_q4_valid_span(beta[n], beta_offsets[n], value_heads, 4u) ||
+            !atlas_q4_valid_span(alpha[n], alpha_offsets[n], value_heads, 4u) ||
+            !atlas_q4_valid_span(outputs[n], output_offsets[n], value_width, 4u)) {
+            return atlas_q4_invalid();
+        }
+    }
+    const auto run = key_dim == kCachedDim ? gated_delta_net<true> : gated_delta_net<false>;
+    for (uint32_t start = 0; start < used; start += kGdnRowsMax) {
+        GdnRows rows = {};
+        rows.count = used - start < kGdnRowsMax ? used - start : kGdnRowsMax;
+        for (uint32_t r = 0; r < rows.count; ++r) {
+            const uint32_t n = start + r;
+            rows.qkv[r] = atlas_input_at(qkv[n], qkv_offsets[n]);
+            rows.z[r] = atlas_input_at(z[n], z_offsets[n]);
+            rows.beta[r] = atlas_input_at(beta[n], beta_offsets[n]);
+            rows.alpha[r] = atlas_input_at(alpha[n], alpha_offsets[n]);
+            rows.output[r] = atlas_output_at(outputs[n], output_offsets[n]);
+        }
+        const int32_t status = ATLAS_HIP_LAUNCH(
+            run, dim3(static_cast<uint32_t>(key_heads)), dim3(atlas_q4_threads), 0, nullptr, rows,
+            atlas_bytes_at(conv, conv_offset), atlas_bytes_at(a_log, a_log_offset),
+            atlas_bytes_at(dt_bias, dt_bias_offset), atlas_bytes_at(norm, norm_offset), key_heads, value_heads, key_dim,
+            value_dim, kernel, l2_epsilon, norm_epsilon, query_scale, dtype, bf16_rounding,
+            atlas_output_at(conv_state, conv_state_offset), atlas_output_at(recurrent, recurrent_offset));
+        if (status != 0) return status;
+    }
+    return 0;
+}
 
 extern "C" int32_t atlas_hip_gated_delta_net_v1(
     const void* qkv, uint64_t qkv_offset, const void* z, uint64_t z_offset, const void* beta, uint64_t beta_offset,
@@ -164,36 +250,10 @@ extern "C" int32_t atlas_hip_gated_delta_net_v1(
     float l2_epsilon, float norm_epsilon, float query_scale, uint32_t dtype, uint32_t bf16_rounding,
     void* conv_state, uint64_t conv_state_offset, void* recurrent, uint64_t recurrent_offset, void* output,
     uint64_t output_offset) {
-    const uint64_t element = dtype == 2u ? 2u : 4u;
-    if ((dtype != 1u && dtype != 2u) || bf16_rounding > 1u || key_heads == 0u || value_heads == 0u ||
-        value_heads % key_heads != 0u || key_dim == 0u || key_dim > kMaxDim || value_dim == 0u ||
-        value_heads / key_heads > kMaxDim / value_dim || kernel < 2u || kernel > kMaxTaps + 1u ||
-        !atlas_positive_finite(l2_epsilon) || !atlas_positive_finite(norm_epsilon) || !std::isfinite(query_scale) ||
-        value_heads > UINT64_MAX / (value_dim * key_dim)) {
-        return atlas_q4_invalid();
-    }
-    const uint64_t key_width = key_heads * key_dim;
-    const uint64_t value_width = value_heads * value_dim;
-    const uint64_t channels = 2u * key_width + value_width;
-    if (!atlas_q4_valid_span(qkv, qkv_offset, channels, 4u) || !atlas_q4_valid_span(z, z_offset, value_width, 4u) ||
-        !atlas_q4_valid_span(beta, beta_offset, value_heads, 4u) ||
-        !atlas_q4_valid_span(alpha, alpha_offset, value_heads, 4u) ||
-        !atlas_q4_valid_span(conv, conv_offset, channels * kernel, element) ||
-        !atlas_q4_valid_span(a_log, a_log_offset, value_heads, element) ||
-        !atlas_q4_valid_span(dt_bias, dt_bias_offset, value_heads, element) ||
-        !atlas_q4_valid_span(norm, norm_offset, value_dim, element) ||
-        !atlas_q4_valid_span(conv_state, conv_state_offset, channels * (kernel - 1u), 4u) ||
-        !atlas_q4_valid_span(recurrent, recurrent_offset, value_heads * key_dim * value_dim, 4u) ||
-        !atlas_q4_valid_span(output, output_offset, value_width, 4u)) {
-        return atlas_q4_invalid();
-    }
-    const auto run = key_dim == kCachedDim ? gated_delta_net<true> : gated_delta_net<false>;
-    return ATLAS_HIP_LAUNCH(
-        run, dim3(static_cast<uint32_t>(key_heads)), dim3(atlas_q4_threads), 0, nullptr,
-        atlas_input_at(qkv, qkv_offset), atlas_input_at(z, z_offset), atlas_input_at(beta, beta_offset),
-        atlas_input_at(alpha, alpha_offset), atlas_bytes_at(conv, conv_offset), atlas_bytes_at(a_log, a_log_offset),
-        atlas_bytes_at(dt_bias, dt_bias_offset), atlas_bytes_at(norm, norm_offset), key_heads, value_heads, key_dim,
-        value_dim, kernel, l2_epsilon, norm_epsilon, query_scale, dtype, bf16_rounding,
-        atlas_output_at(conv_state, conv_state_offset), atlas_output_at(recurrent, recurrent_offset),
-        atlas_output_at(output, output_offset));
+    return atlas_hip_gated_delta_net_rows_v1(&qkv, &qkv_offset, &z, &z_offset, &beta, &beta_offset, &alpha,
+                                             &alpha_offset, conv, conv_offset, a_log, a_log_offset, dt_bias,
+                                             dt_bias_offset, norm, norm_offset, key_heads, value_heads, key_dim,
+                                             value_dim, kernel, l2_epsilon, norm_epsilon, query_scale, dtype,
+                                             bf16_rounding, conv_state, conv_state_offset, recurrent,
+                                             recurrent_offset, &output, &output_offset, 1u);
 }

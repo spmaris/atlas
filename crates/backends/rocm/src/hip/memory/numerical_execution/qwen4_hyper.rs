@@ -102,9 +102,133 @@ impl RocmDeviceMemory {
         };
         status(Primitive::LowRankHyperConnection, Stage::Execute, value)
     }
+
+    /// `low_rank_mix` of every bundle in one native call; each row is
+    /// validated as the one-bundle call validates it.
+    fn low_rank_mix_rows(
+        &mut self,
+        streams: &[DeviceAllocationView<'_, RocmAllocation>],
+        weights: &LowRankHyperWeights<'_, RocmAllocation>,
+        inject_weights: Option<&DeviceAllocationView<'_, RocmAllocation>>,
+        inject_outputs: &mut [DeviceAllocationViewMut<'_, RocmAllocation>],
+        g: &LowRankHyperGeometry,
+        mixed: &mut [DeviceAllocationViewMut<'_, RocmAllocation>],
+    ) -> Result<(), BackendError> {
+        let used = streams.len();
+        if used == 0
+            || mixed.len() != used
+            || (inject_weights.is_some() && inject_outputs.len() != used)
+            || u32::try_from(used).is_err()
+        {
+            return Err(BackendError::NumericalGeometry {
+                primitive: NumericalPrimitive::LowRankHyperConnection,
+                reason: NumericalGeometryFailure::SegmentCount,
+            });
+        }
+        let mut sources = Vec::with_capacity(used);
+        let mut source_offsets = Vec::with_capacity(used);
+        let mut outs = Vec::with_capacity(used);
+        let mut out_offsets = Vec::with_capacity(used);
+        let mut injects = Vec::with_capacity(used);
+        let mut inject_offsets = Vec::with_capacity(used);
+        for (row, (bundle, out)) in streams.iter().zip(mixed.iter_mut()).enumerate() {
+            let mut site = match (inject_weights, inject_outputs.get_mut(row)) {
+                (Some(w), Some(o)) => Some(HyperInject {
+                    weights: w.reborrow(),
+                    output: o.reborrow(),
+                }),
+                _ => None,
+            };
+            validate_low_rank_mix(self.device.id(), bundle, weights, site.as_ref(), g, out)?;
+            sources.push(source(bundle)?);
+            source_offsets.push(bundle.offset());
+            out_offsets.push(out.offset());
+            outs.push(destination(out)?);
+            if let Some(site) = site.as_mut() {
+                inject_offsets.push(site.output.offset());
+                injects.push(destination(&mut site.output)?);
+            }
+        }
+        let (inject_weights, inject_weights_offset) = match inject_weights {
+            Some(w) => (source(w)?, w.offset()),
+            None => (std::ptr::null(), 0),
+        };
+        let norm = source(&weights.norm)?;
+        let down = source(&weights.down)?;
+        let up = source(&weights.up)?;
+        let width = g.streams().saturating_mul(g.hidden());
+        let rows_at_once = used.min(8) as u64;
+        let (scratch, scratch_bytes) = self.scratch(
+            width
+                .saturating_add(g.rank())
+                .saturating_mul(4)
+                .saturating_mul(rows_at_once),
+        )?;
+        bind_device(self.ordinal)?;
+        // SAFETY: every row is validated as `low_rank_mix` validates one, so each bundle,
+        // weight, inject output and mixed output span is on the bound device; the outputs
+        // are unique exclusive borrows; the pointer and offset vectors outlive the call and
+        // the scratch holds `rows_at_once` rows of the one-row scratch.
+        let value = unsafe {
+            ffi::atlas_hip_low_rank_hyper_mix_rows_v1(
+                sources.as_ptr(),
+                source_offsets.as_ptr(),
+                norm,
+                weights.norm.offset(),
+                down,
+                weights.down.offset(),
+                up,
+                weights.up.offset(),
+                inject_weights,
+                inject_weights_offset,
+                if injects.is_empty() {
+                    std::ptr::null()
+                } else {
+                    injects.as_ptr()
+                },
+                if injects.is_empty() {
+                    std::ptr::null()
+                } else {
+                    inject_offsets.as_ptr()
+                },
+                outs.as_ptr(),
+                out_offsets.as_ptr(),
+                used as u32,
+                g.streams(),
+                g.hidden(),
+                g.rank(),
+                g.epsilon(),
+                dtype_code(g.weight_dtype()),
+                u32::from(numerical::rounds_to_bf16(g.precision())),
+                scratch,
+                scratch_bytes,
+                parallel_flag(self.summation),
+            )
+        };
+        status(Primitive::LowRankHyperConnection, Stage::Execute, value)
+    }
 }
 
 impl LowRankHyperConnectionExecutionBackend for RocmDeviceMemory {
+    fn execute_low_rank_hyper_mix_rows(
+        &mut self,
+        streams: &[DeviceAllocationView<'_, Self::Allocation>],
+        weights: &LowRankHyperWeights<'_, Self::Allocation>,
+        inject_weights: Option<DeviceAllocationView<'_, Self::Allocation>>,
+        inject_outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+        geometry: LowRankHyperGeometry,
+        mixed: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        self.low_rank_mix_rows(
+            streams,
+            weights,
+            inject_weights.as_ref(),
+            inject_outputs,
+            &geometry,
+            mixed,
+        )
+    }
+
     fn execute_low_rank_hyper_mix(
         &mut self,
         streams: DeviceAllocationView<'_, Self::Allocation>,

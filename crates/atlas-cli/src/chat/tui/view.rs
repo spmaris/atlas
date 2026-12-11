@@ -96,6 +96,9 @@ impl View {
                 "  prompt_tokens={}  generated_tokens={}",
                 stats.prompt_tokens, stats.generated_tokens
             ));
+            if stats.reused_tokens > 0 {
+                text.push_str(&format!("  reused={}", stats.reused_tokens));
+            }
             if let Some(milliseconds) = stats.milliseconds_per_token() {
                 text.push_str(&format!("  ms/token={milliseconds:.1}"));
             }

@@ -142,6 +142,8 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     stage_sync: stage_synchronization::StageSynchronizationState<B::Allocation>,
     payloads: payload_source::PayloadSource,
     embedding: embedding_source::EmbeddingState<B::Allocation>,
+    retained: qwen4::RetainedSequence<B::Allocation>,
+    prompt_chunk: u64,
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
@@ -226,6 +228,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 pool: payload_buffer_pool::PayloadBufferPool::default(),
             },
             embedding: embedding_source::EmbeddingState::new(),
+            retained: qwen4::RetainedSequence::default(),
+            prompt_chunk: forward::PROMPT_CHUNK_ROWS,
         })
     }
 

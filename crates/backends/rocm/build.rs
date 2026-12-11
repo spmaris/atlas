@@ -35,10 +35,12 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_qwen4_tiled.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_parallel.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_linear.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_linear_rows.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_e2m1.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_e2m1.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_experts.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_hyper.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_hyper_parallel.inc".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_gdn.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_attention.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_head.h".to_owned(),
@@ -83,6 +85,7 @@ fn main() {
         .file("native/atlas_indexer.hip")
         .file("native/atlas_row_gather.hip")
         .file("native/atlas_qwen4_linear.hip")
+        .file("native/atlas_qwen4_linear_rows.hip")
         .file("native/atlas_qwen4_e2m1.hip")
         .file("native/atlas_qwen4_experts.hip")
         .file("native/atlas_qwen4_hyper.hip")

@@ -68,6 +68,61 @@ impl SequentialLinearGroupBackend for RocmDeviceMemory {
         };
         status(Primitive::SequentialLinear, Stage::Execute, value)
     }
+
+    fn execute_sequential_linear_group_rows(
+        &mut self,
+        inputs: &[DeviceAllocationView<'_, Self::Allocation>],
+        segments: &mut [SequentialLinearSegment<'_, Self::Allocation>],
+        input_features: u64,
+        stored_weight_dtype: StoredDType,
+        precision: atlas_core::ActivationPrecision,
+    ) -> Result<(), BackendError> {
+        use atlas_backend::implementer::qwen4::{group_width, validate_sequential_linear_group};
+        let count = group_width(inputs.len(), segments.len())?;
+        let mut pointers = Vec::with_capacity(inputs.len());
+        let mut offsets = Vec::with_capacity(inputs.len());
+        for (input, group) in inputs.iter().zip(segments.chunks(count)) {
+            validate_sequential_linear_group(
+                self.device.id(),
+                input,
+                group,
+                input_features,
+                stored_weight_dtype,
+            )?;
+            pointers.push(source(input)?);
+            offsets.push(input.offset());
+        }
+        let mut raw = Vec::with_capacity(segments.len());
+        for segment in segments.iter_mut() {
+            let output_offset = segment.output.offset();
+            raw.push(ffi::LinearSegmentV1 {
+                weights: source(&segment.weights)?,
+                weights_offset: segment.weights.offset(),
+                rows: segment.output_features,
+                output: destination(&mut segment.output)?,
+                output_offset,
+            });
+        }
+        bind_device(self.ordinal)?;
+        // SAFETY: each input's group is validated as `execute_sequential_linear_group`
+        // validates one, so every input, weight and output span is on the bound device;
+        // each output is a unique exclusive borrow and `raw`, `pointers` and `offsets`
+        // live past the call.
+        let value = unsafe {
+            ffi::atlas_hip_sequential_linear_group_rows_v1(
+                raw.as_ptr(),
+                count as u32,
+                pointers.as_ptr(),
+                offsets.as_ptr(),
+                inputs.len() as u32,
+                input_features,
+                dtype_of(stored_weight_dtype),
+                bf16(precision),
+                parallel_flag(self.summation),
+            )
+        };
+        status(Primitive::SequentialLinear, Stage::Execute, value)
+    }
 }
 
 impl GluLinearGatedAddBackend for RocmDeviceMemory {

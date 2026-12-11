@@ -34,6 +34,7 @@ fn answer(request: &GenerationRequest, sink: &mut dyn TokenSink) -> TurnStats {
     let _ = sink.accept(u64::from(STOP));
     TurnStats {
         prompt_tokens: request.prompt().len() as u64,
+        reused_tokens: 0,
         generated_tokens: 3,
         stop_reason: GenerationStopReason::StopToken,
         prompt_nanoseconds: 0,
@@ -127,6 +128,7 @@ fn a_conversation_longer_than_the_cache_is_refused_before_generating() {
 fn milliseconds_per_token_counts_only_the_time_after_the_prompt() {
     let stats = TurnStats {
         prompt_tokens: 5,
+        reused_tokens: 0,
         generated_tokens: 4,
         stop_reason: GenerationStopReason::TokenLimit,
         prompt_nanoseconds: 2_000_000,

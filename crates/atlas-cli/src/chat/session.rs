@@ -20,6 +20,8 @@ pub struct StepRecord {
 #[derive(Clone, Debug)]
 pub struct TurnStats {
     pub prompt_tokens: u64,
+    /// Leading prompt tokens the retained sequence state already held.
+    pub reused_tokens: u64,
     pub generated_tokens: u64,
     pub stop_reason: GenerationStopReason,
     pub prompt_nanoseconds: u64,
@@ -187,6 +189,7 @@ fn plain_turn(
     }
     tracing::info!(
         prompt_tokens = stats.prompt_tokens,
+        reused_tokens = stats.reused_tokens,
         generated_tokens = stats.generated_tokens,
         stop_reason = ?stats.stop_reason,
         prompt_ms = stats.prompt_nanoseconds as f64 / 1.0e6,
