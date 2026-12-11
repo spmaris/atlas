@@ -19,6 +19,7 @@ use crate::{
     error::CliError,
     logging::{LogLevel, resolved_log_level},
     plan,
+    serve::{self, ServeArgs},
 };
 
 #[derive(Parser)]
@@ -82,6 +83,7 @@ enum Command {
     Bench(BenchArgs),
     /// Compare two benchmark reports.
     BenchCompare(BenchCompareArgs),
+    Serve(ServeArgs),
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -130,6 +132,7 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
         Command::Chat(args) => chat::run(&args),
         Command::Bench(args) => bench::run(&args),
         Command::BenchCompare(args) => bench::compare(&args),
+        Command::Serve(args) => serve::run(&args),
     }
 }
 

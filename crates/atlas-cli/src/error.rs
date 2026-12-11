@@ -136,4 +136,16 @@ pub enum CliError {
     ReportRunCountMismatch { base: usize, new: usize },
     #[error("generated tokens differ in runs {runs:?}")]
     TokensDiffer { runs: Vec<usize> },
+    #[error("could not bind {address}")]
+    ServeBind {
+        address: String,
+        #[source]
+        source: io::Error,
+    },
+    #[error("the HTTP server failed")]
+    ServeIo(#[source] io::Error),
+    #[error("the model thread could not start")]
+    ServeThread(#[source] io::Error),
+    #[error("the model thread stopped unexpectedly")]
+    ServeWorkerStopped,
 }

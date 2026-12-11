@@ -18,12 +18,15 @@ atlas-core = { path = "../atlas-core" }
 atlas-models = { path = "../models/registry" }
 atlas-runtime = { path = "../atlas-runtime" }
 atlas-tokenizer = { path = "../atlas-tokenizer" }
+axum.workspace = true
 clap.workspace = true
 crossterm.workspace = true
+futures-util.workspace = true
 ratatui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 

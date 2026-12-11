@@ -29,6 +29,10 @@ impl Conversation {
         Self { messages, options }
     }
 
+    pub fn push(&mut self, message: ChatMessage) {
+        self.messages.push(message);
+    }
+
     pub fn push_user(&mut self, text: &str) {
         self.messages.push(ChatMessage::user(text));
     }

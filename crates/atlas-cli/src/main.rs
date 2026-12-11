@@ -11,6 +11,7 @@ mod error_reporting;
 mod logging;
 mod model_family;
 mod plan;
+mod serve;
 
 use std::process::ExitCode;
 
