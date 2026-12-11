@@ -4,6 +4,7 @@ use atlas_core::{KvCacheId, TokenId};
 use super::kernels::Site;
 use super::mark::{Qwen4Mark, row_addressed};
 use super::state::Qwen4State;
+use crate::runtime::forward::HeldCaches;
 use crate::{Runtime, RuntimeError};
 
 /// A sequence state kept between generations so a prompt that extends it
@@ -21,6 +22,7 @@ pub(crate) struct Held<A> {
 pub(crate) struct RetainedSequence<A> {
     pub(crate) capacity: Option<u64>,
     pub(crate) held: Option<Held<A>>,
+    pub(crate) caches: Option<HeldCaches>,
 }
 
 impl<A> Default for RetainedSequence<A> {
@@ -28,13 +30,14 @@ impl<A> Default for RetainedSequence<A> {
         Self {
             capacity: None,
             held: None,
+            caches: None,
         }
     }
 }
 
 impl<B: ModelBackend> Runtime<B> {
     /// Keeps the sequence state of each generation for the next one, sized
-    /// for `context_rows` tokens. Only Qwen4 plans use it.
+    /// for `context_rows` tokens: Qwen4 states and DeepSeek KV caches.
     #[must_use]
     pub fn with_sequence_reuse(mut self, context_rows: u64) -> Self {
         self.retained.capacity = Some(context_rows);
@@ -50,10 +53,15 @@ impl<B: ModelBackend> Runtime<B> {
 
     /// Releases the retained sequence state, if any, and its reservation.
     pub fn drop_retained_sequence(&mut self) -> Result<(), RuntimeError> {
-        match self.retained.held.take() {
+        let caches = match self.retained.caches.take() {
+            Some(held) => self.release_held_caches(held),
+            None => Ok(()),
+        };
+        let held = match self.retained.held.take() {
             Some(held) => self.release_held(held),
             None => Ok(()),
-        }
+        };
+        caches.and(held)
     }
 
     /// Walks prompt tokens through the plan `rows` at a time (at least one).
@@ -93,6 +101,8 @@ impl<B: ModelBackend> Runtime<B> {
         self.retained
             .held
             .as_ref()
-            .map_or(0, |held| held.state.position())
+            .map(|held| held.state.position())
+            .or(self.retained.caches.as_ref().map(HeldCaches::tokens))
+            .unwrap_or(0)
     }
 }

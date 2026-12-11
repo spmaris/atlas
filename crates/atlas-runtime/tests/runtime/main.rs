@@ -2,6 +2,7 @@ mod activation_store;
 mod compressor_only_generation;
 mod compressor_only_steps;
 mod deepseek_adapter_forward;
+mod deepseek_reuse;
 mod embedding_source;
 mod execution_context;
 mod forward_hyper_connection;

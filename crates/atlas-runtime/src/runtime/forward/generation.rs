@@ -5,6 +5,7 @@ use crate::{
 };
 
 mod caches;
+mod deepseek_reuse;
 mod kv_sizing;
 #[cfg(test)]
 mod prefill_tests;
@@ -12,6 +13,7 @@ mod qwen4_reuse;
 mod qwen4_run;
 mod qwen4_sizing;
 pub(in crate::runtime::forward) use self::caches::LayerCaches;
+pub(crate) use self::deepseek_reuse::HeldCaches;
 pub use self::kv_sizing::{generation_kv_bytes, generation_kv_geometries};
 pub use self::qwen4_sizing::{PROMPT_CHUNK_ROWS, generation_state_bytes, sequence_reuse_bytes};
 
@@ -241,36 +243,28 @@ where
                 (prompt_tokens, count, length),
             );
         }
-        let plan = match self.plan_generation_caches(rows) {
-            Ok(value) => value,
-            Err(error) => return Err(failure(error)),
-        };
-        let mut tokens = Vec::new();
-        match tokens.try_reserve_exact(length) {
-            Ok(()) => {}
-            Err(source) => {
-                return Err(failure(GenerationError::OutputReservation {
-                    tokens: count,
-                    source,
-                }));
-            }
+        let acquired = self.acquire_caches(request.prompt(), rows)?;
+        let (mut tokens, mut steps) = (Vec::new(), Vec::new());
+        let reserved = tokens
+            .try_reserve_exact(length)
+            .and_then(|()| steps.try_reserve_exact(length));
+        if let Err(source) = reserved {
+            let _ = self.keep_or_evict_caches(acquired, std::iter::empty(), false);
+            return Err(failure(GenerationError::OutputReservation {
+                tokens: count,
+                source,
+            }));
         }
-        let mut steps = Vec::new();
-        match steps.try_reserve_exact(length) {
-            Ok(()) => {}
-            Err(source) => {
-                return Err(failure(GenerationError::OutputReservation {
-                    tokens: count,
-                    source,
-                }));
-            }
-        }
-        let caches = match self.create_generation_caches(&plan.layers) {
-            Ok(value) => value,
-            Err(error) => return Err(failure(error)),
-        };
-        let looped = self.generation_loop(request, observer, &caches, &mut tokens, &mut steps);
-        let (cleanup, additional) = self.evict_generation_caches(&caches);
+        let (reused, bytes) = (acquired.reused, acquired.bytes);
+        let looped = self.generation_loop(
+            request,
+            observer,
+            (&acquired.caches, reused),
+            &mut tokens,
+            &mut steps,
+        );
+        let forwarded = request.prompt().iter().chain(&tokens).copied();
+        let (cleanup, additional) = self.keep_or_evict_caches(acquired, forwarded, looped.is_ok());
         conclude(Finished {
             looped,
             cleanup,
@@ -278,13 +272,14 @@ where
             tokens,
             steps,
             prompt_tokens,
-            reused_prompt_tokens: 0,
-            kv_cache_bytes: plan.bytes,
+            reused_prompt_tokens: reused,
+            kv_cache_bytes: bytes,
             started,
         })
     }
 
-    /// Prefills the prompt, then runs every generation step. An error carries
+    /// Prefills the prompt past the `reused` tokens the caches already hold,
+    /// then runs every generation step. An error carries
     /// the failing position. The output vectors were reserved to the full
     /// count, so pushes never reallocate. Returns why the run ended and the
     /// nanoseconds of the logits-free prefill forwards. The observer is
@@ -295,7 +290,7 @@ where
         &mut self,
         request: &GenerationRequest,
         observer: &mut dyn GenerationObserver,
-        caches: &[LayerCaches],
+        (caches, reused): (&[LayerCaches], u64),
         tokens: &mut Vec<TokenId>,
         steps: &mut Vec<GenerationStep>,
     ) -> Result<(GenerationStopReason, u64), (u64, RuntimeError)> {
@@ -304,7 +299,9 @@ where
             None => return Err((0, RuntimeError::ForwardContract)),
         };
         let prefill_started = Instant::now();
-        for (position, token) in (0_u64..).zip(earlier) {
+        let skip = usize::try_from(reused).unwrap_or(usize::MAX);
+        let pending = earlier.get(skip..).unwrap_or_default();
+        for (position, token) in (reused..).zip(pending) {
             if observer.prompt_token(position) == GenerationControl::Stop {
                 return Ok((
                     GenerationStopReason::Observer,

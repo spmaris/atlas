@@ -2,6 +2,8 @@
 
 mod compressor_only_generation;
 mod deepseek_adapter_forward;
+mod deepseek_reuse;
+mod deepseek_reuse_real;
 mod forward_hyper_connection;
 mod forward_latent_attention;
 mod forward_synthetic;

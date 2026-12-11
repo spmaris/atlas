@@ -35,6 +35,7 @@ fn compressor(rows: u64) -> CompressorGeometries {
     CompressorGeometries {
         pre_pool: geometry(KvCacheRole::KeyAndValuePlanes, rows),
         compressed: Some(geometry(KvCacheRole::KeyValue, 1)),
+        ratio: 4,
     }
 }
 
@@ -81,6 +82,7 @@ fn a_failing_indexer_cache_evicts_every_cache_made_before_it() {
     let oversized = CompressorGeometries {
         pre_pool: geometry(KvCacheRole::KeyAndValuePlanes, 4),
         compressed: Some(geometry(KvCacheRole::KeyValue, 1 << 20)),
+        ratio: 4,
     };
     match r.create_generation_caches(&[layer_plan(oversized)]) {
         Err(GenerationError::CacheCreation {

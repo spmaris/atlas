@@ -46,6 +46,7 @@ use self::views::weight_view_1d;
 mod final_normalization;
 mod forward_plan;
 mod generation;
+pub(crate) use self::generation::HeldCaches;
 use self::generation::LayerCaches;
 pub use self::generation::{
     PROMPT_CHUNK_ROWS, generation_kv_bytes, generation_kv_geometries, generation_state_bytes,

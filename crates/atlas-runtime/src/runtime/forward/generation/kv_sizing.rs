@@ -6,6 +6,7 @@ use crate::{GenerationError, KvCacheGeometry, KvCacheRole};
 pub(super) struct CompressorGeometries {
     pub(super) pre_pool: KvCacheGeometry,
     pub(super) compressed: Option<KvCacheGeometry>,
+    pub(super) ratio: u64,
 }
 
 /// The cache geometries of one compressor: a pre-pool cache `head_dim *
@@ -42,6 +43,7 @@ fn compressor_geometries(
     Ok(CompressorGeometries {
         pre_pool: make(KvCacheRole::KeyAndValuePlanes, tokens, pre_pool_width),
         compressed,
+        ratio: u64::from(ratio),
     })
 }
 

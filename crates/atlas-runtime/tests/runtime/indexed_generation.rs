@@ -19,7 +19,7 @@ use atlas_runtime::{
 };
 use fixture::ok;
 
-const SEED: u64 = 0x5eed_adab;
+pub(super) const SEED: u64 = 0x5eed_adab;
 const POSITIONS: u64 = 40;
 const INITIAL: u64 = 3;
 const PROMPT: [u64; 6] = [3, 9, 1, 14, 6, 2];
@@ -33,9 +33,9 @@ fn qat_policy() -> QuantizedInputPolicy {
     )))
 }
 
-type Rt = Runtime<ReferenceDeviceMemory>;
+pub(super) type Rt = Runtime<ReferenceDeviceMemory>;
 
-fn runtime_for(
+pub(super) fn runtime_for(
     t: &adapter_fixture::AdapterTiny,
     policy: Option<QuantizedInputPolicy>,
     faults: ReferenceFaultPlan,
@@ -59,7 +59,7 @@ fn runtime_for(
     ))
 }
 
-fn assert_clean(runtime: &Rt) {
+pub(super) fn assert_clean(runtime: &Rt) {
     assert_eq!(runtime.kv_cache_store().resident_bytes(), 0);
     assert_eq!(runtime.kv_cache_store().reserved_bytes(), 0);
     assert_eq!(runtime.kv_cache_store().quarantined_bytes(), 0);

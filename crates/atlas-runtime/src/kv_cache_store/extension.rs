@@ -1,5 +1,8 @@
 use super::*;
 
+/// A cache's allocation and the byte ranges of its uncommitted rows.
+pub(crate) type UncommittedSpans<'a, A> = (&'a mut A, Vec<(u64, u64)>);
+
 impl<A: DeviceAllocation> DeviceKvCache<A> {
     pub(super) fn row_span(
         &self,
@@ -164,6 +167,57 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
             self.extensions.remove(&id);
         }
         Ok(())
+    }
+
+    /// Lowers the committed rows of a cache with no outstanding append to
+    /// `rows`; the rows past it become free for the next appends.
+    pub(crate) fn truncate_committed_rows(
+        &mut self,
+        id: KvCacheId,
+        rows: u64,
+    ) -> Result<(), KvCacheStoreError> {
+        if self.extensions.contains_key(&id) {
+            return Err(KvCacheStoreError::ExtensionInProgress { active: id });
+        }
+        match self.caches.get_mut(&id) {
+            None => Err(KvCacheStoreError::UnknownCache { id }),
+            Some(cache) if rows > cache.committed_rows => {
+                Err(KvCacheStoreError::CommittedRowRangeExceeded {
+                    id,
+                    first_row: 0,
+                    rows,
+                    committed_rows: cache.committed_rows,
+                })
+            }
+            Some(cache) => {
+                cache.committed_rows = rows;
+                Ok(())
+            }
+        }
+    }
+
+    /// The allocation of a cache and the byte ranges (offset, length) of every
+    /// row at or past its committed rows, one per plane.
+    pub(crate) fn uncommitted_spans(
+        &mut self,
+        id: KvCacheId,
+    ) -> Result<UncommittedSpans<'_, A>, KvCacheStoreError> {
+        let cache = match self.caches.get_mut(&id) {
+            Some(value) => value,
+            None => return Err(KvCacheStoreError::UnknownCache { id }),
+        };
+        let capacity = cache.geometry.sequence_capacity_rows;
+        let free = capacity - cache.committed_rows;
+        let mut spans = Vec::new();
+        for plane in 0..cache.geometry.plane_count() {
+            let first = plane * capacity + cache.committed_rows;
+            spans.push(cache.row_span(first, free)?);
+        }
+        let index = cache.span.allocation_index;
+        match cache.allocations.get_mut(index) {
+            Some(owned) => Ok((&mut owned.allocation, spans)),
+            None => Err(KvCacheStoreError::MissingAllocation { index }),
+        }
     }
 
     pub fn cancel_extension(&mut self, id: KvCacheId) -> Result<(), KvCacheStoreError> {
