@@ -19,7 +19,7 @@ use crate::{
         Service,
         routes::Model,
         serve_on,
-        worker::{JobLoop, Launch},
+        worker::{Engine, JobLoop, Launch},
     },
 };
 
@@ -185,6 +185,11 @@ impl Drop for TestServer {
 
 /// The real runtime on the CPU backend over the tiny checkpoint.
 pub fn tiny_service(root: &Path, context_rows: u64) -> Service {
+    tiny_streams_service(root, context_rows, 1, 4)
+}
+
+/// As `tiny_service`, decoding up to `streams` requests together.
+pub fn tiny_streams_service(root: &Path, context_rows: u64, streams: u64, queue: usize) -> Service {
     let checkpoint = root.to_path_buf();
     let launch: Launch = Box::new(move |jobs: &mut JobLoop<'_>| {
         let target = crate::chat::build::Target {
@@ -195,13 +200,20 @@ pub fn tiny_service(root: &Path, context_rows: u64) -> Service {
             numerics: crate::chat::args::ChatNumerics::F32,
             summation: atlas_core::Summation::Sequential,
             context_rows,
-            reuse: true,
+            reuse: streams == 1,
         };
-        crate::chat::build::run_target(&target, &mut |generate, _, _, _| jobs(generate))
+        if streams > 1 {
+            return crate::chat::build::run_streams_target(&target, streams, &mut |set, _| {
+                jobs(Engine::Streams(set))
+            });
+        }
+        crate::chat::build::run_target(&target, &mut |generate, _, _, _| {
+            jobs(Engine::Single(generate))
+        })
     });
     Service {
         model: model("tiny-qwen4", context_rows),
-        queue: 4,
+        queue,
         stop_token: IM_END,
         launch,
     }
@@ -238,7 +250,7 @@ fn send(address: SocketAddr, method: &str, path: &str, body: &str) -> TcpStream 
     stream
 }
 
-fn dechunk(mut body: &[u8]) -> Vec<u8> {
+pub fn dechunk(mut body: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     while let Some(end) = body.windows(2).position(|pair| pair == b"\r\n") {
         let size_text = String::from_utf8_lossy(&body[..end]).trim().to_owned();
@@ -285,6 +297,11 @@ pub fn post(address: SocketAddr, body: &Value) -> Reply {
 
 /// Sends a streaming request and returns once the first `data:` bytes arrived.
 pub fn open_stream(address: SocketAddr, body: &Value) -> TcpStream {
+    open_stream_read(address, body).0
+}
+
+/// As `open_stream`, with the bytes read so far.
+pub fn open_stream_read(address: SocketAddr, body: &Value) -> (TcpStream, Vec<u8>) {
     let mut stream = send(address, "POST", "/v1/chat/completions", &body.to_string());
     let mut seen = Vec::new();
     let mut buffer = [0_u8; 1024];
@@ -302,7 +319,7 @@ pub fn open_stream(address: SocketAddr, body: &Value) -> TcpStream {
         );
         seen.extend_from_slice(&buffer[..read]);
     }
-    stream
+    (stream, seen)
 }
 
 pub fn chat(content: &str, max_tokens: u64, stream: bool) -> Value {

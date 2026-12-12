@@ -15,7 +15,7 @@ use atlas_testkit::ok;
 use super::support::{TestServer, WAIT, chat, fake_service, open_stream, post};
 use crate::{
     chat::{session::TurnStats, stream::TokenSink},
-    serve::worker::{JobLoop, Launch},
+    serve::worker::{Engine, JobLoop, Launch},
 };
 
 /// Emits `a` every few milliseconds until released or told to stop.
@@ -55,7 +55,7 @@ fn fake_launch() -> (Launch, Gate) {
                 steps: Vec::new(),
             })
         };
-        jobs(&mut generate)
+        jobs(Engine::Single(&mut generate))
     });
     (
         launch,

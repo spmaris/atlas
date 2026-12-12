@@ -1,0 +1,81 @@
+use atlas_backend::ModelBackend;
+use atlas_core::TokenId;
+use atlas_runtime::{Qwen4Streams, Runtime, RuntimeError, StreamToken};
+
+/// A fixed number of sequences decoded together, one token of each per step.
+pub trait StreamSet {
+    fn slots(&self) -> usize;
+    /// Returns `slot` to position zero for a new prompt.
+    fn reset(&mut self, slot: usize) -> Result<(), RuntimeError>;
+    /// Reads `tokens` into `slot` after what it already holds.
+    fn read_prompt(&mut self, slot: usize, tokens: &[TokenId]) -> Result<(), RuntimeError>;
+    /// Forwards one token per named slot; logits come back, in the order given, only for the rows that ask.
+    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<Option<Vec<f32>>>, RuntimeError>;
+    /// Releases the set and creates it again with every slot empty.
+    fn rebuild(&mut self) -> Result<(), RuntimeError>;
+}
+
+/// The runtime's Qwen4 stream set.
+pub struct RuntimeStreams<'r, B: ModelBackend> {
+    runtime: &'r mut Runtime<B>,
+    streams: Option<Qwen4Streams<B::Allocation>>,
+    count: u64,
+    rows: u64,
+}
+
+impl<'r, B: ModelBackend> RuntimeStreams<'r, B> {
+    pub fn new(runtime: &'r mut Runtime<B>, count: u64, rows: u64) -> Result<Self, RuntimeError> {
+        let streams = runtime.new_qwen4_streams(count, rows)?;
+        Ok(Self {
+            runtime,
+            streams: Some(streams),
+            count,
+            rows,
+        })
+    }
+
+    pub fn release(mut self) -> Result<(), RuntimeError> {
+        match self.streams.take() {
+            Some(streams) => self.runtime.release_qwen4_streams(streams),
+            None => Ok(()),
+        }
+    }
+
+    fn held(
+        &mut self,
+    ) -> Result<(&mut Runtime<B>, &mut Qwen4Streams<B::Allocation>), RuntimeError> {
+        match self.streams.as_mut() {
+            Some(streams) => Ok((&mut *self.runtime, streams)),
+            None => Err(RuntimeError::ForwardContract),
+        }
+    }
+}
+
+impl<B: ModelBackend> StreamSet for RuntimeStreams<'_, B> {
+    fn slots(&self) -> usize {
+        usize::try_from(self.count).unwrap_or(usize::MAX)
+    }
+
+    fn reset(&mut self, slot: usize) -> Result<(), RuntimeError> {
+        let (runtime, streams) = self.held()?;
+        runtime.reset_qwen4_stream(streams, slot)
+    }
+
+    fn read_prompt(&mut self, slot: usize, tokens: &[TokenId]) -> Result<(), RuntimeError> {
+        let (runtime, streams) = self.held()?;
+        runtime.read_qwen4_stream_prompt(streams, slot, tokens)
+    }
+
+    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<Option<Vec<f32>>>, RuntimeError> {
+        let (runtime, streams) = self.held()?;
+        runtime.run_qwen4_streams_rows(streams, tokens)
+    }
+
+    fn rebuild(&mut self) -> Result<(), RuntimeError> {
+        if let Some(streams) = self.streams.take() {
+            self.runtime.release_qwen4_streams(streams)?;
+        }
+        self.streams = Some(self.runtime.new_qwen4_streams(self.count, self.rows)?);
+        Ok(())
+    }
+}

@@ -16,7 +16,7 @@ pub enum SinkState {
 /// Decodes generated tokens into text events for one job; a dropped
 /// receiver stops the generation at the next prompt or generated token.
 pub struct JobSink<'a> {
-    events: &'a UnboundedSender<Event>,
+    events: UnboundedSender<Event>,
     decoder: DecodeStream<'a>,
     stops: StopMatcher,
     stop_token: u64,
@@ -26,13 +26,13 @@ pub struct JobSink<'a> {
 
 impl<'a> JobSink<'a> {
     pub fn new(
-        events: &'a UnboundedSender<Event>,
+        events: &UnboundedSender<Event>,
         tokenizer: &'a Tokenizer,
         stop_token: u32,
         stops: Vec<String>,
     ) -> Self {
         Self {
-            events,
+            events: events.clone(),
             decoder: DecodeStream::new(tokenizer, true),
             stops: StopMatcher::new(stops),
             stop_token: u64::from(stop_token),

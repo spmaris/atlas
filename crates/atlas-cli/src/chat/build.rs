@@ -21,6 +21,7 @@ use super::{
     capacity::{self, Budget},
     session::{GenerateFn, Settings, StepRecord, TurnStats},
     stream::TokenSink,
+    stream_set::{RuntimeStreams, StreamSet},
 };
 use crate::{error::CliError, model_family::ModelFamily};
 
@@ -102,6 +103,25 @@ pub type Driver<'a> = dyn FnMut(
     ) -> Result<(), CliError>
     + 'a;
 
+/// Drives a set of sequences decoded together.
+pub type StreamsDriver<'a> =
+    dyn FnMut(&mut dyn StreamSet, &DeviceReport) -> Result<(), CliError> + 'a;
+
+/// What the built runtime is handed to: one generation at a time, or a stream set.
+enum Mode<'d, 'a> {
+    Single(&'d mut Driver<'a>),
+    Streams(u64, &'d mut StreamsDriver<'a>),
+}
+
+impl Mode<'_, '_> {
+    fn budget(&self, plan: &ModelPlan, rows: u64, base: Budget) -> Result<Budget, CliError> {
+        match self {
+            Self::Single(_) => Ok(base),
+            Self::Streams(count, _) => crate::bench::streams::budget(plan, rows, *count, base),
+        }
+    }
+}
+
 fn device_capacity(budget: Budget) -> Result<RuntimeDeviceCapacity, CliError> {
     let partitions = match RuntimeDeviceCapacity::new(
         DeviceStoreCapacity::new(budget.device_weight_bytes),
@@ -141,9 +161,9 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
     device_capacity: RuntimeDeviceCapacity,
     memory: B,
     summation: Summation,
-    reuse: Option<u64>,
+    (reuse, rows): (Option<u64>, u64),
     device: &DeviceReport,
-    drive: &mut Driver<'_>,
+    mode: Mode<'_, '_>,
 ) -> Result<(), CliError> {
     let runtime = match Runtime::new(plan, checkpoint, host_capacity, device_capacity, memory) {
         Ok(value) => value
@@ -184,6 +204,18 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
         }
     } else {
         None
+    };
+    let drive = match mode {
+        Mode::Single(drive) => drive,
+        Mode::Streams(count, drive) => {
+            let mut set = match RuntimeStreams::new(&mut runtime, count, rows) {
+                Ok(value) => value,
+                Err(source) => return Err(CliError::Generation(source)),
+            };
+            let driven = drive(&mut set, device);
+            let released = set.release().map_err(CliError::Generation);
+            return driven.and(released);
+        }
     };
     let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| match runtime
         .generate_observed(request, &mut SinkObserver { sink })
@@ -236,6 +268,20 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
 }
 
 pub fn run_target(target: &Target<'_>, drive: &mut Driver<'_>) -> Result<(), CliError> {
+    run_mode(target, Mode::Single(drive))
+}
+
+/// Builds the runtime as `run_target` does, sized for `streams` sequences of
+/// `context_rows` each, and hands their set to `drive`.
+pub fn run_streams_target(
+    target: &Target<'_>,
+    streams: u64,
+    drive: &mut StreamsDriver<'_>,
+) -> Result<(), CliError> {
+    run_mode(target, Mode::Streams(streams, drive))
+}
+
+fn run_mode(target: &Target<'_>, mode: Mode<'_, '_>) -> Result<(), CliError> {
     let (checkpoint, plan) = match target.family.load_plan(target.checkpoint, target.numerics) {
         Ok(value) => value,
         Err(error) => return Err(error),
@@ -265,6 +311,10 @@ pub fn run_target(target: &Target<'_>, drive: &mut Driver<'_>) -> Result<(), Cli
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
+            let budget = match mode.budget(&plan, target.context_rows, budget) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
             let capacity = match device_capacity(budget) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
@@ -279,12 +329,15 @@ pub fn run_target(target: &Target<'_>, drive: &mut Driver<'_>) -> Result<(), Cli
                 capacity,
                 memory,
                 target.summation,
-                target.reuse.then_some(target.context_rows),
+                (
+                    target.reuse.then_some(target.context_rows),
+                    target.context_rows,
+                ),
                 &DeviceReport::of("cpu", &device),
-                drive,
+                mode,
             )
         }
-        ChatBackend::Rocm => run_rocm(target, plan, checkpoint, host_available, drive),
+        ChatBackend::Rocm => run_rocm(target, plan, checkpoint, host_available, mode),
     }
 }
 
@@ -298,7 +351,7 @@ fn run_rocm(
     plan: ModelPlan,
     checkpoint: CheckpointIndex,
     host_available: u64,
-    drive: &mut Driver<'_>,
+    mode: Mode<'_, '_>,
 ) -> Result<(), CliError> {
     let devices = match RocmBackend::new().enumerate_devices() {
         Ok(value) => value,
@@ -329,6 +382,10 @@ fn run_rocm(
         Ok(value) => value,
         Err(error) => return Err(error),
     };
+    let budget = match mode.budget(&plan, target.context_rows, budget) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
     let capacity = match device_capacity(budget) {
         Ok(value) => value,
         Err(error) => return Err(error),
@@ -345,9 +402,12 @@ fn run_rocm(
         capacity,
         memory,
         target.summation,
-        target.reuse.then_some(target.context_rows),
+        (
+            target.reuse.then_some(target.context_rows),
+            target.context_rows,
+        ),
         &report,
-        drive,
+        mode,
     )
 }
 
@@ -361,7 +421,7 @@ fn run_rocm(
     _plan: ModelPlan,
     _checkpoint: CheckpointIndex,
     _host_available: u64,
-    _drive: &mut Driver<'_>,
+    _mode: Mode<'_, '_>,
 ) -> Result<(), CliError> {
     Err(CliError::RocmFeatureDisabled)
 }

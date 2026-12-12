@@ -6,6 +6,7 @@ pub(crate) mod response;
 pub(crate) mod routes;
 pub(crate) mod sink;
 pub(crate) mod stops;
+pub(crate) mod streams;
 #[cfg(test)]
 mod tests;
 pub(crate) mod worker;
@@ -20,7 +21,7 @@ use std::{
 
 pub use args::ServeArgs;
 use routes::{AppState, Model};
-use worker::Launch;
+use worker::{Engine, Launch};
 
 use crate::{
     chat::{
@@ -121,6 +122,11 @@ pub fn run(args: &ServeArgs) -> Result<(), CliError> {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
+    if args.streams > 1 && family != ModelFamily::Qwen4 {
+        return Err(CliError::ServeStreamsUnsupported {
+            family: family.description().name,
+        });
+    }
     let (tokenizer, stop_token) = match family.load_tokenizer(&args.checkpoint) {
         Ok(value) => value,
         Err(error) => return Err(error),
@@ -150,6 +156,7 @@ pub fn run(args: &ServeArgs) -> Result<(), CliError> {
     let checkpoint = args.checkpoint.clone();
     let (backend, select, numerics) = (args.backend, args.select, args.numerics);
     let summation = summation_of(args.parallel_sum);
+    let streams = args.streams;
     let launch: Launch = Box::new(move |jobs| {
         let target = Target {
             family,
@@ -159,11 +166,17 @@ pub fn run(args: &ServeArgs) -> Result<(), CliError> {
             numerics,
             summation,
             context_rows,
-            reuse: true,
+            reuse: streams == 1,
         };
+        if streams > 1 {
+            return build::run_streams_target(&target, streams, &mut |set, device| {
+                tracing::info!(backend = device.backend, device = %device.name, streams, "model ready");
+                jobs(Engine::Streams(set))
+            });
+        }
         build::run_target(&target, &mut |generate, device, _preload, _resident| {
             tracing::info!(backend = device.backend, device = %device.name, "model ready");
-            jobs(generate)
+            jobs(Engine::Single(generate))
         })
     });
     let service = Service {

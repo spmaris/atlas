@@ -4,6 +4,7 @@ pub(crate) mod capacity;
 pub(crate) mod conversation;
 pub(crate) mod session;
 pub(crate) mod stream;
+pub(crate) mod stream_set;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) mod tui;

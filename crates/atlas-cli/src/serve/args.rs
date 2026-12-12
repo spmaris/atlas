@@ -4,7 +4,7 @@ use clap::Args;
 
 use crate::chat::args::{ChatBackend, ChatNumerics};
 
-/// Serve a checkpoint over an OpenAI-style HTTP chat API, one generation at a time.
+/// Serve a checkpoint over an OpenAI-style HTTP chat API.
 #[derive(Args, Debug)]
 pub struct ServeArgs {
     /// Checkpoint directory; its name is the served model id.
@@ -20,7 +20,7 @@ pub struct ServeArgs {
     /// Parallel (pairwise) summation instead of sequential.
     #[arg(long)]
     pub parallel_sum: bool,
-    /// KV rows one sequence holds (prompt plus reply); defaults as in chat.
+    /// KV rows one sequence holds (prompt plus reply), per stream; defaults as in chat.
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
     pub context: Option<u64>,
     /// Address to bind; anything but loopback is reachable without authentication.
@@ -28,7 +28,11 @@ pub struct ServeArgs {
     pub host: String,
     #[arg(long, default_value_t = 8080)]
     pub port: u16,
-    /// Requests that may wait behind the running one; more are refused with 429.
+    /// Generations decoded together (Qwen4 only); 1 runs one at a time and
+    /// reuses the prompt prefix of the previous request.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=64))]
+    pub streams: u64,
+    /// Requests that may wait behind the running ones; more are refused with 429.
     #[arg(long, default_value_t = 32, value_parser = clap::value_parser!(u64).range(1..=4096))]
     pub queue: u64,
     /// Reply tokens when a request names no max_tokens (cut to the context left).
