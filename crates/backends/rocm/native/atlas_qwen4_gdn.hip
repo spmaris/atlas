@@ -8,6 +8,14 @@ constexpr uint32_t kMaxDim = 256u;
 constexpr uint32_t kMaxTaps = 8u;
 constexpr uint32_t kCachedDim = 128u;  // key dimension whose state column fits in registers
 constexpr uint32_t kGdnRowsMax = 16u;
+// Cached launches use 512 conv/recurrence threads plus one wave that forms the gates. The conv items
+// (2 * key_dim + v_items) must fit in the lanes below that wave so the two never share a thread.
+constexpr uint32_t kGdnWideThreads = 544u;
+constexpr uint32_t kGdnGateLanes = 32u;
+static_assert(2u * kCachedDim + kMaxDim <= kGdnWideThreads - kGdnGateLanes, "gate lanes overlap conv items");
+// Stream counts for which the streams form runs faster with atlas_q4_threads per block than with the wide block.
+constexpr uint32_t kGdnNarrowFirst = 4u;
+constexpr uint32_t kGdnNarrowLast = 12u;
 
 // Per-token activations and outputs of up to kGdnRowsMax consecutive tokens, walked in order.
 struct GdnRows {
@@ -76,6 +84,8 @@ __device__ __forceinline__ void gated_delta_net_body(const GdnRows rows, const G
             for (uint32_t i = 0; i < kCachedDim; ++i) column[i] = state[i * value_dim + j];
         }
     }
+    const uint64_t gate_base =
+        blockDim.x > atlas_q4_threads && repeat <= kGdnGateLanes ? blockDim.x - kGdnGateLanes : 0u;
     for (uint32_t r = first; r < last; ++r) {
     const float* qkv = rows.qkv[r];
     const float* z = rows.z[r];
@@ -84,13 +94,23 @@ __device__ __forceinline__ void gated_delta_net_body(const GdnRows rows, const G
     float* output = rows.output[r];
     if (r > first) __syncthreads();
 
-    // Gate and decay (double exp) formed once by one lane; barriers after the conv publish them.
-    if (threadIdx.x < repeat) {
-        const uint64_t h = kh * repeat + threadIdx.x;
-        head_beta[threadIdx.x] = atlas_q4_round(atlas_q4_sigmoid(beta_logits[h]), bf16);
+    // The z gate and norm weight are loaded before the conv so their latency overlaps it.
+    float z_gate = 0.0f;
+    float norm_weight = 0.0f;
+    if (active) {
+        z_gate = atlas_q4_sigmoid(z[head * value_dim + j]);
+        norm_weight = atlas_q4_weight(norm, j, dtype);
+    }
+
+    // Gate and decay (double exp) formed once per value head, by the last wave when the block is wide (else by
+    // the first lanes), in parallel with the conv; barriers after the conv publish them.
+    if (threadIdx.x >= gate_base && threadIdx.x < gate_base + repeat) {
+        const uint64_t t = threadIdx.x - gate_base;
+        const uint64_t h = kh * repeat + t;
+        head_beta[t] = atlas_q4_round(atlas_q4_sigmoid(beta_logits[h]), bf16);
         const float rate = __fmul_rn(-atlas_exp_rounded(atlas_q4_weight(a_log, h, dtype)),
                                      softplus(__fadd_rn(alpha[h], atlas_q4_weight(dt_bias, h, dtype))));
-        head_decay[threadIdx.x] = atlas_exp_rounded(rate);
+        head_decay[t] = atlas_exp_rounded(rate);
     }
 
     // Causal depthwise conv + SiLU of this block's channels; the tail shifts in place.
@@ -205,8 +225,8 @@ __device__ __forceinline__ void gated_delta_net_body(const GdnRows rows, const G
         }
         const float scale = __fdiv_rn(1.0f, sqrtf(__fadd_rn(__fdiv_rn(sum, static_cast<float>(value_dim)), norm_epsilon)));
         const float normed = atlas_q4_round(__fmul_rn(head_out[threadIdx.x], scale), bf16);
-        const float scaled = atlas_q4_round(__fmul_rn(atlas_q4_weight(norm, j, dtype), normed), bf16);
-        output[head * value_dim + j] = atlas_q4_round(__fmul_rn(scaled, atlas_q4_sigmoid(z[head * value_dim + j])), bf16);
+        const float scaled = atlas_q4_round(__fmul_rn(norm_weight, normed), bf16);
+        output[head * value_dim + j] = atlas_q4_round(__fmul_rn(scaled, z_gate), bf16);
     }
     }
     if constexpr (Cached) {
@@ -218,7 +238,7 @@ __device__ __forceinline__ void gated_delta_net_body(const GdnRows rows, const G
 }
 
 template <bool Cached>
-__global__ __launch_bounds__(atlas_q4_threads) void gated_delta_net(
+__global__ __launch_bounds__(kGdnWideThreads) void gated_delta_net(
     FlowGate gate, const GdnRows rows, const GdnStates states, const unsigned char* conv, const unsigned char* a_log,
     const unsigned char* dt_bias, const unsigned char* norm, uint64_t key_heads, uint64_t value_heads,
     uint64_t key_dim, uint64_t value_dim, uint64_t kernel, float l2_epsilon, float norm_epsilon, float query_scale,
@@ -269,6 +289,7 @@ extern "C" int32_t atlas_hip_gated_delta_net_rows_v1(
         }
     }
     const auto run = key_dim == kCachedDim ? gated_delta_net<true> : gated_delta_net<false>;
+    const uint32_t threads = key_dim == kCachedDim ? kGdnWideThreads : atlas_q4_threads;
     for (uint32_t start = 0; start < used; start += kGdnRowsMax) {
         GdnRows rows = {};
         rows.count = used - start < kGdnRowsMax ? used - start : kGdnRowsMax;
@@ -281,7 +302,7 @@ extern "C" int32_t atlas_hip_gated_delta_net_rows_v1(
             rows.output[r] = atlas_output_at(outputs[n], output_offsets[n]);
         }
         const int32_t status = ATLAS_HIP_FLOW(
-            run, dim3(static_cast<uint32_t>(key_heads)), dim3(atlas_q4_threads), 0, nullptr, rows, GdnStates{},
+            run, dim3(static_cast<uint32_t>(key_heads)), dim3(threads), 0, nullptr, rows, GdnStates{},
             atlas_bytes_at(conv, conv_offset), atlas_bytes_at(a_log, a_log_offset),
             atlas_bytes_at(dt_bias, dt_bias_offset), atlas_bytes_at(norm, norm_offset), key_heads, value_heads, key_dim,
             value_dim, kernel, l2_epsilon, norm_epsilon, query_scale, dtype, bf16_rounding,
@@ -337,6 +358,8 @@ extern "C" int32_t atlas_hip_gated_delta_net_streams_v1(
         GdnStates states = {};
         rows.count = used - start < kGdnRowsMax ? used - start : kGdnRowsMax;
         states.count = rows.count;
+        const bool narrow = rows.count >= kGdnNarrowFirst && rows.count <= kGdnNarrowLast;
+        const uint32_t threads = key_dim == kCachedDim && !narrow ? kGdnWideThreads : atlas_q4_threads;
         for (uint32_t r = 0; r < rows.count; ++r) {
             const uint32_t n = start + r;
             rows.qkv[r] = atlas_input_at(qkv[n], qkv_offsets[n]);
@@ -348,7 +371,7 @@ extern "C" int32_t atlas_hip_gated_delta_net_streams_v1(
             states.recurrent[r] = atlas_output_at(recurrents[n], recurrent_offsets[n]);
         }
         const int32_t status = ATLAS_HIP_FLOW(
-            run, dim3(static_cast<uint32_t>(key_heads), states.count), dim3(atlas_q4_threads), 0, nullptr, rows,
+            run, dim3(static_cast<uint32_t>(key_heads), states.count), dim3(threads), 0, nullptr, rows,
             states, atlas_bytes_at(conv, conv_offset), atlas_bytes_at(a_log, a_log_offset),
             atlas_bytes_at(dt_bias, dt_bias_offset), atlas_bytes_at(norm, norm_offset), key_heads, value_heads, key_dim,
             value_dim, kernel, l2_epsilon, norm_epsilon, query_scale, dtype, bf16_rounding, nullptr, nullptr);

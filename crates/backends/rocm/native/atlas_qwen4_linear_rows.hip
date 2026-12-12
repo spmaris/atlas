@@ -34,6 +34,9 @@ extern "C" int32_t atlas_hip_glu_linear_gated_add_rows_v1_wide(
 namespace {
 constexpr uint32_t kRowsMax = ATLAS_Q4_ROWS_WIDE ? 16u : 8u;
 constexpr uint32_t kRowSegments = 8u;
+// The most inputs the team kernels that read each weight once serve; more go to the wave kernels.
+constexpr uint32_t kFewMax = 3u;
+static_assert(kFewMax == 3u, "the few-input dispatch has kernels for 2 and 3 inputs only");
 constexpr uint32_t kTeams = kParallelBlock / kSummationLanes;
 
 struct RowsSegment {
@@ -143,15 +146,15 @@ __global__ __launch_bounds__(kParallelBlock) void parallel_linear_group_rows(Flo
     atlas_flow_done(gate);
 }
 
-// `parallel_linear_group_rows` for int8 or BF16 vector rows against two inputs: the single-row team kernel shape
-// (kTeams rows per block, a team of kSummationLanes per row) with the weights read once for both.
-template <uint32_t Dtype>
-__global__ __launch_bounds__(kParallelBlock) void parallel_linear_group_pair(FlowGate gate, RowsTable table,
-                                                                             uint64_t columns, uint32_t bf16) {
+// `parallel_linear_group_rows` for int8 or BF16 vector rows against N (2 to kFewMax) inputs: the single-row team
+// kernel shape (kTeams rows per block, a team of kSummationLanes per row) with the weights read once for all.
+template <uint32_t Dtype, uint32_t N>
+__global__ __launch_bounds__(kParallelBlock) void parallel_linear_group_few(FlowGate gate, RowsTable table,
+                                                                            uint64_t columns, uint32_t bf16) {
     atlas_flow_wait(gate);
     const RowsSegment& segment = table.items[segment_of(table)];
     const uint64_t row_bytes = columns * atlas_q4_element(Dtype);
-    parallel_rows_few<Dtype, kSummationLanes, kParallelBlock, kWindowOf<Dtype>, 2u>(
+    parallel_rows_few<Dtype, kSummationLanes, kParallelBlock, kWindowOf<Dtype>, N>(
         table.inputs, columns, segment.rows, (blockIdx.x - segment.first_block) * kTeams,
         static_cast<uint64_t>(gridDim.x) * kTeams, [&](uint64_t row) { return segment.weights + row * row_bytes; },
         [&](uint32_t n, uint64_t row, float sum) {
@@ -277,6 +280,19 @@ __global__ __launch_bounds__(R* H) void tiled_linear_group_rows(FlowGate gate, R
 #include "atlas_qwen4_glu_rows.inc"
 
 namespace {
+// `parallel_linear_group_few` for `used` (2 to kFewMax) inputs of int8 or BF16 rows.
+template <uint32_t Dtype>
+int32_t launch_group_few(uint32_t used, dim3 grid, const RowsTable& table, uint64_t columns, uint32_t bf16) {
+    switch (used) {
+        case 2u:
+            return ATLAS_HIP_FLOW((parallel_linear_group_few<Dtype, 2u>), grid, dim3(kParallelBlock), 0, nullptr, table,
+                                  columns, bf16);
+        default:
+            return ATLAS_HIP_FLOW((parallel_linear_group_few<Dtype, 3u>), grid, dim3(kParallelBlock), 0, nullptr, table,
+                                  columns, bf16);
+    }
+}
+
 int32_t linear_group_rows_batch(const AtlasHipLinearSegmentV1* segments, uint32_t count, const void* const* inputs,
                                 const uint64_t* input_offsets, uint32_t used, uint64_t columns, uint32_t dtype,
                                 uint32_t bf16_rounding, uint32_t parallel) {
@@ -292,8 +308,9 @@ int32_t linear_group_rows_batch(const AtlasHipLinearSegmentV1* segments, uint32_
     table.used = used;
     uint64_t blocks = 0u;
     const bool wave = parallel != 0u && dtype != 1u;
-    // Two inputs of int8 or BF16 rows take the team kernel, which is cheaper than the wave one for so few inputs.
-    const bool pair = used == 2u && wave;
+    // Two to kFewMax inputs of int8 or BF16 rows take the team kernel, which is cheaper than the wave one for so few
+    // inputs.
+    const bool pair = used >= 2u && used <= kFewMax && wave;
     const uint64_t rows_per_block =
         pair ? kTeams : (wave ? kWaveBlockRows<kRowsMax> : (parallel != 0u ? kTeams : 16u));
     for (uint32_t n = 0; n < used && grouped; ++n) {
@@ -335,10 +352,8 @@ int32_t linear_group_rows_batch(const AtlasHipLinearSegmentV1* segments, uint32_
     }
     const dim3 grid(static_cast<uint32_t>(blocks < atlas_max_grid ? blocks : atlas_max_grid));
     if (pair) {
-        return dtype == 3u ? ATLAS_HIP_FLOW(parallel_linear_group_pair<3u>, grid, dim3(kParallelBlock), 0, nullptr,
-                                            table, columns, bf16_rounding)
-                           : ATLAS_HIP_FLOW(parallel_linear_group_pair<2u>, grid, dim3(kParallelBlock), 0, nullptr,
-                                            table, columns, bf16_rounding);
+        return dtype == 3u ? launch_group_few<3u>(used, grid, table, columns, bf16_rounding)
+                           : launch_group_few<2u>(used, grid, table, columns, bf16_rounding);
     }
     if (wave && dtype == 3u) {
         return ATLAS_HIP_FLOW(wave_linear_group_rows<3u>, grid, dim3(kWaveBlock), 0, nullptr, table, columns,
