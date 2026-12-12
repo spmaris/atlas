@@ -36,6 +36,7 @@ impl<B: ModelBackend> Runtime<B> {
         let mut state = Qwen4State {
             capacity: context_capacity,
             position: 0,
+            draft_position: self.draft.as_ref().map(|_| 0),
             layers: Vec::new(),
             scratch: Scratch::default(),
         };
@@ -57,7 +58,11 @@ impl<B: ModelBackend> Runtime<B> {
         let context_capacity = state.capacity;
         let precision = self.plan.activation_precision();
         let plan = Arc::clone(&self.plan);
-        for (index, operation) in plan.operations().iter().enumerate() {
+        let operations = match self.draft {
+            Some(_) => plan.walk_operations(),
+            None => plan.operations(),
+        };
+        for (index, operation) in operations.iter().enumerate() {
             let tables = match operation.ngram_embedding() {
                 Some(_) => {
                     let group = need(operation.required_weight_groups().next())?;

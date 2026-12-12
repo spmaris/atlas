@@ -8,9 +8,12 @@ use super::hyper_connection::{hyper_mix, hyper_residual};
 use super::indexer::{IndexerState, IndexerWeights, indexer_step};
 use super::math::{Precision, Summation};
 use super::moe::moe_step_forced;
+use super::norms::rms_norm;
 use super::packed::{detect_pack, load_packed_expert};
 use super::ple::{PleState, ple_apply, ple_rows};
-use super::weights::{Mixer, PREFIX, Weights, load_expert, read_ple_rows, read_rows};
+use super::weights::{
+    Mixer, PREFIX, Weights, load_expert, load_mat, load_vec, read_ple_rows, read_rows,
+};
 use crate::error::OracleError;
 use crate::safetensors::Checkpoint;
 
@@ -177,6 +180,46 @@ impl Qwen4Model {
             stages.push(("logits".into(), StageData::F32(logits.clone())));
         }
         Ok(StepOutput { logits, stages })
+    }
+
+    /// The logits of a stream bundle: the final stream collapse, then the
+    /// language-model head.
+    pub fn collapse_logits(&self, h: &[f32]) -> Vec<f32> {
+        let (cfg, mode, order) = (&self.config, self.mode, self.summation);
+        let collapsed = hyper_mix(cfg, &self.weights.final_mixer, h, false, mode, order).mixed;
+        self.weights.lm_head.linear(&collapsed, mode, order)
+    }
+
+    /// The `mtp.` draft head's input bundle from the trunk streams `hidden`
+    /// and the embedding of `token`: `r(fc_hidden(hnorm(h)_s) + fc_embedding(enorm(e)))`
+    /// for every stream `s`.
+    pub fn draft_input(&self, hidden: &[f32], token: u32) -> Result<Vec<f32>, OracleError> {
+        let (cfg, mode, order) = (&self.config, self.mode, self.summation);
+        let width = cfg.stream_width();
+        let load = |name: &str, shape: &[usize]| load_vec(&self.checkpoint, name, shape);
+        let enorm = load("mtp.pre_fc_norm_embedding.weight", &[cfg.hidden])?;
+        let hnorm = load("mtp.pre_fc_norm_hidden.weight", &[width])?;
+        let e_proj = load_mat(
+            &self.checkpoint,
+            "mtp.fc_embedding.weight",
+            cfg.hidden,
+            cfg.hidden,
+        )?;
+        let h_proj = load_mat(
+            &self.checkpoint,
+            "mtp.fc_hidden.weight",
+            cfg.hidden,
+            cfg.hidden,
+        )?;
+        let e = rms_norm(&self.embedding(token)?, &enorm, cfg.hidden, cfg.eps, mode);
+        let e = e_proj.linear(&e, mode, order);
+        let normed = rms_norm(hidden, &hnorm, cfg.hidden, cfg.eps, mode);
+        let mut out = Vec::with_capacity(width);
+        for stream in normed.chunks(cfg.hidden) {
+            let p = h_proj.linear(stream, mode, order);
+            out.extend(p.iter().zip(&e).map(|(a, b)| mode.r(a + b)));
+        }
+        Ok(out)
     }
 
     /// The embedding row of `token` (not scaled).

@@ -12,7 +12,7 @@ use atlas_model_qwen4::{
 };
 use atlas_testkit::ok as require_ok;
 
-use common::{checkpoint, parse, tiny_config, tiny_config_json};
+use common::{checkpoint, mtp_tensors, parse, tiny_config, tiny_config_json};
 
 fn full_checkpoint_tensors() -> Vec<(String, &'static str, Vec<u64>)> {
     let config = tiny_config();
@@ -337,6 +337,39 @@ fn a_packed_checkpoint_with_a_manifest_builds_a_plan_without_bf16_experts() {
             TensorRole::ExpertDownTensorScale,
         ]
     );
+}
+
+#[test]
+fn a_packed_checkpoint_with_an_mtp_head_keeps_the_draft_experts_bf16() {
+    let config = packed_config();
+    let mut tensors = packed_checkpoint_tensors(&config);
+    tensors.extend(mtp_tensors(&config));
+    let (directory, index) = checkpoint(&tensors);
+    require_ok(std::fs::write(
+        directory.path().join("quant_manifest.json"),
+        PACK_MANIFEST,
+    ));
+    let plan = require_ok(Qwen4Adapter.build_plan(&config, &index));
+    assert_eq!(plan.draft_operations().len(), 10);
+    for name in [
+        "mtp.layers.0.mlp.experts.gate_up_proj",
+        "mtp.layers.0.mlp.experts.down_proj",
+    ] {
+        let tensor = require_ok(
+            plan.tensors()
+                .find(|tensor| tensor.name() == name)
+                .ok_or("mtp expert tensor"),
+        );
+        assert_eq!(tensor.stored_dtype(), StoredDType::Bf16);
+    }
+    let draft_experts = plan
+        .draft_weight_groups()
+        .iter()
+        .filter_map(|id| plan.weight_group(*id))
+        .filter(|group| matches!(group.kind(), WeightGroupKind::Expert { layer: 4, .. }))
+        .count();
+    assert_eq!(draft_experts, 4);
+    assert!(plan.holds_packed_experts());
 }
 
 #[test]

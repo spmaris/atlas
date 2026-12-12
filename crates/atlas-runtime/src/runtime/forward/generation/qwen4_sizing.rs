@@ -1,4 +1,4 @@
-use atlas_core::{AttentionPlan, ModelPlan};
+use atlas_core::{AttentionPlan, ModelPlan, Operation};
 
 use super::{generation_kv_bytes, plan_is_qwen4_kind};
 use crate::GenerationError;
@@ -16,11 +16,47 @@ pub fn generation_state_bytes(plan: &ModelPlan, rows: u64) -> Result<u64, Genera
 /// Extra device bytes sequence reuse holds on top of the state: the mark's
 /// copies of the fixed-size pieces. Zero for plans without reuse support.
 pub fn sequence_reuse_bytes(plan: &ModelPlan) -> Result<u64, GenerationError> {
+    sequence_reuse_bytes_over(plan, false)
+}
+
+/// Extra device bytes a drafting Qwen4 generation of `rows` tokens holds on
+/// top of `generation_state_bytes` and `sequence_reuse_bytes`: the draft
+/// head's layer, its mark copies and the copies that undo a drafted row.
+pub fn qwen4_draft_bytes(plan: &ModelPlan, rows: u64) -> Result<u64, GenerationError> {
+    let overflow = || GenerationError::AccountingOverflow {
+        quantity: "Qwen4 draft bytes",
+    };
+    let state = qwen4_state_bytes_with(plan, rows, PROMPT_CHUNK_ROWS, true)?
+        .checked_sub(qwen4_state_bytes(plan, rows)?)
+        .ok_or_else(overflow)?;
+    let mark = sequence_reuse_bytes_over(plan, true)?
+        .checked_sub(sequence_reuse_bytes(plan)?)
+        .ok_or_else(overflow)?;
+    state
+        .checked_add(mark)
+        .and_then(|bytes| bytes.checked_add(sequence_reuse_bytes(plan).ok()?))
+        .ok_or_else(overflow)
+}
+
+/// The operations a sequence state covers: the trunk, and the draft head too
+/// with `draft`.
+fn covered(plan: &ModelPlan, draft: bool) -> &[Operation] {
+    match draft {
+        true => plan.walk_operations(),
+        false => plan.operations(),
+    }
+}
+
+/// `sequence_reuse_bytes` for a state with the draft head when `draft`.
+pub(super) fn sequence_reuse_bytes_over(
+    plan: &ModelPlan,
+    draft: bool,
+) -> Result<u64, GenerationError> {
     if !plan_is_qwen4_kind(plan) {
         return Ok(0);
     }
     let mut total = 0_u64;
-    for operation in plan.operations() {
+    for operation in covered(plan, draft) {
         let elements = if let Some(mix) = operation.token_mix() {
             mix.conv_history_elements()
                 .checked_add(mix.state_elements())
@@ -73,8 +109,19 @@ pub fn qwen4_streams_bytes_with(
     rows: u64,
     chunk: u64,
 ) -> Result<u64, GenerationError> {
-    let state = qwen4_state_bytes_with(plan, rows, 1)?;
-    let pooled = qwen4_state_bytes_with(plan, rows, streams.max(chunk))?;
+    qwen4_streams_bytes_over(plan, streams, rows, chunk, false)
+}
+
+/// `qwen4_streams_bytes_with` for states with the draft head when `draft`.
+pub(super) fn qwen4_streams_bytes_over(
+    plan: &ModelPlan,
+    streams: u64,
+    rows: u64,
+    chunk: u64,
+    draft: bool,
+) -> Result<u64, GenerationError> {
+    let state = qwen4_state_bytes_with(plan, rows, 1, draft)?;
+    let pooled = qwen4_state_bytes_with(plan, rows, streams.max(chunk), draft)?;
     pooled
         .checked_sub(state)
         .and_then(|pool| state.checked_mul(streams)?.checked_add(pool))
@@ -95,7 +142,7 @@ pub fn qwen4_streams_bytes(
 /// Device bytes of a Qwen4 sequence state for `rows` tokens with the default
 /// prompt chunk; see `qwen4_state_bytes_with`.
 pub(super) fn qwen4_state_bytes(plan: &ModelPlan, rows: u64) -> Result<u64, GenerationError> {
-    qwen4_state_bytes_with(plan, rows, PROMPT_CHUNK_ROWS)
+    qwen4_state_bytes_with(plan, rows, PROMPT_CHUNK_ROWS, false)
 }
 
 /// Device bytes of a Qwen4 sequence state for `rows` tokens: recurrent and
@@ -104,11 +151,12 @@ pub(super) fn qwen4_state_bytes(plan: &ModelPlan, rows: u64) -> Result<u64, Gene
 /// bundle, the hidden-wide activations and the widest mixer's projections).
 /// One row's scratch comes on top and is not counted: it depends on the
 /// plan's widths, not on `rows`, and stays far below the activation and
-/// device margins the CLI leaves.
+/// device margins the CLI leaves. With `draft` the draft head's layer counts.
 pub(super) fn qwen4_state_bytes_with(
     plan: &ModelPlan,
     rows: u64,
     chunk: u64,
+    draft: bool,
 ) -> Result<u64, GenerationError> {
     let overflow = || GenerationError::AccountingOverflow {
         quantity: "Qwen4 state bytes",
@@ -148,7 +196,7 @@ pub(super) fn qwen4_state_bytes_with(
             .ok_or_else(overflow)?,
         None => 0,
     };
-    for operation in plan.operations() {
+    for operation in covered(plan, draft) {
         let bytes = if let Some(mix) = operation.token_mix() {
             mix.conv_history_elements()
                 .checked_add(mix.state_elements())

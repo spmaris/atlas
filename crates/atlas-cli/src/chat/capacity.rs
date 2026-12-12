@@ -5,7 +5,8 @@
 use atlas_backend::MemoryModel;
 use atlas_core::ModelPlan;
 use atlas_runtime::{
-    generation_state_bytes, host_staging_bytes, routed_weight_bytes, sequence_reuse_bytes,
+    generation_state_bytes, host_staging_bytes, qwen4_draft_bytes, routed_weight_bytes,
+    sequence_reuse_bytes,
 };
 
 use crate::error::CliError;
@@ -193,4 +194,49 @@ pub fn available_host_bytes() -> Result<u64, CliError> {
         },
         Err(_) => Err(CliError::HostMemoryUnknown),
     }
+}
+
+/// `budget` with the bytes a drafting generation holds besides its state
+/// moved from the weight store to the KV store when `draft`.
+pub fn with_draft(
+    plan: &ModelPlan,
+    rows: u64,
+    budget: Budget,
+    draft: bool,
+) -> Result<Budget, CliError> {
+    if !draft {
+        return Ok(budget);
+    }
+    let extra = qwen4_draft_bytes(plan, rows).map_err(|_| CliError::BudgetOverflow {
+        quantity: "draft bytes",
+    })?;
+    let Some(device_weight_bytes) = budget.device_weight_bytes.checked_sub(extra) else {
+        return Err(CliError::NotEnoughMemory {
+            what: "device memory for drafting",
+            available: budget.device_weight_bytes,
+            margin: extra,
+        });
+    };
+    let kv_cache_bytes =
+        budget
+            .kv_cache_bytes
+            .checked_add(extra)
+            .ok_or(CliError::BudgetOverflow {
+                quantity: "KV cache bytes",
+            })?;
+    Ok(Budget {
+        device_weight_bytes,
+        kv_cache_bytes,
+        ..budget
+    })
+}
+
+/// Refuses `--mtp-draft` for a plan without a multi-token-prediction head.
+pub fn check_draft(plan: &ModelPlan) -> Result<(), CliError> {
+    if plan.draft_operations().is_empty() {
+        return Err(CliError::DraftUnavailable(
+            "a Qwen4 checkpoint with its multi-token-prediction weights",
+        ));
+    }
+    Ok(())
 }

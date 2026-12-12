@@ -9,6 +9,7 @@ use crate::{Runtime, RuntimeError};
 /// need no copy: rows past the mark are written again before they are read.
 pub struct Qwen4Mark<A> {
     pub(crate) position: Option<u64>,
+    draft_position: Option<u64>,
     copies: Vec<A>,
 }
 
@@ -83,6 +84,7 @@ impl<B: ModelBackend> Runtime<B> {
             .collect();
         let mut mark = Qwen4Mark {
             position: None,
+            draft_position: None,
             copies: Vec::with_capacity(sizes.len()),
         };
         for bytes in sizes {
@@ -131,6 +133,7 @@ impl<B: ModelBackend> Runtime<B> {
                 .map_err(|error| Site::Stream.err(0, error))?;
         }
         mark.position = Some(state.position);
+        mark.draft_position = state.draft_position;
         Ok(())
     }
 
@@ -152,6 +155,10 @@ impl<B: ModelBackend> Runtime<B> {
                 .execute_device_copy(source, destination)
                 .map_err(|error| Site::Stream.err(0, error))?;
         }
+        if state.draft_position.is_some() != mark.draft_position.is_some() {
+            return Err(RuntimeError::ForwardContract);
+        }
+        state.draft_position = mark.draft_position;
         rewind(state, position)
     }
 
@@ -166,6 +173,7 @@ impl<B: ModelBackend> Runtime<B> {
                 .populate_device_allocation_from_host(piece, 0, &zeros)
                 .map_err(|error| Site::Stream.err(0, error))?;
         }
+        state.draft_position = state.draft_position.map(|_| 0);
         rewind(state, 0)
     }
 }

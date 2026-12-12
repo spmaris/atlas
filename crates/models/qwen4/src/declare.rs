@@ -8,9 +8,10 @@ use atlas_model_api::ModelError;
 
 use crate::{
     Qwen4Config, Qwen4DenseInt8, Qwen4ExpertFormat, Qwen4LayerKind,
-    names::{LANGUAGE_MODEL_PREFIX, layer_prefix},
+    names::{DRAFT_PREFIX, LANGUAGE_MODEL_PREFIX, layer_prefix},
 };
 
+mod draft;
 mod packed;
 
 /// One declared text tensor: its checkpoint name, stored shape and dtype, and
@@ -95,6 +96,17 @@ impl Declaration {
         format: Qwen4ExpertFormat,
         int8: &Qwen4DenseInt8,
     ) -> Result<Self, ModelError> {
+        Self::build(config, format, int8, false)
+    }
+
+    /// Declares the draft head's tensors and groups after the trunk when
+    /// `draft` is set.
+    pub(crate) fn build(
+        config: &Qwen4Config,
+        format: Qwen4ExpertFormat,
+        int8: &Qwen4DenseInt8,
+        draft: bool,
+    ) -> Result<Self, ModelError> {
         match config.validate() {
             Ok(()) => {}
             Err(error) => return Err(error),
@@ -106,7 +118,7 @@ impl Declaration {
             int8: int8.clone(),
             pending_scales: Vec::new(),
         };
-        match declaration.declare_all(config) {
+        match declaration.declare_all(config, draft) {
             Ok(()) => Ok(declaration),
             Err(error) => Err(error),
         }
@@ -162,7 +174,7 @@ impl Declaration {
         shape: &[u64],
         role: TensorRole,
     ) -> WeightGroupMember {
-        if !self.int8.contains(&base) {
+        if !self.int8.contains(&base) || base.starts_with(DRAFT_PREFIX) {
             return self.bf16(format!("{base}.weight"), shape, role);
         }
         let scale_name = format!("{base}.scales");
@@ -214,7 +226,7 @@ impl Declaration {
             .collect()
     }
 
-    fn declare_all(&mut self, config: &Qwen4Config) -> Result<(), ModelError> {
+    fn declare_all(&mut self, config: &Qwen4Config, draft: bool) -> Result<(), ModelError> {
         let hidden = u64::from(config.hidden_size());
         let vocabulary = u64::from(config.vocabulary_size());
         let embedding = self.bf16(
@@ -229,7 +241,17 @@ impl Declaration {
         };
         for layer in 0..config.layers() {
             let geometry = geometries.iter().find(|value| value.layer() == layer);
-            self.declare_layer(config, layer, geometry);
+            let kind = config
+                .layer_kind(layer)
+                .unwrap_or(Qwen4LayerKind::IndexedAttention);
+            self.declare_layer(
+                config,
+                &layer_prefix(layer),
+                layer,
+                kind,
+                geometry,
+                self.format,
+            );
         }
         let mixer = self.hyper_connection(
             config,
@@ -243,18 +265,23 @@ impl Declaration {
             TensorRole::Weight,
         );
         self.group(WeightGroupKind::LanguageModelHead, vec![head]);
+        if draft {
+            self.declare_draft(config);
+        }
         Ok(())
     }
 
     fn declare_layer(
         &mut self,
         config: &Qwen4Config,
+        prefix: &str,
         layer: u32,
+        kind: Qwen4LayerKind,
         ngram: Option<&crate::NgramGeometry>,
+        format: Qwen4ExpertFormat,
     ) {
-        let prefix = layer_prefix(layer);
         if let Some(geometry) = ngram {
-            self.declare_ngram(config, &prefix, layer, geometry);
+            self.declare_ngram(config, prefix, layer, geometry);
         }
         let attention_hc =
             self.hyper_connection(config, &format!("{prefix}attn_hyper_connection."), true);
@@ -265,13 +292,13 @@ impl Declaration {
             },
             attention_hc,
         );
-        match config.layer_kind(layer) {
-            Some(Qwen4LayerKind::LinearAttention) => {
-                let members = self.linear_attention(config, &prefix);
+        match kind {
+            Qwen4LayerKind::LinearAttention => {
+                let members = self.linear_attention(config, prefix);
                 self.group(WeightGroupKind::TokenMixer { layer }, members);
             }
-            Some(Qwen4LayerKind::IndexedAttention) | None => {
-                let members = self.indexed_attention(config, &prefix);
+            Qwen4LayerKind::IndexedAttention => {
+                let members = self.indexed_attention(config, prefix);
                 self.group(WeightGroupKind::Attention { layer }, members);
             }
         }
@@ -284,7 +311,7 @@ impl Declaration {
             },
             feed_forward_hc,
         );
-        self.declare_moe(config, &prefix, layer);
+        self.declare_moe(config, prefix, layer, format);
     }
 
     fn hyper_connection(
@@ -323,7 +350,13 @@ impl Declaration {
         members
     }
 
-    fn declare_moe(&mut self, config: &Qwen4Config, prefix: &str, layer: u32) {
+    fn declare_moe(
+        &mut self,
+        config: &Qwen4Config,
+        prefix: &str,
+        layer: u32,
+        format: Qwen4ExpertFormat,
+    ) {
         let hidden = u64::from(config.hidden_size());
         let experts = u64::from(config.experts());
         let shared = u64::from(config.shared_expert_intermediate_size());
@@ -356,7 +389,7 @@ impl Declaration {
             ),
         ];
         self.group(WeightGroupKind::SharedExpert { layer }, shared_members);
-        match self.format {
+        match format {
             Qwen4ExpertFormat::Bf16 => self.declare_bf16_experts(config, prefix, layer),
             Qwen4ExpertFormat::PackedE2m1 => self.declare_packed_experts(config, prefix, layer),
         }

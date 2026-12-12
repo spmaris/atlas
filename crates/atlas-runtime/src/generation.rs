@@ -10,6 +10,7 @@ pub struct GenerationRequest {
     max_generated_tokens: u64,
     stop_token: Option<TokenId>,
     selection: TokenSelection,
+    draft_tau: Option<u32>,
 }
 
 impl GenerationRequest {
@@ -27,6 +28,7 @@ impl GenerationRequest {
             max_generated_tokens,
             stop_token: None,
             selection: TokenSelection::Greedy,
+            draft_tau: None,
         }
     }
 
@@ -43,6 +45,7 @@ impl GenerationRequest {
             max_generated_tokens,
             stop_token: None,
             selection: TokenSelection::Greedy,
+            draft_tau: None,
         }
     }
 
@@ -56,6 +59,23 @@ impl GenerationRequest {
     pub const fn with_selection(mut self, selection: TokenSelection) -> Self {
         self.selection = selection;
         self
+    }
+
+    /// Asks a greedy Qwen4 generation on a runtime with the draft head to
+    /// draft a second row whenever the head's top token has at least
+    /// probability `tau`. The steps stay those of plain greedy generation.
+    #[must_use]
+    pub const fn with_draft(mut self, tau: f32) -> Self {
+        self.draft_tau = Some(tau.to_bits());
+        self
+    }
+
+    #[must_use]
+    pub const fn draft_tau(&self) -> Option<f32> {
+        match self.draft_tau {
+            Some(bits) => Some(f32::from_bits(bits)),
+            None => None,
+        }
     }
 
     #[must_use]
@@ -106,6 +126,26 @@ pub trait GenerationObserver {
     fn prompt_token(&mut self, _position: u64) -> GenerationControl {
         GenerationControl::Continue
     }
+}
+
+/// Test hook choosing a drafting step's second row: given the step's
+/// position and the head's top token, the token to draft, if any.
+pub type DraftHook = fn(u64, Option<TokenId>) -> Option<TokenId>;
+
+/// What drafting did over one generation.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DraftStats {
+    /// Steps that walked a drafted second row.
+    pub drafted: u64,
+    /// Drafted rows whose token was the trunk's pick.
+    pub accepted: u64,
+    /// Drafted rows undone: rejected, or the generation stopped before them.
+    pub rollbacks: u64,
+    /// Trunk walks of the decode loop.
+    pub trunk_walks: u64,
+    /// Draft head calls and their wall time, prompt rows included.
+    pub head_calls: u64,
+    pub head_nanoseconds: u128,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

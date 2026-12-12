@@ -16,7 +16,7 @@ use atlas_runtime::{
 };
 use atlas_tokenizer::Tokenizer;
 
-use super::{args::BenchArgs, emit, pair, streams_alone, streams_run};
+use super::{args::BenchArgs, emit, mtp, pair, prompts::PromptSet, streams_alone, streams_run};
 use crate::{
     chat::{
         args::{ChatBackend, summation_of},
@@ -46,11 +46,12 @@ pub struct Inputs<'a> {
 /// The rendered prompt of every stream: the set in order, then again with a
 /// numbered suffix so no two streams read the same prompt.
 fn prompt_tokens(
-    set: &[String],
+    set: &PromptSet,
     count: usize,
     family: ModelFamily,
     tokenizer: &Tokenizer,
 ) -> Result<Vec<Vec<atlas_core::TokenId>>, CliError> {
+    let (set, raw) = (&set.prompts, &set.raw);
     let mut prompts = Vec::with_capacity(count);
     for slot in 0..count {
         let text = &set[slot % set.len()];
@@ -58,6 +59,15 @@ fn prompt_tokens(
             0 => text.clone(),
             round => format!("{text} (variant {round})"),
         };
+        if raw[slot % set.len()] {
+            let ids = tokenizer.encode(&text).map_err(CliError::Tokenizer)?;
+            prompts.push(
+                ids.into_iter()
+                    .map(|id| atlas_core::TokenId::new(u64::from(id)))
+                    .collect(),
+            );
+            continue;
+        }
         let mut conversation = Conversation::with_options(None, family.render_options());
         conversation.push_user(&text);
         prompts.push(conversation.prompt_tokens(tokenizer)?);
@@ -165,6 +175,18 @@ fn drive<B: ModelBackend + SummationOrderBackend>(
             Err(source) => return Err(CliError::Runtime(source)),
         }
     }
+    if inputs.args.mtp_draft {
+        capacity::check_draft(runtime.plan())?;
+        runtime.enable_qwen4_draft().map_err(CliError::Runtime)?;
+        let (report, diverged) = mtp::run(&mut runtime, inputs, inputs.args.mtp_tau)?;
+        mtp::write(&inputs.args.output, &report)?;
+        emit(&mtp::table(&report))?;
+        return if diverged.is_empty() {
+            Ok(())
+        } else {
+            Err(CliError::DraftDiverges { prompts: diverged })
+        };
+    }
     if inputs.args.pair_rows {
         let (report, diverged) = pair::run(&mut runtime, inputs)?;
         pair::write(&inputs.args.output, &report)?;
@@ -192,14 +214,20 @@ fn drive<B: ModelBackend + SummationOrderBackend>(
 
 pub fn run(
     args: &BenchArgs,
-    set: &[String],
+    set: &PromptSet,
     family: ModelFamily,
     tokenizer: &Tokenizer,
     stop_token: u32,
     context_rows: u64,
 ) -> Result<(), CliError> {
-    let count = if args.pair_rows {
-        set.len()
+    if args.mtp_draft && family != ModelFamily::Qwen4 {
+        return Err(CliError::DraftUnavailable("a Qwen4 checkpoint"));
+    }
+    if args.mtp_draft && args.streams > 1 {
+        return Err(CliError::DraftUnavailable("--streams 1"));
+    }
+    let count = if args.pair_rows || args.mtp_draft {
+        set.prompts.len()
     } else {
         usize::try_from(args.streams).unwrap_or(usize::MAX)
     };
@@ -220,6 +248,7 @@ pub fn run(
                 device.kind().memory_model(),
             )?;
             let budget = budget(&loaded.1, context_rows, args.streams, base)?;
+            let budget = capacity::with_draft(&loaded.1, context_rows, budget, args.mtp_draft)?;
             let memory = ReferenceDeviceMemory::with_reported_capacity(
                 budget.device_weight_bytes + budget.activation_bytes + budget.kv_cache_bytes,
             );
@@ -270,6 +299,7 @@ fn run_rocm(
         device.kind().memory_model(),
     )?;
     let budget = budget(&loaded.1, context_rows, args.streams, base)?;
+    let budget = capacity::with_draft(&loaded.1, context_rows, budget, args.mtp_draft)?;
     let memory = RocmDeviceMemory::open(device).map_err(CliError::Backend)?;
     let inputs = Inputs {
         args,

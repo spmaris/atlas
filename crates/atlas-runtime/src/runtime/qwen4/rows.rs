@@ -11,6 +11,7 @@ use super::lifecycle::need;
 use super::linear_group::members;
 use super::moe::select_experts;
 use super::row::{Lane, Row, Shared};
+use super::split::copy_pieces;
 use super::state::{LayerState, Scratch};
 use crate::{Runtime, RuntimeError, TokenExecution};
 
@@ -50,7 +51,9 @@ impl<B: ModelBackend> Runtime<B> {
         // A lone wanted row takes the single-row head, as a lone decode does.
         let head = match inputs.as_slice() {
             [] => Picked::Logits(Vec::new()),
-            [only] => Picked::Logits(vec![k.lm_head(group, only, hidden)?]),
+            [only] if !greedy || index < self.plan.trunk_len() => {
+                Picked::Logits(vec![k.lm_head(group, only, hidden)?])
+            }
             _ => k.lm_head_rows(group, &inputs, hidden, greedy)?,
         };
         for row in rows.iter_mut() {
@@ -219,17 +222,31 @@ impl<B: ModelBackend> Runtime<B> {
                     .iter()
                     .take_while(|row| row.stream == stream)
                     .count();
-                let pres: Vec<_> = outs.by_ref().take(run).collect();
-                let Some(LayerState::TokenMix { conv, recurrent }) = lanes
-                    .get_mut(stream)
-                    .and_then(|lane| lane.layers.get_mut(index))
+                let mut pres: Vec<_> = outs.by_ref().take(run).collect();
+                let Some(lane) = lanes.get_mut(stream) else {
+                    for mut pre in pres {
+                        k.recycle(&mut pre);
+                    }
+                    return Err(RuntimeError::ForwardContract);
+                };
+                let copies = lane.split.as_deref_mut().and_then(|s| s.get_mut(index));
+                let Some(LayerState::TokenMix { conv, recurrent }) = lane.layers.get_mut(index)
                 else {
                     for mut pre in pres {
                         k.recycle(&mut pre);
                     }
                     return Err(RuntimeError::ForwardContract);
                 };
-                let gated = k.token_mix_rows(group, plan, pres, conv, recurrent)?;
+                let gated = match copies {
+                    Some(copies) if run > 1 => {
+                        let rest = pres.split_off(1);
+                        let mut gated = k.token_mix_rows(group, plan, pres, conv, recurrent)?;
+                        copy_pieces(k.memory, vec![&mut *conv, &mut *recurrent], copies)?;
+                        gated.extend(k.token_mix_rows(group, plan, rest, conv, recurrent)?);
+                        gated
+                    }
+                    _ => k.token_mix_rows(group, plan, pres, conv, recurrent)?,
+                };
                 for (row, gated) in rows[start..start + run].iter_mut().zip(gated) {
                     if let Some(spent) = row.block.replace(gated) {
                         k.put(spent);

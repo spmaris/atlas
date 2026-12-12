@@ -9,6 +9,7 @@ mod deepseek_reuse;
 mod kv_sizing;
 #[cfg(test)]
 mod prefill_tests;
+mod qwen4_draft_run;
 mod qwen4_reuse;
 mod qwen4_run;
 mod qwen4_sizing;
@@ -16,7 +17,8 @@ pub(in crate::runtime::forward) use self::caches::LayerCaches;
 pub(crate) use self::deepseek_reuse::HeldCaches;
 pub use self::kv_sizing::{generation_kv_bytes, generation_kv_geometries};
 pub use self::qwen4_sizing::{
-    PROMPT_CHUNK_ROWS, generation_state_bytes, qwen4_streams_bytes, sequence_reuse_bytes,
+    PROMPT_CHUNK_ROWS, generation_state_bytes, qwen4_draft_bytes, qwen4_streams_bytes,
+    sequence_reuse_bytes,
 };
 
 struct AlwaysContinue;

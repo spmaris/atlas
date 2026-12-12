@@ -215,4 +215,10 @@ pub enum PlanError {
         max_active: usize,
         candidates: usize,
     },
+    #[error("draft input operation {operation} is invalid")]
+    DraftInput { operation: usize },
+    #[error("the plan already carries a draft segment")]
+    DuplicateDraft,
+    #[error("the draft segment has no operations")]
+    EmptyDraft,
 }

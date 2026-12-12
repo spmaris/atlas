@@ -276,6 +276,7 @@ fn recording_service(root: &std::path::Path, streams: u64, joined: Arc<AtomicBoo
             summation: atlas_core::Summation::Sequential,
             context_rows: CONTEXT,
             reuse: false,
+            draft: None,
         };
         crate::chat::build::run_streams_target(&target, streams, &mut |set, _| {
             let mut recording = Recording {

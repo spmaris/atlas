@@ -1,5 +1,6 @@
 pub(crate) mod args;
 pub(crate) mod compare;
+mod mtp;
 mod pair;
 pub(crate) mod prompts;
 pub(crate) mod report;
@@ -115,15 +116,11 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    if args.streams > 1 || args.pair_rows {
-        return streams::run(
-            args,
-            &set.prompts,
-            family,
-            &tokenizer,
-            stop_token,
-            context_rows,
-        );
+    if args.streams > 1 || args.pair_rows || args.mtp_draft {
+        return streams::run(args, &set, family, &tokenizer, stop_token, context_rows);
+    }
+    if set.raw.contains(&true) {
+        return Err(CliError::RawPromptsUnsupported);
     }
     let mut settings = run::settings(args, stop_token);
     settings.context_rows = context_rows;
@@ -137,6 +134,7 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
         summation: summation_of(args.parallel_sum),
         context_rows,
         reuse: false,
+        draft: None,
     };
     let mut finished: Option<Report> = None;
     let driven =

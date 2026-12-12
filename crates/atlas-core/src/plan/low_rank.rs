@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{Operation, OperationKind};
+use super::{Operation, OperationKind, Segment};
 use crate::{
     HyperConnectionPlanError as Error, TensorId, TensorSpec, WeightGroup, WeightGroupId,
     WeightGroupKind,
@@ -8,6 +8,7 @@ use crate::{
 
 pub(super) fn validate_low_rank_stream(
     operation_index: usize,
+    segment: Segment,
     operation: &Operation,
     operations: &[Operation],
     groups: &BTreeMap<WeightGroupId, WeightGroup>,
@@ -68,7 +69,11 @@ pub(super) fn validate_low_rank_stream(
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
-            plan.validate_group(&WeightGroupKind::StreamCollapse, group, tensors)
+            let kind = match segment {
+                Segment::Trunk => WeightGroupKind::StreamCollapse,
+                Segment::Draft => WeightGroupKind::DraftCollapse,
+            };
+            plan.validate_group(&kind, group, tensors)
         }
         _ => Err(Error::Contract),
     }

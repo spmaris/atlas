@@ -31,6 +31,8 @@ fn args() -> BenchArgs {
         streams: 1,
         skip_alone_check: false,
         pair_rows: false,
+        mtp_draft: false,
+        mtp_tau: 0.0,
     }
 }
 

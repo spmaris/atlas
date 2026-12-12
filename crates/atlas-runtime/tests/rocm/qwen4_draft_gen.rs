@@ -1,0 +1,32 @@
+//! Drafting generation on ROCm equals plain greedy generation, step for step
+//! and across reuse turns (ignored: needs ROCm).
+
+use atlas_core::Summation;
+
+use super::qwen4_draft::cases::{PROMPT, draft_fixture};
+use super::qwen4_reuse::runtime;
+#[path = "../runtime/qwen4_draft_gen_cases.rs"]
+mod gen_cases;
+use gen_cases::{Turn, check, conversation, filler, mixed, plain_picks, right, wrong};
+
+#[test]
+#[ignore = "needs ROCm"]
+fn rocm_drafting_equals_plain_generation() {
+    for hidden in [8, 32] {
+        let f = draft_fixture(hidden);
+        let make = || runtime(&f.root, Summation::Sequential).with_prompt_chunk(3);
+        let long = filler(5, 11);
+        let turns = [Turn::new(&PROMPT, 14), Turn::new(&long, 13)];
+        for hook in [None, Some(right as _), Some(wrong as _), Some(mixed as _)] {
+            let _ = check(&make, &turns, false, 0.0, hook);
+        }
+        for hook in [right, wrong, mixed] {
+            let _ = conversation(&make, hook, (None, None));
+        }
+        let picks = plain_picks(&mut make(), &filler(1, 9), 7);
+        let stats = conversation(&make, right, (Some(picks[1]), None));
+        assert!(stats[0].drafted > 0);
+        let stats = conversation(&make, right, (None, Some(2)));
+        assert_eq!(stats[0].rollbacks, 1);
+    }
+}

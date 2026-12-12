@@ -55,6 +55,14 @@ pub struct BenchArgs {
     /// next; reports both step latencies and fails when the tokens differ (Qwen4).
     #[arg(long)]
     pub pair_rows: bool,
+    /// Draft one token ahead with the checkpoint's multi-token-prediction
+    /// head and check it in the same step (Qwen4); also generates each prompt
+    /// plainly and fails when any step differs.
+    #[arg(long, conflicts_with = "pair_rows")]
+    pub mtp_draft: bool,
+    /// Draft only when the head's top probability reaches this.
+    #[arg(long, default_value_t = 0.0, requires = "mtp_draft")]
+    pub mtp_tau: f32,
 }
 
 /// Diffs two reports; fails when their generated tokens differ.

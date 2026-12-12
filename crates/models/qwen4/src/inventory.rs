@@ -9,6 +9,7 @@ use atlas_model_api::{
 
 use crate::{
     Qwen4Config, Qwen4DenseInt8, Qwen4ExpertFormat, Qwen4TensorEntry, declare::Declaration,
+    names::DRAFT_PREFIX,
 };
 
 /// Checkpoint tensors the text runtime never loads. Anything else the
@@ -42,6 +43,18 @@ pub fn tensor_inventory_with_int8(
     }
 }
 
+/// [`tensor_inventory_with_int8`] followed by the draft head's tensors.
+pub fn draft_tensor_inventory_with_int8(
+    config: &Qwen4Config,
+    format: Qwen4ExpertFormat,
+    int8: &Qwen4DenseInt8,
+) -> Result<Vec<Qwen4TensorEntry>, ModelError> {
+    match Declaration::build(config, format, int8, true) {
+        Ok(declaration) => Ok(declaration.entries),
+        Err(error) => Err(error),
+    }
+}
+
 /// The weight groups of the model: one group per routed expert, always-resident
 /// groups for everything else except the n-gram table shards, which belong to
 /// no group.
@@ -70,9 +83,17 @@ pub fn weight_groups_with_int8(
     }
 }
 
+/// Whether `checkpoint` carries any draft-head tensor.
+pub(crate) fn has_draft_head(checkpoint: &CheckpointIndex) -> bool {
+    checkpoint
+        .tensors()
+        .any(|tensor| tensor.name().starts_with(DRAFT_PREFIX))
+}
+
 /// Resolves the whole inventory against `checkpoint` and refuses missing,
 /// mis-shaped or mis-typed tensors and any checkpoint tensor that is neither
-/// declared nor under a [`NON_TEXT_PREFIXES`] prefix.
+/// declared nor under a [`NON_TEXT_PREFIXES`] prefix. A checkpoint with any
+/// `mtp.` tensor must hold the complete draft head.
 pub fn resolve_tensor_inventory(
     config: &Qwen4Config,
     checkpoint: &CheckpointIndex,
@@ -97,10 +118,19 @@ pub fn resolve_tensor_inventory_with_int8(
     int8: &Qwen4DenseInt8,
     checkpoint: &CheckpointIndex,
 ) -> Result<Vec<TensorSpec>, ModelError> {
-    let entries = match tensor_inventory_with_int8(config, format, int8) {
-        Ok(value) => value,
+    let entries = match Declaration::build(config, format, int8, has_draft_head(checkpoint)) {
+        Ok(declaration) => declaration.entries,
         Err(error) => return Err(error),
     };
+    for entry in &entries {
+        if entry.name().starts_with(DRAFT_PREFIX)
+            && checkpoint.tensor_by_name(entry.name()).is_none()
+        {
+            return Err(ModelError::IncompleteDraftHead {
+                missing: entry.name().to_owned(),
+            });
+        }
+    }
     let mut specs = Vec::with_capacity(entries.len());
     let mut declared = BTreeSet::new();
     for entry in &entries {

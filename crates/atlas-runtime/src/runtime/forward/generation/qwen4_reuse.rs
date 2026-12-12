@@ -1,4 +1,4 @@
-use super::qwen4_sizing::sequence_reuse_bytes;
+use super::qwen4_sizing::sequence_reuse_bytes_over;
 use super::*;
 use crate::runtime::qwen4::Held;
 
@@ -30,7 +30,8 @@ impl<B: ModelBackend> Runtime<B> {
             }
         }
         let mark_bytes = match self.retained.capacity {
-            Some(_) => sequence_reuse_bytes(&self.plan).map_err(failure)?,
+            Some(_) => sequence_reuse_bytes_over(&self.plan, self.qwen4_draft_enabled())
+                .map_err(failure)?,
             None => 0,
         };
         let total =

@@ -18,10 +18,10 @@ use atlas_testkit::ok;
 use super::qwen4_profile::{cli_sizing, device};
 use super::qwen4_streams::cases::check_streams;
 
-/// One model on the device at a time: the tests of this file run one after another.
-static DEVICE: Mutex<()> = Mutex::new(());
+/// One model on the device at a time: the real-model tests run one after another.
+pub(super) static DEVICE: Mutex<()> = Mutex::new(());
 
-fn root(variable: &str, default: &str) -> PathBuf {
+pub(super) fn root(variable: &str, default: &str) -> PathBuf {
     match std::env::var(variable) {
         Ok(path) => PathBuf::from(path),
         Err(_) => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -30,7 +30,7 @@ fn root(variable: &str, default: &str) -> PathBuf {
     }
 }
 
-fn runtime(root: &std::path::Path, summation: Summation) -> Runtime<RocmDeviceMemory> {
+pub(super) fn runtime(root: &std::path::Path, summation: Summation) -> Runtime<RocmDeviceMemory> {
     let config: Qwen4Config = ok(serde_json::from_slice(&ok(std::fs::read(
         root.join("config.json"),
     ))));

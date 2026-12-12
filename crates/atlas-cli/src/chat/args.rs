@@ -69,6 +69,18 @@ pub struct ChatArgs {
     /// Needs --temperature, --top-k or --top-p.
     #[arg(long)]
     pub seed: Option<u64>,
+    /// Draft one token ahead with the checkpoint's multi-token-prediction
+    /// head and check it in the same step (Qwen4, greedy only).
+    #[arg(long)]
+    pub mtp_draft: bool,
+    /// Draft only when the head's top probability reaches this.
+    #[arg(long, default_value_t = 0.0, requires = "mtp_draft")]
+    pub mtp_tau: f32,
+}
+
+/// The draft threshold `--mtp-draft` and `--mtp-tau` select.
+pub(crate) const fn draft_of(mtp_draft: bool, tau: f32) -> Option<f32> {
+    if mtp_draft { Some(tau) } else { None }
 }
 
 /// The summation order a `--parallel-sum` flag selects.

@@ -1,4 +1,7 @@
-use super::qwen4_sizing::{qwen4_context_limit, qwen4_state_bytes_with, qwen4_streams_bytes_with};
+use super::qwen4_sizing::{
+    qwen4_context_limit, qwen4_state_bytes_with, qwen4_streams_bytes_over,
+    sequence_reuse_bytes_over,
+};
 use super::*;
 use crate::KvCacheGeometry;
 use crate::KvCacheRole;
@@ -36,7 +39,16 @@ impl<B: ModelBackend> Runtime<B> {
             Some(reuse) => reuse.max(rows).min(limit.unwrap_or(u64::MAX)),
             None => rows,
         };
-        let bytes = match qwen4_state_bytes_with(&self.plan, capacity, self.prompt_chunk) {
+        let draft = self.qwen4_draft_enabled();
+        let bytes = match qwen4_state_bytes_with(&self.plan, capacity, self.prompt_chunk, draft)
+            .and_then(|state| match draft {
+                true => state
+                    .checked_add(sequence_reuse_bytes_over(&self.plan, false)?)
+                    .ok_or(GenerationError::AccountingOverflow {
+                        quantity: "Qwen4 state bytes",
+                    }),
+                false => Ok(state),
+            }) {
             Ok(value) => value,
             Err(error) => return Err(failure(error)),
         };
@@ -94,7 +106,8 @@ impl<B: ModelBackend> Runtime<B> {
         {
             return Err(GenerationError::ContextLimit { rows, limit });
         }
-        qwen4_streams_bytes_with(&self.plan, streams, rows, self.prompt_chunk)
+        let draft = self.qwen4_draft_enabled();
+        qwen4_streams_bytes_over(&self.plan, streams, rows, self.prompt_chunk, draft)
     }
 
     /// Holds `bytes` of the KV store as one reservation so the weight stores
@@ -130,6 +143,15 @@ impl<B: ModelBackend> Runtime<B> {
         tokens: &mut Vec<TokenId>,
         steps: &mut Vec<GenerationStep>,
     ) -> Result<(GenerationStopReason, u64), (u64, RuntimeError)> {
+        self.draft_stats = None;
+        let greedy = matches!(request.selection(), crate::TokenSelection::Greedy);
+        if let Some(tau) = request.draft_tau()
+            && greedy
+            && self.qwen4_draft_enabled()
+        {
+            let output = (tokens, steps);
+            return self.qwen4_draft_loop(request, observer, held, reused, output, tau);
+        }
         let (last, earlier) = match request.prompt().split_last() {
             Some(value) => value,
             None => return Err((0, RuntimeError::ForwardContract)),

@@ -150,6 +150,18 @@ pub enum CliError {
     ServeThread(#[source] io::Error),
     #[error("the model thread stopped unexpectedly")]
     ServeWorkerStopped,
+    #[error("--mtp-draft needs {0}")]
+    DraftUnavailable(&'static str),
+    #[error("drafting generation differs from plain generation in prompts {prompts:?}")]
+    DraftDiverges { prompts: Vec<usize> },
+    #[error("failed to parse prompt file {path}")]
+    PromptFileParse {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("raw prompts need --mtp-draft, --pair-rows or --streams")]
+    RawPromptsUnsupported,
     #[error("--streams above 1 needs a Qwen4 checkpoint, but this one is {family}")]
     ServeStreamsUnsupported { family: &'static str },
 }

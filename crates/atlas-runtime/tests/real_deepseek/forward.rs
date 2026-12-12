@@ -306,7 +306,9 @@ fn audit_operations(plan: &ModelPlan, gaps: &mut Vec<ContractGap>) {
                     gaps.push(ContractGap::UnsupportedNormalization { operation });
                 }
             }
-            OperationKind::TokenMix { .. } | OperationKind::NgramEmbedding { .. } => {
+            OperationKind::TokenMix { .. }
+            | OperationKind::NgramEmbedding { .. }
+            | OperationKind::DraftInput => {
                 gaps.push(ContractGap::UnsupportedOperation { operation });
             }
             OperationKind::Embedding | OperationKind::LanguageModelHead => {
@@ -825,7 +827,9 @@ fn activation_requirement(plan: &ModelPlan) -> Result<(u64, usize), HarnessError
                 Ok(value) => value,
                 Err(error) => return Err(error),
             },
-            OperationKind::TokenMix { .. } | OperationKind::NgramEmbedding { .. } => {
+            OperationKind::TokenMix { .. }
+            | OperationKind::NgramEmbedding { .. }
+            | OperationKind::DraftInput => {
                 return Err(HarnessError::PlanGeometry {
                     reason: "token-mix and n-gram operations are not executable",
                 });

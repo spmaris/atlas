@@ -1,8 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{PlanError, TensorId, TensorSpec, WeightGroup, WeightGroupId};
 
 mod construction;
+mod draft;
 mod experts;
 mod layout;
 mod low_rank;
@@ -14,12 +15,20 @@ pub use operation::{
     Operation, OperationKind, PlanExclusion, PlanExclusionReason, RoutedWeightGroups,
 };
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Segment {
+    Trunk,
+    Draft,
+}
+
 #[derive(Debug)]
 pub struct ModelPlan {
     name: String,
     tensors: BTreeMap<TensorId, TensorSpec>,
     weight_groups: BTreeMap<WeightGroupId, WeightGroup>,
     operations: Vec<Operation>,
+    trunk_len: usize,
+    draft_groups: BTreeSet<WeightGroupId>,
     exclusions: Vec<PlanExclusion>,
     quantized_input_policy: crate::QuantizedInputPolicy,
     activation_precision: crate::ActivationPrecision,
@@ -78,7 +87,7 @@ impl ModelPlan {
     /// construction, so this cannot run inside `ModelPlan::new`.
     pub fn validate_stream_topology(&self) -> Result<(), PlanError> {
         let declared = self.residual_streams.get();
-        for (operation, entry) in self.operations.iter().enumerate() {
+        for (operation, entry) in self.walk_operations().iter().enumerate() {
             let plan_streams = match (
                 entry.hyper_connection(),
                 entry.stream_collapse(),
@@ -131,7 +140,34 @@ impl ModelPlan {
     }
     #[must_use]
     pub fn operations(&self) -> &[Operation] {
+        &self.operations[..self.trunk_len]
+    }
+    #[must_use]
+    pub fn draft_operations(&self) -> &[Operation] {
+        &self.operations[self.trunk_len..]
+    }
+    /// The trunk operations followed by the draft operations; draft operation
+    /// `i` has global index `trunk_len + i`.
+    #[must_use]
+    pub fn walk_operations(&self) -> &[Operation] {
         &self.operations
+    }
+    #[must_use]
+    pub const fn trunk_len(&self) -> usize {
+        self.trunk_len
+    }
+    #[must_use]
+    pub fn has_draft(&self) -> bool {
+        self.operations.len() > self.trunk_len
+    }
+    /// Groups only the draft segment references.
+    #[must_use]
+    pub const fn draft_weight_groups(&self) -> &BTreeSet<WeightGroupId> {
+        &self.draft_groups
+    }
+    #[must_use]
+    pub fn is_draft_group(&self, id: WeightGroupId) -> bool {
+        self.draft_groups.contains(&id)
     }
     #[must_use]
     pub fn exclusions(&self) -> &[PlanExclusion] {

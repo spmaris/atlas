@@ -5,7 +5,8 @@ use std::path::Path;
 
 use atlas_core::StoredDType;
 use atlas_models::qwen4::{
-    Qwen4Config, Qwen4DenseInt8, Qwen4ExpertFormat, tensor_inventory, tensor_inventory_with_int8,
+    Qwen4Config, Qwen4DenseInt8, Qwen4ExpertFormat, draft_tensor_inventory_with_int8,
+    tensor_inventory, tensor_inventory_with_int8,
 };
 use atlas_oracle::formats::f32_to_bf16_bits;
 use atlas_oracle::qwen4::Qwen4Config as OracleConfig;
@@ -95,7 +96,56 @@ pub fn write_qwen4_checkpoint(directory: &Path, json: &serde_json::Value) -> Res
         json,
         Qwen4ExpertFormat::Bf16,
         &Qwen4DenseInt8::none(),
+        false,
     )
+    .map(drop)
+}
+
+/// `write_qwen4_checkpoint` with the `mtp.` draft head as well. `view` gets
+/// the oracle's view of the head: the trunk's last layer and stream mixer
+/// replaced by the head's, and the head's input tensors.
+pub fn write_draft_qwen4_checkpoint(
+    directory: &Path,
+    view: &Path,
+    json: &serde_json::Value,
+) -> Result<(), String> {
+    let specs = write_checkpoint(
+        directory,
+        json,
+        Qwen4ExpertFormat::Bf16,
+        &Qwen4DenseInt8::none(),
+        true,
+    )?;
+    let config: Qwen4Config = serde_json::from_value(json.clone()).map_err(|e| e.to_string())?;
+    let layer = format!("model.language_model.layers.{}.", config.layers() - 1);
+    let mixer = "model.language_model.hyper_connection_mixer.";
+    let head = |name: &str| match (name.strip_prefix(&layer), name.strip_prefix(mixer)) {
+        (Some(rest), _) => Some(format!("mtp.layers.0.{rest}")),
+        (None, Some(rest)) => Some(format!("mtp.hyper_connection_mixer.{rest}")),
+        (None, None) => None,
+    };
+    let mut by_name = specs
+        .iter()
+        .map(|spec| (spec.name.clone(), spec))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut out = Vec::new();
+    for spec in &specs {
+        let name = spec.name.as_str();
+        if name.starts_with("mtp.") {
+            if name.starts_with("mtp.fc_") || name.starts_with("mtp.pre_fc_") {
+                out.push(spec.clone());
+            }
+            continue;
+        }
+        match head(name).and_then(|source| by_name.remove(source.as_str())) {
+            Some(source) => out.push(TensorSpec {
+                name: spec.name.clone(),
+                ..source.clone()
+            }),
+            None => out.push(spec.clone()),
+        }
+    }
+    write_specs(view, &out, &json.to_string())
 }
 
 /// `write_qwen4_checkpoint` with every eligible dense matrix stored as
@@ -115,7 +165,7 @@ pub fn write_int8_qwen4_checkpoint(
         .filter(|base| only.is_empty() || only.iter().any(|part| base.contains(part)))
         .collect::<Vec<_>>();
     let int8 = Qwen4DenseInt8::from_bases(bases);
-    write_checkpoint(directory, json, Qwen4ExpertFormat::Bf16, &int8)
+    write_checkpoint(directory, json, Qwen4ExpertFormat::Bf16, &int8, false).map(drop)
 }
 
 /// `write_qwen4_checkpoint` with the routed experts in the `qwen4-q4/v1` pack
@@ -130,6 +180,7 @@ pub fn write_packed_qwen4_checkpoint(
         json,
         Qwen4ExpertFormat::PackedE2m1,
         &Qwen4DenseInt8::none(),
+        false,
     )?;
     std::fs::write(directory.join("quant_manifest.json"), PACK_MANIFEST).map_err(|e| e.to_string())
 }
@@ -139,12 +190,17 @@ fn write_checkpoint(
     json: &serde_json::Value,
     format: Qwen4ExpertFormat,
     int8: &Qwen4DenseInt8,
-) -> Result<(), String> {
+    draft: bool,
+) -> Result<Vec<TensorSpec>, String> {
     let config: Qwen4Config = serde_json::from_value(json.clone()).map_err(|e| e.to_string())?;
     let text = json.to_string();
     let oracle = OracleConfig::from_json(&text).map_err(|e| format!("{e:?}"))?;
     let hash = PleHash::new(&oracle, 0);
-    let entries = tensor_inventory_with_int8(&config, format, int8).map_err(|e| e.to_string())?;
+    let entries = match draft {
+        true => draft_tensor_inventory_with_int8(&config, format, int8),
+        false => tensor_inventory_with_int8(&config, format, int8),
+    }
+    .map_err(|e| e.to_string())?;
     let mut seed = 7_u64;
     let mut specs = Vec::new();
     let mut row_scales = std::collections::BTreeMap::new();
@@ -203,7 +259,12 @@ fn write_checkpoint(
             spec.bytes = scales.iter().flat_map(|v| v.to_le_bytes()).collect();
         }
     }
-    write_safetensors(&directory.join(SHARD), &specs).map_err(|e| format!("{e:?}"))?;
+    write_specs(directory, &specs, &text)?;
+    Ok(specs)
+}
+
+fn write_specs(directory: &Path, specs: &[TensorSpec], text: &str) -> Result<(), String> {
+    write_safetensors(&directory.join(SHARD), specs).map_err(|e| format!("{e:?}"))?;
     let map: serde_json::Map<String, serde_json::Value> = specs
         .iter()
         .map(|t| (t.name.clone(), SHARD.into()))

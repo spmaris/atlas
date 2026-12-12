@@ -32,6 +32,8 @@ pub enum OperationKind {
     NgramEmbedding {
         layer: u32,
     },
+    /// Fuses the draft step's token embedding and trunk hidden state.
+    DraftInput,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

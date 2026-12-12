@@ -387,7 +387,7 @@ impl<B: ModelBackend> Kernels<'_, B> {
         let geometry = table
             .candidates
             .checked_sub(1)
-            .and_then(|_| self.plan.operations().get(self.op))
+            .and_then(|_| self.plan.walk_operations().get(self.op))
             .and_then(Operation::routed_weight_groups)
             .and_then(|routed| routed.candidates().next())
             .map(|group| self.packed_expert(group));

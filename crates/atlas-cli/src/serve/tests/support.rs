@@ -201,6 +201,7 @@ pub fn tiny_streams_service(root: &Path, context_rows: u64, streams: u64, queue:
             summation: atlas_core::Summation::Sequential,
             context_rows,
             reuse: streams == 1,
+            draft: None,
         };
         if streams > 1 {
             return crate::chat::build::run_streams_target(&target, streams, &mut |set, _| {

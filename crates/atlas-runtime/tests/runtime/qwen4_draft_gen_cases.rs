@@ -1,0 +1,225 @@
+//! Drafting generation scenarios shared by the CPU and ROCm tests: every
+//! step equals plain greedy generation, whatever the drafts and however the
+//! generation stops, across turns that reuse the held state.
+
+use std::cell::RefCell;
+
+use atlas_backend::ModelBackend;
+use atlas_core::{ExecutionTraceId, TokenId};
+use atlas_runtime::{
+    DraftHook, DraftStats, GenerationControl, GenerationObserver, GenerationOutcome,
+    GenerationRequest, GenerationStep, Runtime,
+};
+use atlas_testkit::ok;
+
+const VOCABULARY: u64 = 16;
+const REUSE_ROWS: u64 = 64;
+
+thread_local! {
+    /// Plain generation's picks by position, read by the hooks.
+    static PICKS: RefCell<Vec<(u64, u64)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn expected(at: u64) -> Option<u64> {
+    PICKS.with(|picks| {
+        picks
+            .borrow()
+            .iter()
+            .find(|(position, _)| *position == at)
+            .map(|(_, token)| *token)
+    })
+}
+
+/// Drafts the token the trunk will pick: every draft is accepted.
+pub fn right(at: u64, _head: Option<TokenId>) -> Option<TokenId> {
+    expected(at).map(TokenId::new)
+}
+
+/// Drafts a token the trunk will not pick: every draft is undone.
+pub fn wrong(at: u64, _head: Option<TokenId>) -> Option<TokenId> {
+    expected(at).map(|token| TokenId::new((token + 1) % VOCABULARY))
+}
+
+/// Wrong at every third position, right elsewhere.
+pub fn mixed(at: u64, head: Option<TokenId>) -> Option<TokenId> {
+    if at.is_multiple_of(3) {
+        wrong(at, head)
+    } else {
+        right(at, head)
+    }
+}
+
+pub fn filler(seed: u64, count: usize) -> Vec<u64> {
+    (0..count as u64)
+        .map(|index| (seed * 7 + index * 5 + 3) % VOCABULARY)
+        .collect()
+}
+
+/// How one turn is generated.
+#[derive(Clone, Copy)]
+pub struct Turn<'a> {
+    pub prompt: &'a [u64],
+    pub new_tokens: u64,
+    pub stop_token: Option<u64>,
+    pub stop_after: Option<usize>,
+}
+
+impl<'a> Turn<'a> {
+    pub fn new(prompt: &'a [u64], new_tokens: u64) -> Self {
+        Self {
+            prompt,
+            new_tokens,
+            stop_token: None,
+            stop_after: None,
+        }
+    }
+}
+
+/// Stops the generation at its `n`th step.
+struct StopAfter(Option<usize>);
+
+impl GenerationObserver for StopAfter {
+    fn generated(&mut self, _step: &GenerationStep) -> GenerationControl {
+        let Some(left) = self.0.as_mut() else {
+            return GenerationControl::Continue;
+        };
+        *left = left.saturating_sub(1);
+        match *left {
+            0 => GenerationControl::Stop,
+            _ => GenerationControl::Continue,
+        }
+    }
+}
+
+/// Plain greedy picks of `prompt`.
+pub fn plain_picks<B: ModelBackend>(
+    runtime: &mut Runtime<B>,
+    prompt: &[u64],
+    new_tokens: u64,
+) -> Vec<u64> {
+    generate(runtime, Turn::new(prompt, new_tokens), None)
+        .tokens()
+        .iter()
+        .map(|t| t.value())
+        .collect()
+}
+
+fn request(turn: Turn<'_>, tau: Option<f32>) -> GenerationRequest {
+    let mut request = GenerationRequest::from_prompt(
+        ExecutionTraceId::new(0),
+        turn.prompt.iter().map(|id| TokenId::new(*id)).collect(),
+        turn.new_tokens,
+    );
+    if let Some(token) = turn.stop_token {
+        request = request.with_stop_token(TokenId::new(token));
+    }
+    match tau {
+        Some(tau) => request.with_draft(tau),
+        None => request,
+    }
+}
+
+fn generate<B: ModelBackend>(
+    runtime: &mut Runtime<B>,
+    turn: Turn<'_>,
+    tau: Option<f32>,
+) -> GenerationOutcome {
+    ok(runtime.generate_observed(request(turn, tau), &mut StopAfter(turn.stop_after)))
+}
+
+/// Every step field but the timings, and how the generation ended.
+fn assert_same(label: &str, got: &GenerationOutcome, plain: &GenerationOutcome) {
+    assert_eq!(got.tokens(), plain.tokens(), "{label}: tokens");
+    assert_eq!(got.stop_reason(), plain.stop_reason(), "{label}: stop");
+    assert_eq!(
+        got.reused_prompt_tokens(),
+        plain.reused_prompt_tokens(),
+        "{label}: reused"
+    );
+    assert_eq!(got.steps().len(), plain.steps().len(), "{label}: steps");
+    for (index, (a, b)) in got.steps().iter().zip(plain.steps()).enumerate() {
+        let fields = |s: &GenerationStep| {
+            (
+                s.input_token(),
+                s.position(),
+                s.selected_token(),
+                s.selected_logit().to_bits(),
+                s.logits_digest(),
+                s.kv_committed_rows(),
+                s.kv_capacity_rows(),
+            )
+        };
+        assert_eq!(fields(a), fields(b), "{label}: step {index}");
+    }
+}
+
+/// Generates `turns` in order on a plain runtime and on a drafting one with
+/// `hook` (or the head at `tau`), both reusing their held state when
+/// `reuse`; every turn must match. Returns the drafting stats of each turn.
+pub fn check<B: ModelBackend>(
+    make: &dyn Fn() -> Runtime<B>,
+    turns: &[Turn<'_>],
+    reuse: bool,
+    tau: f32,
+    hook: Option<DraftHook>,
+) -> Vec<DraftStats> {
+    let with_reuse = |runtime: Runtime<B>| match reuse {
+        true => runtime.with_sequence_reuse(REUSE_ROWS),
+        false => runtime,
+    };
+    let mut plain = with_reuse(make());
+    let mut drafting = with_reuse(make());
+    ok(drafting.enable_qwen4_draft());
+    drafting.set_qwen4_draft_hook(hook);
+    let mut stats = Vec::new();
+    for (index, turn) in turns.iter().enumerate() {
+        let want = generate(&mut plain, *turn, None);
+        let first = turn.prompt.len() as u64 - 1;
+        PICKS.with(|picks| {
+            *picks.borrow_mut() = want
+                .steps()
+                .iter()
+                .map(|s| (s.position().value(), s.selected_token().value()))
+                .collect();
+        });
+        assert_eq!(
+            want.steps().first().map(|s| s.position().value()),
+            Some(first)
+        );
+        let got = generate(&mut drafting, *turn, Some(tau));
+        assert_same(&format!("turn {index}"), &got, &want);
+        stats.push(ok(drafting.qwen4_draft_stats().ok_or("no draft stats")));
+    }
+    stats
+}
+
+/// A conversation: the first prompt, its continuation with every generated
+/// token, then a divergent turn restoring the mark.
+pub fn conversation<B: ModelBackend>(
+    make: &dyn Fn() -> Runtime<B>,
+    hook: DraftHook,
+    stop: (Option<u64>, Option<usize>),
+) -> Vec<DraftStats> {
+    let first = filler(1, 9);
+    let mut plain = make().with_sequence_reuse(REUSE_ROWS);
+    let opening = Turn {
+        stop_token: stop.0,
+        stop_after: stop.1,
+        ..Turn::new(&first, 7)
+    };
+    let generated: Vec<u64> = generate(&mut plain, opening, None)
+        .tokens()
+        .iter()
+        .map(|t| t.value())
+        .collect();
+    let live = [first.clone(), generated.clone(), filler(2, 3)].concat();
+    let other = (generated[0] + 1) % VOCABULARY;
+    let diverge = [first.clone(), vec![other], filler(3, 2)].concat();
+    let turns = [
+        opening,
+        Turn::new(&live, 6),
+        Turn::new(&diverge, 5),
+        Turn::new(&live, 6),
+    ];
+    check(make, &turns, true, 0.0, Some(hook))
+}

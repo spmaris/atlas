@@ -9,9 +9,7 @@ use super::gather::Picked;
 use super::kernels::Site;
 use super::row::{Lane, Row};
 use super::state::{Qwen4State, Scratch};
-use crate::{
-    GenerationError, Qwen4StateMismatch, Runtime, RuntimeError, TokenExecution, select_next_token,
-};
+use crate::{GenerationError, Runtime, RuntimeError, TokenExecution, select_next_token};
 
 /// One sequence's token in a batched step, and whether its logits are wanted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,8 +22,8 @@ pub struct StreamToken {
 /// The states of several sequences, one buffer pool they share, and the KV
 /// store reservation that keeps the weight stores off their bytes.
 pub struct Qwen4Streams<A> {
-    states: Vec<Qwen4State<A>>,
-    scratch: Scratch<A>,
+    pub(super) states: Vec<Qwen4State<A>>,
+    pub(super) scratch: Scratch<A>,
     reservation: KvCacheId,
 }
 
@@ -56,7 +54,7 @@ fn generation(error: GenerationError) -> RuntimeError {
 
 /// The tokens a walk's head picked: the device's greedy picks or
 /// `select_next_token` over each row's logits.
-fn picked_tokens(picked: Picked) -> Result<Vec<TokenId>, RuntimeError> {
+pub(super) fn picked_tokens(picked: Picked) -> Result<Vec<TokenId>, RuntimeError> {
     match picked {
         Picked::Picks(picks) => picks
             .into_iter()
@@ -267,7 +265,6 @@ impl<B: ModelBackend> Runtime<B> {
         tokens: &[StreamToken],
         greedy: bool,
     ) -> Result<Picked, RuntimeError> {
-        let operations = self.plan.operations().len();
         let rising = tokens.windows(2).all(|pair| pair[0].slot < pair[1].slot);
         let Some(first_token) = tokens.first().filter(|_| rising).map(|first| first.token) else {
             return Err(RuntimeError::ForwardContract);
@@ -288,12 +285,7 @@ impl<B: ModelBackend> Runtime<B> {
             else {
                 continue;
             };
-            if state.layers.len() != operations {
-                return Err(RuntimeError::Qwen4StateMismatch(Qwen4StateMismatch {
-                    layers: state.layers.len(),
-                    operations,
-                }));
-            }
+            self.check_qwen4_layers(state)?;
             if state.position >= state.capacity {
                 return Err(RuntimeError::ForwardContract);
             }
@@ -303,6 +295,7 @@ impl<B: ModelBackend> Runtime<B> {
             lanes.push(Lane {
                 layers: state.layers.as_mut_slice(),
                 capacity: state.capacity,
+                split: None,
             });
             stepped.push(&mut state.position);
         }

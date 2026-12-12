@@ -59,7 +59,7 @@ pub use self::weight_eviction::WeightEvictionPolicy;
 mod quantization_execution;
 mod qwen4;
 use self::host_residency::build_expected_groups;
-pub use self::qwen4::{Qwen4State, Qwen4Streams, StreamToken};
+pub use self::qwen4::{Qwen4Hidden, Qwen4State, Qwen4Streams, StreamToken, draft_top1};
 use self::weight_eviction::Tier;
 mod device_residency;
 mod device_spares;
@@ -144,6 +144,9 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     embedding: embedding_source::EmbeddingState<B::Allocation>,
     retained: qwen4::RetainedSequence<B::Allocation>,
     prompt_chunk: u64,
+    draft: Option<qwen4::DraftNorms>,
+    draft_hook: Option<crate::DraftHook>,
+    draft_stats: Option<crate::DraftStats>,
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
@@ -229,6 +232,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             },
             embedding: embedding_source::EmbeddingState::new(),
             retained: qwen4::RetainedSequence::default(),
+            draft: None,
+            draft_hook: None,
+            draft_stats: None,
             prompt_chunk: forward::PROMPT_CHUNK_ROWS,
         })
     }

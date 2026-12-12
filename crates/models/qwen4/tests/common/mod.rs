@@ -1,7 +1,7 @@
 use std::fs;
 
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
-use atlas_model_qwen4::Qwen4Config;
+use atlas_model_qwen4::{Qwen4Config, tensor_inventory};
 use atlas_testkit::ok as require_ok;
 
 pub fn tiny_config_json() -> serde_json::Value {
@@ -91,4 +91,48 @@ pub fn checkpoint(tensors: &[(String, &str, Vec<u64>)]) -> (tempfile::TempDir, C
     require_ok(fs::write(&path, bytes));
     let index = require_ok(CheckpointIndex::open(CheckpointSource::SingleFile(path)));
     (directory, index)
+}
+
+/// The draft head's checkpoint tensors for `config`: the trunk's last layer and
+/// stream mixer renamed under `mtp.`, plus the input fusion tensors.
+#[allow(dead_code, reason = "not every test binary builds a draft head")]
+pub fn mtp_tensors(config: &Qwen4Config) -> Vec<(String, &'static str, Vec<u64>)> {
+    let hidden = u64::from(config.hidden_size());
+    let width = u64::from(config.hyper_connection_streams()) * hidden;
+    let layer = format!("model.language_model.layers.{}.", config.layers() - 1);
+    let mixer = "model.language_model.hyper_connection_mixer.";
+    let mut tensors = vec![
+        (
+            "mtp.fc_embedding.weight".to_owned(),
+            "BF16",
+            vec![hidden, hidden],
+        ),
+        (
+            "mtp.fc_hidden.weight".to_owned(),
+            "BF16",
+            vec![hidden, hidden],
+        ),
+        (
+            "mtp.pre_fc_norm_embedding.weight".to_owned(),
+            "BF16",
+            vec![hidden],
+        ),
+        (
+            "mtp.pre_fc_norm_hidden.weight".to_owned(),
+            "BF16",
+            vec![width],
+        ),
+    ];
+    for entry in require_ok(tensor_inventory(config)) {
+        let renamed = match (
+            entry.name().strip_prefix(&layer),
+            entry.name().strip_prefix(mixer),
+        ) {
+            (Some(rest), _) => format!("mtp.layers.0.{rest}"),
+            (None, Some(rest)) => format!("mtp.hyper_connection_mixer.{rest}"),
+            (None, None) => continue,
+        };
+        tensors.push((renamed, "BF16", entry.shape().to_vec()));
+    }
+    tensors
 }

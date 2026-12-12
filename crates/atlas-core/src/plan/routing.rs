@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Operation, OperationKind};
+use super::{Operation, OperationKind, Segment};
 use crate::{
     StoredDType, TensorId, TensorRole, TensorSpec, WeightGroup, WeightGroupId, WeightGroupKind,
     WeightGroupMember,
@@ -9,6 +9,7 @@ use crate::{
 
 pub(super) fn validate_stream_operation(
     operation_index: usize,
+    segment: Segment,
     operation: &Operation,
     operations: &[Operation],
     groups: &BTreeMap<WeightGroupId, WeightGroup>,
@@ -18,6 +19,7 @@ pub(super) fn validate_stream_operation(
     if operation.low_rank_hyper_connection().is_some() {
         return super::low_rank::validate_low_rank_stream(
             operation_index,
+            segment,
             operation,
             operations,
             groups,
@@ -101,6 +103,7 @@ pub(super) fn validate_stream_operation(
         | OperationKind::FinalNormalization
         | OperationKind::TokenMix { .. }
         | OperationKind::NgramEmbedding { .. }
+        | OperationKind::DraftInput
         | OperationKind::LanguageModelHead => Ok(()),
     }
 }

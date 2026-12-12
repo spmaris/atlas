@@ -90,6 +90,8 @@ pub(super) enum LayerState<A> {
 pub struct Qwen4State<A> {
     pub(super) capacity: u64,
     pub(super) position: u64,
+    /// The rows the draft head has read, when the state carries its layer.
+    pub(super) draft_position: Option<u64>,
     pub(super) layers: Vec<LayerState<A>>,
     pub(super) scratch: Scratch<A>,
 }
@@ -98,6 +100,13 @@ impl<A: DeviceAllocation> Qwen4State<A> {
     #[must_use]
     pub const fn position(&self) -> u64 {
         self.position
+    }
+
+    /// The rows the draft head has read; `None` when the state was made
+    /// without drafting.
+    #[must_use]
+    pub const fn draft_position(&self) -> Option<u64> {
+        self.draft_position
     }
 
     #[must_use]

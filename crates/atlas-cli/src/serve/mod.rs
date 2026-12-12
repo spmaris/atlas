@@ -167,6 +167,7 @@ pub fn run(args: &ServeArgs) -> Result<(), CliError> {
             summation,
             context_rows,
             reuse: streams == 1,
+            draft: None,
         };
         if streams > 1 {
             return build::run_streams_target(&target, streams, &mut |set, device| {

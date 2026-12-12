@@ -78,6 +78,10 @@ pub enum TensorRole {
     NgramHeadOffsets,
     /// One F32 scale per row of an I8 dense matrix.
     RowScale,
+    DraftEmbeddingNormalization,
+    DraftHiddenNormalization,
+    DraftEmbeddingProjection,
+    DraftHiddenProjection,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -154,6 +158,10 @@ pub enum WeightGroupKind {
         site: HyperConnectionSite,
     },
     StreamCollapse,
+    /// The stream collapse of the draft segment.
+    DraftCollapse,
+    /// The embedding/hidden norms and projections that fuse a draft step's inputs.
+    DraftInput,
     Normalization,
     LanguageModelHead,
     /// A recurrent (linear-attention) token mixer of one layer.

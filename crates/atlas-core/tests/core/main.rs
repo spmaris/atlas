@@ -1,5 +1,6 @@
 mod attention_plan;
 mod block_scaled_fp8;
+mod draft_segment;
 mod execution_ids;
 mod expert;
 mod fused_expert;

@@ -4,16 +4,16 @@ mod common;
 
 use atlas_core::{
     AttentionPlan, HyperConnectionSite, ModelPlan, Operation, OperationKind, StoredDType,
+    WeightGroupKind,
 };
-use atlas_model_api::ModelAdapter;
+use atlas_model_api::{ModelAdapter, ModelError};
 use atlas_model_qwen4::{Qwen4Adapter, tensor_inventory};
 use atlas_testkit::ok as require_ok;
 
-use common::{checkpoint, tiny_config};
+use common::{checkpoint, mtp_tensors, tiny_config};
 
-fn tiny_plan() -> ModelPlan {
-    let config = tiny_config();
-    let tensors: Vec<_> = require_ok(tensor_inventory(&config))
+fn tiny_tensors() -> Vec<(String, &'static str, Vec<u64>)> {
+    require_ok(tensor_inventory(&tiny_config()))
         .iter()
         .map(|entry| {
             let dtype = if entry.dtype() == StoredDType::I64 {
@@ -23,9 +23,22 @@ fn tiny_plan() -> ModelPlan {
             };
             (entry.name().to_owned(), dtype, entry.shape().to_vec())
         })
-        .collect();
-    let (_dir, index) = checkpoint(&tensors);
-    require_ok(Qwen4Adapter.build_plan(&config, &index))
+        .collect()
+}
+
+fn build(tensors: &[(String, &'static str, Vec<u64>)]) -> Result<ModelPlan, ModelError> {
+    let (_dir, index) = checkpoint(tensors);
+    Qwen4Adapter.build_plan(&tiny_config(), &index)
+}
+
+fn tiny_plan() -> ModelPlan {
+    require_ok(build(&tiny_tensors()))
+}
+
+fn tiny_draft_plan() -> ModelPlan {
+    let mut tensors = tiny_tensors();
+    tensors.extend(mtp_tensors(&tiny_config()));
+    require_ok(build(&tensors))
 }
 
 fn kinds(plan: &ModelPlan) -> Vec<OperationKind> {
@@ -135,4 +148,108 @@ fn require_some<T>(value: Option<T>) -> T {
         Some(value) => value,
         None => panic!("expected a value"),
     }
+}
+
+#[test]
+fn a_plan_without_an_mtp_head_has_no_draft_segment() {
+    let plan = tiny_plan();
+    assert!(!plan.has_draft());
+    assert!(plan.draft_operations().is_empty());
+    assert!(plan.draft_weight_groups().is_empty());
+    assert_eq!(plan.trunk_len(), plan.operations().len());
+    assert_eq!(plan.walk_operations().len(), 1 + 1 + 4 * 7 + 2);
+}
+
+#[test]
+fn an_mtp_head_adds_a_draft_segment_after_the_unchanged_trunk() {
+    let plain = tiny_plan();
+    let plan = tiny_draft_plan();
+    assert_eq!(kinds(&plan), kinds(&plain));
+    assert!(plan.has_draft());
+    assert_eq!(plan.walk_operations().len(), plan.trunk_len() + 10);
+    let (attn, ffn) = (
+        HyperConnectionSite::Attention,
+        HyperConnectionSite::FeedForward,
+    );
+    let draft: Vec<_> = plan
+        .draft_operations()
+        .iter()
+        .map(|op| op.kind().clone())
+        .collect();
+    assert_eq!(
+        draft,
+        vec![
+            OperationKind::DraftInput,
+            OperationKind::StreamMix {
+                layer: 4,
+                site: attn
+            },
+            OperationKind::Attention { layer: 4 },
+            OperationKind::StreamCombine {
+                layer: 4,
+                site: attn
+            },
+            OperationKind::StreamMix {
+                layer: 4,
+                site: ffn
+            },
+            OperationKind::Routing { layer: 4 },
+            OperationKind::SparseExperts { layer: 4 },
+            OperationKind::StreamCombine {
+                layer: 4,
+                site: ffn
+            },
+            OperationKind::StreamCollapse,
+            OperationKind::LanguageModelHead,
+        ]
+    );
+}
+
+#[test]
+fn draft_weight_groups_are_the_mtp_groups_and_exclude_the_shared_head() {
+    let plan = tiny_draft_plan();
+    let mtp_groups: std::collections::BTreeSet<_> = plan
+        .weight_groups()
+        .filter(|group| {
+            group.tensors().any(|id| {
+                plan.tensor(id)
+                    .is_some_and(|tensor| tensor.name().starts_with("mtp."))
+            })
+        })
+        .map(|group| group.id())
+        .collect();
+    // input, 2 hc, attention, router, shared, 4 experts, collapse
+    assert_eq!(mtp_groups.len(), 11);
+    assert_eq!(plan.draft_weight_groups(), &mtp_groups);
+    let head = plan
+        .weight_groups()
+        .find(|group| group.kind() == &WeightGroupKind::LanguageModelHead);
+    let head = require_some(head).id();
+    assert!(!plan.is_draft_group(head));
+    assert!(mtp_groups.iter().all(|id| plan.is_draft_group(*id)));
+    let draft_head = require_some(plan.draft_operations().last());
+    assert!(draft_head.required_weight_groups().eq([head]));
+}
+
+#[test]
+fn a_partial_mtp_head_is_refused_naming_the_first_missing_tensor() {
+    let mut tensors = tiny_tensors();
+    let mut mtp = mtp_tensors(&tiny_config());
+    let removed = mtp.remove(5).0;
+    tensors.extend(mtp);
+    assert!(matches!(
+        build(&tensors),
+        Err(ModelError::IncompleteDraftHead { missing }) if missing == removed
+    ));
+}
+
+#[test]
+fn an_unknown_mtp_tensor_is_unexpected() {
+    let mut tensors = tiny_tensors();
+    tensors.extend(mtp_tensors(&tiny_config()));
+    tensors.push(("mtp.surprise.weight".to_owned(), "BF16", vec![1]));
+    assert!(matches!(
+        build(&tensors),
+        Err(ModelError::UnexpectedTensor { name }) if name == "mtp.surprise.weight"
+    ));
 }

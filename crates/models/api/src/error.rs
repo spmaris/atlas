@@ -88,6 +88,8 @@ pub enum ModelError {
     UnsupportedDType { field: &'static str, value: String },
     #[error("checkpoint tensor {name} is neither a declared text tensor nor an excluded tensor")]
     UnexpectedTensor { name: String },
+    #[error("checkpoint carries a draft head but lacks tensor {missing}")]
+    IncompleteDraftHead { missing: String },
     #[error("weight group member of tensor {tensor} does not resolve")]
     InvalidMember {
         tensor: String,

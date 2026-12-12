@@ -157,3 +157,27 @@ fn q4d8_pack_builds_and_validates_the_full_plan() {
     println!("int8 matrices: {}", int8.len());
     require_ok(Qwen4Adapter.build_plan(&config, &checkpoint));
 }
+
+#[test]
+#[ignore = "requires the local Qwen4-35B-A3B q4d8 pack with the mtp head"]
+fn q4d8_pack_with_the_mtp_head_builds_a_ten_operation_draft_segment() {
+    let root = match std::env::var_os("ATLAS_QWEN4_Q4D8_MTP_ROOT") {
+        Some(value) => PathBuf::from(value),
+        None => {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../models/Qwen4-35B-A3B-q4d8")
+        }
+    };
+    let config: Qwen4Config = require_ok(serde_json::from_slice(&require_ok(fs::read(
+        root.join("config.json"),
+    ))));
+    let checkpoint = require_ok(CheckpointIndex::open(CheckpointSource::Manifest(
+        root.join("model.safetensors.index.json"),
+    )));
+    let plan = require_ok(Qwen4Adapter.build_plan(&config, &checkpoint));
+    let draft = plan.draft_operations();
+    assert_eq!(draft.len(), 10);
+    assert_eq!(
+        draft.last().map(|op| op.kind()),
+        Some(&OperationKind::LanguageModelHead)
+    );
+}

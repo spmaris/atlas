@@ -299,7 +299,7 @@ where
                         None => return Err(RuntimeError::ForwardContract),
                     };
                 }
-                OperationKind::SparseExperts { .. } => {
+                OperationKind::SparseExperts { .. } | OperationKind::DraftInput => {
                     return Err(RuntimeError::ForwardContract);
                 }
                 OperationKind::Residual { .. } => {

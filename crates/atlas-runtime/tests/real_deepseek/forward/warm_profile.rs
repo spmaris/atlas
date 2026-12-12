@@ -295,7 +295,8 @@ fn profile_token<B: ForwardBackend>(
             OperationKind::SparseExperts { .. }
             | OperationKind::Residual { .. }
             | OperationKind::TokenMix { .. }
-            | OperationKind::NgramEmbedding { .. } => {
+            | OperationKind::NgramEmbedding { .. }
+            | OperationKind::DraftInput => {
                 return Err(HarnessError::Forward {
                     reason: "an operation kind outside the hyper-connection plan order",
                 });

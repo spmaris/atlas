@@ -3,6 +3,9 @@
 //! embeddings, fused-gate-up experts with a gated shared expert).
 
 mod attention_rows;
+mod draft;
+mod draft_input;
+mod draft_step;
 mod experts_device;
 mod experts_rows;
 mod forward;
@@ -23,9 +26,14 @@ mod retained;
 mod row;
 mod rows;
 mod rows_tail;
+mod split;
 mod state;
 mod streams;
+mod walk;
 
+pub use draft::{Qwen4Hidden, draft_top1};
+pub(crate) use draft_input::DraftNorms;
 pub(crate) use retained::{Held, RetainedSequence};
+pub use split::Qwen4Split;
 pub use state::Qwen4State;
 pub use streams::{Qwen4Streams, StreamToken};

@@ -13,11 +13,11 @@ use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, EmbeddingSource, GenerationControl,
     GenerationObserver, GenerationOutcome, GenerationRequest, GenerationStep, HostStoreCapacity,
     KvCacheStoreCapacity, RequiredPreloadSummary, Runtime, RuntimeDeviceCapacity, RuntimeError,
-    StageSynchronization, WeightEvictionPolicy,
+    StageSynchronization, TokenSelection, WeightEvictionPolicy,
 };
 
 use super::{
-    args::{ChatArgs, ChatBackend, ChatNumerics, summation_of},
+    args::{ChatArgs, ChatBackend, ChatNumerics, draft_of, summation_of},
     capacity::{self, Budget},
     session::{GenerateFn, Settings, StepRecord, TurnStats},
     stream::TokenSink,
@@ -75,6 +75,8 @@ pub struct Target<'a> {
     pub context_rows: u64,
     /// Keep the sequence state between generations (chat) or not (bench).
     pub reuse: bool,
+    /// Draft with the multi-token-prediction head at this threshold.
+    pub draft: Option<f32>,
 }
 
 pub struct DeviceReport {
@@ -161,7 +163,7 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
     device_capacity: RuntimeDeviceCapacity,
     memory: B,
     summation: Summation,
-    (reuse, rows): (Option<u64>, u64),
+    (reuse, rows, draft): (Option<u64>, u64, Option<f32>),
     device: &DeviceReport,
     mode: Mode<'_, '_>,
 ) -> Result<(), CliError> {
@@ -205,6 +207,9 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
     } else {
         None
     };
+    if draft.is_some() {
+        runtime.enable_qwen4_draft().map_err(CliError::Runtime)?;
+    }
     let drive = match mode {
         Mode::Single(drive) => drive,
         Mode::Streams(count, drive) => {
@@ -218,8 +223,13 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
         }
     };
     let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| match runtime
-        .generate_observed(request, &mut SinkObserver { sink })
-    {
+        .generate_observed(
+            match draft {
+                Some(tau) => request.with_draft(tau),
+                None => request,
+            },
+            &mut SinkObserver { sink },
+        ) {
         Ok(outcome) => Ok(stats(&outcome)),
         Err(source) => Err(CliError::Generation(source)),
     };
@@ -235,6 +245,16 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
+    if args.mtp_draft {
+        if family != ModelFamily::Qwen4 {
+            return Err(CliError::DraftUnavailable("a Qwen4 checkpoint"));
+        }
+        if !matches!(selection, TokenSelection::Greedy) {
+            return Err(CliError::DraftUnavailable(
+                "greedy selection (no --temperature, --top-k, --top-p or --seed)",
+            ));
+        }
+    }
     let (tokenizer, stop_token) = match family.load_tokenizer(&args.checkpoint) {
         Ok(value) => value,
         Err(error) => return Err(error),
@@ -261,6 +281,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         summation: summation_of(args.parallel_sum),
         context_rows,
         reuse: true,
+        draft: draft_of(args.mtp_draft, args.mtp_tau),
     };
     run_target(&target, &mut |generate, device, _preload, _resident| {
         super::drive(&settings, &tokenizer, generate, device.backend)
@@ -286,6 +307,9 @@ fn run_mode(target: &Target<'_>, mode: Mode<'_, '_>) -> Result<(), CliError> {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
+    if target.draft.is_some() {
+        capacity::check_draft(&plan)?;
+    }
     let host_available = match capacity::available_host_bytes() {
         Ok(value) => value,
         Err(error) => return Err(error),
@@ -315,6 +339,8 @@ fn run_mode(target: &Target<'_>, mode: Mode<'_, '_>) -> Result<(), CliError> {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
+            let budget =
+                capacity::with_draft(&plan, target.context_rows, budget, target.draft.is_some())?;
             let capacity = match device_capacity(budget) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
@@ -332,6 +358,7 @@ fn run_mode(target: &Target<'_>, mode: Mode<'_, '_>) -> Result<(), CliError> {
                 (
                     target.reuse.then_some(target.context_rows),
                     target.context_rows,
+                    target.draft,
                 ),
                 &DeviceReport::of("cpu", &device),
                 mode,
@@ -386,6 +413,7 @@ fn run_rocm(
         Ok(value) => value,
         Err(error) => return Err(error),
     };
+    let budget = capacity::with_draft(&plan, target.context_rows, budget, target.draft.is_some())?;
     let capacity = match device_capacity(budget) {
         Ok(value) => value,
         Err(error) => return Err(error),
@@ -405,6 +433,7 @@ fn run_rocm(
         (
             target.reuse.then_some(target.context_rows),
             target.context_rows,
+            target.draft,
         ),
         &report,
         mode,
