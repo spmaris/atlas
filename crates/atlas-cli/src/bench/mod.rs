@@ -1,5 +1,6 @@
 pub(crate) mod args;
 pub(crate) mod compare;
+mod pair;
 pub(crate) mod prompts;
 pub(crate) mod report;
 pub(crate) mod run;
@@ -114,7 +115,7 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    if args.streams > 1 {
+    if args.streams > 1 || args.pair_rows {
         return streams::run(
             args,
             &set.prompts,

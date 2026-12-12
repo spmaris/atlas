@@ -16,7 +16,7 @@ use atlas_runtime::{
 };
 use atlas_tokenizer::Tokenizer;
 
-use super::{args::BenchArgs, emit, streams_alone, streams_run};
+use super::{args::BenchArgs, emit, pair, streams_alone, streams_run};
 use crate::{
     chat::{
         args::{ChatBackend, summation_of},
@@ -165,6 +165,16 @@ fn drive<B: ModelBackend + SummationOrderBackend>(
             Err(source) => return Err(CliError::Runtime(source)),
         }
     }
+    if inputs.args.pair_rows {
+        let (report, diverged) = pair::run(&mut runtime, inputs)?;
+        pair::write(&inputs.args.output, &report)?;
+        emit(&pair::table(&report))?;
+        return if diverged.is_empty() {
+            Ok(())
+        } else {
+            Err(CliError::StreamsDiverge { streams: diverged })
+        };
+    }
     let (report, divergences) = streams_run::run(&mut runtime, inputs, budget.kv_cache_bytes)?;
     streams_run::write(&inputs.args.output, &report)?;
     for divergence in &divergences {
@@ -188,7 +198,11 @@ pub fn run(
     stop_token: u32,
     context_rows: u64,
 ) -> Result<(), CliError> {
-    let count = usize::try_from(args.streams).unwrap_or(usize::MAX);
+    let count = if args.pair_rows {
+        set.len()
+    } else {
+        usize::try_from(args.streams).unwrap_or(usize::MAX)
+    };
     let prompts = prompt_tokens(set, count, family, tokenizer)?;
     let loaded = family.load_plan(&args.checkpoint, args.numerics)?;
     let host_available = capacity::available_host_bytes()?;

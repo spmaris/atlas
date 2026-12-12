@@ -114,6 +114,98 @@ __device__ inline float team_partial(const unsigned char* row, uint64_t columns,
     return acc;
 }
 
+// `team_partial` of a vector row against `N` inputs at once: the weights of each group are loaded once and every
+// input has its own accumulator, which sees the same groups in the same order as `team_partial` would give it.
+template <uint32_t Dtype, uint32_t L, uint32_t U, uint32_t N>
+__device__ inline void team_partial_few(const unsigned char* row, uint64_t columns, const float* const* inputs,
+                                        uint32_t lane, float (&acc)[N]) {
+    constexpr uint32_t per = Dtype == 2u ? 8u : (Dtype == 3u ? 8u : 4u);
+    constexpr uint32_t cpg = kSummationGroup / per;
+    const uint64_t groups = (columns + kSummationGroup - 1u) / kSummationGroup;
+#pragma unroll
+    for (uint32_t n = 0; n < N; ++n) acc[n] = 0.0f;
+    if constexpr (Dtype == 3u) {
+        const uint2* codes = reinterpret_cast<const uint2*>(row);
+        for (uint64_t g = lane; g < groups; g += static_cast<uint64_t>(L) * U) {
+            uint2 w[U];
+            float x[N][U][kSummationGroup];
+#pragma unroll
+            for (uint32_t u = 0; u < U; ++u) {
+                const uint64_t gi = g + static_cast<uint64_t>(u) * L;
+                const uint64_t gc = gi < groups ? gi : groups - 1u;
+                w[u] = codes[gc];
+#pragma unroll
+                for (uint32_t n = 0; n < N; ++n) {
+#pragma unroll
+                    for (uint32_t i = 0; i < kSummationGroup; ++i) x[n][u][i] = inputs[n][gc * kSummationGroup + i];
+                }
+            }
+#pragma unroll
+            for (uint32_t n = 0; n < N; ++n) {
+#pragma unroll
+                for (uint32_t u = 0; u < U; ++u) {
+                    if (g + static_cast<uint64_t>(u) * L < groups) acc[n] = atlas_q4_i8_dot8(acc[n], w[u], x[n][u]);
+                }
+            }
+        }
+        return;
+    }
+    const Chunk* chunks = reinterpret_cast<const Chunk*>(row);
+    const uint64_t count = columns / per;
+    for (uint64_t g = lane; g < groups; g += static_cast<uint64_t>(L) * U) {
+        Chunk w[U][cpg];
+        float x[N][U][kSummationGroup];
+#pragma unroll
+        for (uint32_t u = 0; u < U; ++u) {
+#pragma unroll
+            for (uint32_t q = 0; q < cpg; ++q) {
+                const uint64_t chunk = (g + static_cast<uint64_t>(u) * L) * cpg + q;
+                w[u][q] = chunks[chunk < count ? chunk : count - 1u];
+#pragma unroll
+                for (uint32_t n = 0; n < N; ++n) {
+#pragma unroll
+                    for (uint32_t i = 0; i < per; ++i) {
+                        const uint64_t col = chunk * per + i;
+                        x[n][u][q * per + i] = inputs[n][col < columns ? col : columns - 1u];
+                    }
+                }
+            }
+        }
+#pragma unroll
+        for (uint32_t n = 0; n < N; ++n) {
+#pragma unroll
+            for (uint32_t u = 0; u < U; ++u) {
+#pragma unroll
+                for (uint32_t q = 0; q < cpg; ++q) {
+                    if ((g + static_cast<uint64_t>(u) * L) * cpg + q < count) {
+                        acc[n] = atlas_q4_chunk_dot<Dtype>(acc[n], as_uint4(w[u][q]), x[n][u] + q * per);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// `parallel_rows_from` for vector rows against `N` inputs: the sums of the inputs are formed in order n = 0..N-1,
+// all threads of the block together, and `epilogue(n, row, sum)` consumes each finished sum of an in-range row in
+// lane 0 of its team.
+template <uint32_t Dtype, uint32_t L, uint32_t Threads, uint32_t U, uint32_t N, class RowPtr, class Epilogue>
+__device__ inline void parallel_rows_few(const float* const* inputs, uint64_t columns, uint64_t rows,
+                                         uint64_t first_row, uint64_t row_step, RowPtr row_ptr, Epilogue epilogue) {
+    const uint32_t team = threadIdx.x / L;
+    const uint32_t lane = threadIdx.x % L;
+    for (uint64_t row0 = first_row; row0 < rows; row0 += row_step) {
+        const uint64_t row = row0 + team;
+        float acc[N];
+        team_partial_few<Dtype, L, U, N>(row_ptr(row < rows ? row : rows - 1u), columns, inputs, lane, acc);
+#pragma unroll
+        for (uint32_t n = 0; n < N; ++n) {
+            const float sum = team_sum<L, Threads>(acc[n]);
+            if (lane == 0u && row < rows) epilogue(n, row, sum);
+        }
+    }
+}
+
 // A team per output row: the block's `Threads / L` teams take consecutive rows and the block walks the row groups
 // first_row, first_row + row_step, ... below `rows`. `row_ptr(row)` gives the start of a row's weights (16-byte
 // aligned when `vector`), `epilogue(row, sum)` consumes the finished sum of an in-range row in lane 0 of its team.

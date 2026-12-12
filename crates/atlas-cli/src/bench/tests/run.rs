@@ -30,6 +30,7 @@ fn args() -> BenchArgs {
         output: "/unused".into(),
         streams: 1,
         skip_alone_check: false,
+        pair_rows: false,
     }
 }
 

@@ -259,6 +259,23 @@ impl<B: ModelBackend> Runtime<B> {
         measured: &mut TokenExecution,
         stop: Option<usize>,
     ) -> Result<Vec<f32>, RuntimeError> {
+        match self.qwen4_walk_picked(tokens, position, state, measured, stop, false)? {
+            Picked::Logits(mut logits) => Ok(logits.pop().unwrap_or_default()),
+            Picked::Picks(_) => Err(RuntimeError::ForwardContract),
+        }
+    }
+
+    /// `qwen4_walk` that, with `greedy`, returns the greedy picks of several
+    /// rows when their logits stay on the device, else every row's logits.
+    pub(super) fn qwen4_walk_picked(
+        &mut self,
+        tokens: &[TokenId],
+        position: TokenPosition,
+        state: &mut Qwen4State<B::Allocation>,
+        measured: &mut TokenExecution,
+        stop: Option<usize>,
+        greedy: bool,
+    ) -> Result<Picked, RuntimeError> {
         let operations = self.plan.operations().len();
         if state.layers.len() != operations {
             return Err(RuntimeError::Qwen4StateMismatch(Qwen4StateMismatch {
@@ -288,9 +305,7 @@ impl<B: ModelBackend> Runtime<B> {
             layers,
             capacity: *capacity,
         }];
-        let result = self
-            .qwen4_rows(&mut rows, &mut lanes, scratch, measured, stop)
-            .map(|mut logits| logits.pop().unwrap_or_default());
+        let result = self.qwen4_rows_picked(&mut rows, &mut lanes, scratch, measured, stop, greedy);
         for row in rows {
             row.release_into(&mut state.scratch);
         }
@@ -302,23 +317,9 @@ impl<B: ModelBackend> Runtime<B> {
 
     /// Runs every row through the operations before `stop` (all of them when
     /// `None`); rows read and write their own lane's state, in row order, and
-    /// each row that reaches the language-model head returns its logits.
-    pub(super) fn qwen4_rows(
-        &mut self,
-        rows: &mut [Row<B::Allocation>],
-        lanes: &mut [Lane<'_, B::Allocation>],
-        scratch: &mut Scratch<B::Allocation>,
-        measured: &mut TokenExecution,
-        stop: Option<usize>,
-    ) -> Result<Vec<Vec<f32>>, RuntimeError> {
-        match self.qwen4_rows_picked(rows, lanes, scratch, measured, stop, false)? {
-            Picked::Logits(logits) => Ok(logits),
-            Picked::Picks(_) => Err(RuntimeError::ForwardContract),
-        }
-    }
-
-    /// `qwen4_rows` that, with `greedy`, may leave several rows' logits on the
-    /// device at the language-model head and return their greedy picks.
+    /// each row that reaches the language-model head returns its logits; with
+    /// `greedy`, several rows may leave them on the device and return their
+    /// greedy picks instead.
     pub(super) fn qwen4_rows_picked(
         &mut self,
         rows: &mut [Row<B::Allocation>],

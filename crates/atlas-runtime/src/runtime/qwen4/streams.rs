@@ -54,6 +54,24 @@ fn generation(error: GenerationError) -> RuntimeError {
     RuntimeError::Generation(Box::new(error))
 }
 
+/// The tokens a walk's head picked: the device's greedy picks or
+/// `select_next_token` over each row's logits.
+fn picked_tokens(picked: Picked) -> Result<Vec<TokenId>, RuntimeError> {
+    match picked {
+        Picked::Picks(picks) => picks
+            .into_iter()
+            .map(|pick| match pick {
+                GreedyPick::Token(index) => Ok(TokenId::new(index)),
+                GreedyPick::NonFinite { index, bits } => Err(RuntimeError::NonFiniteLogit {
+                    vocabulary_index: index,
+                    bits,
+                }),
+            })
+            .collect(),
+        Picked::Logits(logits) => logits.iter().map(|row| select_next_token(row)).collect(),
+    }
+}
+
 impl<B: ModelBackend> Runtime<B> {
     /// States for `streams` sequences of `rows` rows each. Refuses, naming
     /// how many sequences of that context fit, when the KV store cannot hold
@@ -210,19 +228,34 @@ impl<B: ModelBackend> Runtime<B> {
                 logits: true,
             })
             .collect();
-        match self.qwen4_streams_walk(streams, &rows, true)? {
-            Picked::Picks(picks) => picks
-                .into_iter()
-                .map(|pick| match pick {
-                    GreedyPick::Token(index) => Ok(TokenId::new(index)),
-                    GreedyPick::NonFinite { index, bits } => Err(RuntimeError::NonFiniteLogit {
-                        vocabulary_index: index,
-                        bits,
-                    }),
-                })
-                .collect(),
-            Picked::Logits(logits) => logits.iter().map(|row| select_next_token(row)).collect(),
+        picked_tokens(self.qwen4_streams_walk(streams, &rows, true)?)
+    }
+
+    /// Several consecutive tokens of sequence `slot` in one step, at its next
+    /// positions; returns the token `select_next_token` picks after each row,
+    /// error included. Equal, token for token, to decoding them one at a time.
+    pub fn run_qwen4_stream_greedy_rows(
+        &mut self,
+        streams: &mut Qwen4Streams<B::Allocation>,
+        slot: usize,
+        tokens: &[TokenId],
+    ) -> Result<Vec<TokenId>, RuntimeError> {
+        let first = *tokens.first().ok_or(RuntimeError::ForwardContract)?;
+        let state = streams
+            .states
+            .get_mut(slot)
+            .ok_or(RuntimeError::ForwardContract)?;
+        std::mem::swap(&mut state.scratch, &mut streams.scratch);
+        let position = TokenPosition::new(state.position);
+        let execution = ExecutionContext::new(ExecutionTraceId::new(0), first, position);
+        let mut measured = TokenExecution::new(execution);
+        let picked = self.qwen4_walk_picked(tokens, position, state, &mut measured, None, true);
+        std::mem::swap(&mut state.scratch, &mut streams.scratch);
+        let picks = picked_tokens(picked?)?;
+        if picks.len() != tokens.len() {
+            return Err(RuntimeError::ForwardContract);
         }
+        Ok(picks)
     }
 
     /// One walk of the plan for `tokens`, validated and stepped as

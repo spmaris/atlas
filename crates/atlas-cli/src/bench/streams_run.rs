@@ -124,12 +124,8 @@ pub(super) fn decode<B: ModelBackend>(
     Ok(out)
 }
 
-pub fn run<B: ModelBackend>(
-    runtime: &mut Runtime<B>,
-    inputs: &Inputs<'_>,
-    kv_cache_bytes: u64,
-) -> Result<(StreamsReport, Vec<Divergence>), CliError> {
-    let count = inputs.prompts.len();
+/// Refuses a prompt whose decode would not fit the context.
+pub(super) fn check_context(inputs: &Inputs<'_>) -> Result<(), CliError> {
     for prompt in &inputs.prompts {
         let needed = (prompt.len() as u64 + inputs.args.max_new_tokens).saturating_sub(1);
         if needed > inputs.context_rows {
@@ -139,6 +135,16 @@ pub fn run<B: ModelBackend>(
             });
         }
     }
+    Ok(())
+}
+
+pub fn run<B: ModelBackend>(
+    runtime: &mut Runtime<B>,
+    inputs: &Inputs<'_>,
+    kv_cache_bytes: u64,
+) -> Result<(StreamsReport, Vec<Divergence>), CliError> {
+    let count = inputs.prompts.len();
+    check_context(inputs)?;
     let mut peak = None;
     let (tokens, steps, prefill_ms) = decode(runtime, inputs, &inputs.prompts, &mut peak)?;
     let alone = if inputs.args.skip_alone_check {

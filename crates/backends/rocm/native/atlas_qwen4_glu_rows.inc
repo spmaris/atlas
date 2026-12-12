@@ -83,6 +83,26 @@ __global__ __launch_bounds__(kParallelBlock) void parallel_linear_gated_add_rows
     atlas_flow_done(flow);
 }
 
+// `parallel_linear_gated_add_rows` for int8 or BF16 vector rows against two tokens, in the single-row team kernel
+// shape with the weights read once for both.
+template <uint32_t Dtype>
+__global__ __launch_bounds__(kParallelBlock) void parallel_linear_gated_add_pair(FlowGate flow, GluRowsTable table,
+                                                                                 const unsigned char* weights,
+                                                                                 const float* scales, uint64_t columns,
+                                                                                 uint64_t rows, uint32_t bf16) {
+    atlas_flow_wait(flow);
+    const uint64_t row_bytes = columns * atlas_q4_element(Dtype);
+    parallel_rows_few<Dtype, kSummationLanes, kParallelBlock, kWindowOf<Dtype>, 2u>(
+        table.activation, columns, rows, static_cast<uint64_t>(blockIdx.x) * kTeams,
+        static_cast<uint64_t>(gridDim.x) * kTeams, [&](uint64_t row) { return weights + row * row_bytes; },
+        [&](uint32_t n, uint64_t row, float sum) {
+            const float gate = atlas_q4_round(atlas_q4_sigmoid(table.logit[n][0]), bf16);
+            const float rounded = atlas_q4_round(atlas_q4_scaled<Dtype>(sum, scales, row), bf16);
+            table.output[n][row] = gated_add_value(table.base[n][row], gate, rounded, bf16);
+        });
+    atlas_flow_done(flow);
+}
+
 // `parallel_linear_gated_add_rows` for int8 or BF16 vector rows, a wave per kWaveRows rows.
 template <uint32_t Dtype>
 __device__ __forceinline__ void wave_linear_gated_add_rows_body(const GluRowsTable& table,
@@ -133,6 +153,13 @@ int32_t glu_rows_batch(const void* const* gates, const uint64_t* gate_offsets, c
     const int32_t glu = ATLAS_HIP_FLOW(rounded_glu_rows, dim3(atlas_q4_grid(columns, atlas_q4_threads), used),
                                          dim3(atlas_q4_threads), 0, nullptr, table, columns, bf16);
     if (glu != 0) return glu;
+    if (used == 2u && (dtype == 2u || dtype == 3u)) {
+        const dim3 pair_grid(atlas_q4_grid(rows, kTeams));
+        return dtype == 3u ? ATLAS_HIP_FLOW(parallel_linear_gated_add_pair<3u>, pair_grid, dim3(kParallelBlock), 0,
+                                            nullptr, table, w, scales, columns, rows, bf16)
+                           : ATLAS_HIP_FLOW(parallel_linear_gated_add_pair<2u>, pair_grid, dim3(kParallelBlock), 0,
+                                            nullptr, table, w, nullptr, columns, rows, bf16);
+    }
     const dim3 wave_grid(atlas_q4_grid(rows, kWaveBlockRows<kRowsMax>));
     if (dtype == 3u) {
         return ATLAS_HIP_FLOW(wave_linear_gated_add_rows<3u>, wave_grid, dim3(kWaveBlock), 0, nullptr, table, w,

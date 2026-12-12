@@ -50,6 +50,11 @@ pub struct BenchArgs {
     /// With `--streams`, skip decoding each stream alone to compare tokens.
     #[arg(long)]
     pub skip_alone_check: bool,
+    /// Decode each prompt twice: plainly, then with every step carrying two
+    /// rows of the sequence, the second one fed the token the plain run picked
+    /// next; reports both step latencies and fails when the tokens differ (Qwen4).
+    #[arg(long)]
+    pub pair_rows: bool,
 }
 
 /// Diffs two reports; fails when their generated tokens differ.
