@@ -8,7 +8,9 @@
 ```bash
 atlas-cli bench --checkpoint <dir> --backend cpu|rocm --output report.json \
   [--select N] [--numerics f32|qat] [--max-new-tokens 96] \
-  [--prompts file.txt] [--repeats 1] [--warmup-tokens 40]
+  [--prompts file.txt] [--repeats 1] [--warmup-tokens 40] \
+  [--parallel-sum] [--context ROWS] \
+  [--streams N [--skip-alone-check]] [--pair-rows] [--mtp-draft [--mtp-tau P]]
 ```
 
 - The runtime is built once; every prompt then runs as a fresh single-turn
@@ -20,6 +22,27 @@ atlas-cli bench --checkpoint <dir> --backend cpu|rocm --output report.json \
 - `--warmup-tokens N`: the "warm" statistics skip the first N generated tokens of
   each run (cold expert loads dominate them).
 - Logging defaults to `warn`, as for chat; `--log-level info` shows per-run lines.
+- `--parallel-sum` adds long reductions in a fixed parallel order instead of one
+  left-to-right chain (4-bit pack only). It changes the logits, so compare only
+  reports made with the same setting; the report records it in `meta.summation`.
+- `--context ROWS` sizes the sequence state (default 4096, at most the model's
+  `max_position_embeddings`). A run that does not fit is refused.
+- `--streams N` (Qwen4) decodes N prompts together, one token of each per step.
+  It uses the first N prompts of the set; past the set size the prompts repeat
+  with " (variant K)" appended. By default each stream is then decoded alone
+  and its tokens compared; `--skip-alone-check` skips that. The run fails when
+  any stream differs from its solo run.
+- `--pair-rows` (Qwen4) decodes each prompt twice: plainly, then with every step
+  carrying two rows of the sequence, the second fed the token the plain run
+  picked next. It reports both step latencies and fails when the tokens differ.
+- `--mtp-draft` (Qwen4, greedy, one stream, needs the `mtp.*` tensors) drafts a
+  token with the checkpoint's multi-token-prediction head and checks it in the
+  next step. It also generates each prompt plainly and fails when any step
+  differs. `--mtp-tau P` drafts only when the head's top probability reaches P
+  (default 0, always). `--mtp-draft` conflicts with `--pair-rows` and cannot be
+  combined with `--streams` above 1.
+- `--streams` above 1, `--pair-rows` and `--mtp-draft` each write their own
+  report, described under "Report fields", not the standard one.
 - A table is printed and the report is written to `--output`. The first failing run
   ends the benchmark with its error and writes no report.
 
@@ -44,6 +67,41 @@ Top level: `schema` (currently 1), `meta`, `runs`, `summary`.
   `warm_token_latency_ms`, `tokens_per_second`, `warm_tokens_per_second`, `digest`.
 - `token_digest` is FNV-1a 64 over the generated token ids (each as little-endian u64),
   hex. `summary.digest` chains the run digests.
+
+### Streams report (`--streams N`, N above 1)
+
+Top level: `streams`, `summation`, `kv_cache_bytes`, `prefill_ms`, `decode_ms`,
+`generated_tokens`, `tokens_per_second` (generated tokens over `decode_ms`, the
+batched decode only), `full_steps` (steps after the warmup that ran every
+stream), `full_step_ms` (latency statistics of those steps),
+`per_stream_tokens_per_second` (1000 over the median full step in ms),
+`alone_step_ms` (the first stream decoded alone, same tokens),
+`marginal_ms_per_extra_stream` (median full step minus median alone step, over
+N - 1), `alone_equal`, `peak_device_used_bytes`, `digest` and `runs[]`. The
+`alone_*`, `marginal_*` and `alone_equal` fields are null with
+`--skip-alone-check`. Each `runs[]` entry has `prompt_tokens`, `token_ids`,
+`token_digest`, `alone_equal` and `first_divergence`.
+
+### Pair-rows report (`--pair-rows`)
+
+`prompts[]`: `prompt_tokens`, `generated_tokens`, `plain_digest`,
+`paired_digest`, `equal`, `first_divergence`. `totals`: `plain_step_ms`,
+`pair_step_ms`, `pair_extra_ms`, `plain_tokens_per_second`,
+`paired_tokens_per_second`, `pair_steps` and `plain_steps` (steps after the
+warmup), `all_equal`, `digest`.
+
+### Drafting report (`--mtp-draft`)
+
+`prompts[]`: `prompt_tokens`, `generated_tokens`, `digest`, `equal`,
+`first_difference`, `drafted`, `accepted`, `rollbacks`, `trunk_walks`.
+`totals`: `tau`, `plain_step_ms`, `draft_step_ms`, `plain_tokens_per_second`,
+`draft_tokens_per_second`, `draft_rate` (trunk walks that carried a draft over
+all trunk walks), `acceptance` (accepted over drafted), `tokens_per_walk`,
+`head_ms`, `drafted`, `accepted`, `rollbacks`, `trunk_walks`, `all_equal`,
+`digest`.
+
+In all three, the latency statistics are `mean`, `p50`, `p90`, `p99` and `max`,
+and the warmup is `--warmup-tokens`.
 
 ## Comparing two builds
 

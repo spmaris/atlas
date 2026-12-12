@@ -1,8 +1,9 @@
 # Atlas
 
-Atlas is a pure-Rust inference engine for DeepSeek-V4-Flash. It has a ROCm/HIP
-backend for AMD GPUs and a scalar CPU reference backend. An independent scalar
-oracle that shares no code with the engine is used to check both.
+Atlas is a pure-Rust inference engine for DeepSeek-V4-Flash and Qwen4-35B-A3B.
+It has a ROCm/HIP backend for AMD GPUs and a scalar CPU reference backend. An
+independent scalar oracle that shares no code with the engine is used to check
+both.
 
 ## Status
 
@@ -30,23 +31,72 @@ NVMe:
 | | |
 | --- | --- |
 | Steady-state generation | about 6.3 tokens per second (5.5 to 7.8 by prompt) |
-| Per-token latency after warm-up | 155 ms median, 200 ms 90th percentile |
-| Time to first token | 4 to 10 seconds for prompts of 17 to 55 tokens |
+| Per-token latency after warm-up | 156 ms median, 206 ms 90th percentile |
+| Time to first token | 5 to 10 seconds for prompts of 17 to 55 tokens |
 
 Known limits: the prompt is processed one token at a time, which is why the
 first token is slow; the figures above are for DeepSeek-V4-Flash; ROCm is the
-only GPU backend; a run holds about 54 GiB of host memory.
+only GPU backend; a run holds about 54 GiB of host memory; the upstream
+Qwen4-35B-A3B `config.json` is not opened as shipped (it needs the
+`norm_topk_prob` and `seed` fields added, which the upstream file lacks); token
+drafting is greedy and single-stream only.
 
-Qwen4 (35B, selected by `atlas-cli` from `config.json`) runs on both backends
-with logits bit-equal to the oracle. On the same card the BF16 checkpoint
-generates about 18 tokens per second, its routed experts streaming from
-storage. A 4-bit expert pack (E2M1 codes with per-block scales, 4.5 bits per
-weight) keeps every expert in VRAM and generates about 60 tokens per second;
-`--parallel-sum` changes the summation order of the dense products for about
-73, with different but equally accurate output. `--context <rows>`
-(default 4,096) sizes the Qwen4 context; past 2,048 rows the attention indexer
-limits each query to the best-scoring key groups, and about 20,000 rows fit
-beside the resident pack.
+### Qwen4-35B-A3B
+
+`atlas-cli` selects the model family from `config.json`. Qwen4 runs on both
+backends with logits bit-equal to the oracle. Same card, `--context 512`, one
+stream, warm tokens per second (median step latency):
+
+| Weights | default summation | `--parallel-sum` |
+| --- | --- | --- |
+| BF16 checkpoint, routed experts streamed from NVMe | 19.3 (42.1 ms) | not available |
+| 4-bit experts (E2M1 codes with per-block scales, 4.5 bits per weight), all resident in VRAM | 63.4 (15.7 ms) | 84.3 (11.8 ms) |
+| 4-bit experts plus int8 dense weights | 92.4 (10.8 ms) | 114.6 (8.7 ms) |
+
+`--parallel-sum` changes the summation order of the dense products, so the
+token ids differ, with the same accuracy class. `docs/benchmarks.md` has the
+accuracy figures and the details of the BF16 row.
+
+* `--streams N` (on `bench` and `serve`) decodes N generations together, one
+  token of each per step. Each stream's tokens equal what it produces alone.
+  With the int8-dense pack and `--parallel-sum`, 16 streams give 425.5 tokens
+  per second in total against 106.8 for one.
+* `--mtp-draft` (on `chat` and `bench`, with `--mtp-tau <p>`) drafts the token
+  after next with the checkpoint's multi-token-prediction head and keeps the
+  draft only when the model's own pick equals it, so the output is identical to
+  plain greedy decoding. On the same pack it takes one stream from 105.8 to
+  127.0 tokens per second (+20%), with 86% of drafts accepted. It needs a
+  checkpoint or pack that contains the `mtp.*` tensors.
+
+On the same card, llama.cpp with a Q4_K_M GGUF is faster than Atlas at every
+stream count on this model, and slower on DeepSeek-V4-Flash. The weight formats
+differ; see the "Same card: llama.cpp" section of `docs/benchmarks.md`.
+
+`--context <rows>` (default 4,096) sizes the Qwen4 context; past 2,048 rows the
+attention indexer limits each query to the best-scoring key groups, and about
+20,000 rows fit beside the resident pack.
+
+### Serving
+
+`atlas-cli serve` exposes a loaded checkpoint over an OpenAI-style HTTP chat
+API:
+
+```bash
+cargo run --release -p atlas-cli --features rocm -- serve \
+    --checkpoint <dir> --backend rocm --streams 4
+```
+
+The routes are `GET /health`, `GET /v1/models` and `POST /v1/chat/completions`.
+The chat route returns either one JSON reply or, with `"stream": true`,
+server-sent events. It accepts `max_tokens`, `stop`, `temperature`, `top_p`
+and `seed` (greedy unless a temperature above 0 or a `top_p` asks for
+sampling); tools, log probabilities, `n` above 1 and penalties are refused.
+`--streams` (1 to 64, more than 1 for Qwen4 only) sets how many requests decode
+together, `--queue` (default 32) how many may wait behind them before further
+ones get HTTP 429, and `--default-max-tokens` (default 1024) the reply length
+when a request names none. `--host` defaults to 127.0.0.1 and `--port` to 8080.
+The server has no authentication: any `--host` other than loopback makes the
+model reachable by everyone who can reach that address.
 
 Generation is greedy by default. `--temperature`, `--top-k` and `--top-p`
 switch the chat to seeded sampling (temperature defaults to 1.0); `--seed`
@@ -117,7 +167,8 @@ or `--prompts <file>`) greedily through the same path as `atlas-cli chat`, each 
 as a fresh single-turn conversation. It prints a table and writes a JSON report with
 per-token latencies, time to first token, routing counters and a token digest.
 `bench-compare` prints deltas and exits non-zero when the generated tokens differ.
-See `docs/runbooks/benchmarks.md`.
+`--streams`, `--pair-rows` and `--mtp-draft` select the Qwen4 modes. See
+`docs/runbooks/benchmarks.md`.
 
 ## Documentation
 
