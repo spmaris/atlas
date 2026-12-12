@@ -117,7 +117,7 @@ bool all_aligned(const ExpertTable& table, uint32_t experts, uint32_t alignment,
 template <uint32_t Bpt>
 int32_t launch_gate_up_wide(const float* input, const ExpertTable& table, uint32_t experts, uint64_t hidden,
                             uint64_t intermediate, uint32_t bf16, float* activation) {
-    const size_t shared = (8u * WideShape<Bpt>::input_stride + kWideThreads / 8u * WideShape<Bpt>::sum_stride) * 4u;
+    const size_t shared = gate_up_shared<Bpt>();
     if (shared > kWideSharedLimit) return -1;
     if (!all_aligned(table, experts, 16u, [](const ExpertTable& t, uint32_t e) { return t.gate_up_codes[e]; })) return -1;
     const uint32_t scale_words =
@@ -133,8 +133,7 @@ template <uint32_t Bpt>
 int32_t launch_down_wide(const float* activation, const ExpertTable& table, uint32_t experts, uint64_t hidden,
                          uint64_t intermediate, uint32_t bf16, float* output) {
     constexpr uint32_t rows = kWideRows * kWidePasses;
-    const size_t shared =
-        (experts * (8u * WideShape<Bpt>::input_stride + rows * WideShape<Bpt>::sum_stride) + experts * rows) * 4u;
+    const size_t shared = down_shared<Bpt>(experts);
     if (shared > kWideSharedLimit) return -1;
     if (!all_aligned(table, experts, 16u, [](const ExpertTable& t, uint32_t e) { return t.down_codes[e]; })) return -1;
     const uint32_t scale_words =

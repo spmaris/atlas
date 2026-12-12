@@ -60,101 +60,49 @@ __global__ __launch_bounds__(kWideThreads) void rows_gate_up_wide(FlowGate gate,
                                                                   uint32_t bf16, uint32_t scale_words) {
     atlas_flow_wait(gate);
     extern __shared__ __attribute__((aligned(16))) float shared[];
-    float* staged = shared;
-    float* sums = shared + 8u * WideShape<Bpt>::input_stride;
     const uint32_t s = blockIdx.y;
     const ExpertPointers x = slot_expert<Dev>(table, s);
     const float* input = table.input[table.row_of[s]];
-    const uint32_t c = threadIdx.x & 7u;
-    const uint32_t slot = threadIdx.x >> 3;
-    const bool up = (slot & 1u) != 0u;
-    const uint64_t i = static_cast<uint64_t>(blockIdx.x) * (kWideThreads / 16u) + (slot >> 1);
-    const bool row_ok = i < intermediate;
-    const uint64_t row = (row_ok ? i : 0u) + (up ? intermediate : 0u);
-    const unsigned char* codes = x.gate_up_codes + row * (hidden / 2u) + c * (8u * Bpt);
-    uint4 code[Bpt / 2u];
-#pragma unroll
-    for (uint32_t q = 0; q < Bpt / 2u; ++q) code[q] = reinterpret_cast<const uint4*>(codes)[q];
-    uint32_t scale[Bpt / 4u];
-    load_scales<Bpt>(x.gate_up_scales + row * WideShape<Bpt>::blocks + c * Bpt, scale_words != 0u, scale);
-    const float ts = x.gate_up_tensor_scale[0];
-    stage_input<Bpt>(staged, input, static_cast<uint32_t>(hidden), threadIdx.x, kWideThreads,
-                     reinterpret_cast<uintptr_t>(input) % 16u == 0u);
-    __syncthreads();
-    float* row_sums = sums + slot * WideShape<Bpt>::sum_stride;
-    row_block_sums<Bpt>(code, scale, ts, staged + c * WideShape<Bpt>::input_stride, row_sums + c * Bpt);
-    __syncthreads();
-    const float value = atlas_q4_round(lane_row_sum<Bpt>(row_sums, c), bf16);
-    const float up_value = __shfl_down(value, 8, 32);
-    if (!up && c == 0u && row_ok) {
-        table.activation[s][i] = atlas_q4_round(__fmul_rn(atlas_q4_round(atlas_q4_silu(value), bf16), up_value), bf16);
-    }
+    gate_up_wide_body<Bpt>(shared, input, x.gate_up_codes, x.gate_up_scales, x.gate_up_tensor_scale, hidden,
+                           intermediate, bf16, scale_words, reinterpret_cast<uintptr_t>(input) % 16u == 0u ? 1u : 0u,
+                           table.activation[s]);
     atlas_flow_done(gate);
 }
 
-// Grid (ceil(hidden / 16), tokens), one wave per expert of the widest token: `packed_experts_down_wide`
+// Grid (ceil(hidden / kDownRows), tokens), one wave per expert of the widest token: `packed_experts_down_wide`
 // for token blockIdx.y, whose waves past its own expert count only keep the barriers.
 template <uint32_t Bpt, bool Dev>
 __global__ __launch_bounds__(512) void rows_down_wide(FlowGate gate, SlotTable table, uint32_t width,
                                                       uint64_t hidden, uint64_t intermediate, uint32_t bf16,
                                                       uint32_t scale_words) {
+    (void)scale_words;
     atlas_flow_wait(gate);
     extern __shared__ __attribute__((aligned(16))) float shared[];
-    constexpr uint32_t input_floats = 8u * WideShape<Bpt>::input_stride;
-    constexpr uint32_t sums_floats = kDownRows * WideShape<Bpt>::sum_stride;
     const uint32_t r = blockIdx.y;
     const uint32_t count = table.count[r];
     const uint32_t expert = __builtin_amdgcn_readfirstlane(threadIdx.x / 32u);
     const bool active = expert < count;
     const uint32_t s = table.first[r] + (active ? expert : 0u);
-    float* staged = shared + expert * input_floats;
-    float* sums = shared + width * input_floats + expert * sums_floats;
-    float* contribution = shared + width * (input_floats + sums_floats);
+    float* staged = shared + expert * WideShape<Bpt>::staged;
+    float* contribution = shared + width * WideShape<Bpt>::staged;
     const uint32_t lane = threadIdx.x % 32u;
     const uint32_t c = lane & 7u;
     const uint32_t slot = lane >> 3;
-    uint4 code[kWidePasses][Bpt / 2u];
-    uint32_t scale[kWidePasses][Bpt / 4u];
+    uint2 code[kWidePasses][Bpt];
+    uint32_t scale[kWidePasses][Bpt];
     float ts = 0.0f;
     if (active) {
         const ExpertPointers x = slot_expert<Dev>(table, s);
-        const unsigned char* codes = x.down_codes;
-        const unsigned char* scales = x.down_scales;
-#pragma unroll
-        for (uint32_t pass = 0; pass < kWidePasses; ++pass) {
-            const uint64_t i = static_cast<uint64_t>(blockIdx.x) * kDownRows + pass * kWideRows + slot;
-            const uint64_t row = i < hidden ? i : 0u;
-#pragma unroll
-            for (uint32_t q = 0; q < Bpt / 2u; ++q) {
-                code[pass][q] = reinterpret_cast<const uint4*>(codes + row * (intermediate / 2u) + c * (8u * Bpt))[q];
-            }
-            load_scales<Bpt>(scales + row * WideShape<Bpt>::blocks + c * Bpt, scale_words != 0u, scale[pass]);
-        }
+        load_down_rows<Bpt>(x.down_codes, x.down_scales, hidden, intermediate, c, slot, code, scale);
         ts = x.down_tensor_scale[0];
         const float* act = table.activation[s];
-        stage_input<Bpt>(staged, act, static_cast<uint32_t>(intermediate), lane, 32u,
-                         reinterpret_cast<uintptr_t>(act) % 16u == 0u);
+        stage_input(staged, act, static_cast<uint32_t>(intermediate), lane, 32u,
+                    reinterpret_cast<uintptr_t>(act) % 16u == 0u);
     }
     __syncthreads();
     if (active) {
-#pragma unroll
-        for (uint32_t pass = 0; pass < kWidePasses; ++pass) {
-            row_block_sums<Bpt>(code[pass], scale[pass], ts, staged + c * WideShape<Bpt>::input_stride,
-                                sums + (pass * kWideRows + slot) * WideShape<Bpt>::sum_stride + c * Bpt);
-        }
-    }
-    __syncthreads();
-    if (active) {
-#pragma unroll
-        for (uint32_t pass = 0; pass < kWidePasses; ++pass) {
-            const uint32_t local = pass * kWideRows + slot;
-            const float row_value = lane_row_sum<Bpt>(sums + local * WideShape<Bpt>::sum_stride, c);
-            if (c == 0u) {
-                const float contributed = atlas_q4_round(row_value, bf16);
-                const float weight = Dev ? table.weights[s] : table.weight[s];
-                contribution[expert * kDownRows + local] = atlas_q4_round(__fmul_rn(contributed, weight), bf16);
-            }
-        }
+        const float weight = Dev ? table.weights[s] : table.weight[s];
+        down_lane_rows<Bpt>(code, scale, ts, staged, weight, bf16, c, slot, contribution + expert * kDownRows);
     }
     __syncthreads();
     if (threadIdx.x < kDownRows) {
@@ -166,17 +114,6 @@ __global__ __launch_bounds__(512) void rows_down_wide(FlowGate gate, SlotTable t
         if (i < hidden) table.output[r][i] = accumulator;
     }
     atlas_flow_done(gate);
-}
-
-template <uint32_t Bpt>
-size_t gate_up_shared() {
-    return (8u * WideShape<Bpt>::input_stride + kWideThreads / 8u * WideShape<Bpt>::sum_stride) * 4u;
-}
-
-template <uint32_t Bpt>
-size_t down_shared(uint32_t width) {
-    return (width * (8u * WideShape<Bpt>::input_stride + kDownRows * WideShape<Bpt>::sum_stride) + width * kDownRows) *
-           4u;
 }
 
 // Shared bytes of the wide kernel for `columns`, or 0 when it does not apply.

@@ -8,102 +8,128 @@
 namespace {
 
 // Wide read path of the same two products, used when every code row is 16-byte aligned and a row holds
-// 128 * Bpt columns. Eight threads own one matrix row and thread c reads the Bpt blocks
-// [c * Bpt, (c + 1) * Bpt) as contiguous 16-byte loads, so the arithmetic is the definition's: each
-// block product p is the left-to-right sum, v = s_eff * p goes to shared memory, and lane l then adds
-// v[l], v[l + 8], ... in increasing order from +0 before the shuffle tree. Only the thread that holds
-// each value changed, not any operation or its order.
+// 128 * Bpt columns. Eight threads own one matrix row and thread c owns the blocks c, c + 8, c + 16, ...:
+// it reads each as one 8-byte load and keeps the definition's lane accumulator in a register, adding
+// s_eff * p for its blocks in increasing order from +0 before the shuffle tree. Each block product p is
+// the left-to-right sum. Only the thread that holds each value changed, not any operation or its order.
 constexpr uint32_t kWideThreads = 256u;
 constexpr uint32_t kWideRows = 4u;   // down rows per wave pass: a wave holds four rows of eight threads
-constexpr uint32_t kWidePasses = 4u;  // wave passes per down block: 16 rows
+constexpr uint32_t kWidePasses = 2u;  // wave passes per down block: 8 rows
+constexpr uint32_t kStagedStride = kBlock + 4u;  // staged input: four floats of padding after every block
 
 template <uint32_t Bpt>
 struct WideShape {
-    static constexpr uint32_t blocks = 8u * Bpt;      // blocks of one row
-    static constexpr uint32_t segment = 16u * Bpt;    // columns read by one thread
-    static constexpr uint32_t input_stride = segment + 4u;  // padded: eight segments hit distinct banks
-    static constexpr uint32_t sum_stride = blocks + 8u;     // padded: four rows hit distinct banks
+    static constexpr uint32_t blocks = 8u * Bpt;                // blocks of one row
+    static constexpr uint32_t staged = blocks * kStagedStride;  // floats of one staged input row
 };
 
-// Copies `count` floats of `src` into `dst`, leaving four floats of padding after every segment.
-template <uint32_t Bpt>
+// Copies `count` floats of `src` into `dst`, leaving four floats of padding after every block, so the
+// eight threads of a row read eight distinct bank groups.
 __device__ inline void stage_input(float* dst, const float* src, uint32_t count, uint32_t first, uint32_t step,
                                    bool vector_input) {
     for (uint32_t q = first; q < count / 4u; q += step) {
         const uint32_t f = 4u * q;
         const float4 v = vector_input ? reinterpret_cast<const float4*>(src)[q]
                                       : make_float4(src[f], src[f + 1u], src[f + 2u], src[f + 3u]);
-        *reinterpret_cast<float4*>(dst + f + 4u * (f / WideShape<Bpt>::segment)) = v;
+        *reinterpret_cast<float4*>(dst + f + 4u * (f / kBlock)) = v;
     }
 }
 
-// One thread's share of one row: the Bpt block products scaled by s_eff, into `sums`.
+// Thread c's blocks of one row: codes and scale bytes of blocks c + 8 * k.
 template <uint32_t Bpt>
-__device__ inline void row_block_sums(const uint4 (&code)[Bpt / 2u], const uint32_t (&scale)[Bpt / 4u], float ts,
-                                      const float* input, float* sums) {
+__device__ inline void load_lane_blocks(const unsigned char* codes, const unsigned char* scales, uint32_t c,
+                                        uint2 (&code)[Bpt], uint32_t (&scale)[Bpt]) {
 #pragma unroll
-    for (uint32_t j = 0; j < Bpt; ++j) {
-        const uint4 chunk = code[j / 2u];
-        const uint2 words = (j & 1u) != 0u ? make_uint2(chunk.z, chunk.w) : make_uint2(chunk.x, chunk.y);
-        const float p = block_product_shared(words, input + 16u * j);
-        const float s_eff = __fmul_rn(e4m3_value((scale[j / 4u] >> (8u * (j % 4u))) & 0xFFu), ts);
-        sums[j] = __fmul_rn(s_eff, p);
-    }
-}
-
-// The Bpt scale bytes of a thread, as words when the row's scales are 4-byte aligned.
-template <uint32_t Bpt>
-__device__ inline void load_scales(const unsigned char* p, bool words, uint32_t (&scale)[Bpt / 4u]) {
+    for (uint32_t k = 0; k < Bpt; ++k) code[k] = reinterpret_cast<const uint2*>(codes)[c + 8u * k];
 #pragma unroll
-    for (uint32_t q = 0; q < Bpt / 4u; ++q) {
-        if (words) {
-            scale[q] = reinterpret_cast<const uint32_t*>(p)[q];
-        } else {
-            scale[q] = static_cast<uint32_t>(p[4u * q]) | (static_cast<uint32_t>(p[4u * q + 1u]) << 8) |
-                       (static_cast<uint32_t>(p[4u * q + 2u]) << 16) | (static_cast<uint32_t>(p[4u * q + 3u]) << 24);
-        }
-    }
+    for (uint32_t k = 0; k < Bpt; ++k) scale[k] = scales[c + 8u * k];
 }
 
-// Lane `c` of a row: v[c], v[c + 8], ... added in order from +0, then the tree over the eight threads.
-template <uint32_t Bpt>
-__device__ inline float lane_row_sum(const float* sums, uint32_t c) {
+// Lane c's accumulator over its blocks, then the tree over the eight threads of the row. `s_eff_of(byte)`
+// gives E4M3(byte) * ts.
+template <uint32_t Bpt, typename Scale>
+__device__ inline float lane_row_value(const uint2 (&code)[Bpt], const uint32_t (&scale)[Bpt], const float* staged,
+                                       uint32_t c, Scale s_eff_of) {
     float acc = 0.0f;
 #pragma unroll
-    for (uint32_t k = 0; k < Bpt; ++k) acc = __fadd_rn(acc, sums[c + 8u * k]);
+    for (uint32_t k = 0; k < Bpt; ++k) {
+        const float p = block_product_shared(code[k], staged + kStagedStride * (c + 8u * k));
+        acc = __fadd_rn(acc, __fmul_rn(s_eff_of(scale[k]), p));
+    }
     return e2m1_row_sum(acc);
 }
+
+template <uint32_t Bpt>
+constexpr size_t gate_up_shared() {
+    return (WideShape<Bpt>::staged + 256u) * 4u;
+}
+
+template <uint32_t Bpt>
+constexpr size_t down_shared(uint32_t width) {
+    return (static_cast<size_t>(width) * (WideShape<Bpt>::staged + kWideRows * kWidePasses)) * 4u;
+}
+
 // Block (blockIdx.x, expert) of the gate-up launch: 256 threads = 16 (gate, up) row pairs of one expert,
-// `activation` already pointing at that expert's slice. `shared` is the dynamic shared memory.
+// `activation` already pointing at that expert's slice. `shared` is the dynamic shared memory: the staged
+// input, then the 256 values E4M3(b) * ts.
 template <uint32_t Bpt>
 __device__ inline void gate_up_wide_body(float* shared, const float* input, const unsigned char* gate_up_codes,
                                          const unsigned char* gate_up_scales, const float* tensor_scale,
                                          uint64_t hidden, uint64_t intermediate, uint32_t bf16, uint32_t scale_words,
                                          uint32_t vector_input, float* activation) {
+    (void)scale_words;
     float* staged = shared;
-    float* sums = shared + 8u * WideShape<Bpt>::input_stride;
+    float* s_eff = shared + WideShape<Bpt>::staged;
     const uint32_t c = threadIdx.x & 7u;
     const uint32_t slot = threadIdx.x >> 3;  // row slot: even gate, odd up
     const bool up = (slot & 1u) != 0u;
     const uint64_t i = static_cast<uint64_t>(blockIdx.x) * (kWideThreads / 16u) + (slot >> 1);
     const bool row_ok = i < intermediate;
     const uint64_t row = (row_ok ? i : 0u) + (up ? intermediate : 0u);
-    const unsigned char* codes = gate_up_codes + row * (hidden / 2u) + c * (8u * Bpt);
-    uint4 code[Bpt / 2u];
-#pragma unroll
-    for (uint32_t q = 0; q < Bpt / 2u; ++q) code[q] = reinterpret_cast<const uint4*>(codes)[q];
-    uint32_t scale[Bpt / 4u];
-    load_scales<Bpt>(gate_up_scales + row * WideShape<Bpt>::blocks + c * Bpt, scale_words != 0u, scale);
+    uint2 code[Bpt];
+    uint32_t scale[Bpt];
+    load_lane_blocks<Bpt>(gate_up_codes + row * (hidden / 2u), gate_up_scales + row * WideShape<Bpt>::blocks, c, code,
+                          scale);
     const float ts = tensor_scale[0];
-    stage_input<Bpt>(staged, input, static_cast<uint32_t>(hidden), threadIdx.x, kWideThreads, vector_input != 0u);
+    stage_input(staged, input, static_cast<uint32_t>(hidden), threadIdx.x, kWideThreads, vector_input != 0u);
+    s_eff[threadIdx.x] = __fmul_rn(e4m3_value(threadIdx.x), ts);
     __syncthreads();
-    float* row_sums = sums + slot * WideShape<Bpt>::sum_stride;
-    row_block_sums<Bpt>(code, scale, ts, staged + c * WideShape<Bpt>::input_stride, row_sums + c * Bpt);
-    __syncthreads();
-    const float value = atlas_q4_round(lane_row_sum<Bpt>(row_sums, c), bf16);
+    const float value =
+        atlas_q4_round(lane_row_value<Bpt>(code, scale, staged, c, [&](uint32_t b) { return s_eff[b]; }), bf16);
     const float up_value = __shfl_down(value, 8, 32);
     if (!up && c == 0u && row_ok) {
         activation[i] = atlas_q4_round(__fmul_rn(atlas_q4_round(atlas_q4_silu(value), bf16), up_value), bf16);
+    }
+}
+
+// The down products of one wave's expert for the block's kWideRows * kWidePasses rows; lane 0 of a row
+// leaves r(r(c) * weight) in `contribution`. `staged` must already hold the expert's activation.
+template <uint32_t Bpt>
+__device__ inline void down_lane_rows(const uint2 (&code)[kWidePasses][Bpt], const uint32_t (&scale)[kWidePasses][Bpt],
+                                      float ts, const float* staged, float weight, uint32_t bf16, uint32_t c,
+                                      uint32_t slot, float* contribution) {
+#pragma unroll
+    for (uint32_t pass = 0; pass < kWidePasses; ++pass) {
+        const float row_value = lane_row_value<Bpt>(code[pass], scale[pass], staged, c,
+                                                    [&](uint32_t b) { return __fmul_rn(e4m3_value(b), ts); });
+        if (c == 0u) {
+            const float contributed = atlas_q4_round(row_value, bf16);
+            contribution[pass * kWideRows + slot] = atlas_q4_round(__fmul_rn(contributed, weight), bf16);
+        }
+    }
+}
+
+// Codes and scales of one wave's expert for the block's rows (rows past `hidden` read row 0).
+template <uint32_t Bpt>
+__device__ inline void load_down_rows(const unsigned char* codes, const unsigned char* scales, uint64_t hidden,
+                                      uint64_t intermediate, uint32_t c, uint32_t slot,
+                                      uint2 (&code)[kWidePasses][Bpt], uint32_t (&scale)[kWidePasses][Bpt]) {
+#pragma unroll
+    for (uint32_t pass = 0; pass < kWidePasses; ++pass) {
+        const uint64_t i = static_cast<uint64_t>(blockIdx.x) * (kWideRows * kWidePasses) + pass * kWideRows + slot;
+        const uint64_t row = i < hidden ? i : 0u;
+        load_lane_blocks<Bpt>(codes + row * (intermediate / 2u), scales + row * WideShape<Bpt>::blocks, c, code[pass],
+                              scale[pass]);
     }
 }
 
@@ -114,47 +140,22 @@ __device__ inline void down_wide_body(float* shared, const float* activation, co
                                       const unsigned char* scales, const float* tensor_scale, float weight,
                                       uint32_t experts, uint64_t hidden, uint64_t intermediate, uint32_t bf16,
                                       uint32_t scale_words, uint32_t vector_input, float* output) {
+    (void)scale_words;
     constexpr uint32_t rows = kWideRows * kWidePasses;
-    constexpr uint32_t input_floats = 8u * WideShape<Bpt>::input_stride;
-    constexpr uint32_t sums_floats = rows * WideShape<Bpt>::sum_stride;
     const uint32_t expert = __builtin_amdgcn_readfirstlane(threadIdx.x / 32u);
-    float* staged = shared + expert * input_floats;
-    float* sums = shared + experts * input_floats + expert * sums_floats;
-    float* contribution = shared + experts * (input_floats + sums_floats);
+    float* staged = shared + expert * WideShape<Bpt>::staged;
+    float* contribution = shared + experts * WideShape<Bpt>::staged;
     const uint32_t lane = threadIdx.x % 32u;
     const uint32_t c = lane & 7u;
     const uint32_t slot = lane >> 3;
-    uint4 code[kWidePasses][Bpt / 2u];
-    uint32_t scale[kWidePasses][Bpt / 4u];
-#pragma unroll
-    for (uint32_t pass = 0; pass < kWidePasses; ++pass) {
-        const uint64_t i = static_cast<uint64_t>(blockIdx.x) * rows + pass * kWideRows + slot;
-        const uint64_t row = i < hidden ? i : 0u;
-#pragma unroll
-        for (uint32_t q = 0; q < Bpt / 2u; ++q) {
-            code[pass][q] = reinterpret_cast<const uint4*>(codes + row * (intermediate / 2u) + c * (8u * Bpt))[q];
-        }
-        load_scales<Bpt>(scales + row * WideShape<Bpt>::blocks + c * Bpt, scale_words != 0u, scale[pass]);
-    }
+    uint2 code[kWidePasses][Bpt];
+    uint32_t scale[kWidePasses][Bpt];
+    load_down_rows<Bpt>(codes, scales, hidden, intermediate, c, slot, code, scale);
     const float ts = tensor_scale[0];
-    stage_input<Bpt>(staged, activation + static_cast<uint64_t>(expert) * intermediate,
-                     static_cast<uint32_t>(intermediate), lane, 32u, vector_input != 0u);
+    stage_input(staged, activation + static_cast<uint64_t>(expert) * intermediate, static_cast<uint32_t>(intermediate),
+                lane, 32u, vector_input != 0u);
     __syncthreads();
-#pragma unroll
-    for (uint32_t pass = 0; pass < kWidePasses; ++pass) {
-        row_block_sums<Bpt>(code[pass], scale[pass], ts, staged + c * WideShape<Bpt>::input_stride,
-                            sums + (pass * kWideRows + slot) * WideShape<Bpt>::sum_stride + c * Bpt);
-    }
-    __syncthreads();
-#pragma unroll
-    for (uint32_t pass = 0; pass < kWidePasses; ++pass) {
-        const uint32_t local = pass * kWideRows + slot;
-        const float row_value = lane_row_sum<Bpt>(sums + local * WideShape<Bpt>::sum_stride, c);
-        if (c == 0u) {
-            const float contributed = atlas_q4_round(row_value, bf16);
-            contribution[expert * rows + local] = atlas_q4_round(__fmul_rn(contributed, weight), bf16);
-        }
-    }
+    down_lane_rows<Bpt>(code, scale, ts, staged, weight, bf16, c, slot, contribution + expert * rows);
     __syncthreads();
     if (threadIdx.x < rows) {
         float accumulator = 0.0f;

@@ -7,35 +7,30 @@
 namespace {
 constexpr uint32_t kMaxHeadDim = 256u;
 
-// One workgroup per kv head: normed, rotated key and the value land in the cache row of `position`.
-__device__ inline void prepare_body(const float* key, const float* value, const unsigned char* norm_key,
-                                    uint64_t kv_heads, uint64_t head_dim, uint64_t rotary, float epsilon, float base,
-                                    float position, uint64_t row, uint32_t dtype, uint32_t bf16, float* keys,
-                                    float* values, uint64_t kh) {
-    __shared__ float x[kMaxHeadDim];
-    __shared__ float inverse;
-    if (threadIdx.x < head_dim) x[threadIdx.x] = key[kh * head_dim + threadIdx.x];
-    head_norm(x, &inverse, norm_key, head_dim, epsilon, dtype, bf16);
-    rotate(x, rotary, base, position, bf16);
-    if (threadIdx.x < head_dim) {
-        keys[row * kv_heads * head_dim + kh * head_dim + threadIdx.x] = x[threadIdx.x];
-        values[row * kv_heads * head_dim + kh * head_dim + threadIdx.x] = value[kh * head_dim + threadIdx.x];
-    }
-}
-
-__global__ void prepare_row(const float* key, const float* value, const unsigned char* norm_key,
-                            uint64_t kv_heads, uint64_t head_dim, uint64_t rotary, float epsilon, float base,
-                            float position, uint64_t row, uint32_t dtype, uint32_t bf16, float* keys, float* values) {
-    prepare_body(key, value, norm_key, kv_heads, head_dim, rotary, epsilon, base, position, row, dtype, bf16, keys,
-                 values, blockIdx.x);
-}
-
 // Score of cached position `t` for the query in LDS: r(r(dot) * scale), a plain sequential chain.
 __device__ inline float score_at(const float* keys, uint64_t t, uint64_t kv_heads, uint64_t kh, uint64_t head_dim,
                                  const float* q, float scale, uint32_t bf16) {
     const float* row = keys + (t * kv_heads + kh) * head_dim;
     float dot = 0.0f;
     for (uint64_t i = 0; i < head_dim; ++i) dot = __fadd_rn(dot, __fmul_rn(row[i], q[i]));
+    return atlas_q4_round(__fmul_rn(atlas_q4_round(dot, bf16), scale), bf16);
+}
+
+// `score_at` of a 16-byte aligned key row with 16-byte loads; the same products added in the same order.
+__device__ inline float score_row4(const float* key_row, const float* q, uint64_t head_dim, float scale,
+                                   uint32_t bf16) {
+    const float4* row = reinterpret_cast<const float4*>(key_row);
+    const float4* q4 = reinterpret_cast<const float4*>(q);
+    float dot = 0.0f;
+#pragma unroll 4
+    for (uint64_t i = 0; i < head_dim / 4u; ++i) {
+        const float4 k = row[i];
+        const float4 x = q4[i];
+        dot = __fadd_rn(dot, __fmul_rn(k.x, x.x));
+        dot = __fadd_rn(dot, __fmul_rn(k.y, x.y));
+        dot = __fadd_rn(dot, __fmul_rn(k.z, x.z));
+        dot = __fadd_rn(dot, __fmul_rn(k.w, x.w));
+    }
     return atlas_q4_round(__fmul_rn(atlas_q4_round(dot, bf16), scale), bf16);
 }
 
@@ -58,86 +53,202 @@ __device__ inline uint64_t key_row(const KeyMap& map, uint64_t i) {
     return map.tail_start + (i - map.selected);
 }
 
-// One workgroup per query head. Softmax and the value sum must add in position order, so the
-// scores are recomputed per 256-position chunk in three passes (max, total, weighted sum) rather
-// than stored: any context length fits without scratch.
+// Context lengths up to this keep every score in LDS, so each is computed once instead of three times.
+constexpr uint64_t kAttendCached = 4096u;
+
+// `head_norm`'s inverse RMS of `x`: the plain index-order sum of squares.
+__device__ inline float norm_inverse(const float* x, uint64_t head_dim, float epsilon) {
+    float sum = 0.0f;
+    for (uint64_t i = 0; i < head_dim; ++i) sum = __fadd_rn(sum, __fmul_rn(x[i], x[i]));
+    return __fdiv_rn(1.0f, sqrtf(__fadd_rn(__fdiv_rn(sum, static_cast<float>(head_dim)), epsilon)));
+}
+
+// `rotate`'s rounded cosine and sine of element `i`.
+__device__ inline void rope_angle(uint64_t i, uint64_t rotary, float base, float position, uint32_t bf16,
+                                  float& cosine, float& sine) {
+    const uint64_t half = rotary / 2u;
+    const uint64_t pair = i < half ? i : i - half;
+    const float exponent = __fdiv_rn(static_cast<float>(2u * pair), static_cast<float>(rotary));
+    const float frequency =
+        __fdiv_rn(1.0f, static_cast<float>(pow(static_cast<double>(base), static_cast<double>(exponent))));
+    const float angle = __fmul_rn(position, frequency);
+    cosine = atlas_q4_round(atlas_cos_rounded(angle), bf16);
+    sine = atlas_q4_round(atlas_sin_rounded(angle), bf16);
+}
+
+// `rotate`'s value of element `i` of `x` from its cosine and sine.
+__device__ inline float rope_value(const float* x, uint64_t i, uint64_t rotary, float cosine, float sine,
+                                   uint32_t bf16) {
+    const uint64_t half = rotary / 2u;
+    const float rotated = i < half ? -x[i + half] : x[i - half];
+    return atlas_q4_round(__fadd_rn(atlas_q4_round(__fmul_rn(x[i], cosine), bf16),
+                                    atlas_q4_round(__fmul_rn(rotated, sine), bf16)),
+                          bf16);
+}
+
+// One workgroup per query head, with the key and value of `row` prepared in the same workgroup: the query and
+// the key are normed (their sums by two different threads) and rotated by one shared set of angles, exactly as
+// `head_norm` and `rotate` do, and the first head of each kv head writes the cache row. Position `row` is read
+// from LDS and the `value` input, never from the cache row other workgroups are writing. Softmax and the value
+// sum add in position order; short contexts keep the scores in LDS, longer ones recompute them per 256-position
+// chunk in three passes (max, total, weighted sum).
 template <bool kSelected>
-__device__ inline void attend_body(const float* gated_query, const float* keys, const float* values,
-                                   const unsigned char* norm_query, uint64_t heads, uint64_t kv_heads,
-                                   uint64_t head_dim, uint64_t rotary, float epsilon, float base, float position,
+__device__ inline void attend_body(const float* gated_query, const float* key, const float* value,
+                                   const unsigned char* norm_query, const unsigned char* norm_key, float* keys,
+                                   float* values, uint64_t heads, uint64_t kv_heads, uint64_t head_dim,
+                                   uint64_t rotary, float epsilon, float base, float position, uint64_t row,
                                    float scale, uint64_t length, uint32_t dtype, uint32_t bf16, KeyMap map,
                                    float* output, uint64_t head) {
-    __shared__ float q[kMaxHeadDim];
+    __shared__ alignas(16) float q[kMaxHeadDim];
+    __shared__ alignas(16) float k[kMaxHeadDim];
     __shared__ float chunk[atlas_q4_threads];
     __shared__ float shared_max;
     __shared__ float shared_total;
-    __shared__ float inverse;
-    const uint64_t kh = head / (heads / kv_heads);
-    if (threadIdx.x < head_dim) q[threadIdx.x] = gated_query[head * 2u * head_dim + threadIdx.x];
-    head_norm(q, &inverse, norm_query, head_dim, epsilon, dtype, bf16);
-    rotate(q, rotary, base, position, bf16);
-
-    float maximum = -INFINITY;
-    for (uint64_t first = 0; first < length; first += atlas_q4_threads) {
-        const uint64_t t = first + threadIdx.x;
-        chunk[threadIdx.x] = t < length ? score_at(keys, key_row<kSelected>(map, t), kv_heads, kh, head_dim, q, scale, bf16) : -INFINITY;
-        __syncthreads();
-        if (threadIdx.x == 0u) {
-            for (uint32_t i = 0; i < atlas_q4_threads; ++i) maximum = fmaxf(maximum, chunk[i]);
-        }
-        __syncthreads();
+    __shared__ float inverse_q;
+    __shared__ float inverse_k;
+    const uint32_t t = threadIdx.x;
+    const uint64_t group = heads / kv_heads;
+    const uint64_t kh = head / group;
+    if (t < head_dim) {
+        q[t] = gated_query[head * 2u * head_dim + t];
+        k[t] = key[kh * head_dim + t];
     }
-    if (threadIdx.x == 0u) shared_max = maximum;
     __syncthreads();
-    maximum = shared_max;
-
-    float total = 0.0f;
-    for (uint64_t first = 0; first < length; first += atlas_q4_threads) {
-        const uint64_t t = first + threadIdx.x;
-        chunk[threadIdx.x] =
-            t < length ? atlas_exp_rounded(__fsub_rn(score_at(keys, key_row<kSelected>(map, t), kv_heads, kh, head_dim, q, scale, bf16), maximum))
-                       : 0.0f;
-        __syncthreads();
-        if (threadIdx.x == 0u) {
-            const uint64_t count = length - first < atlas_q4_threads ? length - first : atlas_q4_threads;
-            for (uint64_t i = 0; i < count; ++i) total = __fadd_rn(total, chunk[i]);
-        }
-        __syncthreads();
+    if (t == 0u) inverse_q = norm_inverse(q, head_dim, epsilon);
+    if (t == atlas_q4_threads - 1u) inverse_k = norm_inverse(k, head_dim, epsilon);
+    float cosine = 0.0f;
+    float sine = 0.0f;
+    if (t < rotary) rope_angle(t, rotary, base, position, bf16, cosine, sine);
+    __syncthreads();
+    float normed_q = 0.0f;
+    float normed_k = 0.0f;
+    if (t < head_dim) {
+        normed_q = atlas_q4_round(
+            __fmul_rn(__fmul_rn(q[t], inverse_q), __fadd_rn(1.0f, atlas_q4_weight(norm_query, t, dtype))), bf16);
+        normed_k = atlas_q4_round(
+            __fmul_rn(__fmul_rn(k[t], inverse_k), __fadd_rn(1.0f, atlas_q4_weight(norm_key, t, dtype))), bf16);
     }
-    if (threadIdx.x == 0u) shared_total = total;
     __syncthreads();
-    total = shared_total;
-
+    if (t < head_dim) {
+        q[t] = normed_q;
+        k[t] = normed_k;
+    }
+    __syncthreads();
+    float rotated_q = 0.0f;
+    float rotated_k = 0.0f;
+    if (t < rotary) {
+        rotated_q = rope_value(q, t, rotary, cosine, sine, bf16);
+        rotated_k = rope_value(k, t, rotary, cosine, sine, bf16);
+    }
+    __syncthreads();
+    if (t < rotary) {
+        q[t] = rotated_q;
+        k[t] = rotated_k;
+    }
+    __syncthreads();
+    const uint64_t stride = kv_heads * head_dim;
+    if (head % group == 0u && t < head_dim) {
+        keys[row * stride + kh * head_dim + t] = k[t];
+        values[row * stride + kh * head_dim + t] = value[kh * head_dim + t];
+    }
+    const bool wide = head_dim % 4u == 0u && (reinterpret_cast<uintptr_t>(keys) & 15u) == 0u;
+    const auto score = [&](uint64_t i) {
+        const uint64_t r = key_row<kSelected>(map, i);
+        if (r == row) return wide ? score_row4(k, q, head_dim, scale, bf16) : score_at(k, 0u, 1u, 0u, head_dim, q, scale, bf16);
+        return wide ? score_row4(keys + r * stride + kh * head_dim, q, head_dim, scale, bf16)
+                    : score_at(keys, r, kv_heads, kh, head_dim, q, scale, bf16);
+    };
+    const auto value_at = [&](uint64_t i) {
+        const uint64_t r = key_row<kSelected>(map, i);
+        return r == row ? value[kh * head_dim + t] : values[r * stride + kh * head_dim + t];
+    };
     float accumulator = 0.0f;
-    for (uint64_t first = 0; first < length; first += atlas_q4_threads) {
-        const uint64_t t = first + threadIdx.x;
-        chunk[threadIdx.x] =
-            t < length ? atlas_q4_round(__fdiv_rn(atlas_exp_rounded(__fsub_rn(score_at(keys, key_row<kSelected>(map, t), kv_heads, kh, head_dim, q, scale, bf16), maximum)), total), bf16)
-                       : 0.0f;
+    if (length <= kAttendCached) {
+        __shared__ float cached[kAttendCached];
+        for (uint64_t i = t; i < length; i += atlas_q4_threads) cached[i] = score(i);
         __syncthreads();
-        if (threadIdx.x < head_dim) {
-            const uint64_t count = length - first < atlas_q4_threads ? length - first : atlas_q4_threads;
-            for (uint64_t i = 0; i < count; ++i) {
-                accumulator = __fadd_rn(
-                    accumulator, __fmul_rn(chunk[i], values[(key_row<kSelected>(map, first + i) * kv_heads + kh) * head_dim + threadIdx.x]));
-            }
+        if (t == 0u) {
+            float m = -INFINITY;
+            for (uint64_t i = 0; i < length; ++i) m = fmaxf(m, cached[i]);
+            shared_max = m;
         }
         __syncthreads();
+        const float maximum = shared_max;
+        for (uint64_t i = t; i < length; i += atlas_q4_threads) {
+            cached[i] = atlas_exp_rounded(__fsub_rn(cached[i], maximum));
+        }
+        __syncthreads();
+        if (t == 0u) {
+            float sum = 0.0f;
+            for (uint64_t i = 0; i < length; ++i) sum = __fadd_rn(sum, cached[i]);
+            shared_total = sum;
+        }
+        __syncthreads();
+        const float total = shared_total;
+        for (uint64_t i = t; i < length; i += atlas_q4_threads) {
+            cached[i] = atlas_q4_round(__fdiv_rn(cached[i], total), bf16);
+        }
+        __syncthreads();
+        if (t < head_dim) {
+            for (uint64_t i = 0; i < length; ++i) accumulator = __fadd_rn(accumulator, __fmul_rn(cached[i], value_at(i)));
+        }
+    } else {
+        float maximum = -INFINITY;
+        for (uint64_t first = 0; first < length; first += atlas_q4_threads) {
+            const uint64_t i = first + t;
+            chunk[t] = i < length ? score(i) : -INFINITY;
+            __syncthreads();
+            if (t == 0u) {
+                for (uint32_t j = 0; j < atlas_q4_threads; ++j) maximum = fmaxf(maximum, chunk[j]);
+            }
+            __syncthreads();
+        }
+        if (t == 0u) shared_max = maximum;
+        __syncthreads();
+        maximum = shared_max;
+        float total = 0.0f;
+        for (uint64_t first = 0; first < length; first += atlas_q4_threads) {
+            const uint64_t i = first + t;
+            chunk[t] = i < length ? atlas_exp_rounded(__fsub_rn(score(i), maximum)) : 0.0f;
+            __syncthreads();
+            if (t == 0u) {
+                const uint64_t count = length - first < atlas_q4_threads ? length - first : atlas_q4_threads;
+                for (uint64_t j = 0; j < count; ++j) total = __fadd_rn(total, chunk[j]);
+            }
+            __syncthreads();
+        }
+        if (t == 0u) shared_total = total;
+        __syncthreads();
+        total = shared_total;
+        for (uint64_t first = 0; first < length; first += atlas_q4_threads) {
+            const uint64_t i = first + t;
+            chunk[t] = i < length ? atlas_q4_round(__fdiv_rn(atlas_exp_rounded(__fsub_rn(score(i), maximum)), total), bf16)
+                                  : 0.0f;
+            __syncthreads();
+            if (t < head_dim) {
+                const uint64_t count = length - first < atlas_q4_threads ? length - first : atlas_q4_threads;
+                for (uint64_t j = 0; j < count; ++j) {
+                    accumulator = __fadd_rn(accumulator, __fmul_rn(chunk[j], value_at(first + j)));
+                }
+            }
+            __syncthreads();
+        }
     }
-    if (threadIdx.x < head_dim) {
-        const float gate = gated_query[head * 2u * head_dim + head_dim + threadIdx.x];
-        output[head * head_dim + threadIdx.x] =
+    if (t < head_dim) {
+        const float gate = gated_query[head * 2u * head_dim + head_dim + t];
+        output[head * head_dim + t] =
             atlas_q4_round(__fmul_rn(atlas_q4_round(accumulator, bf16), atlas_q4_round(atlas_q4_sigmoid(gate), bf16)), bf16);
     }
 }
 
 template <bool kSelected>
-__global__ void attend(const float* gated_query, const float* keys, const float* values,
-                       const unsigned char* norm_query, uint64_t heads, uint64_t kv_heads, uint64_t head_dim,
-                       uint64_t rotary, float epsilon, float base, float position, float scale, uint64_t length,
-                       uint32_t dtype, uint32_t bf16, KeyMap map, float* output) {
-    attend_body<kSelected>(gated_query, keys, values, norm_query, heads, kv_heads, head_dim, rotary, epsilon, base,
-                           position, scale, length, dtype, bf16, map, output, blockIdx.x);
+__global__ void attend(const float* gated_query, const float* key, const float* value,
+                       const unsigned char* norm_query, const unsigned char* norm_key, float* keys, float* values,
+                       uint64_t heads, uint64_t kv_heads, uint64_t head_dim, uint64_t rotary, float epsilon,
+                       float base, float position, uint64_t row, float scale, uint64_t length, uint32_t dtype,
+                       uint32_t bf16, KeyMap map, float* output) {
+    attend_body<kSelected>(gated_query, key, value, norm_query, norm_key, keys, values, heads, kv_heads, head_dim,
+                           rotary, epsilon, base, position, row, scale, length, dtype, bf16, map, output, blockIdx.x);
 }
 
 constexpr uint32_t kAttentionRowsMax = 16u;
@@ -153,25 +264,15 @@ struct AttentionRows {
     uint64_t position[kAttentionRowsMax];
 };
 
-__global__ void prepare_rows(FlowGate gate, AttentionRows rows, const unsigned char* norm_key, uint64_t kv_heads,
-                             uint64_t head_dim, uint64_t rotary, float epsilon, float base, uint32_t dtype,
-                             uint32_t bf16) {
+__global__ void attend_rows(FlowGate gate, AttentionRows rows, const unsigned char* norm_query,
+                            const unsigned char* norm_key, uint64_t heads, uint64_t kv_heads, uint64_t head_dim,
+                            uint64_t rotary, float epsilon, float base, float scale, uint32_t dtype, uint32_t bf16) {
     atlas_flow_wait(gate);
     const uint32_t r = blockIdx.y;
-    prepare_body(rows.key[r], rows.value[r], norm_key, kv_heads, head_dim, rotary, epsilon, base,
-                 static_cast<float>(rows.position[r]), rows.position[r], dtype, bf16, rows.keys[r], rows.values[r],
-                 blockIdx.x);
-    atlas_flow_done(gate);
-}
-
-__global__ void attend_rows(FlowGate gate, AttentionRows rows, const unsigned char* norm_query, uint64_t heads,
-                            uint64_t kv_heads, uint64_t head_dim, uint64_t rotary, float epsilon, float base,
-                            float scale, uint32_t dtype, uint32_t bf16) {
-    atlas_flow_wait(gate);
-    const uint32_t r = blockIdx.y;
-    attend_body<false>(rows.gated_query[r], rows.keys[r], rows.values[r], norm_query, heads, kv_heads, head_dim,
-                       rotary, epsilon, base, static_cast<float>(rows.position[r]), scale, rows.position[r] + 1u,
-                       dtype, bf16, KeyMap{nullptr, 0u, 1u, 0u}, rows.output[r], blockIdx.x);
+    attend_body<false>(rows.gated_query[r], rows.key[r], rows.value[r], norm_query, norm_key, rows.keys[r],
+                       rows.values[r], heads, kv_heads, head_dim, rotary, epsilon, base,
+                       static_cast<float>(rows.position[r]), rows.position[r], scale, rows.position[r] + 1u, dtype,
+                       bf16, KeyMap{nullptr, 0u, 1u, 0u}, rows.output[r], blockIdx.x);
     atlas_flow_done(gate);
 }
 
@@ -202,25 +303,23 @@ int32_t grouped_attention(const void* gated_query, uint64_t gated_query_offset, 
     float* key_cache = atlas_output_at(keys, keys_offset);
     float* value_cache = atlas_output_at(values, values_offset);
     const float where = static_cast<float>(position);
-    const int32_t prepared = ATLAS_HIP_LAUNCH(
-        prepare_row, dim3(static_cast<uint32_t>(kv_heads)), dim3(atlas_q4_threads), 0, nullptr,
-        atlas_input_at(key, key_offset), atlas_input_at(value, value_offset), atlas_bytes_at(norm_key, norm_key_offset),
-        kv_heads, head_dim, rotary_dim, epsilon, rope_base, where, position, dtype, bf16_rounding, key_cache,
-        value_cache);
-    if (prepared != 0) return prepared;
     if (map.groups == nullptr) {
         return ATLAS_HIP_LAUNCH(
             attend<false>, dim3(static_cast<uint32_t>(heads)), dim3(atlas_q4_threads), 0, nullptr,
-            atlas_input_at(gated_query, gated_query_offset), key_cache, value_cache,
-            atlas_bytes_at(norm_query, norm_query_offset), heads, kv_heads, head_dim, rotary_dim, epsilon, rope_base,
-            where, scale, position + 1u, dtype, bf16_rounding, map, atlas_output_at(output, output_offset));
+            atlas_input_at(gated_query, gated_query_offset), atlas_input_at(key, key_offset),
+            atlas_input_at(value, value_offset), atlas_bytes_at(norm_query, norm_query_offset),
+            atlas_bytes_at(norm_key, norm_key_offset), key_cache, value_cache, heads, kv_heads, head_dim, rotary_dim,
+            epsilon, rope_base, where, position, scale, position + 1u, dtype, bf16_rounding, map,
+            atlas_output_at(output, output_offset));
     }
     const uint64_t length = map.selected + (position + 1u - map.tail_start);
     return ATLAS_HIP_LAUNCH(
         attend<true>, dim3(static_cast<uint32_t>(heads)), dim3(atlas_q4_threads), 0, nullptr,
-        atlas_input_at(gated_query, gated_query_offset), key_cache, value_cache,
-        atlas_bytes_at(norm_query, norm_query_offset), heads, kv_heads, head_dim, rotary_dim, epsilon, rope_base,
-        where, scale, length, dtype, bf16_rounding, map, atlas_output_at(output, output_offset));
+        atlas_input_at(gated_query, gated_query_offset), atlas_input_at(key, key_offset),
+        atlas_input_at(value, value_offset), atlas_bytes_at(norm_query, norm_query_offset),
+        atlas_bytes_at(norm_key, norm_key_offset), key_cache, value_cache, heads, kv_heads, head_dim, rotary_dim,
+        epsilon, rope_base, where, position, scale, length, dtype, bf16_rounding, map,
+        atlas_output_at(output, output_offset));
 }
 }  // namespace
 
@@ -308,14 +407,9 @@ extern "C" int32_t atlas_hip_grouped_attention_rows_v1(
             table.output[r] = static_cast<float*>(row.output);
             table.position[r] = row.position;
         }
-        const int32_t prepared =
-            ATLAS_HIP_FLOW(prepare_rows, dim3(static_cast<uint32_t>(kv_heads), count), dim3(atlas_q4_threads), 0,
-                             nullptr, table, nk, kv_heads, head_dim, rotary_dim, epsilon, rope_base, dtype,
-                             bf16_rounding);
-        if (prepared != 0) return prepared;
         const int32_t attended =
             ATLAS_HIP_FLOW(attend_rows, dim3(static_cast<uint32_t>(heads), count), dim3(atlas_q4_threads), 0,
-                             nullptr, table, nq, heads, kv_heads, head_dim, rotary_dim, epsilon, rope_base, scale,
+                             nullptr, table, nq, nk, heads, kv_heads, head_dim, rotary_dim, epsilon, rope_base, scale,
                              dtype, bf16_rounding);
         if (attended != 0) return attended;
     }
