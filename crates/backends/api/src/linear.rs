@@ -28,6 +28,7 @@ pub enum LinearExecutionOperation {
 pub enum LinearSpan {
     Input,
     Weights,
+    RowScales,
     Output,
 }
 
@@ -43,6 +44,31 @@ impl LinearGeometry {
         output_features: u64,
         dtype: StoredDType,
     ) -> Result<Self, BackendError> {
+        match dtype {
+            StoredDType::F32 | StoredDType::Bf16 => {
+                Self::with_dtype(input_features, output_features, dtype)
+            }
+            _ => Err(BackendError::UnsupportedLinearDType {
+                stored_dtype: dtype,
+            }),
+        }
+    }
+
+    /// `new` that also accepts I8 codes (one byte per weight); the per-row
+    /// F32 scales travel in a separate view of `output_bytes`.
+    pub fn new_sequential(
+        input_features: u64,
+        output_features: u64,
+        dtype: StoredDType,
+    ) -> Result<Self, BackendError> {
+        Self::with_dtype(input_features, output_features, dtype)
+    }
+
+    fn with_dtype(
+        input_features: u64,
+        output_features: u64,
+        dtype: StoredDType,
+    ) -> Result<Self, BackendError> {
         if input_features == 0 || output_features == 0 {
             return Err(BackendError::LinearZeroDimension {
                 input_features,
@@ -52,6 +78,7 @@ impl LinearGeometry {
         let element_bytes = match dtype {
             StoredDType::F32 => 4,
             StoredDType::Bf16 => 2,
+            StoredDType::I8 => 1,
             _ => {
                 return Err(BackendError::UnsupportedLinearDType {
                     stored_dtype: dtype,
@@ -115,7 +142,11 @@ impl LinearGeometry {
                 weights.offset(),
                 weights.length(),
                 self.weight_bytes,
-                if dtype == StoredDType::Bf16 { 2 } else { 4 },
+                match dtype {
+                    StoredDType::I8 => 1,
+                    StoredDType::Bf16 => 2,
+                    _ => 4,
+                },
             ),
             (
                 LinearSpan::Output,
@@ -146,6 +177,50 @@ impl LinearGeometry {
                     actual: length,
                 });
             }
+        }
+        Ok(())
+    }
+    /// Checks `row_scales` against `dtype`: required, `output_features` F32
+    /// values, for I8 weights and absent otherwise.
+    pub fn validate_row_scales<A: DeviceAllocation>(
+        &self,
+        device: DeviceId,
+        row_scales: Option<&DeviceAllocationView<'_, A>>,
+        dtype: StoredDType,
+    ) -> Result<(), BackendError> {
+        let scales = match (dtype, row_scales) {
+            (StoredDType::I8, Some(scales)) => scales,
+            (StoredDType::I8, None) => {
+                return Err(BackendError::UnsupportedLinearDType {
+                    stored_dtype: dtype,
+                });
+            }
+            (_, Some(_)) => {
+                return Err(BackendError::UnexpectedLinearRowScales {
+                    stored_dtype: dtype,
+                });
+            }
+            (_, None) => return Ok(()),
+        };
+        if scales.device_id() != device {
+            return Err(BackendError::AllocationDeviceMismatch {
+                expected: device,
+                actual: scales.device_id(),
+            });
+        }
+        if !scales.offset().is_multiple_of(4) {
+            return Err(BackendError::LinearSpanMisaligned {
+                span: LinearSpan::RowScales,
+                offset: scales.offset(),
+                alignment: 4,
+            });
+        }
+        if scales.length() != self.output_bytes {
+            return Err(BackendError::LinearByteLengthMismatch {
+                span: LinearSpan::RowScales,
+                expected: self.output_bytes,
+                actual: scales.length(),
+            });
         }
         Ok(())
     }

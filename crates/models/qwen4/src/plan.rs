@@ -9,7 +9,8 @@ use atlas_core::{
 use atlas_model_api::{ModelAdapter, ModelError};
 
 use crate::{
-    Qwen4Config, Qwen4ExpertFormat, Qwen4LayerKind, resolve_tensor_inventory_for, weight_groups_for,
+    Qwen4Config, Qwen4DenseInt8, Qwen4ExpertFormat, Qwen4LayerKind,
+    resolve_tensor_inventory_with_int8, weight_groups_with_int8,
 };
 
 const L2_NORM_EPSILON: f32 = 1e-6;
@@ -273,11 +274,15 @@ impl ModelAdapter<Qwen4Config> for Qwen4Adapter {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        let tensors = match resolve_tensor_inventory_for(config, format, checkpoint) {
+        let int8 = match Qwen4DenseInt8::detect(config, checkpoint) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        let groups = match weight_groups_for(config, format) {
+        let tensors = match resolve_tensor_inventory_with_int8(config, format, &int8, checkpoint) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let groups = match weight_groups_with_int8(config, format, &int8) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };

@@ -3,7 +3,9 @@
 //! prompt tokens fed one by one, then eight greedy steps. Ignored by default;
 //! needs a Qwen4 checkpoint (`ATLAS_QWEN4_ROOT`, default
 //! `models/Qwen4-35B-A3B-OBLITERATED`), or for the pack test the 4-bit pack
-//! (`ATLAS_QWEN4_Q4_ROOT`, default `models/Qwen4-35B-A3B-OBLITERATED-q4`). Run in release with
+//! (`ATLAS_QWEN4_Q4_ROOT`, default `models/Qwen4-35B-A3B-OBLITERATED-q4`), or the same pack
+//! with int8 dense matrices (`ATLAS_QWEN4_Q4D8_ROOT`, default
+//! `models/Qwen4-35B-A3B-OBLITERATED-q4d8`). Run in release with
 //! `/usr/bin/time -v` for the peak resident set.
 
 #![allow(
@@ -36,6 +38,14 @@ fn q4_root() -> PathBuf {
         Ok(path) => PathBuf::from(path),
         Err(_) => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../models/Qwen4-35B-A3B-OBLITERATED-q4"),
+    }
+}
+
+fn q4d8_root() -> PathBuf {
+    match std::env::var("ATLAS_QWEN4_Q4D8_ROOT") {
+        Ok(path) => PathBuf::from(path),
+        Err(_) => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../models/Qwen4-35B-A3B-OBLITERATED-q4d8"),
     }
 }
 
@@ -162,4 +172,16 @@ fn qwen4_runtime_tokens_match_oracle_bit_exact_on_the_q4_pack() {
 #[ignore = "requires the Qwen4 q4 pack (ATLAS_QWEN4_Q4_ROOT, default models/Qwen4-35B-A3B-OBLITERATED-q4); run in release"]
 fn qwen4_runtime_tokens_match_oracle_bit_exact_on_the_q4_pack_parallel_sum() {
     real_qwen4_tokens_match_oracle(q4_root(), Summation::Parallel);
+}
+
+#[test]
+#[ignore = "requires the Qwen4 q4d8 pack (ATLAS_QWEN4_Q4D8_ROOT, default models/Qwen4-35B-A3B-OBLITERATED-q4d8); run in release"]
+fn qwen4_runtime_tokens_match_oracle_bit_exact_on_the_q4d8_pack() {
+    real_qwen4_tokens_match_oracle(q4d8_root(), Summation::Sequential);
+}
+
+#[test]
+#[ignore = "requires the Qwen4 q4d8 pack (ATLAS_QWEN4_Q4D8_ROOT, default models/Qwen4-35B-A3B-OBLITERATED-q4d8); run in release"]
+fn qwen4_runtime_tokens_match_oracle_bit_exact_on_the_q4d8_pack_parallel_sum() {
+    real_qwen4_tokens_match_oracle(q4d8_root(), Summation::Parallel);
 }

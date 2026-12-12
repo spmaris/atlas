@@ -1,5 +1,6 @@
 #include "atlas_hip_bridge.h"
 #include "atlas_qwen4_common.h"
+#include "atlas_qwen4_parallel.h"
 
 #pragma clang fp contract(off)
 
@@ -10,6 +11,32 @@ constexpr uint64_t kMaxWidth = 8192u;
 constexpr uint64_t kMaxStreams = 16u;
 constexpr uint32_t kTailThreads = 1024u;
 constexpr uint32_t kShiftBatch = 8u;
+constexpr uint32_t kNgramRowsMax = 16u;
+
+// Per-row pointers of up to kNgramRowsMax tokens sharing one layer's weights. Scratch holds the row's
+// value projection, then its streams' inverse RMS of the gated value.
+struct NgramRows {
+    const float* rows[kNgramRowsMax];
+    const float* streams[kNgramRowsMax];
+    float* history[kNgramRowsMax];
+    float* scratch[kNgramRowsMax];
+    float* output[kNgramRowsMax];
+};
+
+// The weights and shape every row of one launch shares.
+struct NgramShared {
+    const unsigned char* key;
+    const unsigned char* value;
+    const float* key_scales;
+    const float* value_scales;
+    const unsigned char* norm_key;
+    const unsigned char* norm_query;
+    const unsigned char* norm_conv;
+    const unsigned char* conv;
+    uint64_t streams, hidden, embed_dim, kernel, dilation;
+    float epsilon, gate_scale;
+    uint32_t dtype, bf16, vector;
+};
 
 // Inverse RMS from the plain left-to-right sum of squares of a `hidden`-wide group.
 __device__ inline float inverse_rms(float sum, uint64_t hidden, float epsilon) {
@@ -27,10 +54,12 @@ __device__ inline float ordered_sum(const float* terms, uint64_t count) {
 // Rows `[0, width)` are the key projection, written to `output` (scratch until the tail writes the
 // final contents); rows `[width, width + hidden)` the value projection, written to `value`.
 template <uint32_t Dtype>
-__global__ void ngram_projection(const float* __restrict__ rows, const unsigned char* __restrict__ key_weights,
+__global__ void ngram_projection(const NgramRows table, const unsigned char* __restrict__ key_weights,
                                  const unsigned char* __restrict__ value_weights, uint64_t width, uint64_t hidden,
-                                 uint64_t embed_dim, uint32_t bf16, uint32_t vector, float* __restrict__ output,
-                                 float* __restrict__ value) {
+                                 uint64_t embed_dim, uint32_t bf16, uint32_t vector) {
+    const float* __restrict__ rows = table.rows[blockIdx.y];
+    float* __restrict__ output = table.output[blockIdx.y];
+    float* __restrict__ value = table.scratch[blockIdx.y];
     const uint64_t row = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     const uint64_t row_bytes = embed_dim * (Dtype == 2u ? 2u : 4u);
     if (row < width) {
@@ -43,16 +72,41 @@ __global__ void ngram_projection(const float* __restrict__ rows, const unsigned 
     }
 }
 
-// One workgroup forms the stream-wide quantities. Every elementwise term is computed by all threads
-// into LDS and each serial chain (one thread per stream) then sums its terms from LDS in order, so no
-// chain waits on global loads. Scratch holds the value projection, then each stream's inverse RMS of the
-// gated value. The F32 output holds the key, then the gated value, until `ngram_conv` finishes it.
+// The same rows from int8 codes and their F32 row scales, in the parallel order (one team per row).
+__global__ __launch_bounds__(kParallelBlock) void ngram_projection_int8(
+    const NgramRows table, const unsigned char* __restrict__ key_weights, const float* __restrict__ key_scales,
+    const unsigned char* __restrict__ value_weights, const float* __restrict__ value_scales, uint64_t width,
+    uint64_t hidden, uint64_t embed_dim, uint32_t bf16, uint32_t vector) {
+    constexpr uint32_t teams = kParallelBlock / kSummationLanes;
+    const float* __restrict__ rows = table.rows[blockIdx.y];
+    float* __restrict__ output = table.output[blockIdx.y];
+    float* __restrict__ value = table.scratch[blockIdx.y];
+    parallel_rows_from<3u, kSummationLanes, kParallelBlock, kWindowOf<3u>>(
+        PlainInput{rows}, embed_dim, width + hidden, static_cast<uint64_t>(blockIdx.x) * teams,
+        static_cast<uint64_t>(gridDim.x) * teams, vector != 0u,
+        [=](uint64_t row) { return row < width ? key_weights + row * embed_dim : value_weights + (row - width) * embed_dim; },
+        [=](uint64_t row, float sum) {
+            if (row < width) {
+                output[row] = atlas_q4_round(__fmul_rn(key_scales[row], sum), bf16);
+            } else {
+                value[row - width] = atlas_q4_round(__fmul_rn(value_scales[row - width], sum), bf16);
+            }
+        });
+}
+
+// One workgroup per row forms the stream-wide quantities. Every elementwise term is computed by all
+// threads into LDS and each serial chain (one thread per stream) then sums its terms from LDS in order,
+// so no chain waits on global loads. The F32 output holds the key, then the gated value, until
+// `ngram_conv` finishes it.
 __global__ __launch_bounds__(kTailThreads) void ngram_tail(
-    const float* streams_data, const unsigned char* norm_key, const unsigned char* norm_query, uint64_t streams,
-    uint64_t hidden, float epsilon, float gate_scale, uint32_t dtype, uint32_t bf16, float* scratch, float* output) {
+    const NgramRows table, const unsigned char* norm_key, const unsigned char* norm_query, uint64_t streams,
+    uint64_t hidden, float epsilon, float gate_scale, uint32_t dtype, uint32_t bf16) {
     __shared__ float lds[kMaxWidth];
     __shared__ float inverse[kMaxStreams];
     __shared__ float gate[kMaxStreams];
+    const float* streams_data = table.streams[blockIdx.x];
+    float* scratch = table.scratch[blockIdx.x];
+    float* output = table.output[blockIdx.x];
     const uint64_t width = streams * hidden;
     const float* value = scratch;
     for (uint64_t i = threadIdx.x; i < width; i += blockDim.x) {
@@ -100,10 +154,12 @@ __global__ __launch_bounds__(kTailThreads) void ngram_tail(
 
 // Channel `c` normalises its gated value, convolves it over the history of its channel, shifts that
 // history and adds the convolution to the gated value. The shift loads a batch of rows before storing them.
-__global__ void ngram_conv(const float* __restrict__ inverse, const unsigned char* __restrict__ norm_conv,
+__global__ void ngram_conv(const NgramRows table, const unsigned char* __restrict__ norm_conv,
                            const unsigned char* __restrict__ conv, uint64_t width, uint64_t hidden, uint64_t kernel,
-                           uint64_t dilation, uint32_t dtype, uint32_t bf16, float* __restrict__ history,
-                           float* __restrict__ output) {
+                           uint64_t dilation, uint32_t dtype, uint32_t bf16) {
+    const float* __restrict__ inverse = table.scratch[blockIdx.y] + hidden;
+    float* __restrict__ history = table.history[blockIdx.y];
+    float* __restrict__ output = table.output[blockIdx.y];
     const uint64_t c = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (c >= width) return;
     const uint64_t history_rows = (kernel - 1u) * dilation;
@@ -131,63 +187,164 @@ __global__ void ngram_conv(const float* __restrict__ inverse, const unsigned cha
     history[(history_rows - 1u) * width + c] = normed;
     output[c] = atlas_q4_round(__fadd_rn(gated, convolved), bf16);
 }
-}  // namespace
 
-extern "C" int32_t atlas_hip_ngram_embedding_v1(
-    const void* streams_data, uint64_t streams_offset, const void* rows, uint64_t rows_offset, const void* key,
-    uint64_t key_offset, const void* value, uint64_t value_offset, const void* norm_key, uint64_t norm_key_offset,
-    const void* norm_query, uint64_t norm_query_offset, const void* norm_conv, uint64_t norm_conv_offset,
-    const void* conv, uint64_t conv_offset, uint64_t streams, uint64_t hidden, uint64_t embed_dim, uint64_t kernel,
-    uint64_t dilation, float epsilon, float gate_scale, uint32_t dtype, uint32_t bf16_rounding, void* history,
-    uint64_t history_offset, void* scratch, uint64_t scratch_bytes, void* output, uint64_t output_offset) {
+// Validates the shape and the shared weight spans and resolves their pointers into `w`.
+int32_t ngram_shared(const void* key, uint64_t key_offset, const void* value, uint64_t value_offset,
+                     const void* key_scales, uint64_t key_scales_offset, const void* value_scales,
+                     uint64_t value_scales_offset, const void* norm_key, uint64_t norm_key_offset,
+                     const void* norm_query, uint64_t norm_query_offset, const void* norm_conv,
+                     uint64_t norm_conv_offset, const void* conv, uint64_t conv_offset, uint64_t streams,
+                     uint64_t hidden, uint64_t embed_dim, uint64_t kernel, uint64_t dilation, float epsilon,
+                     float gate_scale, uint32_t dtype, uint32_t bf16_rounding, NgramShared& w) {
     const uint64_t element = dtype == 2u ? 2u : 4u;
-    if ((dtype != 1u && dtype != 2u) || bf16_rounding > 1u || streams == 0u || streams > kMaxStreams || hidden == 0u ||
-        hidden > kMaxWidth / streams || embed_dim == 0u || kernel < 2u || scratch == nullptr ||
-        hidden + streams > scratch_bytes / 4u ||
-        dilation == 0u || !atlas_positive_finite(epsilon) || !atlas_positive_finite(gate_scale) ||
+    // Int8 key and value come together: both scale vectors or neither.
+    const bool int8 = key_scales != nullptr;
+    const uint64_t matrix_element = int8 ? 1u : element;
+    if ((dtype != 1u && dtype != 2u) || int8 != (value_scales != nullptr) || bf16_rounding > 1u || streams == 0u || streams > kMaxStreams || hidden == 0u ||
+        hidden > kMaxWidth / streams || embed_dim == 0u || kernel < 2u || dilation == 0u ||
+        !atlas_positive_finite(epsilon) || !atlas_positive_finite(gate_scale) ||
         (kernel - 1u) > UINT64_MAX / dilation) {
         return atlas_q4_invalid();
     }
     const uint64_t width = streams * hidden;
     const uint64_t history_rows = (kernel - 1u) * dilation;
     if (history_rows > UINT64_MAX / width || width > UINT64_MAX / embed_dim || width > UINT64_MAX / kernel ||
-        !atlas_q4_valid_span(streams_data, streams_offset, width, 4u) ||
-        !atlas_q4_valid_span(rows, rows_offset, embed_dim, 4u) ||
-        !atlas_q4_valid_span(key, key_offset, width * embed_dim, element) ||
-        !atlas_q4_valid_span(value, value_offset, hidden * embed_dim, element) ||
+        !atlas_q4_valid_span(key, key_offset, width * embed_dim, matrix_element) ||
+        !atlas_q4_valid_span(value, value_offset, hidden * embed_dim, matrix_element) ||
+        (int8 && (!atlas_q4_valid_span(key_scales, key_scales_offset, width, 4u) ||
+                  !atlas_q4_valid_span(value_scales, value_scales_offset, hidden, 4u))) ||
         !atlas_q4_valid_span(norm_key, norm_key_offset, width, element) ||
         !atlas_q4_valid_span(norm_query, norm_query_offset, width, element) ||
         !atlas_q4_valid_span(norm_conv, norm_conv_offset, width, element) ||
-        !atlas_q4_valid_span(conv, conv_offset, width * kernel, element) ||
-        !atlas_q4_valid_span(history, history_offset, history_rows * width, 4u) ||
-        !atlas_q4_valid_span(output, output_offset, width, 4u)) {
+        !atlas_q4_valid_span(conv, conv_offset, width * kernel, element)) {
         return atlas_q4_invalid();
     }
-    const unsigned char* key_weights = atlas_bytes_at(key, key_offset);
-    const unsigned char* value_weights = atlas_bytes_at(value, value_offset);
-    const uint32_t vector =
-        atlas_q4_vector_rows(key_weights, embed_dim, element) && atlas_q4_vector_rows(value_weights, embed_dim, element);
-    const float* rows_data = atlas_input_at(rows, rows_offset);
-    float* out = atlas_output_at(output, output_offset);
-    float* value_scratch = static_cast<float*>(scratch);
-    const dim3 grid(atlas_q4_grid(width + hidden, kProjectionThreads));
+    w.key = atlas_bytes_at(key, key_offset);
+    w.value = atlas_bytes_at(value, value_offset);
+    w.key_scales = int8 ? atlas_input_at(key_scales, key_scales_offset) : nullptr;
+    w.value_scales = int8 ? atlas_input_at(value_scales, value_scales_offset) : nullptr;
+    w.norm_key = atlas_bytes_at(norm_key, norm_key_offset);
+    w.norm_query = atlas_bytes_at(norm_query, norm_query_offset);
+    w.norm_conv = atlas_bytes_at(norm_conv, norm_conv_offset);
+    w.conv = atlas_bytes_at(conv, conv_offset);
+    w.streams = streams;
+    w.hidden = hidden;
+    w.embed_dim = embed_dim;
+    w.kernel = kernel;
+    w.dilation = dilation;
+    w.epsilon = epsilon;
+    w.gate_scale = gate_scale;
+    w.dtype = dtype;
+    w.bf16 = bf16_rounding;
+    w.vector = atlas_q4_vector_rows(w.key, embed_dim, matrix_element) &&
+               atlas_q4_vector_rows(w.value, embed_dim, matrix_element);
+    return 0;
+}
+
+// Checks one row's spans and records its pointers at `slot`; `scratch` is the row's own scratch.
+bool ngram_row(const NgramShared& w, const void* streams_data, uint64_t streams_offset, const void* rows,
+               uint64_t rows_offset, void* history, uint64_t history_offset, float* scratch, void* output,
+               uint64_t output_offset, NgramRows& table, uint32_t slot) {
+    const uint64_t width = w.streams * w.hidden;
+    if (!atlas_q4_valid_span(streams_data, streams_offset, width, 4u) ||
+        !atlas_q4_valid_span(rows, rows_offset, w.embed_dim, 4u) ||
+        !atlas_q4_valid_span(history, history_offset, (w.kernel - 1u) * w.dilation * width, 4u) ||
+        !atlas_q4_valid_span(output, output_offset, width, 4u)) {
+        return false;
+    }
+    table.rows[slot] = atlas_input_at(rows, rows_offset);
+    table.streams[slot] = atlas_input_at(streams_data, streams_offset);
+    table.history[slot] = atlas_output_at(history, history_offset);
+    table.scratch[slot] = scratch;
+    table.output[slot] = atlas_output_at(output, output_offset);
+    return true;
+}
+
+// The three launches of `used` rows: projections, the stream-wide tail, then the conv.
+int32_t launch_ngram(const NgramShared& w, const NgramRows& table, uint32_t used) {
+    const uint64_t width = w.streams * w.hidden;
+    const dim3 grid(atlas_q4_grid(width + w.hidden, kProjectionThreads), used);
     const int32_t status =
-        dtype == 2u ? ATLAS_HIP_LAUNCH(ngram_projection<2u>, grid, dim3(kProjectionThreads), 0, nullptr, rows_data,
-                                       key_weights, value_weights, width, hidden, embed_dim, bf16_rounding, vector, out,
-                                       value_scratch)
-                    : ATLAS_HIP_LAUNCH(ngram_projection<1u>, grid, dim3(kProjectionThreads), 0, nullptr, rows_data,
-                                       key_weights, value_weights, width, hidden, embed_dim, bf16_rounding, vector, out,
-                                       value_scratch);
+        w.key_scales != nullptr
+            ? ATLAS_HIP_LAUNCH(ngram_projection_int8,
+                               dim3(atlas_q4_grid(width + w.hidden, kParallelBlock / kSummationLanes), used),
+                               dim3(kParallelBlock), 0, nullptr, table, w.key, w.key_scales, w.value, w.value_scales,
+                               width, w.hidden, w.embed_dim, w.bf16, w.vector)
+        : w.dtype == 2u ? ATLAS_HIP_LAUNCH(ngram_projection<2u>, grid, dim3(kProjectionThreads), 0, nullptr, table,
+                                           w.key, w.value, width, w.hidden, w.embed_dim, w.bf16, w.vector)
+                        : ATLAS_HIP_LAUNCH(ngram_projection<1u>, grid, dim3(kProjectionThreads), 0, nullptr, table,
+                                           w.key, w.value, width, w.hidden, w.embed_dim, w.bf16, w.vector);
     if (status != 0) return status;
-    const float* streams_input = atlas_input_at(streams_data, streams_offset);
-    float* history_data = atlas_output_at(history, history_offset);
-    const int32_t tail = ATLAS_HIP_LAUNCH(ngram_tail, dim3(1), dim3(kTailThreads), 0, nullptr, streams_input,
-                                          atlas_bytes_at(norm_key, norm_key_offset),
-                                          atlas_bytes_at(norm_query, norm_query_offset), streams, hidden, epsilon,
-                                          gate_scale, dtype, bf16_rounding, value_scratch, out);
+    const int32_t tail = ATLAS_HIP_LAUNCH(ngram_tail, dim3(used), dim3(kTailThreads), 0, nullptr, table, w.norm_key,
+                                          w.norm_query, w.streams, w.hidden, w.epsilon, w.gate_scale, w.dtype, w.bf16);
     if (tail != 0) return tail;
-    return ATLAS_HIP_LAUNCH(ngram_conv, dim3(atlas_q4_grid(width, atlas_q4_threads)), dim3(atlas_q4_threads), 0,
-                            nullptr, value_scratch + hidden, atlas_bytes_at(norm_conv, norm_conv_offset),
-                            atlas_bytes_at(conv, conv_offset), width, hidden, kernel, dilation, dtype, bf16_rounding,
-                            history_data, out);
+    return ATLAS_HIP_LAUNCH(ngram_conv, dim3(atlas_q4_grid(width, atlas_q4_threads), used), dim3(atlas_q4_threads), 0,
+                            nullptr, table, w.norm_conv, w.conv, width, w.hidden, w.kernel, w.dilation, w.dtype, w.bf16);
+}
+}  // namespace
+
+extern "C" int32_t atlas_hip_ngram_embedding_v1(
+    const void* streams_data, uint64_t streams_offset, const void* rows, uint64_t rows_offset, const void* key,
+    uint64_t key_offset, const void* value, uint64_t value_offset, const void* key_scales, uint64_t key_scales_offset,
+    const void* value_scales, uint64_t value_scales_offset, const void* norm_key, uint64_t norm_key_offset,
+    const void* norm_query, uint64_t norm_query_offset, const void* norm_conv, uint64_t norm_conv_offset,
+    const void* conv, uint64_t conv_offset, uint64_t streams, uint64_t hidden, uint64_t embed_dim, uint64_t kernel,
+    uint64_t dilation, float epsilon, float gate_scale, uint32_t dtype, uint32_t bf16_rounding, void* history,
+    uint64_t history_offset, void* scratch, uint64_t scratch_bytes, void* output, uint64_t output_offset) {
+    NgramShared w = {};
+    const int32_t shared = ngram_shared(key, key_offset, value, value_offset, key_scales, key_scales_offset,
+                                        value_scales, value_scales_offset, norm_key, norm_key_offset, norm_query,
+                                        norm_query_offset, norm_conv, norm_conv_offset, conv, conv_offset, streams,
+                                        hidden, embed_dim, kernel, dilation, epsilon, gate_scale, dtype, bf16_rounding, w);
+    if (shared != 0) return shared;
+    NgramRows table = {};
+    if (scratch == nullptr || hidden + streams > scratch_bytes / 4u ||
+        !ngram_row(w, streams_data, streams_offset, rows, rows_offset, history, history_offset,
+                   static_cast<float*>(scratch), output, output_offset, table, 0u)) {
+        return atlas_q4_invalid();
+    }
+    return launch_ngram(w, table, 1u);
+}
+
+// `atlas_hip_ngram_embedding_v1` of `count` tokens with the same weights, up to kNgramRowsMax per launch;
+// row `n` reads `streams_data[n]` and `rows[n]` and updates `histories[n]` and `outputs[n]`.
+extern "C" int32_t atlas_hip_ngram_embedding_rows_v1(
+    const void* const* streams_data, const uint64_t* streams_offsets, const void* const* rows,
+    const uint64_t* rows_offsets, uint32_t count, const void* key, uint64_t key_offset, const void* value,
+    uint64_t value_offset, const void* key_scales, uint64_t key_scales_offset, const void* value_scales,
+    uint64_t value_scales_offset, const void* norm_key, uint64_t norm_key_offset, const void* norm_query,
+    uint64_t norm_query_offset, const void* norm_conv, uint64_t norm_conv_offset, const void* conv,
+    uint64_t conv_offset, uint64_t streams, uint64_t hidden, uint64_t embed_dim, uint64_t kernel, uint64_t dilation,
+    float epsilon, float gate_scale, uint32_t dtype, uint32_t bf16_rounding, void* const* histories,
+    const uint64_t* history_offsets, void* scratch, uint64_t scratch_bytes, void* const* outputs,
+    const uint64_t* output_offsets) {
+    if (streams_data == nullptr || streams_offsets == nullptr || rows == nullptr || rows_offsets == nullptr ||
+        histories == nullptr || history_offsets == nullptr || outputs == nullptr || output_offsets == nullptr ||
+        count == 0u || scratch == nullptr) {
+        return atlas_q4_invalid();
+    }
+    NgramShared w = {};
+    const int32_t shared = ngram_shared(key, key_offset, value, value_offset, key_scales, key_scales_offset,
+                                        value_scales, value_scales_offset, norm_key, norm_key_offset, norm_query,
+                                        norm_query_offset, norm_conv, norm_conv_offset, conv, conv_offset, streams,
+                                        hidden, embed_dim, kernel, dilation, epsilon, gate_scale, dtype, bf16_rounding, w);
+    if (shared != 0) return shared;
+    const uint64_t per_row = hidden + streams;
+    const uint32_t most = count < kNgramRowsMax ? count : kNgramRowsMax;
+    if (per_row * most > scratch_bytes / 4u) return atlas_q4_invalid();
+    for (uint32_t start = 0; start < count; start += kNgramRowsMax) {
+        const uint32_t used = count - start < kNgramRowsMax ? count - start : kNgramRowsMax;
+        NgramRows table = {};
+        for (uint32_t u = 0; u < used; ++u) {
+            const uint32_t n = start + u;
+            if (!ngram_row(w, streams_data[n], streams_offsets[n], rows[n], rows_offsets[n], histories[n],
+                           history_offsets[n], static_cast<float*>(scratch) + u * per_row, outputs[n],
+                           output_offsets[n], table, u)) {
+                return atlas_q4_invalid();
+            }
+        }
+        const int32_t status = launch_ngram(w, table, used);
+        if (status != 0) return status;
+    }
+    return 0;
 }

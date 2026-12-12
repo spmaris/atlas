@@ -136,6 +136,8 @@ pub enum CliError {
     ReportRunCountMismatch { base: usize, new: usize },
     #[error("generated tokens differ in runs {runs:?}")]
     TokensDiffer { runs: Vec<usize> },
+    #[error("streams {streams:?} diverged from their alone runs")]
+    StreamsDiverge { streams: Vec<usize> },
     #[error("could not bind {address}")]
     ServeBind {
         address: String,
@@ -148,4 +150,6 @@ pub enum CliError {
     ServeThread(#[source] io::Error),
     #[error("the model thread stopped unexpectedly")]
     ServeWorkerStopped,
+    #[error("--streams above 1 needs a Qwen4 checkpoint, but this one is {family}")]
+    ServeStreamsUnsupported { family: &'static str },
 }

@@ -3,19 +3,33 @@ use std::time::Instant;
 
 use atlas_backend::ModelBackend;
 use atlas_core::{
-    ExecutionContext, ExecutionTraceId, OperationKind, TokenId, TokenPosition, WeightGroupId,
+    ExecutionContext, ExecutionTraceId, Operation, OperationKind, StoredDType, TensorId, TokenId,
+    TokenPosition, WeightGroupId,
 };
 
+use super::gather::Picked;
 use super::kernels::step;
 use super::lifecycle::need;
-use super::row::{Row, Shared};
-use super::state::Qwen4State;
+use super::reads::Reads;
+use super::row::{Lane, Row, Shared};
+use super::state::{Qwen4State, Scratch};
 use crate::observability::add_elapsed;
+use crate::runtime::payload_readers::ReadJob;
 use crate::runtime::weight_eviction::Tier;
 use crate::{
     PreparationMeasurements, Qwen4StateMismatch, Runtime, RuntimeError, TokenExecution,
     WeightSource,
 };
+
+/// An embedding row read queued at the start of the step, with what the
+/// embedding operation needs from the table.
+pub(super) struct PendingEmbedding {
+    reads: Reads,
+    group: WeightGroupId,
+    tensor: TensorId,
+    hidden: u64,
+    dtype: StoredDType,
+}
 
 impl<B: ModelBackend> Runtime<B> {
     /// Makes `group` device resident and records the tier it came from and
@@ -75,13 +89,12 @@ impl<B: ModelBackend> Runtime<B> {
         self.qwen4_ensure(*expert, operation, execution, measured)
     }
 
-    /// The checkpoint bytes of the embedding row of `token` and the table
-    /// geometry `(row bytes, vocabulary, dtype)`.
-    pub(super) fn qwen4_embedding_row(
+    /// The read of the embedding row of `token` and the table geometry.
+    fn embedding_job(
         &self,
         group: WeightGroupId,
         token: TokenId,
-    ) -> Result<(Vec<u8>, u64, u64, atlas_core::StoredDType), RuntimeError> {
+    ) -> Result<(ReadJob, TensorId, u64, StoredDType), RuntimeError> {
         let expected = need(self.weights.expected_groups.get(&group))?;
         let tensor = need(expected.tensors.first())?;
         let (vocabulary, hidden) = match tensor.shape.as_slice() {
@@ -92,21 +105,85 @@ impl<B: ModelBackend> Runtime<B> {
             return Err(RuntimeError::EmbeddingTokenOutOfBounds { token, vocabulary });
         }
         let row_bytes = tensor.byte_len / vocabulary;
-        let offset = tensor.byte_offset + token.value() * row_bytes;
+        let job = ReadJob {
+            name: tensor.logical_name.clone(),
+            tensor_byte_len: tensor.tensor_byte_len,
+            byte_offset: tensor.byte_offset + token.value() * row_bytes,
+            byte_len: row_bytes,
+            shape: vec![1, hidden],
+            buffer: None,
+        };
+        Ok((job, tensor.id, hidden, tensor.stored_dtype))
+    }
+
+    /// The checkpoint bytes of the embedding row of `token` and the table
+    /// geometry `(row bytes, hidden, vocabulary, dtype)`.
+    pub(super) fn qwen4_embedding_row(
+        &self,
+        group: WeightGroupId,
+        token: TokenId,
+    ) -> Result<(Vec<u8>, u64, StoredDType), RuntimeError> {
+        let (job, tensor, hidden, dtype) = self.embedding_job(group, token)?;
         match self.payloads.checkpoint.read_tensor_range_exact(
-            &tensor.logical_name,
-            tensor.tensor_byte_len,
-            offset,
-            row_bytes,
+            &job.name,
+            job.tensor_byte_len,
+            job.byte_offset,
+            job.byte_len,
         ) {
-            Ok(row) => Ok((row, hidden, vocabulary, tensor.stored_dtype)),
+            Ok(row) => Ok((row, hidden, dtype)),
             Err(source) => Err(RuntimeError::Checkpoint {
                 group,
-                tensor: tensor.id,
+                tensor,
                 source,
             }),
         }
     }
+
+    /// Queues the embedding row read of `token`; `None` when the row cannot be
+    /// described, which the synchronous read then reports.
+    fn start_embedding_read(
+        &mut self,
+        operations: &[Operation],
+        token: TokenId,
+    ) -> Option<PendingEmbedding> {
+        let group = operations
+            .iter()
+            .find(|operation| matches!(operation.kind(), OperationKind::Embedding))?
+            .required_weight_groups()
+            .next()?;
+        let (job, tensor, hidden, dtype) = self.embedding_job(group, token).ok()?;
+        let reads = Reads::start(&mut self.payloads.readers, vec![job]);
+        Some(PendingEmbedding {
+            reads,
+            group,
+            tensor,
+            hidden,
+            dtype,
+        })
+    }
+
+    /// The embedding row bytes, hidden size and dtype of a queued read.
+    pub(super) fn embedding_wait(
+        &self,
+        pending: PendingEmbedding,
+    ) -> Result<(Vec<u8>, u64, StoredDType), RuntimeError> {
+        let PendingEmbedding {
+            reads,
+            group,
+            tensor,
+            hidden,
+            dtype,
+        } = pending;
+        let mut rows = reads.wait(&self.payloads.checkpoint, 1, |_, source| {
+            RuntimeError::Checkpoint {
+                group,
+                tensor,
+                source,
+            }
+        })?;
+        Ok((need(rows.pop())?, hidden, dtype))
+    }
+
     /// Runs one token through the plan on `state` and returns the next-token
     /// logits. `position` must equal `state.position()`; the state advances
     /// only on success. After an error the state must be discarded.
@@ -153,6 +230,16 @@ impl<B: ModelBackend> Runtime<B> {
         position: TokenPosition,
         state: &mut Qwen4State<B::Allocation>,
     ) -> Result<(), RuntimeError> {
+        let stop = Some(self.last_state_operation()? + 1);
+        let token = *need(tokens.first())?;
+        let execution = ExecutionContext::new(ExecutionTraceId::new(0), token, position);
+        let mut measured = TokenExecution::new(execution);
+        self.qwen4_walk(tokens, position, state, &mut measured, stop)
+            .map(|_| ())
+    }
+
+    /// The index of the last operation that carries state between tokens.
+    pub(super) fn last_state_operation(&self) -> Result<usize, RuntimeError> {
         let last = self.plan.operations().iter().rposition(|operation| {
             matches!(
                 operation.kind(),
@@ -161,12 +248,7 @@ impl<B: ModelBackend> Runtime<B> {
                     | OperationKind::NgramEmbedding { .. }
             )
         });
-        let stop = Some(last.ok_or(RuntimeError::ForwardContract)? + 1);
-        let token = *need(tokens.first())?;
-        let execution = ExecutionContext::new(ExecutionTraceId::new(0), token, position);
-        let mut measured = TokenExecution::new(execution);
-        self.qwen4_walk(tokens, position, state, &mut measured, stop)
-            .map(|_| ())
+        last.ok_or(RuntimeError::ForwardContract)
     }
 
     fn qwen4_walk(
@@ -194,9 +276,21 @@ impl<B: ModelBackend> Runtime<B> {
         }
         let mut rows: Vec<Row<B::Allocation>> = (state.position..)
             .zip(tokens)
-            .map(|(current, token)| Row::new(*token, current))
+            .map(|(current, token)| Row::new(*token, current, 0))
             .collect();
-        let result = self.qwen4_rows(&mut rows, state, measured, stop);
+        let Qwen4State {
+            capacity,
+            layers,
+            scratch,
+            ..
+        } = &mut *state;
+        let mut lanes = [Lane {
+            layers,
+            capacity: *capacity,
+        }];
+        let result = self
+            .qwen4_rows(&mut rows, &mut lanes, scratch, measured, stop)
+            .map(|mut logits| logits.pop().unwrap_or_default());
         for row in rows {
             row.release_into(&mut state.scratch);
         }
@@ -206,13 +300,38 @@ impl<B: ModelBackend> Runtime<B> {
         result
     }
 
-    fn qwen4_rows(
+    /// Runs every row through the operations before `stop` (all of them when
+    /// `None`); rows read and write their own lane's state, in row order, and
+    /// each row that reaches the language-model head returns its logits.
+    pub(super) fn qwen4_rows(
         &mut self,
         rows: &mut [Row<B::Allocation>],
-        state: &mut Qwen4State<B::Allocation>,
+        lanes: &mut [Lane<'_, B::Allocation>],
+        scratch: &mut Scratch<B::Allocation>,
         measured: &mut TokenExecution,
         stop: Option<usize>,
-    ) -> Result<Vec<f32>, RuntimeError> {
+    ) -> Result<Vec<Vec<f32>>, RuntimeError> {
+        match self.qwen4_rows_picked(rows, lanes, scratch, measured, stop, false)? {
+            Picked::Logits(logits) => Ok(logits),
+            Picked::Picks(_) => Err(RuntimeError::ForwardContract),
+        }
+    }
+
+    /// `qwen4_rows` that, with `greedy`, may leave several rows' logits on the
+    /// device at the language-model head and return their greedy picks.
+    pub(super) fn qwen4_rows_picked(
+        &mut self,
+        rows: &mut [Row<B::Allocation>],
+        lanes: &mut [Lane<'_, B::Allocation>],
+        scratch: &mut Scratch<B::Allocation>,
+        measured: &mut TokenExecution,
+        stop: Option<usize>,
+        greedy: bool,
+    ) -> Result<Picked, RuntimeError> {
+        // Router logits a stopped or failed walk left for its experts operation.
+        if let Some((stale, _)) = scratch.routed.take() {
+            scratch.put(stale);
+        }
         let plan = Arc::clone(&self.plan);
         let operations = plan.operations();
         let streams = need(
@@ -225,28 +344,50 @@ impl<B: ModelBackend> Runtime<B> {
             operations,
             streams,
             precision: plan.activation_precision(),
-            capacity: state.capacity,
+            capacity: 0,
             chunked: rows.len() > 1,
         };
-        let Qwen4State {
-            layers, scratch, ..
-        } = &mut *state;
         for row in rows.iter_mut() {
-            row.ngram_reads = step!(self.start_ngram_reads(operations, layers, row.token));
+            row.embedding_read = self.start_embedding_read(operations, row.token);
         }
-        for index in 0..stop.unwrap_or(operations.len()) {
-            step!(self.qwen4_rows_op(index, &shared, layers, scratch, rows, measured));
-            let mut logits = None;
+        for row in rows.iter_mut() {
+            let lane = lanes
+                .get_mut(row.stream)
+                .ok_or(RuntimeError::ForwardContract)?;
+            row.ngram_reads = step!(self.start_ngram_reads(operations, lane.layers, row.token));
+        }
+        let walked = operations.iter().take(stop.unwrap_or(operations.len()));
+        for (index, operation) in walked.enumerate() {
+            if rows.len() > 1 && matches!(operation.kind(), OperationKind::LanguageModelHead) {
+                return self.qwen4_rows_head(index, &shared, scratch, rows, measured, greedy);
+            }
+            step!(self.qwen4_rows_op(index, &shared, lanes, scratch, rows, measured));
+            step!(self.qwen4_rows_ngram(index, &shared, lanes, scratch, rows, measured));
+            step!(self.qwen4_rows_experts(index, &shared, scratch, rows, measured));
+            step!(self.qwen4_rows_tail(index, &shared, scratch, rows));
+            let mut logits = Vec::new();
             for row in rows.iter_mut() {
-                logits = step!(self.qwen4_row_op(index, &shared, layers, scratch, row, measured));
+                let lane = lanes
+                    .get_mut(row.stream)
+                    .ok_or(RuntimeError::ForwardContract)?;
+                let shared = Shared {
+                    capacity: lane.capacity,
+                    ..shared
+                };
+                let layers = &mut *lane.layers;
+                if let Some(out) =
+                    step!(self.qwen4_row_op(index, &shared, layers, scratch, row, measured))
+                {
+                    logits.push(out);
+                }
             }
             step!(self.qwen4_rows_post(index, &shared, scratch, rows));
-            if let Some(logits) = logits {
-                return Ok(logits);
+            if !logits.is_empty() {
+                return Ok(Picked::Logits(logits));
             }
         }
         match stop {
-            Some(_) => Ok(Vec::new()),
+            Some(_) => Ok(Picked::Logits(Vec::new())),
             None => Err(RuntimeError::ForwardContract),
         }
     }

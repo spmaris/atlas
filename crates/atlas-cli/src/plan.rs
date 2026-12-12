@@ -6,7 +6,9 @@ use atlas_checkpoint::CheckpointIndex;
 use atlas_models::{
     ModelAdapter,
     deepseek_v4::{DeepSeekV4FlashAdapter, DeepSeekV4FlashConfig},
-    qwen4::{Qwen4Adapter, Qwen4Config, Qwen4ExpertFormat, weight_summary_for},
+    qwen4::{
+        Qwen4Adapter, Qwen4Config, Qwen4DenseInt8, Qwen4ExpertFormat, weight_summary_with_int8,
+    },
     synthetic::{SyntheticMoeAdapter, SyntheticMoeConfig},
 };
 use atlas_runtime::{HostStoreCapacity, Runtime, RuntimeDeviceCapacity};
@@ -56,10 +58,14 @@ pub(crate) fn run(
                 Ok(value) => value,
                 Err(source) => return Err(CliError::Model(source)),
             };
+            let int8 = match Qwen4DenseInt8::detect(&config, &index) {
+                Ok(value) => value,
+                Err(source) => return Err(CliError::Model(source)),
+            };
             if let Err(error) = emit_runtime(inspection_runtime(plan, index)) {
                 return Err(error);
             }
-            emit_qwen4_capacity(&config, path)
+            emit_qwen4_capacity(&config, path, &int8)
         }
         ModelChoice::Deepseek => {
             let config = match config_path {
@@ -181,12 +187,16 @@ const fn exclusion_reason_name(reason: atlas_core::PlanExclusionReason) -> &'sta
 }
 
 /// Byte totals the capacity planner of a Qwen4 chat will start from.
-fn emit_qwen4_capacity(config: &Qwen4Config, root: &Path) -> Result<(), CliError> {
+fn emit_qwen4_capacity(
+    config: &Qwen4Config,
+    root: &Path,
+    int8: &Qwen4DenseInt8,
+) -> Result<(), CliError> {
     let format = match Qwen4ExpertFormat::detect(root) {
         Ok(value) => value,
         Err(source) => return Err(CliError::Model(source)),
     };
-    let summary = match weight_summary_for(config, format) {
+    let summary = match weight_summary_with_int8(config, format, int8) {
         Ok(value) => value,
         Err(source) => return Err(CliError::Model(source)),
     };

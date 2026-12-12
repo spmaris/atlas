@@ -22,7 +22,8 @@ use atlas_runtime::{
 };
 use atlas_testkit::ok;
 use atlas_testkit::qwen4_fixture::{
-    tiny_config_json, write_packed_qwen4_checkpoint, write_qwen4_checkpoint,
+    tiny_config_json, write_int8_qwen4_checkpoint, write_packed_qwen4_checkpoint,
+    write_qwen4_checkpoint,
 };
 
 const PROMPT: [u64; 4] = [3, 7, 1, 12];
@@ -41,6 +42,20 @@ pub(super) struct Fixture {
 pub(super) fn fixture(json: &serde_json::Value) -> Fixture {
     let directory = ok(tempfile::tempdir());
     ok(write_qwen4_checkpoint(directory.path(), json));
+    Fixture {
+        root: directory.path().to_path_buf(),
+        _directory: directory,
+    }
+}
+
+/// The tiny model whose dense matrices named by `only` (all when empty) are int8.
+fn int8_fixture(only: &[&str]) -> Fixture {
+    let directory = ok(tempfile::tempdir());
+    ok(write_int8_qwen4_checkpoint(
+        directory.path(),
+        &tiny_config_json(),
+        only,
+    ));
     Fixture {
         root: directory.path().to_path_buf(),
         _directory: directory,
@@ -157,6 +172,41 @@ fn runtime_logits_equal_the_oracle_in_bf16() {
 #[test]
 fn packed_experts_logits_equal_the_oracle_in_bf16() {
     runtime_logits_equal_the_oracle(&packed_fixture());
+}
+
+#[test]
+fn int8_dense_logits_equal_the_oracle_in_bf16() {
+    runtime_logits_equal_the_oracle(&int8_fixture(&[]));
+}
+
+#[test]
+fn int8_subsets_logits_equal_the_oracle_in_bf16() {
+    for only in [
+        &["lm_head"][..],
+        &["linear_attn", "self_attn"],
+        &["input_mix_weight", "key_proj", "value_proj"],
+        &["mlp.gate", "shared_expert."],
+        &["in_proj_qkv", "q_proj"],
+    ] {
+        runtime_logits_equal_the_oracle(&int8_fixture(only));
+    }
+}
+
+#[test]
+fn int8_generation_equals_the_token_loop_bit_for_bit() {
+    let f = int8_fixture(&[]);
+    let (mut runtime, _) = runtime(&f.root, BIG, ReferenceFaultPlan::new());
+    let (_, logits) = token_loop(&mut runtime, ROWS);
+    let outcome = generated(&mut runtime);
+    assert_eq!(outcome.steps().len(), NEW_TOKENS as usize);
+    for (index, step) in outcome.steps().iter().enumerate() {
+        let expected = &logits[PROMPT.len() - 1 + index];
+        assert_eq!(
+            step.logits_digest(),
+            logits_digest(expected),
+            "step {index}"
+        );
+    }
 }
 
 fn runtime_logits_equal_the_oracle(f: &Fixture) {

@@ -29,8 +29,8 @@ impl NgramEmbeddingExecutionBackend for ReferenceDeviceMemory {
             (Err(e), _) | (_, Err(e)) => return Err(e),
         };
         let (key, value) = match (
-            read_weights(&weights.key, dtype),
-            read_weights(&weights.value, dtype),
+            read_matrix(&weights.key, weights.key_scale.as_ref(), dtype),
+            read_matrix(&weights.value, weights.value_scale.as_ref(), dtype),
         ) {
             (Ok(k), Ok(v)) => (k, v),
             (Err(e), _) | (_, Err(e)) => return Err(e),

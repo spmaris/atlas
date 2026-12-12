@@ -1,28 +1,29 @@
 use atlas_backend::{
     ModelBackend, NgramEmbeddingGeometry, NgramEmbeddingWeights, NgramHashTables, ngram_row_indices,
 };
-use std::sync::mpsc::Receiver;
-
 use atlas_core::{
     NgramEmbeddingPlan, Operation, OperationKind, TensorId, TensorRole, TokenId, WeightGroupId,
 };
 
 use super::kernels::{Kernels, Site, bk, step, undo, undo_bk, view, view_mut};
+use super::reads::Reads;
 use super::state::LayerState;
-use crate::runtime::payload_readers::{PayloadRead, ReadJob};
+use crate::runtime::payload_readers::ReadJob;
 use crate::{Runtime, RuntimeError};
 
-impl<B: ModelBackend> Kernels<'_, B> {
-    /// Adds the n-gram embedding of the token to every stream: the kernel
-    /// result is a rounded add to `streams`, returned as a new bundle.
-    pub(super) fn ngram(
-        &mut self,
+impl<'a, B: ModelBackend> Kernels<'a, B> {
+    /// The resident weights and the geometry of one layer's n-gram embedding.
+    pub(super) fn ngram_weights(
+        &self,
         group: WeightGroupId,
         plan: &NgramEmbeddingPlan,
-        streams: &B::Allocation,
-        rows: &B::Allocation,
-        history: &mut B::Allocation,
-    ) -> Result<B::Allocation, RuntimeError> {
+    ) -> Result<
+        (
+            NgramEmbeddingWeights<'a, B::Allocation>,
+            NgramEmbeddingGeometry,
+        ),
+        RuntimeError,
+    > {
         let key = step!(self.weight(group, TensorRole::NgramKeyProjectionWeight));
         let value = step!(self.weight(group, TensorRole::NgramValueProjectionWeight));
         let norm_key = step!(self.weight(group, TensorRole::NgramKeyNormalization));
@@ -40,20 +41,36 @@ impl<B: ModelBackend> Kernels<'_, B> {
                 u64::from(plan.dilation()),
                 plan.epsilon(),
                 self.precision,
-                key.dtype,
+                norm_key.dtype,
             )
         );
-        let features = plan.stream_features();
-        let mut embedding = step!(self.take(Site::Stream, features * 4));
-        let mut held = Vec::new();
         let weights = NgramEmbeddingWeights {
             key: key.view,
+            key_scale: key.scales,
             value: value.view,
+            value_scale: value.scales,
             norm_key: norm_key.view,
             norm_query: norm_query.view,
             norm_conv: norm_conv.view,
             conv: conv.view,
         };
+        Ok((weights, geometry))
+    }
+
+    /// Adds the n-gram embedding of the token to every stream: the kernel
+    /// result is a rounded add to `streams`, returned as a new bundle.
+    pub(super) fn ngram(
+        &mut self,
+        group: WeightGroupId,
+        plan: &NgramEmbeddingPlan,
+        streams: &B::Allocation,
+        rows: &B::Allocation,
+        history: &mut B::Allocation,
+    ) -> Result<B::Allocation, RuntimeError> {
+        let (weights, geometry) = step!(self.ngram_weights(group, plan));
+        let features = plan.stream_features();
+        let mut embedding = step!(self.take(Site::Stream, features * 4));
+        let mut held = Vec::new();
         let sv = undo!(self, held + embedding, view(Site::Stream, self.op, streams));
         let rv = undo!(self, held + embedding, view(Site::Stream, self.op, rows));
         let hv = undo!(
@@ -73,46 +90,13 @@ impl<B: ModelBackend> Kernels<'_, B> {
             self.memory
                 .execute_ngram_embedding(sv, rv, weights, geometry, hv, ov)
         );
-        let mut out = undo!(
-            self,
-            held + embedding,
-            self.take(Site::Stream, features * 4)
-        );
-        let sv = undo!(
-            self,
-            held + embedding + out,
-            view(Site::Stream, self.op, streams)
-        );
-        let ev = undo!(
-            self,
-            held + embedding + out,
-            view(Site::Stream, self.op, &embedding)
-        );
-        let ov = undo!(
-            self,
-            held + embedding + out,
-            view_mut(Site::Stream, self.op, &mut out)
-        );
-        undo_bk!(
-            self,
-            held + embedding + out,
-            Site::Stream,
-            self.memory
-                .execute_rounded_add(sv, ev, features, self.precision, ov)
-        );
-        self.put(embedding);
-        Ok(out)
+        self.ngram_add(streams, embedding)
     }
 }
 
 pub(super) struct PendingNgramRows {
     reads: Reads,
     tensors: Vec<TensorId>,
-}
-
-enum Reads {
-    Queued(Receiver<(usize, PayloadRead)>),
-    Serial(Vec<ReadJob>),
 }
 
 impl<B: ModelBackend> Runtime<B> {
@@ -190,10 +174,7 @@ impl<B: ModelBackend> Runtime<B> {
             });
             tensors.push(tensor);
         }
-        let reads = match self.payloads.readers.submit(jobs) {
-            Ok(receiver) => Reads::Queued(receiver),
-            Err(jobs) => Reads::Serial(jobs),
-        };
+        let reads = Reads::start(&mut self.payloads.readers, jobs);
         Ok(PendingNgramRows { reads, tensors })
     }
 
@@ -212,44 +193,7 @@ impl<B: ModelBackend> Runtime<B> {
             },
             None => RuntimeError::ForwardContract,
         };
-        let mut rows: Vec<Vec<u8>> = vec![Vec::new(); tensors.len()];
-        match reads {
-            Reads::Queued(receiver) => {
-                let mut seen = vec![false; tensors.len()];
-                for _ in 0..tensors.len() {
-                    let Ok((index, read)) = receiver.recv() else {
-                        return Err(RuntimeError::ForwardContract);
-                    };
-                    let (Some(slot), Some(done)) = (rows.get_mut(index), seen.get_mut(index))
-                    else {
-                        return Err(RuntimeError::ForwardContract);
-                    };
-                    match read {
-                        Ok((payload, _)) => *slot = payload.bytes().to_vec(),
-                        Err(source) => return Err(checkpoint_error(index, source)),
-                    }
-                    *done = true;
-                }
-                if seen.contains(&false) {
-                    return Err(RuntimeError::ForwardContract);
-                }
-            }
-            Reads::Serial(jobs) => {
-                for (index, job) in jobs.iter().enumerate() {
-                    let read = self.payloads.checkpoint.read_tensor_range_exact(
-                        &job.name,
-                        job.tensor_byte_len,
-                        job.byte_offset,
-                        job.byte_len,
-                    );
-                    match (rows.get_mut(index), read) {
-                        (Some(slot), Ok(bytes)) => *slot = bytes,
-                        (_, Err(source)) => return Err(checkpoint_error(index, source)),
-                        (None, Ok(_)) => return Err(RuntimeError::ForwardContract),
-                    }
-                }
-            }
-        }
+        let rows = reads.wait(&self.payloads.checkpoint, tensors.len(), checkpoint_error)?;
         let mut out = Vec::new();
         for bytes in rows {
             let (pairs, _) = bytes.as_chunks::<2>();

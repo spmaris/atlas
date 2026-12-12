@@ -1,4 +1,4 @@
-use crate::{BackendError, DeviceAllocationView, DeviceMemoryBackend};
+use crate::{BackendError, DeviceAllocationView, DeviceMemoryBackend, GreedyPick, pick_greedy};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AsyncReadbackOperation {
@@ -7,6 +7,7 @@ pub enum AsyncReadbackOperation {
     Copy,
     EventRecord,
     EventSynchronize,
+    Argmax,
 }
 
 pub trait AsyncF32ReadbackBackend: DeviceMemoryBackend {
@@ -32,4 +33,50 @@ pub trait AsyncF32ReadbackBackend: DeviceMemoryBackend {
         pending: Self::Pending,
         output: &mut [f32],
     ) -> Result<(), BackendError>;
+
+    /// Like `finish_read_f32`, but returns the `count` begun values split into
+    /// consecutive rows of `row` values. `count` must be the begun count, a
+    /// multiple of `row`, and `row` must be non-zero.
+    fn finish_read_f32_rows(
+        &mut self,
+        pending: Self::Pending,
+        count: usize,
+        row: usize,
+    ) -> Result<Vec<Vec<f32>>, BackendError> {
+        if row == 0 || !count.is_multiple_of(row) {
+            return Err(BackendError::AsyncReadbackTicket);
+        }
+        let mut flat = Vec::new();
+        if let Err(source) = flat.try_reserve_exact(count) {
+            return Err(BackendError::HostBufferAllocationFailed {
+                byte_len: count as u64 * 4,
+                source,
+            });
+        }
+        flat.resize(count, 0.0);
+        match self.finish_read_f32(pending, &mut flat) {
+            Ok(()) => Ok(flat.chunks(row).map(<[f32]>::to_vec).collect()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The greedy pick of each of `rows` consecutive rows of `vocabulary` F32
+    /// logits at the start of `logits`, waiting for the device. Per row, the
+    /// lowest non-finite index with its bits, else the lowest index of the
+    /// maximum. This reads the logits back; a backend may reduce on the device.
+    fn greedy_rows(
+        &mut self,
+        logits: DeviceAllocationView<'_, Self::Allocation>,
+        vocabulary: usize,
+        rows: usize,
+    ) -> Result<Vec<GreedyPick>, BackendError> {
+        let count = vocabulary
+            .checked_mul(rows)
+            .ok_or(BackendError::AsyncReadbackTicket)?;
+        let pending = self.begin_read_f32(logits, count)?;
+        let all = self.finish_read_f32_rows(pending, count, vocabulary)?;
+        all.iter()
+            .map(|row| pick_greedy(row).ok_or(BackendError::AsyncReadbackTicket))
+            .collect()
+    }
 }

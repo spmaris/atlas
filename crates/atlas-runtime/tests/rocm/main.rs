@@ -23,5 +23,7 @@ mod qwen4_q4;
 mod qwen4_quality;
 mod qwen4_reuse;
 mod qwen4_reuse_real;
+mod qwen4_streams;
+mod qwen4_streams_real;
 mod window_only_generation;
 mod window_only_prompt;

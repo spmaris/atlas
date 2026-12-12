@@ -1,7 +1,7 @@
 use atlas_core::Summation;
 
 use super::norm::rms_norm;
-use super::{Rounding, Weights, matvec, sigmoid, silu};
+use super::{Matrix, Rounding, Weights, matvec, sigmoid, silu};
 
 #[derive(Clone, Copy)]
 pub(crate) struct HyperDims {
@@ -21,8 +21,8 @@ pub(crate) fn mix(
     dims: HyperDims,
     x: &[f32],
     norm: &[f32],
-    down: Weights<'_>,
-    up: Weights<'_>,
+    down: Matrix<'_>,
+    up: Matrix<'_>,
     inject: Option<Weights<'_>>,
     rounding: Rounding,
     summation: Summation,

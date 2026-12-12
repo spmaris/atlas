@@ -27,6 +27,17 @@ pub enum GenerationError {
     },
     #[error("KV caches need {requested} bytes but only {available} bytes are available")]
     KvCapacity { requested: u64, available: u64 },
+    #[error(
+        "{streams} sequences of {rows} rows need {requested} bytes but only {available} bytes \
+         are available; {fit} sequences of that context fit"
+    )]
+    StreamCapacity {
+        streams: u64,
+        rows: u64,
+        requested: u64,
+        available: u64,
+        fit: u64,
+    },
     #[error("the sequence needs {rows} rows but the model attends over at most {limit}")]
     ContextLimit { rows: u64, limit: u64 },
     #[error("generation accounting overflowed while summing {quantity}")]

@@ -76,6 +76,8 @@ pub enum TensorRole {
     NgramMultipliers,
     NgramHeadVocabularySizes,
     NgramHeadOffsets,
+    /// One F32 scale per row of an I8 dense matrix.
+    RowScale,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

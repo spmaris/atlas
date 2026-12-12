@@ -42,7 +42,19 @@ pub fn decode_bf16(bytes: &[u8]) -> Vec<u16> {
     pairs.iter().map(|b| u16::from_le_bytes(*b)).collect()
 }
 
+/// A dense matrix: the int8 form when `{base}.qweight` is an I8 tensor in the
+/// index (`name` is `{base}.weight`), else the bf16 `name` tensor.
 pub fn load_mat(ck: &Checkpoint, name: &str, rows: usize, cols: usize) -> Result<Mat, OracleError> {
+    if let Some(base) = name.strip_suffix(".weight") {
+        let qweight = format!("{base}.qweight");
+        let is_int8 = match ck.info(&qweight) {
+            Ok(info) => info.dtype == "I8",
+            Err(_) => false,
+        };
+        if is_int8 {
+            return load_int8_mat(ck, base, rows, cols);
+        }
+    }
     ck.expect(name, &["BF16"], &[rows, cols])?;
     let total = rows * cols * 2;
     let mut data = Vec::with_capacity(rows * cols);
@@ -53,6 +65,34 @@ pub fn load_mat(ck: &Checkpoint, name: &str, rows: usize, cols: usize) -> Result
         offset += len;
     }
     Ok(Mat::new(rows, cols, data))
+}
+
+fn load_int8_mat(
+    ck: &Checkpoint,
+    base: &str,
+    rows: usize,
+    cols: usize,
+) -> Result<Mat, OracleError> {
+    let qweight = format!("{base}.qweight");
+    let scales = format!("{base}.scales");
+    ck.expect(&qweight, &["I8"], &[rows, cols])?;
+    ck.expect(&scales, &["F32"], &[rows])?;
+    let total = rows * cols;
+    let mut codes: Vec<i8> = Vec::with_capacity(total);
+    let mut offset = 0;
+    while offset < total {
+        let len = CHUNK_BYTES.min(total - offset);
+        codes.extend(
+            ck.read(&qweight, offset as u64, len)?
+                .iter()
+                .map(|b| *b as i8),
+        );
+        offset += len;
+    }
+    let bytes = ck.read_all(&scales)?;
+    let (quads, _) = bytes.as_chunks::<4>();
+    let scales = quads.iter().map(|b| f32::from_le_bytes(*b)).collect();
+    Ok(Mat::new_int8(rows, cols, codes, scales))
 }
 
 /// A whole small tensor as f32 (BF16 or F32 on disk).

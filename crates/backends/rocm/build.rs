@@ -15,6 +15,7 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_hip_math.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_hip_block_dot.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_hip_launch.h".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_hip_flow.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_hip_profile.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_hip_helpers.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_embedding.hip".to_owned(),
@@ -31,16 +32,30 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_overlapped_compressor_pool.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_indexer.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_row_gather.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_argmax_rows.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_common.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_tiled.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_parallel.h".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_linear_group.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_linear.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_linear_routed.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_linear_rows.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_linear_rows16.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_e2m1.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_e2m1.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_experts.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_experts_rows.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_experts_rows.h".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_route.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_route.h".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_experts_routed.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_experts_wide.h".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_glu_rows.inc".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_wave_rows.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_hyper.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_hyper_parallel.inc".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_hyper_chain.inc".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_hyper_plain.inc".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_gdn.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_attention.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_head.h".to_owned(),
@@ -84,10 +99,16 @@ fn main() {
         .file("native/atlas_overlapped_compressor_pool.hip")
         .file("native/atlas_indexer.hip")
         .file("native/atlas_row_gather.hip")
+        .file("native/atlas_argmax_rows.hip")
         .file("native/atlas_qwen4_linear.hip")
+        .file("native/atlas_qwen4_linear_routed.hip")
         .file("native/atlas_qwen4_linear_rows.hip")
+        .file("native/atlas_qwen4_linear_rows16.hip")
         .file("native/atlas_qwen4_e2m1.hip")
         .file("native/atlas_qwen4_experts.hip")
+        .file("native/atlas_qwen4_experts_rows.hip")
+        .file("native/atlas_qwen4_route.hip")
+        .file("native/atlas_qwen4_experts_routed.hip")
         .file("native/atlas_qwen4_hyper.hip")
         .file("native/atlas_qwen4_gdn.hip")
         .file("native/atlas_qwen4_attention.hip")

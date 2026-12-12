@@ -23,6 +23,7 @@ pub(crate) use linear::matvec;
 pub(crate) use ngram::{NgramDims, NgramParams, ngram_embedding_token};
 pub(crate) use summation::ordered_sum;
 
+use atlas_backend::BackendError;
 use atlas_core::StoredDType;
 
 use crate::quantization::bf16_round;
@@ -86,10 +87,13 @@ pub(crate) struct Weights<'a> {
 }
 
 impl<'a> Weights<'a> {
-    pub(crate) fn new(bytes: &'a [u8], dtype: StoredDType) -> Self {
-        Self {
-            bytes,
-            bf16: dtype == StoredDType::Bf16,
+    pub(crate) fn new(bytes: &'a [u8], dtype: StoredDType) -> Result<Self, BackendError> {
+        match dtype {
+            StoredDType::F32 => Ok(Self { bytes, bf16: false }),
+            StoredDType::Bf16 => Ok(Self { bytes, bf16: true }),
+            _ => Err(BackendError::UnsupportedLinearDType {
+                stored_dtype: dtype,
+            }),
         }
     }
 
@@ -114,5 +118,44 @@ impl<'a> Weights<'a> {
 
     pub(crate) fn to_vec(self) -> Vec<f32> {
         (0..self.len()).map(|i| self.at(i)).collect()
+    }
+}
+
+/// A dense `[rows, cols]` matrix: stored floats, or I8 codes (row-major) with
+/// one little-endian F32 scale per row, `w[n][k] = scales[n] * codes[n][k]`.
+#[derive(Clone, Copy)]
+pub(crate) enum Matrix<'a> {
+    Float(Weights<'a>),
+    Int8 { codes: &'a [u8], scales: &'a [u8] },
+}
+
+impl<'a> From<Weights<'a>> for Matrix<'a> {
+    fn from(weights: Weights<'a>) -> Self {
+        Self::Float(weights)
+    }
+}
+
+impl<'a> Matrix<'a> {
+    pub(crate) const fn int8(codes: &'a [u8], scales: &'a [u8]) -> Self {
+        Self::Int8 { codes, scales }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Weights;
+    use atlas_backend::BackendError;
+    use atlas_core::StoredDType;
+
+    #[test]
+    fn weights_accept_only_float_dtypes() {
+        assert!(Weights::new(&[0; 4], StoredDType::F32).is_ok());
+        assert!(Weights::new(&[0; 4], StoredDType::Bf16).is_ok());
+        for dtype in [StoredDType::I8, StoredDType::U8] {
+            assert!(matches!(
+                Weights::new(&[0; 4], dtype),
+                Err(BackendError::UnsupportedLinearDType { stored_dtype }) if stored_dtype == dtype
+            ));
+        }
     }
 }

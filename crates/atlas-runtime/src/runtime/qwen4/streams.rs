@@ -1,0 +1,334 @@
+//! Several Qwen4 sequences decoded together: one walk of the plan per step
+//! carries one token of every sequence that still runs.
+
+use atlas_backend::GreedyPick;
+use atlas_backend::{DeviceAllocation, ModelBackend};
+use atlas_core::{ExecutionContext, ExecutionTraceId, KvCacheId, TokenId, TokenPosition};
+
+use super::gather::Picked;
+use super::kernels::Site;
+use super::row::{Lane, Row};
+use super::state::{Qwen4State, Scratch};
+use crate::{
+    GenerationError, Qwen4StateMismatch, Runtime, RuntimeError, TokenExecution, select_next_token,
+};
+
+/// One sequence's token in a batched step, and whether its logits are wanted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamToken {
+    pub slot: usize,
+    pub token: TokenId,
+    pub logits: bool,
+}
+
+/// The states of several sequences, one buffer pool they share, and the KV
+/// store reservation that keeps the weight stores off their bytes.
+pub struct Qwen4Streams<A> {
+    states: Vec<Qwen4State<A>>,
+    scratch: Scratch<A>,
+    reservation: KvCacheId,
+}
+
+impl<A: DeviceAllocation> Qwen4Streams<A> {
+    /// The number of sequences.
+    pub const fn len(&self) -> usize {
+        self.states.len()
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.states.is_empty()
+    }
+
+    /// The rows sequence `slot` has committed.
+    pub fn position(&self, slot: usize) -> Option<u64> {
+        self.states.get(slot).map(Qwen4State::position)
+    }
+
+    /// The rows each sequence can hold.
+    pub fn context_capacity(&self) -> u64 {
+        self.states.first().map_or(0, Qwen4State::context_capacity)
+    }
+}
+
+fn generation(error: GenerationError) -> RuntimeError {
+    RuntimeError::Generation(Box::new(error))
+}
+
+impl<B: ModelBackend> Runtime<B> {
+    /// States for `streams` sequences of `rows` rows each. Refuses, naming
+    /// how many sequences of that context fit, when the KV store cannot hold
+    /// them all.
+    pub fn new_qwen4_streams(
+        &mut self,
+        streams: u64,
+        rows: u64,
+    ) -> Result<Qwen4Streams<B::Allocation>, RuntimeError> {
+        if streams == 0 || rows == 0 {
+            return Err(RuntimeError::ForwardContract);
+        }
+        let requested = self
+            .qwen4_streams_bytes(streams, rows)
+            .map_err(generation)?;
+        let available = self.kv_cache_store.available_bytes();
+        if requested > available {
+            let mut fit = 0;
+            while fit < streams
+                && self
+                    .qwen4_streams_bytes(fit + 1, rows)
+                    .is_ok_and(|bytes| bytes <= available)
+            {
+                fit += 1;
+            }
+            return Err(generation(GenerationError::StreamCapacity {
+                streams,
+                rows,
+                requested,
+                available,
+                fit,
+            }));
+        }
+        let reservation = self.reserve_state_bytes(requested).map_err(generation)?;
+        let count = usize::try_from(streams).map_err(|_| RuntimeError::ForwardContract)?;
+        let mut held = Qwen4Streams {
+            states: Vec::with_capacity(count),
+            scratch: Scratch::default(),
+            reservation,
+        };
+        for _ in 0..count {
+            match self.new_qwen4_state(rows) {
+                Ok(state) => held.states.push(state),
+                Err(error) => {
+                    // The primary error is the one reported.
+                    let _ = self.release_qwen4_streams(held);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(held)
+    }
+
+    /// Reads `tokens` into sequence `slot` at its next position, in prompt
+    /// chunks, without logits; the same as `run_qwen4_prompt_chunk` on a
+    /// lone state, bit for bit.
+    pub fn read_qwen4_stream_prompt(
+        &mut self,
+        streams: &mut Qwen4Streams<B::Allocation>,
+        slot: usize,
+        tokens: &[TokenId],
+    ) -> Result<(), RuntimeError> {
+        let chunk = usize::try_from(self.prompt_chunk)
+            .unwrap_or(usize::MAX)
+            .max(1);
+        let state = streams
+            .states
+            .get_mut(slot)
+            .ok_or(RuntimeError::ForwardContract)?;
+        std::mem::swap(&mut state.scratch, &mut streams.scratch);
+        let mut result = Ok(());
+        for rows in tokens.chunks(chunk) {
+            let at = TokenPosition::new(state.position);
+            result = self.run_qwen4_prompt_chunk(rows, at, state);
+            if result.is_err() {
+                break;
+            }
+        }
+        std::mem::swap(&mut state.scratch, &mut streams.scratch);
+        result
+    }
+
+    /// Returns sequence `slot` to position zero, as a fresh state would be,
+    /// ready for a new prompt; nothing is reallocated.
+    pub fn reset_qwen4_stream(
+        &mut self,
+        streams: &mut Qwen4Streams<B::Allocation>,
+        slot: usize,
+    ) -> Result<(), RuntimeError> {
+        let state = streams
+            .states
+            .get_mut(slot)
+            .ok_or(RuntimeError::ForwardContract)?;
+        self.reset_qwen4_state(state)
+    }
+
+    /// One decode step: `tokens` pairs a sequence slot, in strictly rising
+    /// order, with the token it reads at its next position. Returns each
+    /// sequence's logits in the same order, every one equal to what
+    /// `run_qwen4_token` gives on that sequence alone. Positions advance only
+    /// on success; after an error the stepped states must be discarded.
+    pub fn run_qwen4_streams_step(
+        &mut self,
+        streams: &mut Qwen4Streams<B::Allocation>,
+        tokens: &[(usize, TokenId)],
+    ) -> Result<Vec<Vec<f32>>, RuntimeError> {
+        let rows: Vec<StreamToken> = tokens
+            .iter()
+            .map(|&(slot, token)| StreamToken {
+                slot,
+                token,
+                logits: true,
+            })
+            .collect();
+        self.run_qwen4_streams_rows(streams, &rows)?
+            .into_iter()
+            .map(|logits| logits.ok_or(RuntimeError::ForwardContract))
+            .collect()
+    }
+
+    /// `run_qwen4_streams_step` where a row may skip the language-model head:
+    /// it returns `None` for a row without `logits`, and `Some` logits equal
+    /// to a lone decode's for the others.
+    pub fn run_qwen4_streams_rows(
+        &mut self,
+        streams: &mut Qwen4Streams<B::Allocation>,
+        tokens: &[StreamToken],
+    ) -> Result<Vec<Option<Vec<f32>>>, RuntimeError> {
+        match self.qwen4_streams_walk(streams, tokens, false)? {
+            Picked::Logits(logits) if logits.is_empty() => Ok(vec![None; tokens.len()]),
+            Picked::Logits(logits) => Ok(tokens
+                .iter()
+                .zip(logits)
+                .map(|(row, logits)| row.logits.then_some(logits))
+                .collect()),
+            Picked::Picks(_) => Err(RuntimeError::ForwardContract),
+        }
+    }
+
+    /// `run_qwen4_streams_step` that returns each sequence's next token, the
+    /// one `select_next_token` picks from its logits, error included. At the
+    /// language-model head the logits of several rows stay on the device and
+    /// only the picks come back.
+    pub fn run_qwen4_streams_greedy(
+        &mut self,
+        streams: &mut Qwen4Streams<B::Allocation>,
+        tokens: &[(usize, TokenId)],
+    ) -> Result<Vec<TokenId>, RuntimeError> {
+        let rows: Vec<StreamToken> = tokens
+            .iter()
+            .map(|&(slot, token)| StreamToken {
+                slot,
+                token,
+                logits: true,
+            })
+            .collect();
+        match self.qwen4_streams_walk(streams, &rows, true)? {
+            Picked::Picks(picks) => picks
+                .into_iter()
+                .map(|pick| match pick {
+                    GreedyPick::Token(index) => Ok(TokenId::new(index)),
+                    GreedyPick::NonFinite { index, bits } => Err(RuntimeError::NonFiniteLogit {
+                        vocabulary_index: index,
+                        bits,
+                    }),
+                })
+                .collect(),
+            Picked::Logits(logits) => logits.iter().map(|row| select_next_token(row)).collect(),
+        }
+    }
+
+    /// One walk of the plan for `tokens`, validated and stepped as
+    /// `run_qwen4_streams_rows`; the result holds one entry per row, or none
+    /// when the walk stopped before the head.
+    fn qwen4_streams_walk(
+        &mut self,
+        streams: &mut Qwen4Streams<B::Allocation>,
+        tokens: &[StreamToken],
+        greedy: bool,
+    ) -> Result<Picked, RuntimeError> {
+        let operations = self.plan.operations().len();
+        let rising = tokens.windows(2).all(|pair| pair[0].slot < pair[1].slot);
+        let Some(first_token) = tokens.first().filter(|_| rising).map(|first| first.token) else {
+            return Err(RuntimeError::ForwardContract);
+        };
+        let stop = match tokens.iter().any(|row| row.logits) {
+            true => None,
+            false => Some(self.last_state_operation()? + 1),
+        };
+        let Qwen4Streams {
+            states, scratch, ..
+        } = streams;
+        let mut wanted = tokens.iter().peekable();
+        let mut lanes = Vec::with_capacity(tokens.len());
+        let mut rows = Vec::with_capacity(tokens.len());
+        let mut stepped = Vec::with_capacity(tokens.len());
+        for (slot, state) in states.iter_mut().enumerate() {
+            let Some(&StreamToken { token, logits, .. }) = wanted.next_if(|row| row.slot == slot)
+            else {
+                continue;
+            };
+            if state.layers.len() != operations {
+                return Err(RuntimeError::Qwen4StateMismatch(Qwen4StateMismatch {
+                    layers: state.layers.len(),
+                    operations,
+                }));
+            }
+            if state.position >= state.capacity {
+                return Err(RuntimeError::ForwardContract);
+            }
+            let mut row = Row::new(token, state.position, lanes.len());
+            row.logits = logits;
+            rows.push(row);
+            lanes.push(Lane {
+                layers: state.layers.as_mut_slice(),
+                capacity: state.capacity,
+            });
+            stepped.push(&mut state.position);
+        }
+        if wanted.next().is_some() {
+            return Err(RuntimeError::ForwardContract);
+        }
+        let position = TokenPosition::new(*stepped[0]);
+        let execution = ExecutionContext::new(ExecutionTraceId::new(0), first_token, position);
+        let mut measured = TokenExecution::new(execution);
+        let result =
+            self.qwen4_rows_picked(&mut rows, &mut lanes, scratch, &mut measured, stop, greedy);
+        for row in rows {
+            row.release_into(scratch);
+        }
+        let picked = result?;
+        let count = match &picked {
+            Picked::Picks(picks) => picks.len(),
+            Picked::Logits(logits) => logits.len(),
+        };
+        if count != tokens.len() && !(stop.is_some() && count == 0) {
+            return Err(RuntimeError::ForwardContract);
+        }
+        for position in stepped {
+            *position += 1;
+        }
+        Ok(picked)
+    }
+
+    /// Gives back every state, the shared pool and the KV store reservation.
+    pub fn release_qwen4_streams(
+        &mut self,
+        streams: Qwen4Streams<B::Allocation>,
+    ) -> Result<(), RuntimeError> {
+        let Qwen4Streams {
+            states,
+            scratch,
+            reservation,
+        } = streams;
+        let mut first = Ok(());
+        for state in states {
+            let released = self.release_qwen4_state(state);
+            if first.is_ok() {
+                first = released;
+            }
+        }
+        for mut allocation in scratch.into_allocations() {
+            if let Err(error) = self
+                .device_memory
+                .release_device_allocation(&mut allocation)
+                && first.is_ok()
+            {
+                first = Err(Site::Stream.err(0, error));
+            }
+        }
+        if let Err(source) = self.kv_cache_store.cancel_reservation(reservation)
+            && first.is_ok()
+        {
+            first = Err(generation(GenerationError::KvGeometry { layer: 0, source }));
+        }
+        first
+    }
+}

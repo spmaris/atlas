@@ -1,5 +1,5 @@
 use super::*;
-use crate::qwen4::{Rounding, Weights};
+use crate::qwen4::{Matrix, Rounding, Weights};
 
 mod attention;
 mod block_scaled_e2m1;
@@ -29,8 +29,29 @@ fn read_weights<'a>(
     dtype: StoredDType,
 ) -> Result<Weights<'a>, BackendError> {
     match source(view) {
-        Ok(bytes) => Ok(Weights::new(bytes, dtype)),
+        Ok(bytes) => Weights::new(bytes, dtype),
         Err(e) => Err(e),
+    }
+}
+
+/// A weight matrix: I8 codes when `row_scales` is present, else `dtype` floats.
+fn read_matrix<'a>(
+    view: &'a DeviceAllocationView<'_, ReferenceAllocation>,
+    row_scales: Option<&'a DeviceAllocationView<'_, ReferenceAllocation>>,
+    dtype: StoredDType,
+) -> Result<Matrix<'a>, BackendError> {
+    let scales = match row_scales {
+        Some(scales) => scales,
+        None => {
+            return match read_weights(view, dtype) {
+                Ok(weights) => Ok(Matrix::from(weights)),
+                Err(e) => Err(e),
+            };
+        }
+    };
+    match (source(view), source(scales)) {
+        (Ok(codes), Ok(scales)) => Ok(Matrix::int8(codes, scales)),
+        (Err(e), _) | (_, Err(e)) => Err(e),
     }
 }
 

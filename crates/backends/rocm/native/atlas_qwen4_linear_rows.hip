@@ -2,18 +2,43 @@
 #include "atlas_qwen4_common.h"
 #include "atlas_qwen4_parallel.h"
 #include "atlas_qwen4_tiled.h"
+#include "atlas_qwen4_wave_rows.h"
 
 #pragma clang fp contract(off)
+
+// Compiled twice: once for up to 8 rows per launch and, with ATLAS_Q4_ROWS_WIDE set, once for up to 16 rows under
+// entry names ending in `_wide`. The 8-row entries hand calls with more rows to the wide ones, so 8 or fewer rows
+// keep the smaller kernels and more rows take one launch per 16.
+#ifndef ATLAS_Q4_ROWS_WIDE
+#define ATLAS_Q4_ROWS_WIDE 0
+#endif
+#if ATLAS_Q4_ROWS_WIDE
+#define ATLAS_Q4_ROWS_ENTRY(name) name##_wide
+#else
+#define ATLAS_Q4_ROWS_ENTRY(name) name
+extern "C" int32_t atlas_hip_sequential_linear_group_rows_v1_wide(const AtlasHipLinearSegmentV1* segments,
+                                                                  uint32_t count, const void* const* inputs,
+                                                                  const uint64_t* input_offsets, uint32_t used,
+                                                                  uint64_t columns, uint32_t dtype,
+                                                                  uint32_t bf16_rounding, uint32_t parallel);
+extern "C" int32_t atlas_hip_glu_linear_gated_add_rows_v1_wide(
+    const void* const* gates, const uint64_t* gate_offsets, const void* const* ups, const uint64_t* up_offsets,
+    const void* weights, uint64_t weight_offset, const void* scales, uint64_t scales_offset, uint64_t columns,
+    uint64_t rows, uint32_t dtype, uint32_t bf16_rounding, const void* const* bases, const uint64_t* base_offsets, const void* const* logits,
+    const uint64_t* logit_offsets, void* const* outputs, const uint64_t* output_offsets, uint32_t used,
+    void* scratch, uint64_t scratch_bytes, uint32_t parallel);
+#endif
 
 // A grouped linear for up to kRowsMax input vectors: each weight is read once per launch and every output is
 // the same chain as `atlas_hip_sequential_linear_group_v1` on that input alone.
 namespace {
-constexpr uint32_t kRowsMax = 8u;
+constexpr uint32_t kRowsMax = ATLAS_Q4_ROWS_WIDE ? 16u : 8u;
 constexpr uint32_t kRowSegments = 8u;
 constexpr uint32_t kTeams = kParallelBlock / kSummationLanes;
 
 struct RowsSegment {
     const unsigned char* weights;
+    const float* scales;
     float* outputs[kRowsMax];
     uint64_t rows;
     uint64_t first_block;
@@ -34,10 +59,10 @@ __device__ inline uint32_t segment_of(const RowsTable& table) {
     return index;
 }
 
-// `team_partial` of a vector row against `used` inputs at once, one accumulator per input.
+// `team_partial` of an F32 vector row against `used` inputs at once, one accumulator per input.
 template <uint32_t Dtype, uint32_t L, uint32_t U>
-__device__ inline void team_partial_rows(const unsigned char* row, uint64_t columns, const RowsTable& table,
-                                         uint32_t lane, float (&acc)[kRowsMax]) {
+__device__ inline void team_partial_rows(const unsigned char* row, uint64_t columns, const float* const* inputs,
+                                         uint32_t used, uint32_t lane, float (&acc)[kRowsMax]) {
     constexpr uint32_t per = Dtype == 2u ? 8u : 4u;
     constexpr uint32_t cpg = kSummationGroup / per;
     const uint64_t groups = (columns + kSummationGroup - 1u) / kSummationGroup;
@@ -57,8 +82,8 @@ __device__ inline void team_partial_rows(const unsigned char* row, uint64_t colu
         }
 #pragma unroll
         for (uint32_t n = 0; n < kRowsMax; ++n) {
-            if (n >= table.used) break;
-            const float* input = table.inputs[n];
+            if (n >= used) continue;
+            const float* input = inputs[n];
             float x[U][kSummationGroup];
 #pragma unroll
             for (uint32_t u = 0; u < U; ++u) {
@@ -86,10 +111,10 @@ __device__ inline void team_partial_rows(const unsigned char* row, uint64_t colu
 }
 
 template <uint32_t Dtype>
-__global__ __launch_bounds__(kParallelBlock) void parallel_linear_group_rows(RowsTable table, uint64_t columns,
-                                                                             uint32_t bf16) {
+__device__ __forceinline__ void parallel_linear_group_rows_body(const RowsTable& table, uint64_t columns,
+                                                                uint32_t bf16) {
     const RowsSegment& segment = table.items[segment_of(table)];
-    const uint64_t row_bytes = columns * (Dtype == 2u ? 2u : 4u);
+    const uint64_t row_bytes = columns * atlas_q4_element(Dtype);
     const uint32_t team = threadIdx.x / kSummationLanes;
     const uint32_t lane = threadIdx.x % kSummationLanes;
     const uint64_t step = static_cast<uint64_t>(gridDim.x) * kTeams;
@@ -97,19 +122,54 @@ __global__ __launch_bounds__(kParallelBlock) void parallel_linear_group_rows(Row
         const uint64_t row = row0 + team;
         float acc[kRowsMax];
         team_partial_rows<Dtype, kSummationLanes, kParallelWindow>(
-            segment.weights + (row < segment.rows ? row : segment.rows - 1u) * row_bytes, columns, table, lane, acc);
+            segment.weights + (row < segment.rows ? row : segment.rows - 1u) * row_bytes, columns, table.inputs,
+            table.used, lane, acc);
 #pragma unroll
         for (uint32_t n = 0; n < kRowsMax; ++n) {
-            if (n >= table.used) break;
+            if (n >= table.used) continue;
             const float sum = team_sum<kSummationLanes, kParallelBlock>(acc[n]);
-            if (lane == 0u && row < segment.rows) segment.outputs[n][row] = atlas_q4_round(sum, bf16);
+            if (lane == 0u && row < segment.rows) {
+                segment.outputs[n][row] = atlas_q4_round(atlas_q4_scaled<Dtype>(sum, segment.scales, row), bf16);
+            }
         }
     }
 }
 
+template <uint32_t Dtype>
+__global__ __launch_bounds__(kParallelBlock) void parallel_linear_group_rows(FlowGate gate, RowsTable table,
+                                                                             uint64_t columns, uint32_t bf16) {
+    atlas_flow_wait(gate);
+    parallel_linear_group_rows_body<Dtype>(table, columns, bf16);
+    atlas_flow_done(gate);
+}
+
+// `parallel_linear_group_rows` for int8 or BF16 vector rows, a wave per kWaveRows rows.
+template <uint32_t Dtype>
+__device__ __forceinline__ void wave_linear_group_rows_body(const RowsTable& table, uint64_t columns, uint32_t bf16) {
+    const RowsSegment& segment = table.items[segment_of(table)];
+    const uint64_t row_bytes = columns * atlas_q4_element(Dtype);
+    constexpr uint64_t rows = kWaveBlockRows<kRowsMax>;
+    wave_rows_from<Dtype, kRowsMax>(
+        table.inputs, table.used, columns, segment.rows, (blockIdx.x - segment.first_block) * rows,
+        static_cast<uint64_t>(gridDim.x) * rows, [&](uint64_t row) { return segment.weights + row * row_bytes; },
+        [&](uint32_t n, uint64_t row, float sum) {
+            segment.outputs[n][row] = atlas_q4_round(atlas_q4_scaled<Dtype>(sum, segment.scales, row), bf16);
+        });
+}
+
+template <uint32_t Dtype>
+__global__ __launch_bounds__(kWaveBlock) void wave_linear_group_rows(FlowGate gate, RowsTable table, uint64_t columns,
+                                                                     uint32_t bf16) {
+    atlas_flow_wait(gate);
+    wave_linear_group_rows_body<Dtype>(table, columns, bf16);
+    atlas_flow_done(gate);
+}
+
 // `tiled_rows_from` for BF16 rows with R x kRowsMax summing threads: thread r + R n sums row r against input n.
-template <uint32_t R, uint32_t H, uint32_t T>
-__global__ __launch_bounds__(R* H) void tiled_linear_group_rows(RowsTable table, uint64_t columns, uint32_t bf16) {
+// `input_at(n, column)` is column `column` of input n and `epilogue(n, row, sum)` takes a finished in-range sum.
+template <uint32_t R, uint32_t H, uint32_t T, class InputAt, class Epilogue>
+__device__ inline void tiled_rows_multi(const unsigned char* weights, uint64_t rows, uint64_t first_row,
+                                        uint32_t used, uint64_t columns, InputAt input_at, Epilogue epilogue) {
     constexpr uint32_t per = 8u;
     constexpr uint32_t cpr = T / per;
     constexpr uint32_t threads = R * H;
@@ -119,17 +179,15 @@ __global__ __launch_bounds__(R* H) void tiled_linear_group_rows(RowsTable table,
     static_assert(cpr % H == 0u && cpr % kGroup == 0u && R * kRowsMax <= threads, "tile geometry");
     __shared__ __align__(16) unsigned char tile[2][R * row_bytes];
     __shared__ __align__(16) float xtile[2][kRowsMax * T];
-    const RowsSegment& segment = table.items[segment_of(table)];
-    const uint64_t rows = segment.rows;
     const uint64_t per_row = columns / per;
     const uint32_t tiles = static_cast<uint32_t>((per_row + cpr - 1u) / cpr);
     const uint32_t tid = threadIdx.x;
     const uint32_t mine_row = tid % R;
     const uint32_t mine_input = tid / R;
-    const bool sums = mine_input < table.used;
-    const Chunk* chunks = reinterpret_cast<const Chunk*>(segment.weights);
+    const bool sums = mine_input < used;
+    const Chunk* chunks = reinterpret_cast<const Chunk*>(weights);
     const uint64_t step = static_cast<uint64_t>(gridDim.x) * R;
-    for (uint64_t row0 = (blockIdx.x - segment.first_block) * R; row0 < rows; row0 += step) {
+    for (uint64_t row0 = first_row; row0 < rows; row0 += step) {
         const Chunk* row_base[cpt];
 #pragma unroll
         for (uint32_t i = 0; i < cpt; ++i) {
@@ -144,8 +202,7 @@ __global__ __launch_bounds__(R* H) void tiled_linear_group_rows(RowsTable table,
                 const uint32_t slot = (tid + i * threads) % (T * kRowsMax);
                 const uint32_t n = slot / T;
                 const uint64_t col = static_cast<uint64_t>(t) * T + slot % T;
-                const float* input = table.inputs[n < table.used ? n : 0u];
-                xstaged[i] = input[col < columns ? col : columns - 1u];
+                xstaged[i] = input_at(n < used ? n : 0u, col < columns ? col : columns - 1u);
             }
 #pragma unroll
             for (uint32_t i = 0; i < cpt; ++i) {
@@ -177,29 +234,48 @@ __global__ __launch_bounds__(R* H) void tiled_linear_group_rows(RowsTable table,
                 }
             }
         }
-        if (sums && row0 + mine_row < rows) {
-            segment.outputs[mine_input][row0 + mine_row] = atlas_q4_round(acc, bf16);
-        }
+        if (sums && row0 + mine_row < rows) epilogue(mine_input, row0 + mine_row, acc);
         __syncthreads();
     }
 }
+
+template <uint32_t R, uint32_t H, uint32_t T>
+__device__ __forceinline__ void tiled_linear_group_rows_body(const RowsTable& table, uint64_t columns, uint32_t bf16) {
+    const RowsSegment& segment = table.items[segment_of(table)];
+    tiled_rows_multi<R, H, T>(
+        segment.weights, segment.rows, (blockIdx.x - segment.first_block) * R, table.used, columns,
+        [&](uint32_t n, uint64_t col) { return table.inputs[n][col]; },
+        [&](uint32_t n, uint64_t row, float sum) { segment.outputs[n][row] = atlas_q4_round(sum, bf16); });
+}
+
+template <uint32_t R, uint32_t H, uint32_t T>
+__global__ __launch_bounds__(R* H) void tiled_linear_group_rows(FlowGate gate, RowsTable table, uint64_t columns,
+                                                                uint32_t bf16) {
+    atlas_flow_wait(gate);
+    tiled_linear_group_rows_body<R, H, T>(table, columns, bf16);
+    atlas_flow_done(gate);
+}
 }  // namespace
+
+#include "atlas_qwen4_glu_rows.inc"
 
 namespace {
 int32_t linear_group_rows_batch(const AtlasHipLinearSegmentV1* segments, uint32_t count, const void* const* inputs,
                                 const uint64_t* input_offsets, uint32_t used, uint64_t columns, uint32_t dtype,
                                 uint32_t bf16_rounding, uint32_t parallel) {
-    const uint64_t element = dtype == 2u ? 2u : 4u;
-    if ((dtype != 1u && dtype != 2u) || bf16_rounding > 1u || parallel > 1u || columns == 0u ||
+    const uint64_t element = atlas_q4_element(dtype);
+    if (dtype < 1u || dtype > 3u || bf16_rounding > 1u || parallel > 1u || columns == 0u ||
         segments == nullptr || inputs == nullptr || input_offsets == nullptr || count == 0u || used == 0u) {
         return atlas_q4_invalid();
     }
+    if (dtype == 3u) parallel = 1u;
     bool grouped = used <= kRowsMax && count <= kRowSegments && (parallel != 0u || dtype == 2u);
     RowsTable table = {};
     table.count = count;
     table.used = used;
     uint64_t blocks = 0u;
-    const uint64_t rows_per_block = parallel != 0u ? kTeams : 16u;
+    const bool wave = parallel != 0u && dtype != 1u;
+    const uint64_t rows_per_block = wave ? kWaveBlockRows<kRowsMax> : (parallel != 0u ? kTeams : 16u);
     for (uint32_t n = 0; n < used && grouped; ++n) {
         if (!atlas_q4_valid_span(inputs[n], input_offsets[n], columns, 4u)) return atlas_q4_invalid();
         table.inputs[n] = atlas_input_at(inputs[n], input_offsets[n]);
@@ -207,15 +283,17 @@ int32_t linear_group_rows_batch(const AtlasHipLinearSegmentV1* segments, uint32_
     for (uint32_t i = 0; i < count && grouped; ++i) {
         const AtlasHipLinearSegmentV1& s = segments[i];
         if (s.rows == 0u || s.rows > UINT64_MAX / columns ||
-            !atlas_q4_valid_span(s.weights, s.weights_offset, s.rows * columns, element)) {
+            !atlas_q4_valid_span(s.weights, s.weights_offset, s.rows * columns, element) ||
+            !atlas_q4_valid_scales(dtype, s.scales, s.scales_offset, s.rows)) {
             return atlas_q4_invalid();
         }
         const unsigned char* w = atlas_bytes_at(s.weights, s.weights_offset);
         grouped = atlas_q4_vector_rows(w, columns, element);
-        table.items[i] = {w, {}, s.rows, blocks};
+        table.items[i] = {w, dtype == 3u ? atlas_input_at(s.scales, s.scales_offset) : nullptr, {}, s.rows, blocks};
         for (uint32_t n = 0; n < used && grouped; ++n) {
             const AtlasHipLinearSegmentV1& o = segments[n * count + i];
             if (o.weights != s.weights || o.weights_offset != s.weights_offset || o.rows != s.rows ||
+                o.scales != s.scales || o.scales_offset != s.scales_offset ||
                 !atlas_q4_valid_span(o.output, o.output_offset, s.rows, 4u)) {
                 return atlas_q4_invalid();
             }
@@ -223,7 +301,9 @@ int32_t linear_group_rows_batch(const AtlasHipLinearSegmentV1* segments, uint32_
         }
         blocks += atlas_ceil_div(s.rows, rows_per_block);
     }
-    if (!grouped || blocks > atlas_max_grid) {
+    // One parallel segment strides over its rows, so its grid may stop at the limit.
+    const bool strided = parallel != 0u && count == 1u;
+    if (!grouped || (blocks > atlas_max_grid && !strided)) {
         // One grouped launch per input, as the per-row calls would.
         for (uint32_t n = 0; n < used; ++n) {
             const int32_t status =
@@ -233,25 +313,34 @@ int32_t linear_group_rows_batch(const AtlasHipLinearSegmentV1* segments, uint32_
         }
         return 0;
     }
-    const dim3 grid(static_cast<uint32_t>(blocks));
-    if (parallel != 0u) {
-        if (dtype == 2u) {
-            return ATLAS_HIP_LAUNCH(parallel_linear_group_rows<2u>, grid, dim3(kParallelBlock), 0, nullptr, table,
-                                    columns, bf16_rounding);
-        }
-        return ATLAS_HIP_LAUNCH(parallel_linear_group_rows<1u>, grid, dim3(kParallelBlock), 0, nullptr, table, columns,
+    const dim3 grid(static_cast<uint32_t>(blocks < atlas_max_grid ? blocks : atlas_max_grid));
+    if (wave && dtype == 3u) {
+        return ATLAS_HIP_FLOW(wave_linear_group_rows<3u>, grid, dim3(kWaveBlock), 0, nullptr, table, columns,
                                 bf16_rounding);
     }
-    return ATLAS_HIP_LAUNCH((tiled_linear_group_rows<16, 16, 256>), grid, dim3(256), 0, nullptr, table, columns,
+    if (wave) {
+        return ATLAS_HIP_FLOW(wave_linear_group_rows<2u>, grid, dim3(kWaveBlock), 0, nullptr, table, columns,
+                                bf16_rounding);
+    }
+    if (parallel != 0u) {
+        return ATLAS_HIP_FLOW(parallel_linear_group_rows<1u>, grid, dim3(kParallelBlock), 0, nullptr, table, columns,
+                                bf16_rounding);
+    }
+    return ATLAS_HIP_FLOW((tiled_linear_group_rows<16, 16, 256>), grid, dim3(256), 0, nullptr, table, columns,
                             bf16_rounding);
 }
 }  // namespace
 
-extern "C" int32_t atlas_hip_sequential_linear_group_rows_v1(const AtlasHipLinearSegmentV1* segments, uint32_t count,
-                                                             const void* const* inputs, const uint64_t* input_offsets,
-                                                             uint32_t used, uint64_t columns, uint32_t dtype,
-                                                             uint32_t bf16_rounding, uint32_t parallel) {
+extern "C" int32_t ATLAS_Q4_ROWS_ENTRY(atlas_hip_sequential_linear_group_rows_v1)(
+    const AtlasHipLinearSegmentV1* segments, uint32_t count, const void* const* inputs, const uint64_t* input_offsets,
+    uint32_t used, uint64_t columns, uint32_t dtype, uint32_t bf16_rounding, uint32_t parallel) {
     if (segments == nullptr || inputs == nullptr || input_offsets == nullptr || used == 0u) return atlas_q4_invalid();
+#if !ATLAS_Q4_ROWS_WIDE
+    if (used > kRowsMax) {
+        return atlas_hip_sequential_linear_group_rows_v1_wide(segments, count, inputs, input_offsets, used, columns,
+                                                              dtype, bf16_rounding, parallel);
+    }
+#endif
     for (uint32_t start = 0; start < used; start += kRowsMax) {
         const uint32_t batch = used - start < kRowsMax ? used - start : kRowsMax;
         const int32_t status =

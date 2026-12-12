@@ -16,6 +16,7 @@ use atlas_backend::{
 use atlas_core::{StoredDType, TokenId};
 mod async_readback;
 mod device_memory_backend;
+mod greedy_rows;
 mod numerical_execution;
 mod release;
 mod routing_readback;
@@ -221,6 +222,15 @@ impl LinearExecutionBackend for RocmDeviceMemory {
         dtype: StoredDType,
         mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError> {
+        let dtype_code = match dtype {
+            StoredDType::F32 => 1,
+            StoredDType::Bf16 => 2,
+            _ => {
+                return Err(BackendError::UnsupportedLinearDType {
+                    stored_dtype: dtype,
+                });
+            }
+        };
         let geometry = match LinearGeometry::new(columns, rows, dtype) {
             Ok(value) => value,
             Err(error) => return Err(error),
@@ -266,7 +276,7 @@ impl LinearExecutionBackend for RocmDeviceMemory {
                 weights.offset(),
                 columns,
                 rows,
-                if dtype == StoredDType::F32 { 1 } else { 2 },
+                dtype_code,
                 o.pointer,
                 offset,
             )

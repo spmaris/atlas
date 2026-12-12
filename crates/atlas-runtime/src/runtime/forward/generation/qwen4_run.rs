@@ -1,4 +1,4 @@
-use super::qwen4_sizing::{qwen4_context_limit, qwen4_state_bytes_with};
+use super::qwen4_sizing::{qwen4_context_limit, qwen4_state_bytes_with, qwen4_streams_bytes_with};
 use super::*;
 use crate::KvCacheGeometry;
 use crate::KvCacheRole;
@@ -82,9 +82,24 @@ impl<B: ModelBackend> Runtime<B> {
         })
     }
 
+    /// Device bytes `streams` sequences of `rows` rows hold together: each its
+    /// own state, and one pool for the rows of a decode step or a prompt chunk.
+    pub(crate) fn qwen4_streams_bytes(
+        &self,
+        streams: u64,
+        rows: u64,
+    ) -> Result<u64, GenerationError> {
+        if let Some(limit) = qwen4_context_limit(&self.plan)
+            && rows > limit
+        {
+            return Err(GenerationError::ContextLimit { rows, limit });
+        }
+        qwen4_streams_bytes_with(&self.plan, streams, rows, self.prompt_chunk)
+    }
+
     /// Holds `bytes` of the KV store as one reservation so the weight stores
     /// cannot take them; the geometry is an f32 row sequence of that size.
-    pub(super) fn reserve_state_bytes(&mut self, bytes: u64) -> Result<KvCacheId, GenerationError> {
+    pub(crate) fn reserve_state_bytes(&mut self, bytes: u64) -> Result<KvCacheId, GenerationError> {
         let available = self.kv_cache_store.available_bytes();
         if bytes > available {
             return Err(GenerationError::KvCapacity {

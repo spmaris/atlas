@@ -25,8 +25,24 @@ __device__ inline float atlas_q4_sigmoid(float x) {
 
 __device__ inline float atlas_q4_silu(float x) { return __fmul_rn(x, atlas_q4_sigmoid(x)); }
 
-// Element `index` of a stored tensor; `dtype` is 1 for F32 and 2 for BF16.
+// `rounded_glu` of one gate and up element.
+__device__ inline float glu_value(float gate, float up, uint32_t bf16) {
+    return atlas_q4_round(__fmul_rn(atlas_q4_round(atlas_q4_silu(gate), bf16), up), bf16);
+}
+
+// `rounded_gated_add` of one element with the sigmoid gate already rounded.
+__device__ inline float gated_add_value(float base, float gate, float gated, uint32_t bf16) {
+    return atlas_q4_round(__fadd_rn(base, atlas_q4_round(__fmul_rn(gate, gated), bf16)), bf16);
+}
+
+// Bytes per stored element of weight dtype `dtype`: 1 F32, 2 BF16, 3 int8 codes (scaled per row).
+__host__ __device__ constexpr uint64_t atlas_q4_element(uint32_t dtype) {
+    return dtype == 3u ? 1u : (dtype == 2u ? 2u : 4u);
+}
+
+// Element `index` of a stored tensor; `dtype` is 1 for F32, 2 for BF16 and 3 for int8 codes.
 __device__ inline float atlas_q4_weight(const unsigned char* weights, uint64_t index, uint32_t dtype) {
+    if (dtype == 3u) return static_cast<float>(reinterpret_cast<const int8_t*>(weights)[index]);
     if (dtype == 2u) {
         return __uint_as_float(static_cast<uint32_t>(reinterpret_cast<const uint16_t*>(weights)[index]) << 16);
     }
@@ -44,6 +60,20 @@ __device__ inline float atlas_q4_chunk_dot(float acc, uint4 chunk, const float* 
         }
     } else {
         for (uint32_t i = 0; i < 4u; ++i) acc = __fadd_rn(acc, __fmul_rn(__uint_as_float(words[i]), x[i]));
+    }
+    return acc;
+}
+
+// Adds 8 int8 codes (one 8-byte group) times x[0..8) to `acc` in column order.
+__device__ inline float atlas_q4_i8_dot8(float acc, uint2 codes, const float* x) {
+    const uint32_t words[2] = {codes.x, codes.y};
+#pragma unroll
+    for (uint32_t i = 0; i < 2u; ++i) {
+#pragma unroll
+        for (uint32_t b = 0; b < 4u; ++b) {
+            const float q = static_cast<float>(static_cast<int32_t>(words[i] << (24u - 8u * b)) >> 24);
+            acc = __fadd_rn(acc, __fmul_rn(q, x[4u * i + b]));
+        }
     }
     return acc;
 }
@@ -102,6 +132,11 @@ inline bool atlas_q4_valid_span(const void* p, uint64_t offset, uint64_t count, 
 inline uint32_t atlas_q4_grid(uint64_t items, uint32_t threads) {
     const uint64_t blocks = atlas_ceil_div(items, threads);
     return static_cast<uint32_t>(blocks < atlas_max_grid ? blocks : atlas_max_grid);
+}
+
+// Int8 weights (dtype 3) need `rows` F32 row scales; other dtypes take none.
+inline bool atlas_q4_valid_scales(uint32_t dtype, const void* scales, uint64_t offset, uint64_t rows) {
+    return dtype == 3u ? atlas_q4_valid_span(scales, offset, rows, 4u) : scales == nullptr;
 }
 
 inline int32_t atlas_q4_invalid() { return static_cast<int32_t>(hipErrorInvalidValue); }

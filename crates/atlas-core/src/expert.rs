@@ -167,8 +167,8 @@ impl ExpertPlan {
 impl ExpertPlan {
     /// Validates one projection of the shared expert. Unlike a routed expert,
     /// which stores F32/BF16 or packed FP4, a shared projection is F32/BF16
-    /// (no scale tensor) or a block-scaled FP8 pair (`scale` is the member that
-    /// carries the matching scale role).
+    /// (no scale tensor), a block-scaled FP8 pair (`scale` is the member that
+    /// carries the matching scale role) or I8 codes with an F32 scale per row.
     pub fn validate_shared_projection(
         self,
         role: TensorRole,
@@ -192,6 +192,16 @@ impl ExpertPlan {
                     Ok(_) => Ok(()),
                     Err(_) => Err(ExpertPlanError::SharedProjection),
                 }
+            }
+            (StoredDType::I8, Some(quantization), Some(scale))
+                if quantization.scale() == Some(scale.id())
+                    && quantization.block_size()[0] == 1
+                    && u64::from(quantization.block_size()[1]) == shape[1]
+                    && scale.stored_dtype() == StoredDType::F32
+                    && scale.packed_layout().is_none()
+                    && scale.shape() == [shape[0]] =>
+            {
+                Ok(())
             }
             _ => Err(ExpertPlanError::SharedProjection),
         }

@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Operation, OperationKind};
 use crate::{
     StoredDType, TensorId, TensorRole, TensorSpec, WeightGroup, WeightGroupId, WeightGroupKind,
     WeightGroupMember,
+    role_check::{claim_row_scale, row_scales_claimed},
 };
 
 pub(super) fn validate_stream_operation(
@@ -190,6 +191,7 @@ pub(super) fn validate_scored_routing(
             TensorRole::Weight => (&mut weight, true),
             TensorRole::RouterSelectionBias => (&mut bias, router.selection_bias),
             TensorRole::RouterHashTable => (&mut table, router.vocabulary.is_some()),
+            TensorRole::RowScale => continue,
             role => return Err(RoutingError::RouterTensorRole { role }),
         };
         if !allowed || slot.replace(member).is_some() {
@@ -199,19 +201,24 @@ pub(super) fn validate_scored_routing(
         }
     }
     let experts = router.candidates.len() as u64;
-    let check = |role: TensorRole,
-                 member: Option<&WeightGroupMember>,
-                 shape: &[u64],
-                 dtypes: &[StoredDType]|
+    let mut claimed = BTreeSet::new();
+    let mut check = |role: TensorRole,
+                     member: Option<&WeightGroupMember>,
+                     shape: &[u64],
+                     dtypes: &[StoredDType]|
      -> Result<(), RoutingError> {
         let tensor = match member.and_then(|member| member.effective_spec(tensors)) {
             Some(t) => t,
             None => return Err(RoutingError::RouterTensorRole { role }),
         };
-        if tensor.shape() != shape
-            || tensor.quantization().is_some()
-            || tensor.packed_layout().is_some()
-        {
+        let row_int8 =
+            tensor.stored_dtype() == StoredDType::I8 && dtypes.contains(&StoredDType::I8);
+        let plain = if row_int8 {
+            claim_row_scale(group, tensors, &tensor, &mut claimed)
+        } else {
+            tensor.quantization().is_none() && tensor.packed_layout().is_none()
+        };
+        if tensor.shape() != shape || !plain {
             return Err(RoutingError::RouterTensorShape { role });
         }
         if !dtypes.contains(&tensor.stored_dtype()) {
@@ -226,7 +233,7 @@ pub(super) fn validate_scored_routing(
         TensorRole::Weight,
         weight,
         &[experts, router.hidden],
-        &[StoredDType::F32, StoredDType::Bf16],
+        &[StoredDType::F32, StoredDType::Bf16, StoredDType::I8],
     ) {
         Ok(()) => {}
         Err(error) => return Err(error),
@@ -252,6 +259,11 @@ pub(super) fn validate_scored_routing(
             Ok(()) => {}
             Err(error) => return Err(error),
         }
+    }
+    if !row_scales_claimed(group, &claimed) {
+        return Err(RoutingError::RouterTensorRole {
+            role: TensorRole::RowScale,
+        });
     }
     validate_routing_consumer(
         layer,

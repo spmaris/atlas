@@ -6,6 +6,8 @@ use atlas_backend::{DeviceAllocationView, ModelBackend, PackedExpertViews, Packe
 use atlas_core::{StoredDType, TensorRole, WeightGroupId};
 
 use super::kernels::{Kernels, Site, Weight, keep, step, undo, undo_bk, view, view_mut};
+use super::lifecycle::need;
+use crate::DeviceStore;
 use crate::RuntimeError;
 
 /// Columns covered by one block-scale byte.
@@ -13,7 +15,7 @@ const BLOCK: u64 = 16;
 
 /// The three stored members of one packed matrix.
 pub(super) struct PackedWeight<'a, A: atlas_backend::DeviceAllocation> {
-    codes: Weight<'a, A>,
+    pub(super) codes: Weight<'a, A>,
     scales: Weight<'a, A>,
     tensor_scale: Weight<'a, A>,
 }
@@ -26,13 +28,17 @@ fn whole<'x, A: atlas_backend::DeviceAllocation>(
 
 impl<A: atlas_backend::DeviceAllocation> PackedWeight<'_, A> {
     /// Whether the members are stored as E2M1 codes, E4M3 scales, F32 tensor scale.
-    fn stored_as_e2m1(&self) -> bool {
+    pub(super) fn stored_as_e2m1(&self) -> bool {
         self.codes.dtype == StoredDType::U8
             && self.scales.dtype == StoredDType::F8E4M3
             && self.tensor_scale.dtype == StoredDType::F32
     }
 
-    fn views(&self, site: Site, op: usize) -> Result<PackedMatrixViews<'_, A>, RuntimeError> {
+    pub(super) fn views(
+        &self,
+        site: Site,
+        op: usize,
+    ) -> Result<PackedMatrixViews<'_, A>, RuntimeError> {
         match (
             whole(&self.codes),
             whole(&self.scales),
@@ -49,6 +55,52 @@ impl<A: atlas_backend::DeviceAllocation> PackedWeight<'_, A> {
 }
 
 impl<'a, B: ModelBackend> Kernels<'a, B> {
+    /// The gate-up and down matrices of a packed expert, looking the group up once.
+    pub(super) fn packed_expert(
+        &self,
+        group: WeightGroupId,
+    ) -> Result<[PackedWeight<'a, B::Allocation>; 2], RuntimeError> {
+        let store: &'a DeviceStore<B::Allocation> = self.store;
+        let (Some(plan_group), Some(stored)) = (self.plan.weight_group(group), store.group(group))
+        else {
+            return Err(RuntimeError::UnknownWeightGroup { group });
+        };
+        let op = self.op;
+        let weight = |role: TensorRole| -> Result<Weight<'a, B::Allocation>, RuntimeError> {
+            let tensor = need(plan_group.members().find(|m| m.role() == role))?.tensor();
+            let buffer = need(stored.tensor(tensor))?;
+            let span = buffer.span();
+            let owned = need(stored.allocations().get(span.allocation_index()))?;
+            let view = DeviceAllocationView::new(owned.allocation(), span.offset(), span.length())
+                .map_err(|e| Site::Linear.err(op, e))?;
+            Ok(Weight {
+                view,
+                dtype: buffer.stored_dtype(),
+                shape: buffer.shape(),
+                scales: None,
+            })
+        };
+        let matrix = |[codes, scales, tensor_scale]: [TensorRole; 3]| {
+            Ok::<_, RuntimeError>(PackedWeight {
+                codes: weight(codes)?,
+                scales: weight(scales)?,
+                tensor_scale: weight(tensor_scale)?,
+            })
+        };
+        Ok([
+            matrix([
+                TensorRole::ExpertGateUpWeight,
+                TensorRole::ExpertGateUpScale,
+                TensorRole::ExpertGateUpTensorScale,
+            ])?,
+            matrix([
+                TensorRole::ExpertDownWeight,
+                TensorRole::ExpertDownScale,
+                TensorRole::ExpertDownTensorScale,
+            ])?,
+        ])
+    }
+
     /// Whether the weight group stores its expert matrices packed.
     pub(super) fn is_packed_expert(&self, group: WeightGroupId) -> bool {
         match self.plan.weight_group(group) {
@@ -59,7 +111,7 @@ impl<'a, B: ModelBackend> Kernels<'a, B> {
         }
     }
 
-    fn packed_weight(
+    pub(super) fn packed_weight(
         &self,
         group: WeightGroupId,
         codes: TensorRole,

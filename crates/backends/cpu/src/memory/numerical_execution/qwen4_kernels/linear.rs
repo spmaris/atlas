@@ -6,6 +6,7 @@ impl SequentialLinearExecutionBackend for ReferenceDeviceMemory {
         &mut self,
         input: DeviceAllocationView<'_, Self::Allocation>,
         weights: DeviceAllocationView<'_, Self::Allocation>,
+        row_scales: Option<DeviceAllocationView<'_, Self::Allocation>>,
         input_features: u64,
         output_features: u64,
         stored_weight_dtype: StoredDType,
@@ -16,6 +17,7 @@ impl SequentialLinearExecutionBackend for ReferenceDeviceMemory {
             self.device.id(),
             &input,
             &weights,
+            row_scales.as_ref(),
             input_features,
             output_features,
             stored_weight_dtype,
@@ -28,7 +30,7 @@ impl SequentialLinearExecutionBackend for ReferenceDeviceMemory {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
-        let w = match read_weights(&weights, stored_weight_dtype) {
+        let w = match read_matrix(&weights, row_scales.as_ref(), stored_weight_dtype) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
@@ -100,6 +102,7 @@ impl GluLinearGatedAddBackend for ReferenceDeviceMemory {
         gate: DeviceAllocationView<'_, Self::Allocation>,
         up: DeviceAllocationView<'_, Self::Allocation>,
         weights: DeviceAllocationView<'_, Self::Allocation>,
+        row_scales: Option<DeviceAllocationView<'_, Self::Allocation>>,
         input_features: u64,
         output_features: u64,
         stored_weight_dtype: StoredDType,
@@ -113,6 +116,7 @@ impl GluLinearGatedAddBackend for ReferenceDeviceMemory {
             &gate,
             &up,
             &weights,
+            row_scales.as_ref(),
             input_features,
             output_features,
             stored_weight_dtype,
@@ -132,7 +136,7 @@ impl GluLinearGatedAddBackend for ReferenceDeviceMemory {
             (Ok(g), Ok(u), Ok(b), Ok(l)) => (g, u, b, l),
             (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => return Err(e),
         };
-        let w = match read_weights(&weights, stored_weight_dtype) {
+        let w = match read_matrix(&weights, row_scales.as_ref(), stored_weight_dtype) {
             Ok(v) => v,
             Err(e) => return Err(e),
         };

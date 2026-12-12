@@ -66,12 +66,13 @@ pub use runtime::StageSynchronization;
 pub use runtime::WeightEvictionPolicy;
 pub use runtime::forward::{
     ForwardOutcome, PROMPT_CHUNK_ROWS, generation_kv_bytes, generation_kv_geometries,
-    generation_state_bytes, select_next_token, sequence_reuse_bytes,
+    generation_state_bytes, qwen4_streams_bytes, select_next_token, sequence_reuse_bytes,
 };
 pub use runtime::{
     ActivationEvictionOutcome, DeviceEvictionOutcome, HostEvictionOutcome, KvCacheEvictionOutcome,
     Runtime, RuntimeDeviceCapacity, SchedulerActionOutcome,
 };
+pub use runtime::{Qwen4Streams, StreamToken};
 pub use runtime::{host_staging_bytes, routed_weight_bytes};
 pub use sampling::{
     SamplingConfig, SamplingError, TokenChoice, TokenSampler, TokenSelection, sample_token,

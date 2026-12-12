@@ -177,6 +177,38 @@ pub(super) fn validate_quantization(
             });
         }
     };
+    if let [rows, cols] = tensor.logical_shape()
+        && tensor.stored_dtype() == StoredDType::I8
+        && tensor.packed_layout().is_none()
+        && quantization.block_size()[0] == 1
+        && u64::from(quantization.block_size()[1]) == *cols
+    {
+        // I8 codes with one scale per row: the scale is `[rows]`, not blocked.
+        if scale.shape().len() != 1 {
+            return Err(PlanError::QuantizationScaleRankMismatch {
+                tensor: tensor.id(),
+                scale: scale_id,
+                expected: 1,
+                actual: scale.shape().len(),
+            });
+        }
+        if scale.shape() != [*rows] {
+            return Err(PlanError::QuantizationScaleShapeMismatch {
+                tensor: tensor.id(),
+                scale: scale_id,
+                expected: vec![*rows],
+                actual: scale.shape().to_vec(),
+            });
+        }
+        if scale.stored_dtype() != StoredDType::F32 {
+            return Err(PlanError::InvalidRowScaleDType {
+                tensor: tensor.id(),
+                scale: scale_id,
+                actual: scale.stored_dtype(),
+            });
+        }
+        return Ok(());
+    }
     // A rank-3 tensor with a 2-D block fuses a leading axis (experts) that is
     // never blocked: block 1 on axis 0.
     let block_size = match (quantization.block_size(), tensor.logical_shape().len()) {

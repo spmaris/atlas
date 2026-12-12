@@ -53,7 +53,9 @@ fn run<B: Dev + NgramEmbeddingExecutionBackend>(b: &mut B, c: &Case) -> Vec<Vec<
             view(&rows, e * 4),
             NgramEmbeddingWeights {
                 key: view(&key, width as u64 * e * element),
+                key_scale: None,
                 value: view(&value, h * e * element),
+                value_scale: None,
                 norm_key: view(&nk, width as u64 * element),
                 norm_query: view(&nq, width as u64 * element),
                 norm_conv: view(&nc, width as u64 * element),

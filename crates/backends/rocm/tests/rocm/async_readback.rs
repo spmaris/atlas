@@ -76,3 +76,74 @@ fn rocm_async_readback_is_ordered_before_later_kernels_and_bit_equal() {
     let _latest = ok(b.begin_read_f32(ok(DeviceAllocationView::new(&y, 0, 12)), 3));
     assert!(b.finish_read_f32(stale, &mut before).is_err());
 }
+
+#[test]
+#[ignore = "requires accessible ROCm ordinal and /dev/kfd"]
+fn rocm_async_rows_readback_splits_the_flat_read_and_rejects_bad_tickets() {
+    let mut b = open();
+    let values: Vec<f32> = (0..12).map(|i| i as f32 * 0.5 - 1.0).collect();
+    let y = upload(&mut b, &bytes(&values));
+    ok(b.wait());
+    let view = || ok(DeviceAllocationView::new(&y, 0, 48));
+
+    let pending = ok(b.begin_read_f32(view(), 12));
+    let rows = ok(b.finish_read_f32_rows(pending, 12, 4));
+    let pending = ok(b.begin_read_f32(view(), 12));
+    let mut flat = [0.0_f32; 12];
+    ok(b.finish_read_f32(pending, &mut flat));
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|r| r.len() == 4));
+    assert!(
+        rows.concat()
+            .iter()
+            .zip(&flat)
+            .all(|(a, c)| a.to_bits() == c.to_bits())
+    );
+
+    let pending = ok(b.begin_read_f32(view(), 12));
+    assert!(b.finish_read_f32_rows(pending, 11, 1).is_err());
+    let pending = ok(b.begin_read_f32(view(), 12));
+    assert!(b.finish_read_f32_rows(pending, 12, 5).is_err());
+    let stale = ok(b.begin_read_f32(view(), 12));
+    let _latest = ok(b.begin_read_f32(view(), 12));
+    assert!(b.finish_read_f32_rows(stale, 12, 4).is_err());
+}
+
+#[test]
+#[ignore = "requires accessible ROCm ordinal and /dev/kfd"]
+fn rocm_greedy_rows_equal_the_host_pick() {
+    let mut b = open();
+    let nan = f32::from_bits(0x7fc0_0001);
+    let wide: Vec<f32> = (0..3000_u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 20) as f32 - 2000.0)
+        .collect();
+    let mut tied = vec![-1.0_f32; 3000];
+    tied[2047] = 5.0;
+    tied[1024] = 5.0;
+    tied[2999] = 5.0;
+    let mut zeros = vec![-1.0_f32; 3000];
+    zeros[7] = -0.0;
+    zeros[2500] = 0.0;
+    zeros[9] = 0.0;
+    let mut bad = wide.clone();
+    bad[2048] = f32::INFINITY;
+    bad[1500] = nan;
+    bad[2900] = f32::NEG_INFINITY;
+    let rows = [wide, tied, zeros, bad];
+    let flat: Vec<f32> = rows.concat();
+    let y = upload(&mut b, &bytes(&flat));
+    ok(b.wait());
+    let view = ok(DeviceAllocationView::new(&y, 0, flat.len() as u64 * 4));
+    let picks = ok(b.greedy_rows(view, 3000, rows.len()));
+    let expected: Vec<GreedyPick> = rows.iter().map(|r| pick_greedy(r).unwrap()).collect();
+    assert_eq!(picks, expected);
+    assert_eq!(picks[1], GreedyPick::Token(1024));
+    assert_eq!(picks[2], GreedyPick::Token(7));
+    assert_eq!(
+        picks[3],
+        GreedyPick::NonFinite {
+            index: 1500,
+            bits: nan.to_bits()
+        }
+    );
+}

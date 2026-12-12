@@ -1,7 +1,7 @@
 use atlas_core::WeightGroupKind;
 use atlas_model_api::ModelError;
 
-use crate::{Qwen4Config, Qwen4ExpertFormat, declare::Declaration};
+use crate::{Qwen4Config, Qwen4DenseInt8, Qwen4ExpertFormat, declare::Declaration};
 
 /// Byte totals for capacity planning, computed from declared shapes alone.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,7 +26,17 @@ pub fn weight_summary_for(
     config: &Qwen4Config,
     format: Qwen4ExpertFormat,
 ) -> Result<Qwen4WeightSummary, ModelError> {
-    let declaration = match Declaration::new(config, format) {
+    weight_summary_with_int8(config, format, &Qwen4DenseInt8::none())
+}
+
+/// [`weight_summary_for`] with the `int8` dense matrices stored as I8 codes
+/// and F32 row scales.
+pub fn weight_summary_with_int8(
+    config: &Qwen4Config,
+    format: Qwen4ExpertFormat,
+    int8: &Qwen4DenseInt8,
+) -> Result<Qwen4WeightSummary, ModelError> {
+    let declaration = match Declaration::with_int8(config, format, int8) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };

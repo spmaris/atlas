@@ -7,7 +7,9 @@ use atlas_model_api::{
     tensor_spec::{ModelTensorDeclaration, resolve_tensor_spec},
 };
 
-use crate::{Qwen4Config, Qwen4ExpertFormat, Qwen4TensorEntry, declare::Declaration};
+use crate::{
+    Qwen4Config, Qwen4DenseInt8, Qwen4ExpertFormat, Qwen4TensorEntry, declare::Declaration,
+};
 
 /// Checkpoint tensors the text runtime never loads. Anything else the
 /// inventory does not declare is an error.
@@ -24,7 +26,17 @@ pub fn tensor_inventory_for(
     config: &Qwen4Config,
     format: Qwen4ExpertFormat,
 ) -> Result<Vec<Qwen4TensorEntry>, ModelError> {
-    match Declaration::new(config, format) {
+    tensor_inventory_with_int8(config, format, &Qwen4DenseInt8::none())
+}
+
+/// [`tensor_inventory_for`] with the `int8` dense matrices stored as I8 codes
+/// and F32 row scales.
+pub fn tensor_inventory_with_int8(
+    config: &Qwen4Config,
+    format: Qwen4ExpertFormat,
+    int8: &Qwen4DenseInt8,
+) -> Result<Vec<Qwen4TensorEntry>, ModelError> {
+    match Declaration::with_int8(config, format, int8) {
         Ok(declaration) => Ok(declaration.entries),
         Err(error) => Err(error),
     }
@@ -42,7 +54,17 @@ pub fn weight_groups_for(
     config: &Qwen4Config,
     format: Qwen4ExpertFormat,
 ) -> Result<Vec<WeightGroup>, ModelError> {
-    match Declaration::new(config, format) {
+    weight_groups_with_int8(config, format, &Qwen4DenseInt8::none())
+}
+
+/// [`weight_groups_for`] with the `int8` dense matrices stored as I8 codes
+/// and F32 row scales.
+pub fn weight_groups_with_int8(
+    config: &Qwen4Config,
+    format: Qwen4ExpertFormat,
+    int8: &Qwen4DenseInt8,
+) -> Result<Vec<WeightGroup>, ModelError> {
+    match Declaration::with_int8(config, format, int8) {
         Ok(declaration) => Ok(declaration.weight_groups()),
         Err(error) => Err(error),
     }
@@ -64,7 +86,18 @@ pub fn resolve_tensor_inventory_for(
     format: Qwen4ExpertFormat,
     checkpoint: &CheckpointIndex,
 ) -> Result<Vec<TensorSpec>, ModelError> {
-    let entries = match tensor_inventory_for(config, format) {
+    resolve_tensor_inventory_with_int8(config, format, &Qwen4DenseInt8::none(), checkpoint)
+}
+
+/// [`resolve_tensor_inventory_for`] with the `int8` dense matrices stored as
+/// I8 codes and F32 row scales.
+pub fn resolve_tensor_inventory_with_int8(
+    config: &Qwen4Config,
+    format: Qwen4ExpertFormat,
+    int8: &Qwen4DenseInt8,
+    checkpoint: &CheckpointIndex,
+) -> Result<Vec<TensorSpec>, ModelError> {
+    let entries = match tensor_inventory_with_int8(config, format, int8) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };

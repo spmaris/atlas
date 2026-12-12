@@ -34,6 +34,7 @@ fn group<B: Dev + SequentialLinearGroupBackend>(
         .zip(outs.iter_mut())
         .map(|(((w, len), r), out)| SequentialLinearSegment {
             weights: view(w, *len),
+            row_scales: None,
             output_features: *r,
             output: view_mut(out, r * 4),
         })
@@ -100,6 +101,7 @@ fn tail<B: Dev + GluLinearGatedAddBackend>(
         view(&gate, inter * 4),
         view(&up, inter * 4),
         view(&wa, w.len() as u64),
+        None,
         inter,
         hidden,
         dtype,

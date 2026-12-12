@@ -4,6 +4,7 @@ use super::{Operation, OperationKind};
 use crate::{
     PlanError, StoredDType, TensorId, TensorRole, TensorSpec, WeightGroup, WeightGroupId,
     WeightGroupKind,
+    role_check::{claim_row_scale, row_scales_claimed},
 };
 
 pub(super) fn validate_expert_operation(
@@ -156,7 +157,10 @@ fn validate_shared_expert(
         }
     }
     for member in group.members() {
-        if member.role() == TensorRole::SharedExpertGateWeight {
+        if matches!(
+            member.role(),
+            TensorRole::SharedExpertGateWeight | TensorRole::RowScale
+        ) {
             continue;
         }
         let known = matches!(
@@ -173,6 +177,7 @@ fn validate_shared_expert(
         }
     }
     let mut used = 0;
+    let mut claimed = BTreeSet::new();
     for (weight_role, scale_role) in [
         (TensorRole::ExpertGateWeight, TensorRole::ExpertGateScale),
         (TensorRole::ExpertUpWeight, TensorRole::ExpertUpScale),
@@ -188,14 +193,31 @@ fn validate_shared_expert(
             Some(value) => value,
             None => return Err(crate::ExpertPlanError::SharedProjection),
         };
+        let row_scale = if weight.stored_dtype() == StoredDType::I8 {
+            if !claim_row_scale(group, tensors, &weight, &mut claimed) {
+                return Err(crate::ExpertPlanError::SharedProjection);
+            }
+            weight
+                .quantization()
+                .and_then(|quantization| quantization.scale())
+                .and_then(|id| tensors.get(&id))
+        } else {
+            None
+        };
         let scale = find(scale_role);
-        match metadata.validate_shared_projection(weight_role, &weight, scale.as_deref()) {
+        if row_scale.is_some() && scale.is_some() {
+            return Err(crate::ExpertPlanError::SharedProjection);
+        }
+        let scale_spec = row_scale.or(scale.as_deref());
+        match metadata.validate_shared_projection(weight_role, &weight, scale_spec) {
             Ok(()) => {}
             Err(error) => return Err(error),
         }
-        used += 1 + usize::from(scale.is_some());
+        used += 1 + usize::from(scale_spec.is_some());
     }
-    if used + usize::from(gate_weight.is_some()) != group.members().len() {
+    if !row_scales_claimed(group, &claimed)
+        || used + usize::from(gate_weight.is_some()) != group.members().len()
+    {
         return Err(crate::ExpertPlanError::SharedProjection);
     }
     Ok(())

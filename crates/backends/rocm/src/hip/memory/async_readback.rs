@@ -8,9 +8,9 @@ use crate::hip::ffi::{
     atlas_hip_host_release_v1, atlas_hip_synchronize_v1,
 };
 use atlas_backend::implementer::readback;
-use atlas_backend::{AsyncF32ReadbackBackend, AsyncReadbackOperation};
+use atlas_backend::{AsyncF32ReadbackBackend, AsyncReadbackOperation, GreedyPick};
 
-fn status(operation: AsyncReadbackOperation, status: i32) -> Result<(), BackendError> {
+pub(super) fn status(operation: AsyncReadbackOperation, status: i32) -> Result<(), BackendError> {
     if status == 0 {
         return Ok(());
     }
@@ -103,6 +103,57 @@ impl AsyncReadbackState {
             Err(error) => Err(error),
         }
     }
+    /// Enqueues a copy of `bytes` at `source + offset` into the pinned buffer, ordered after all
+    /// enqueued work, and returns its serial.
+    ///
+    /// # Safety
+    /// `source` must be a live device pointer with `bytes` readable bytes from `offset`.
+    pub(super) unsafe fn enqueue(
+        &mut self,
+        source: *const c_void,
+        offset: u64,
+        bytes: u64,
+    ) -> Result<u64, BackendError> {
+        match self.prepare(bytes) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        // SAFETY: the caller vouches for `source`; `host` is a live pinned buffer of at least
+        // `bytes`, and no earlier copy targets it after `prepare`. The buffer outlives the copy:
+        // it is freed only after `drain`.
+        let copied = unsafe { atlas_hip_copy_d2h_async_v1(self.host, source, offset, bytes) };
+        match status(AsyncReadbackOperation::Copy, copied) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        // SAFETY: `event` is live; recording takes no other pointer.
+        let recorded = unsafe { atlas_hip_event_record_v1(self.event) };
+        match status(AsyncReadbackOperation::EventRecord, recorded) {
+            Ok(()) => {}
+            Err(e) => {
+                // The copy is enqueued but has no event to wait on, so drain the device before
+                // the buffer can be reused.
+                // SAFETY: no arguments.
+                let _ = unsafe { atlas_hip_synchronize_v1() };
+                return Err(e);
+            }
+        }
+        self.in_flight = true;
+        self.serial += 1;
+        Ok(self.serial)
+    }
+
+    /// Waits for the latest enqueued copy and returns its first `count` words.
+    pub(super) fn read_words(&mut self, count: usize) -> Result<Vec<u32>, BackendError> {
+        match self.drain() {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        // SAFETY: the latest enqueued copy completed, so `host` holds at least `count * 4` bytes
+        // of it, page aligned, and nothing writes it until the next `enqueue`.
+        let words = unsafe { std::slice::from_raw_parts(self.host.cast::<u32>(), count) };
+        Ok(words.to_vec())
+    }
 }
 
 impl Drop for AsyncReadbackState {
@@ -168,40 +219,17 @@ impl AsyncF32ReadbackBackend for RocmDeviceMemory {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
-        let state = &mut self.async_readback;
-        match state.prepare(bytes) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
         // SAFETY: the checked live, aligned F32 view holds `bytes` readable device bytes from
-        // `offset`; `host` is a live pinned buffer of at least `bytes`, and no earlier copy
-        // targets it after `prepare`. The buffer outlives the copy: it is freed only after
-        // `drain`.
-        let copied = unsafe {
-            atlas_hip_copy_d2h_async_v1(state.host, resource.pointer, source.offset(), bytes)
+        // `offset`, and `pointer` is its allocation.
+        let serial = unsafe {
+            self.async_readback
+                .enqueue(resource.pointer, source.offset(), bytes)
         };
-        match status(AsyncReadbackOperation::Copy, copied) {
-            Ok(()) => {}
+        let serial = match serial {
+            Ok(v) => v,
             Err(e) => return Err(e),
-        }
-        // SAFETY: `event` is live; recording takes no other pointer.
-        let recorded = unsafe { atlas_hip_event_record_v1(state.event) };
-        match status(AsyncReadbackOperation::EventRecord, recorded) {
-            Ok(()) => {}
-            Err(e) => {
-                // The copy is enqueued but has no event to wait on, so drain the device before
-                // the buffer can be reused.
-                // SAFETY: no arguments.
-                let _ = unsafe { atlas_hip_synchronize_v1() };
-                return Err(e);
-            }
-        }
-        state.in_flight = true;
-        state.serial += 1;
-        Ok(RocmPendingReadback {
-            serial: state.serial,
-            count,
-        })
+        };
+        Ok(RocmPendingReadback { serial, count })
     }
 
     fn finish_read_f32(
@@ -227,5 +255,61 @@ impl AsyncF32ReadbackBackend for RocmDeviceMemory {
         let values = unsafe { std::slice::from_raw_parts(state.host.cast::<f32>(), pending.count) };
         output.copy_from_slice(values);
         Ok(())
+    }
+
+    fn greedy_rows(
+        &mut self,
+        logits: DeviceAllocationView<'_, Self::Allocation>,
+        vocabulary: usize,
+        rows: usize,
+    ) -> Result<Vec<GreedyPick>, BackendError> {
+        self.greedy_rows_device(logits, vocabulary, rows)
+    }
+
+    fn finish_read_f32_rows(
+        &mut self,
+        pending: Self::Pending,
+        count: usize,
+        row: usize,
+    ) -> Result<Vec<Vec<f32>>, BackendError> {
+        let state = &mut self.async_readback;
+        if pending.serial != state.serial
+            || pending.count != count
+            || row == 0
+            || !count.is_multiple_of(row)
+        {
+            return Err(BackendError::AsyncReadbackTicket);
+        }
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        match state.drain() {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        // SAFETY: the ticket is the latest begun readback, so `host` holds at least
+        // `count * 4` bytes written by its completed copy, page aligned, and nothing else
+        // writes it until the next `begin`, which needs `&mut self`.
+        let values = unsafe { std::slice::from_raw_parts(state.host.cast::<f32>(), count) };
+        let mut rows = Vec::new();
+        if let Err(source) = rows.try_reserve_exact(count / row) {
+            return Err(BackendError::HostBufferAllocationFailed {
+                byte_len: (count / row) as u64 * 24,
+                source,
+            });
+        }
+        for chunk in values.chunks(row) {
+            let mut one = Vec::new();
+            if let Err(source) = one.try_reserve_exact(row) {
+                return Err(BackendError::HostBufferAllocationFailed {
+                    byte_len: row as u64 * 4,
+                    source,
+                });
+            }
+            one.extend_from_slice(chunk);
+            rows.push(one);
+        }
+        Ok(rows)
     }
 }

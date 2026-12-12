@@ -91,7 +91,7 @@ fn run<M: SequentialLinearExecutionBackend>(
     let xv = ok(DeviceAllocationView::new(x, 0, cols * 4));
     let wv = ok(DeviceAllocationView::new(w, w_offset, w_bytes));
     let yv = ok(DeviceAllocationViewMut::new(y, 0, rows * 4));
-    ok(memory.execute_sequential_linear(xv, wv, cols, rows, dtype, precision, yv));
+    ok(memory.execute_sequential_linear(xv, wv, None, cols, rows, dtype, precision, yv));
 }
 
 /// One case on both backends; true when every output bit agrees.
@@ -305,7 +305,9 @@ fn low_rank_hyper_mix_microbench_rocm() {
                 (i % copies) * down_bytes,
                 down_bytes,
             )),
+            down_scale: None,
             up: ok(DeviceAllocationView::new(&up, 0, width * rank * 2)),
+            up_scale: None,
         };
         let inject = HyperInject {
             weights: ok(DeviceAllocationView::new(&inject, 0, streams * width * 2)),

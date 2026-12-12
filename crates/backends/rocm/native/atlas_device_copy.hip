@@ -1,4 +1,5 @@
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_launch.h"
 #include <hip/hip_runtime.h>
 #include <limits>
 
@@ -13,8 +14,9 @@ extern "C" int32_t atlas_hip_device_copy_v1(const void* source, uint64_t source_
         byte_len > max - destination_offset) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    return static_cast<int32_t>(
-        hipMemcpyAsync(static_cast<unsigned char*>(destination) + destination_offset,
-                       static_cast<const unsigned char*>(source) + source_offset,
-                       static_cast<size_t>(byte_len), hipMemcpyDeviceToDevice, nullptr));
+    return static_cast<int32_t>(atlas_flow_plain([&]() {
+        return hipMemcpyAsync(static_cast<unsigned char*>(destination) + destination_offset,
+                              static_cast<const unsigned char*>(source) + source_offset,
+                              static_cast<size_t>(byte_len), hipMemcpyDeviceToDevice, nullptr);
+    }));
 }

@@ -4,7 +4,7 @@ use thiserror::Error;
 
 use crate::{
     TensorId, TensorRole, TensorSpec, WeightGroup,
-    role_check::{FLOAT_DTYPES, check_roles},
+    role_check::{FLOAT_DTYPES, FLOAT_OR_ROW_INT8, check_roles},
 };
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
@@ -190,12 +190,12 @@ impl TokenMixPlan {
             (
                 TensorRole::LinearAttentionQkvWeight,
                 vec![self.qkv_width(), self.hidden],
-                FLOAT_DTYPES,
+                FLOAT_OR_ROW_INT8,
             ),
             (
                 TensorRole::LinearAttentionGateWeight,
                 vec![self.value_width(), self.hidden],
-                FLOAT_DTYPES,
+                FLOAT_OR_ROW_INT8,
             ),
             (
                 TensorRole::LinearAttentionOutputNormalization,
@@ -205,7 +205,7 @@ impl TokenMixPlan {
             (
                 TensorRole::LinearAttentionOutputWeight,
                 vec![self.hidden, self.value_width()],
-                FLOAT_DTYPES,
+                FLOAT_OR_ROW_INT8,
             ),
         ];
         match check_roles(group, tensors, &required, &[]) {

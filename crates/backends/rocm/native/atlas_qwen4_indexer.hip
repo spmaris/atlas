@@ -10,9 +10,9 @@ namespace {
 constexpr uint64_t kMaxIndexerDim = 256u;
 constexpr uint64_t kMaxIndexerQuery = 1024u;
 
-__global__ void append_key(const float* key, const unsigned char* norm, uint64_t head_dim, uint64_t ratio,
-                           uint64_t slot, uint32_t complete, uint64_t rotary, float epsilon, float base, float start,
-                           uint32_t dtype, uint32_t bf16, float* tail, float* pooled_row) {
+__device__ inline void append_body(const float* key, const unsigned char* norm, uint64_t head_dim, uint64_t ratio,
+                                   uint64_t slot, uint32_t complete, uint64_t rotary, float epsilon, float base,
+                                   float start, uint32_t dtype, uint32_t bf16, float* tail, float* pooled_row) {
     __shared__ float x[kMaxIndexerDim];
     __shared__ float inverse;
     const uint64_t j = threadIdx.x;
@@ -26,6 +26,35 @@ __global__ void append_key(const float* key, const unsigned char* norm, uint64_t
     head_norm(x, &inverse, norm, head_dim, epsilon, dtype, bf16);
     rotate(x, rotary, base, start, bf16);
     if (j < head_dim) pooled_row[j] = x[j];
+}
+
+__global__ void append_key(const float* key, const unsigned char* norm, uint64_t head_dim, uint64_t ratio,
+                           uint64_t slot, uint32_t complete, uint64_t rotary, float epsilon, float base, float start,
+                           uint32_t dtype, uint32_t bf16, float* tail, float* pooled_row) {
+    append_body(key, norm, head_dim, ratio, slot, complete, rotary, epsilon, base, start, dtype, bf16, tail,
+                pooled_row);
+}
+
+constexpr uint32_t kAppendRowsMax = 16u;
+
+// Up to kAppendRowsMax keys of distinct sequences: block x runs key x into its own tail and pooled rows.
+struct AppendRows {
+    const float* key[kAppendRowsMax];
+    float* tail[kAppendRowsMax];
+    float* pooled[kAppendRowsMax];
+    uint64_t position[kAppendRowsMax];
+};
+
+__global__ void append_keys(FlowGate gate, AppendRows rows, const unsigned char* norm, uint64_t head_dim,
+                            uint64_t ratio, uint64_t rotary, float epsilon, float base, uint32_t dtype,
+                            uint32_t bf16) {
+    atlas_flow_wait(gate);
+    const uint32_t r = blockIdx.x;
+    const uint64_t slot = rows.position[r] % ratio;
+    const uint64_t group = rows.position[r] / ratio;
+    append_body(rows.key[r], norm, head_dim, ratio, slot, static_cast<uint32_t>(slot + 1u == ratio), rotary, epsilon,
+                base, static_cast<float>(group * ratio), dtype, bf16, rows.tail[r], rows.pooled[r] + group * head_dim);
+    atlas_flow_done(gate);
 }
 
 __global__ void score_groups(const float* query, const unsigned char* norm, uint64_t heads, uint64_t head_dim,
@@ -110,4 +139,47 @@ extern "C" int32_t atlas_hip_qwen4_indexer_score_v1(const void* query, uint64_t 
                             atlas_input_at(query, query_offset), atlas_bytes_at(norm, norm_offset), heads, head_dim,
                             rotary_dim, epsilon, rope_base, static_cast<float>(position), dtype, bf16_rounding, scale,
                             atlas_input_at(pooled, pooled_offset), complete, atlas_output_at(scores, scores_offset));
+}
+
+// One key of one sequence for atlas_hip_qwen4_indexer_append_rows_v1; pointers already offset.
+struct AtlasIndexerAppendRow {
+    const void* key;
+    void* tail;
+    void* pooled;
+    uint64_t position;
+};
+
+extern "C" int32_t atlas_hip_qwen4_indexer_append_rows_v1(const AtlasIndexerAppendRow* rows, uint32_t used,
+                                                          const void* norm, uint64_t norm_offset, uint64_t head_dim,
+                                                          uint64_t ratio, uint64_t rotary_dim, float epsilon,
+                                                          float rope_base, uint64_t groups, uint32_t dtype,
+                                                          uint32_t bf16_rounding) {
+    const uint64_t element = dtype == 1u ? 4u : 2u;
+    if (rows == nullptr || used == 0u || !atlas_q4_valid_span(norm, norm_offset, head_dim, element)) {
+        return atlas_q4_invalid();
+    }
+    for (uint32_t n = 0; n < used; ++n) {
+        const AtlasIndexerAppendRow& row = rows[n];
+        if (!indexer_shape(1u, head_dim, ratio, rotary_dim, epsilon, rope_base, groups, row.position, dtype) ||
+            row.key == nullptr || row.tail == nullptr || row.pooled == nullptr) {
+            return atlas_q4_invalid();
+        }
+    }
+    for (uint32_t start = 0; start < used; start += kAppendRowsMax) {
+        const uint32_t count = used - start < kAppendRowsMax ? used - start : kAppendRowsMax;
+        AppendRows table = {};
+        for (uint32_t r = 0; r < count; ++r) {
+            const AtlasIndexerAppendRow& row = rows[start + r];
+            table.key[r] = static_cast<const float*>(row.key);
+            table.tail[r] = static_cast<float*>(row.tail);
+            table.pooled[r] = static_cast<float*>(row.pooled);
+            table.position[r] = row.position;
+        }
+        const int32_t status =
+            ATLAS_HIP_FLOW(append_keys, dim3(count), dim3(atlas_q4_threads), 0, nullptr, table,
+                             atlas_bytes_at(norm, norm_offset), head_dim, ratio, rotary_dim, epsilon, rope_base,
+                             dtype, bf16_rounding);
+        if (status != 0) return status;
+    }
+    return 0;
 }

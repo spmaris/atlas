@@ -1,0 +1,138 @@
+use atlas_backend::{DeviceAllocationView, DeviceAllocationViewMut, GreedyPick, ModelBackend};
+use atlas_core::{StoredDType, TensorRole, WeightGroupId};
+
+use super::kernels::{Kernels, Site, step, undo, undo_bk};
+use super::lifecycle::need;
+use crate::RuntimeError;
+
+/// What the language-model head of several rows produced: greedy picks made on the device, or logits.
+pub(super) enum Picked {
+    Picks(Vec<GreedyPick>),
+    Logits(Vec<Vec<f32>>),
+}
+
+impl<B: ModelBackend> Kernels<'_, B> {
+    /// The first `count` floats of every buffer of `outs` side by side in one
+    /// buffer; the buffers go back to the pool.
+    fn join_rows_f32(
+        &mut self,
+        mut outs: Vec<B::Allocation>,
+        count: usize,
+    ) -> Result<B::Allocation, RuntimeError> {
+        let bytes = count as u64 * 4;
+        let rows = outs.len();
+        let joined = undo!(self, outs, self.take(Site::Router, bytes * rows as u64));
+        let mut held = vec![joined];
+        let mut copied = Ok(());
+        for (index, out) in outs.iter().enumerate() {
+            let source = DeviceAllocationView::new(out, 0, bytes);
+            let at = index as u64 * bytes;
+            let destination = DeviceAllocationViewMut::new(&mut held[0], at, bytes);
+            copied = match (source, destination) {
+                (Ok(source), Ok(destination)) => {
+                    self.memory.execute_device_copy(source, destination)
+                }
+                (Err(error), _) | (_, Err(error)) => Err(error),
+            };
+            if copied.is_err() {
+                break;
+            }
+        }
+        self.recycle(&mut outs);
+        undo_bk!(self, held, Site::Router, copied);
+        need(held.pop())
+    }
+
+    /// The first `count` floats of every buffer of `outs`, in order, through
+    /// one transfer that waits on the device once; the buffers go back to the pool.
+    pub(super) fn read_rows_f32(
+        &mut self,
+        outs: Vec<B::Allocation>,
+        count: usize,
+    ) -> Result<Vec<Vec<f32>>, RuntimeError> {
+        let bytes = count as u64 * 4;
+        let rows = outs.len();
+        let joined = step!(self.join_rows_f32(outs, count));
+        let mut held = vec![joined];
+        let source = undo_bk!(
+            self,
+            held,
+            Site::Router,
+            DeviceAllocationView::new(&held[0], 0, bytes * rows as u64)
+        );
+        let read = undo_bk!(
+            self,
+            held,
+            Site::Router,
+            self.memory.begin_read_f32(source, count * rows)
+        );
+        let host = undo_bk!(
+            self,
+            held,
+            Site::Router,
+            self.memory.finish_read_f32_rows(read, count * rows, count)
+        );
+        self.recycle(&mut held);
+        Ok(host)
+    }
+
+    /// The greedy pick of the first `count` floats of every buffer of `outs`,
+    /// reduced on the device; the buffers go back to the pool.
+    fn pick_rows_f32(
+        &mut self,
+        outs: Vec<B::Allocation>,
+        count: usize,
+    ) -> Result<Vec<GreedyPick>, RuntimeError> {
+        let bytes = count as u64 * 4;
+        let rows = outs.len();
+        let joined = step!(self.join_rows_f32(outs, count));
+        let mut held = vec![joined];
+        let source = undo_bk!(
+            self,
+            held,
+            Site::Router,
+            DeviceAllocationView::new(&held[0], 0, bytes * rows as u64)
+        );
+        let picks = undo_bk!(
+            self,
+            held,
+            Site::Router,
+            self.memory.greedy_rows(source, count, rows)
+        );
+        self.recycle(&mut held);
+        Ok(picks)
+    }
+
+    /// `lm_head` of every input: one projection launch, one readback; with
+    /// `greedy`, the picks instead of the logits where the weights allow.
+    pub(super) fn lm_head_rows(
+        &mut self,
+        group: WeightGroupId,
+        inputs: &[&B::Allocation],
+        hidden: u64,
+        greedy: bool,
+    ) -> Result<Picked, RuntimeError> {
+        let w = step!(self.weight(group, TensorRole::Weight));
+        let vocabulary = match w.shape.first() {
+            Some(v) => *v,
+            None => return Err(RuntimeError::ForwardContract),
+        };
+        if !matches!(
+            w.dtype,
+            StoredDType::Bf16 | StoredDType::F32 | StoredDType::I8
+        ) {
+            let mut all = Vec::with_capacity(inputs.len());
+            for input in inputs {
+                all.push(step!(self.lm_head(group, input, hidden)));
+            }
+            return Ok(Picked::Logits(all));
+        }
+        let outs = step!(self.lin_group_rows(inputs, &[(&w, vocabulary)], hidden));
+        let outs = outs.into_iter().flatten().collect();
+        let vocabulary = vocabulary as usize;
+        if greedy && vocabulary > 0 {
+            return self.pick_rows_f32(outs, vocabulary).map(Picked::Picks);
+        }
+        self.read_rows_f32(outs, vocabulary).map(Picked::Logits)
+    }
+}

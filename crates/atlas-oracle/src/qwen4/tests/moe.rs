@@ -1,6 +1,6 @@
-use super::super::math::{Mat, Precision};
+use super::super::math::{Mat, Precision, Summation};
 use super::super::moe::{ExpertMat, ExpertWeights, MoeWeights, expert_byte_range, moe_step, route};
-use super::super::weights::load_expert;
+use super::super::weights::{load_expert, load_mat};
 use super::{assert_close, tiny_config};
 use crate::safetensors::{Checkpoint, TensorSpec, write_safetensors};
 
@@ -130,4 +130,49 @@ fn shared_expert_is_scaled_by_its_sigmoid_gate() {
     let silu1 = 1.0 / (1.0 + (-1.0_f32).exp());
     let sig2 = 1.0 / (1.0 + (-2.0_f32).exp());
     assert_close(&out.out, &[2.0 * silu1 * sig2, 0.0, 0.0, 0.0], 1e-5);
+}
+
+#[test]
+fn load_mat_takes_the_int8_form_when_the_index_has_a_qweight() {
+    let dir = tempfile::tempdir().unwrap();
+    let codes: Vec<i8> = vec![-127, 0, 5, 127, 3, -3];
+    let scales = [0.5_f32, 2.0];
+    let specs = [
+        TensorSpec::new(
+            "a.qweight",
+            "I8",
+            vec![2, 3],
+            codes.iter().map(|c| *c as u8).collect(),
+        ),
+        TensorSpec::new(
+            "a.scales",
+            "F32",
+            vec![2],
+            scales.iter().flat_map(|s| s.to_le_bytes()).collect(),
+        ),
+        TensorSpec::new("b.weight", "BF16", vec![1, 2], bf16_bytes(&[1.0, 2.0])),
+    ];
+    write_safetensors(&dir.path().join("s.safetensors"), &specs).unwrap();
+    let names = ["a.qweight", "a.scales", "b.weight"];
+    let map: serde_json::Map<String, serde_json::Value> = names
+        .iter()
+        .map(|n| ((*n).to_owned(), serde_json::json!("s.safetensors")))
+        .collect();
+    std::fs::write(
+        dir.path().join("model.safetensors.index.json"),
+        serde_json::json!({ "weight_map": map }).to_string(),
+    )
+    .unwrap();
+    let ck = Checkpoint::open(dir.path()).unwrap();
+    let m = load_mat(&ck, "a.weight", 2, 3).unwrap();
+    assert!(m.is_int8());
+    let x = [1.0_f32, 2.0, 4.0];
+    assert_eq!(
+        m.matvec_raw(0, 2, &x, Summation::Sequential),
+        [-53.5, 242.0]
+    );
+    let b = load_mat(&ck, "b.weight", 1, 2).unwrap();
+    assert!(!b.is_int8());
+    assert_eq!(b.data.len(), 2);
+    assert!(load_mat(&ck, "a.weight", 3, 2).is_err());
 }

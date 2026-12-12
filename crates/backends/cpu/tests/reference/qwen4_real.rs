@@ -102,6 +102,7 @@ impl Ctx {
         ok(self.b.execute_sequential_linear(
             v(&xa),
             span,
+            None,
             cols as u64,
             rows as u64,
             StoredDType::Bf16,
@@ -143,7 +144,9 @@ impl Ctx {
         let weights = LowRankHyperWeights {
             norm: v(&self.cache[&names[0]]),
             down: v(&self.cache[&names[1]]),
+            down_scale: None,
             up: v(&self.cache[&names[2]]),
+            up_scale: None,
         };
         if inject {
             let site = HyperInject {
@@ -351,7 +354,9 @@ fn ple(c: &mut Ctx, l: usize, st: &mut Layer, token: u32, h: &[f32]) -> Vec<f32>
     let w = |n: &str| v(&c.cache[&format!("{p}{n}.weight")]);
     let weights = NgramEmbeddingWeights {
         key: w("key_proj"),
+        key_scale: None,
         value: w("value_proj"),
+        value_scale: None,
         norm_key: w("norm_key"),
         norm_query: w("norm_query"),
         norm_conv: w("norm_conv"),

@@ -16,7 +16,10 @@ constexpr uint32_t kSummationGroup = 8u;
 // Threads per block and groups each lane keeps in flight, as swept in the parallel lane sweep.
 constexpr uint32_t kParallelBlock = 128u;
 constexpr uint32_t kParallelWindow = 2u;
-static_assert(kSummationGroup == 8u, "a group is one 16-byte BF16 chunk or two F32 chunks");
+// Groups per lane in flight for weight dtype `Dtype`: int8 rows are short enough to want more.
+template <uint32_t Dtype>
+constexpr uint32_t kWindowOf = Dtype == 3u ? 4u : kParallelWindow;
+static_assert(kSummationGroup == 8u, "a group is one 16-byte BF16 chunk, two F32 chunks or 8 int8 codes");
 
 // Adds the accumulators of the `L` lanes of a team in the pairwise tree. Every lane of a team of up to 32 lanes
 // returns the result; for L = 64 (two waves, combined through LDS) only lane 0 does. All threads of the block
@@ -44,7 +47,7 @@ __device__ inline float team_sum(float a) {
 template <uint32_t Dtype, uint32_t L, uint32_t U, class InputAt>
 __device__ inline float team_partial(const unsigned char* row, uint64_t columns, InputAt input_at, uint32_t lane,
                                      bool vector) {
-    constexpr uint32_t per = Dtype == 2u ? 8u : 4u;
+    constexpr uint32_t per = Dtype == 2u ? 8u : (Dtype == 3u ? 8u : 4u);
     constexpr uint32_t cpg = kSummationGroup / per;
     const uint64_t groups = (columns + kSummationGroup - 1u) / kSummationGroup;
     float acc = 0.0f;
@@ -53,6 +56,27 @@ __device__ inline float team_partial(const unsigned char* row, uint64_t columns,
             const uint64_t end = (g + 1u) * kSummationGroup < columns ? (g + 1u) * kSummationGroup : columns;
             for (uint64_t c = g * kSummationGroup; c < end; ++c) {
                 acc = __fadd_rn(acc, __fmul_rn(atlas_q4_weight(row, c, Dtype), input_at(c)));
+            }
+        }
+        return acc;
+    }
+    if constexpr (Dtype == 3u) {
+        // Int8 codes: one 8-byte load per group, loads clamped and issued before the adds as below.
+        const uint2* codes = reinterpret_cast<const uint2*>(row);
+        for (uint64_t g = lane; g < groups; g += static_cast<uint64_t>(L) * U) {
+            uint2 w[U];
+            float x[U][kSummationGroup];
+#pragma unroll
+            for (uint32_t u = 0; u < U; ++u) {
+                const uint64_t gi = g + static_cast<uint64_t>(u) * L;
+                const uint64_t gc = gi < groups ? gi : groups - 1u;
+                w[u] = codes[gc];
+#pragma unroll
+                for (uint32_t i = 0; i < kSummationGroup; ++i) x[u][i] = input_at(gc * kSummationGroup + i);
+            }
+#pragma unroll
+            for (uint32_t u = 0; u < U; ++u) {
+                if (g + static_cast<uint64_t>(u) * L < groups) acc = atlas_q4_i8_dot8(acc, w[u], x[u]);
             }
         }
         return acc;
@@ -108,18 +132,37 @@ __device__ inline void parallel_rows_from(InputAt input_at, uint64_t columns, ui
     }
 }
 
+// A row's finished sum; int8 rows (Dtype 3) are then multiplied by their F32 scale.
+template <uint32_t Dtype>
+__device__ inline float atlas_q4_scaled(float sum, const float* scales, uint64_t row) {
+    if constexpr (Dtype == 3u) return __fmul_rn(scales[row], sum);
+    return sum;
+}
+
 template <uint32_t Dtype, uint32_t L, uint32_t Threads, uint32_t U>
-__global__ __launch_bounds__(Threads) void parallel_linear(const float* __restrict__ input,
-                                                           const unsigned char* __restrict__ weights,
-                                                           uint64_t columns, uint64_t rows, uint32_t bf16,
-                                                           uint32_t vector, float* __restrict__ output) {
+__device__ __forceinline__ void parallel_linear_body(const float* __restrict__ input,
+                                                     const unsigned char* __restrict__ weights,
+                                                     const float* __restrict__ scales, uint64_t columns,
+                                                     uint64_t rows, uint32_t bf16, uint32_t vector,
+                                                     float* __restrict__ output) {
     constexpr uint32_t teams = Threads / L;
-    const uint64_t row_bytes = columns * (Dtype == 2u ? 2u : 4u);
+    const uint64_t row_bytes = columns * atlas_q4_element(Dtype);
     parallel_rows_from<Dtype, L, Threads, U>(
         PlainInput{input}, columns, rows, static_cast<uint64_t>(blockIdx.x) * teams,
         static_cast<uint64_t>(gridDim.x) * teams, vector != 0u,
         [=](uint64_t row) { return weights + row * row_bytes; },
-        [=](uint64_t row, float sum) { output[row] = atlas_q4_round(sum, bf16); });
+        [=](uint64_t row, float sum) { output[row] = atlas_q4_round(atlas_q4_scaled<Dtype>(sum, scales, row), bf16); });
+}
+
+template <uint32_t Dtype, uint32_t L, uint32_t Threads, uint32_t U>
+__global__ __launch_bounds__(Threads) void parallel_linear(FlowGate gate, const float* __restrict__ input,
+                                                           const unsigned char* __restrict__ weights,
+                                                           const float* __restrict__ scales, uint64_t columns,
+                                                           uint64_t rows, uint32_t bf16, uint32_t vector,
+                                                           float* __restrict__ output) {
+    atlas_flow_wait(gate);
+    parallel_linear_body<Dtype, L, Threads, U>(input, weights, scales, columns, rows, bf16, vector, output);
+    atlas_flow_done(gate);
 }
 }  // namespace
 

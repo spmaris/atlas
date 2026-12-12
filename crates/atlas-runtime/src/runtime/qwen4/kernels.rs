@@ -1,15 +1,13 @@
 use atlas_backend::{
-    BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, HyperInject,
-    LinearExecutionOperation, LowRankHyperGeometry, LowRankHyperWeights, ModelBackend,
-    NumericalExecutionOperation,
+    BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut,
+    LinearExecutionOperation, ModelBackend, NumericalExecutionOperation,
 };
-use atlas_core::{
-    ActivationPrecision, LowRankHyperConnectionPlan, ModelPlan, StoredDType, TensorRole,
-    WeightGroupId,
-};
+use atlas_core::{ActivationPrecision, ModelPlan, StoredDType, TensorRole, WeightGroupId};
 
 use super::state::Scratch;
-use crate::{DeviceStore, RuntimeError};
+use crate::{DeviceStore, DeviceTensorBuffer, DeviceWeightGroup, RuntimeError};
+
+mod hyper;
 
 macro_rules! step {
     ($e:expr) => {
@@ -130,6 +128,24 @@ pub(super) struct Weight<'a, A: DeviceAllocation> {
     pub(super) view: DeviceAllocationView<'a, A>,
     pub(super) dtype: StoredDType,
     pub(super) shape: &'a [u64],
+    /// The F32 per-row scales of an I8 matrix.
+    pub(super) scales: Option<DeviceAllocationView<'a, A>>,
+}
+
+impl<A: DeviceAllocation> Weight<'_, A> {
+    /// The scales of rows `row0..row0 + rows`, when the matrix is I8.
+    pub(super) fn row_scales(
+        &self,
+        row0: u64,
+        rows: u64,
+    ) -> Result<Option<DeviceAllocationView<'_, A>>, BackendError> {
+        match &self.scales {
+            Some(s) => {
+                DeviceAllocationView::new(s.allocation(), s.offset() + row0 * 4, rows * 4).map(Some)
+            }
+            None => Ok(None),
+        }
+    }
 }
 
 /// One operation's kernel launches. Borrows the runtime's fields separately so
@@ -166,21 +182,44 @@ impl<'a, B: ModelBackend> Kernels<'a, B> {
             Some(v) => v,
             None => return Err(RuntimeError::ForwardContract),
         };
-        let span = buffer.span();
-        let owned = match stored.allocations().get(span.allocation_index()) {
-            Some(v) => v,
-            None => return Err(RuntimeError::ForwardContract),
-        };
-        let view = match DeviceAllocationView::new(owned.allocation(), span.offset(), span.length())
-        {
-            Ok(v) => v,
-            Err(e) => return Err(Site::Linear.err(self.op, e)),
+        let view = step!(self.span_view(stored, buffer));
+        let scales = if buffer.stored_dtype() == StoredDType::I8 {
+            let scale = match self
+                .plan
+                .tensor(tensor)
+                .and_then(|spec| spec.quantization())
+                .and_then(|q| q.scale())
+                .and_then(|id| stored.tensor(id))
+            {
+                Some(v) if v.stored_dtype() == StoredDType::F32 => v,
+                _ => return Err(RuntimeError::ForwardContract),
+            };
+            Some(step!(self.span_view(stored, scale)))
+        } else {
+            None
         };
         Ok(Weight {
             view,
             dtype: buffer.stored_dtype(),
             shape: buffer.shape(),
+            scales,
         })
+    }
+
+    fn span_view(
+        &self,
+        stored: &'a DeviceWeightGroup<B::Allocation>,
+        buffer: &'a DeviceTensorBuffer,
+    ) -> Result<DeviceAllocationView<'a, B::Allocation>, RuntimeError> {
+        let span = buffer.span();
+        let owned = match stored.allocations().get(span.allocation_index()) {
+            Some(v) => v,
+            None => return Err(RuntimeError::ForwardContract),
+        };
+        match DeviceAllocationView::new(owned.allocation(), span.offset(), span.length()) {
+            Ok(v) => Ok(v),
+            Err(e) => Err(Site::Linear.err(self.op, e)),
+        }
     }
 
     pub(super) fn take(&mut self, site: Site, bytes: u64) -> Result<B::Allocation, RuntimeError> {
@@ -238,6 +277,7 @@ impl<'a, B: ModelBackend> Kernels<'a, B> {
         let element = match w.dtype {
             StoredDType::Bf16 => 2_u64,
             StoredDType::F32 => 4_u64,
+            StoredDType::I8 if w.scales.is_some() => 1_u64,
             _ => return Err(RuntimeError::ForwardContract),
         };
         let mut out = step!(self.take(Site::Linear, rows * 4));
@@ -253,13 +293,22 @@ impl<'a, B: ModelBackend> Kernels<'a, B> {
                 rows * cols * element
             )
         );
+        let sv = undo_bk!(self, held + out, Site::Linear, w.row_scales(row0, rows));
         let ov = undo!(self, held + out, view_mut(Site::Linear, self.op, &mut out));
         undo_bk!(
             self,
             held + out,
             Site::Linear,
-            self.memory
-                .execute_sequential_linear(iv, wv, cols, rows, w.dtype, self.precision, ov)
+            self.memory.execute_sequential_linear(
+                iv,
+                wv,
+                sv,
+                cols,
+                rows,
+                w.dtype,
+                self.precision,
+                ov
+            )
         );
         Ok(out)
     }
@@ -289,138 +338,6 @@ impl<'a, B: ModelBackend> Kernels<'a, B> {
         );
         bk!(self, Site::Router, self.memory.read_f32_slice(v, &mut host));
         Ok(host)
-    }
-
-    pub(super) fn hyper_geometry(
-        &self,
-        p: LowRankHyperConnectionPlan,
-        dtype: StoredDType,
-    ) -> Result<LowRankHyperGeometry, RuntimeError> {
-        match LowRankHyperGeometry::new(
-            u64::from(p.streams()),
-            p.hidden(),
-            p.rank(),
-            p.norm_eps(),
-            self.precision,
-            dtype,
-        ) {
-            Ok(g) => Ok(g),
-            Err(e) => Err(Site::Stream.err(self.op, e)),
-        }
-    }
-
-    /// Mixed sublayer input and, with inject, the per-stream coefficients.
-    pub(super) fn mix(
-        &mut self,
-        group: WeightGroupId,
-        p: LowRankHyperConnectionPlan,
-        streams: &B::Allocation,
-    ) -> Result<(B::Allocation, Option<B::Allocation>), RuntimeError> {
-        let norm = step!(self.weight(group, TensorRole::HyperConnectionNormalization));
-        let down = step!(self.weight(group, TensorRole::HyperConnectionDownWeight));
-        let up = step!(self.weight(group, TensorRole::HyperConnectionUpWeight));
-        let g = step!(self.hyper_geometry(p, norm.dtype));
-        let mut mixed = step!(self.take(Site::Stream, p.hidden() * 4));
-        // The injection coefficients, when present, are the only held buffer.
-        let mut held = Vec::new();
-        if p.has_inject() {
-            keep!(
-                self,
-                held + mixed,
-                self.take(Site::Stream, u64::from(p.streams()) * 4)
-            );
-        }
-        let sv = undo!(self, held + mixed, view(Site::Stream, self.op, streams));
-        let inject = match held.last_mut() {
-            Some(c) => {
-                let w = undo!(
-                    self,
-                    held + mixed,
-                    self.weight(group, TensorRole::HyperConnectionInjectWeight)
-                );
-                Some(HyperInject {
-                    weights: w.view,
-                    output: undo!(self, held + mixed, view_mut(Site::Stream, self.op, c)),
-                })
-            }
-            None => None,
-        };
-        let weights = LowRankHyperWeights {
-            norm: norm.view,
-            down: down.view,
-            up: up.view,
-        };
-        let mv = undo!(
-            self,
-            held + mixed,
-            view_mut(Site::Stream, self.op, &mut mixed)
-        );
-        undo_bk!(
-            self,
-            held + mixed,
-            Site::Stream,
-            self.memory
-                .execute_low_rank_hyper_mix(sv, weights, inject, g, mv)
-        );
-        Ok((mixed, held.pop()))
-    }
-
-    pub(super) fn collapse(
-        &mut self,
-        group: WeightGroupId,
-        p: LowRankHyperConnectionPlan,
-        streams: &B::Allocation,
-    ) -> Result<B::Allocation, RuntimeError> {
-        let norm = step!(self.weight(group, TensorRole::HyperConnectionNormalization));
-        let down = step!(self.weight(group, TensorRole::HyperConnectionDownWeight));
-        let up = step!(self.weight(group, TensorRole::HyperConnectionUpWeight));
-        let g = step!(self.hyper_geometry(p, norm.dtype));
-        let mut mixed = step!(self.take(Site::Stream, p.hidden() * 4));
-        let mut held = Vec::new();
-        let sv = undo!(self, held + mixed, view(Site::Stream, self.op, streams));
-        let weights = LowRankHyperWeights {
-            norm: norm.view,
-            down: down.view,
-            up: up.view,
-        };
-        let mv = undo!(
-            self,
-            held + mixed,
-            view_mut(Site::Stream, self.op, &mut mixed)
-        );
-        undo_bk!(
-            self,
-            held + mixed,
-            Site::Stream,
-            self.memory
-                .execute_low_rank_hyper_collapse(sv, weights, g, mv)
-        );
-        Ok(mixed)
-    }
-
-    pub(super) fn combine(
-        &mut self,
-        p: LowRankHyperConnectionPlan,
-        dtype: StoredDType,
-        streams: &B::Allocation,
-        block: &B::Allocation,
-        inject: &B::Allocation,
-    ) -> Result<B::Allocation, RuntimeError> {
-        let g = step!(self.hyper_geometry(p, dtype));
-        let mut out = step!(self.take(Site::Stream, p.stream_features() * 4));
-        let mut held = Vec::new();
-        let sv = undo!(self, held + out, view(Site::Stream, self.op, streams));
-        let bv = undo!(self, held + out, view(Site::Stream, self.op, block));
-        let iv = undo!(self, held + out, view(Site::Stream, self.op, inject));
-        let ov = undo!(self, held + out, view_mut(Site::Stream, self.op, &mut out));
-        undo_bk!(
-            self,
-            held + out,
-            Site::Stream,
-            self.memory
-                .execute_low_rank_hyper_combine(sv, bv, iv, g, ov)
-        );
-        Ok(out)
     }
 
     /// The embedding row repeated into every stream of a new bundle.

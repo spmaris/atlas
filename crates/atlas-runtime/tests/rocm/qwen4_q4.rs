@@ -1,7 +1,8 @@
 //! The Qwen4 4-bit expert pack through `Runtime` on ROCm: logits bit-equal to
 //! the oracle (which the CPU runtime equals, see `real_qwen4.rs`) at every
 //! position of the prompt plus eight greedy tokens. Ignored by default: needs
-//! the pack (`ATLAS_QWEN4_Q4_ROOT`, default `models/Qwen4-35B-A3B-OBLITERATED-q4`),
+//! the pack (`ATLAS_QWEN4_Q4_ROOT`, default `models/Qwen4-35B-A3B-OBLITERATED-q4`;
+//! the int8 dense variant reads `ATLAS_QWEN4_Q4D8_ROOT`),
 //! ROCm and a release build.
 
 use std::path::PathBuf;
@@ -29,6 +30,14 @@ fn q4_root() -> PathBuf {
         Ok(path) => PathBuf::from(path),
         Err(_) => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../models/Qwen4-35B-A3B-OBLITERATED-q4"),
+    }
+}
+
+fn q4d8_root() -> PathBuf {
+    match std::env::var("ATLAS_QWEN4_Q4D8_ROOT") {
+        Ok(path) => PathBuf::from(path),
+        Err(_) => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../models/Qwen4-35B-A3B-OBLITERATED-q4d8"),
     }
 }
 
@@ -74,6 +83,22 @@ fn qwen4_rocm_q4_pack_logits_equal_the_oracle_bit_for_bit() {
 #[ignore = "requires ROCm and the Qwen4 q4 pack (ATLAS_QWEN4_Q4_ROOT); run in release with --nocapture"]
 fn qwen4_rocm_q4_pack_parallel_sum_logits_equal_the_oracle() {
     let root = q4_root();
+    let (tokens, expected) = parallel_oracle_run(&root);
+    check_rocm_logits(&root, &tokens, &expected, Summation::Parallel);
+}
+
+#[test]
+#[ignore = "requires ROCm and the Qwen4 q4d8 pack (ATLAS_QWEN4_Q4D8_ROOT); run in release with --nocapture"]
+fn qwen4_rocm_q4d8_pack_logits_equal_the_oracle_bit_for_bit() {
+    let root = q4d8_root();
+    let (tokens, expected, _) = oracle_run(&root);
+    check_rocm_logits(&root, &tokens, &expected, Summation::Sequential);
+}
+
+#[test]
+#[ignore = "requires ROCm and the Qwen4 q4d8 pack (ATLAS_QWEN4_Q4D8_ROOT); run in release with --nocapture"]
+fn qwen4_rocm_q4d8_pack_parallel_sum_logits_equal_the_oracle() {
+    let root = q4d8_root();
     let (tokens, expected) = parallel_oracle_run(&root);
     check_rocm_logits(&root, &tokens, &expected, Summation::Parallel);
 }

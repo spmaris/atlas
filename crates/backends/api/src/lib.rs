@@ -18,6 +18,7 @@ mod error;
 mod expert;
 mod gated_delta_net;
 mod glu_linear_gated_add;
+mod greedy;
 mod grouped_attention;
 mod hadamard_fp4;
 mod hyper_connection;
@@ -72,9 +73,10 @@ pub use gated_delta_net::{
     GatedDeltaNetWeights,
 };
 pub use glu_linear_gated_add::GluLinearGatedAddBackend;
+pub use greedy::{GreedyPick, pick_greedy};
 pub use grouped_attention::{
     GroupedAttentionCache, GroupedAttentionExecutionBackend, GroupedAttentionGeometry,
-    GroupedAttentionInputs, GroupedAttentionNorms,
+    GroupedAttentionInputs, GroupedAttentionNorms, GroupedAttentionRow,
 };
 pub use hadamard_fp4::{
     FP4_QUANT_BLOCK, HadamardFp4ExecutionBackend, HadamardFp4Geometry, IndexerNumerics,
@@ -107,7 +109,8 @@ pub use overlapped_compressor_pool::{
 };
 pub use packed_f4::{PackedF4ExecutionBackend, PackedF4Geometry};
 pub use packed_routed_experts::{
-    MAX_PACKED_ROUTED_EXPERTS, PackedExpertViews, PackedMatrixViews, PackedRoutedExpertsBackend,
+    MAX_PACKED_ROUTED_EXPERTS, PackedExpertTable, PackedExpertViews, PackedMatrixViews,
+    PackedRoutedExpertsBackend,
 };
 pub use prefix_attention::{PrefixAttentionExecutionBackend, PrefixAttentionGeometry};
 pub use quantization::{
@@ -115,7 +118,9 @@ pub use quantization::{
     Bf16RoundingExecutionBackend, Bf16RoundingGeometry, KvFakeQuantizationExecutionBackend,
     KvFakeQuantizationGeometry,
 };
-pub use qwen4_indexer::{GroupedAttentionSelection, Qwen4IndexerGeometry, Qwen4IndexerKeys};
+pub use qwen4_indexer::{
+    GroupedAttentionSelection, Qwen4IndexerAppendRow, Qwen4IndexerGeometry, Qwen4IndexerKeys,
+};
 pub use readback::BoundedF32ReadbackBackend;
 pub use rotary::{RotaryExecutionBackend, RotaryParameters};
 pub use rounded_elementwise::RoundedElementwiseExecutionBackend;
@@ -124,7 +129,7 @@ pub use row_gather::{MAX_GATHER_ROWS, RowGatherExecutionBackend, RowGatherGeomet
 pub use selection::select_device;
 pub use sequential_linear::SequentialLinearExecutionBackend;
 pub use sequential_linear_group::{
-    MAX_LINEAR_SEGMENTS, SequentialLinearGroupBackend, SequentialLinearSegment,
-    execute_segments_individually,
+    GroupRoute, LinearGroupPart, MAX_LINEAR_SEGMENTS, MixedRoute, SequentialLinearGroupBackend,
+    SequentialLinearSegment, execute_segments_individually,
 };
 pub use summation_order::SummationOrderBackend;

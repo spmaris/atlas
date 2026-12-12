@@ -28,6 +28,8 @@ fn args() -> BenchArgs {
         repeats: 2,
         warmup_tokens: 1,
         output: "/unused".into(),
+        streams: 1,
+        skip_alone_check: false,
     }
 }
 

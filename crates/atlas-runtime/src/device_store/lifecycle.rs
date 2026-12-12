@@ -134,6 +134,7 @@ impl<A: DeviceAllocation> DeviceStore<A> {
             Some(value) => value,
             None => return Err(DeviceStoreError::MissingGroup { group }),
         };
+        self.generation = self.generation.wrapping_add(1);
         self.resident_bytes = match self.resident_bytes.checked_sub(stored.allocation_bytes) {
             Some(value) => value,
             None => {

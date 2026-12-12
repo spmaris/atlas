@@ -145,6 +145,50 @@ pub struct GroupedAttentionCache<'a, A: DeviceAllocation> {
     pub values: DeviceAllocationViewMut<'a, A>,
 }
 
+/// One sequence's token of a multi-sequence attention call: its own inputs,
+/// position, caches and output.
+pub struct GroupedAttentionRow<'a, A: DeviceAllocation> {
+    pub inputs: GroupedAttentionInputs<'a, A>,
+    pub position: u64,
+    pub cache: GroupedAttentionCache<'a, A>,
+    pub output: DeviceAllocationViewMut<'a, A>,
+}
+
+impl<A: DeviceAllocation> GroupedAttentionRow<'_, A> {
+    /// Views of the inputs, then mutable views of the caches and output, for one call.
+    fn parts(
+        &mut self,
+    ) -> (
+        GroupedAttentionInputs<'_, A>,
+        GroupedAttentionCache<'_, A>,
+        DeviceAllocationViewMut<'_, A>,
+    ) {
+        (
+            GroupedAttentionInputs {
+                gated_query: self.inputs.gated_query.reborrow(),
+                key: self.inputs.key.reborrow(),
+                value: self.inputs.value.reborrow(),
+            },
+            GroupedAttentionCache {
+                keys: self.cache.keys.reborrow(),
+                values: self.cache.values.reborrow(),
+            },
+            self.output.reborrow(),
+        )
+    }
+}
+
+impl<A: DeviceAllocation> GroupedAttentionNorms<'_, A> {
+    /// A second set of views of the same spans.
+    #[must_use]
+    pub const fn reborrow(&self) -> GroupedAttentionNorms<'_, A> {
+        GroupedAttentionNorms {
+            query: self.query.reborrow(),
+            key: self.key.reborrow(),
+        }
+    }
+}
+
 /// One-token gated grouped-query attention between the input projections and
 /// the output projection: per-head query/key norms, partial rotate-half RoPE at
 /// `position`, cache append, causal softmax attention over positions
@@ -181,6 +225,54 @@ pub trait GroupedAttentionExecutionBackend: DeviceMemoryBackend {
         cache: GroupedAttentionCache<'_, Self::Allocation>,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
+
+    /// `execute_grouped_attention` of every row, each against its own caches;
+    /// no two rows may share a cache.
+    fn execute_grouped_attention_rows(
+        &mut self,
+        norms: &GroupedAttentionNorms<'_, Self::Allocation>,
+        geometry: GroupedAttentionGeometry,
+        rows: &mut [GroupedAttentionRow<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        if rows.is_empty() {
+            return Err(invalid(PRIMITIVE, NumericalGeometryFailure::SegmentCount));
+        }
+        for row in rows.iter_mut() {
+            let position = row.position;
+            let (inputs, cache, output) = row.parts();
+            self.execute_grouped_attention(
+                inputs,
+                norms.reborrow(),
+                geometry,
+                position,
+                cache,
+                output,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// `execute_qwen4_indexer_append` of every row, each into its own state.
+    fn execute_qwen4_indexer_append_rows(
+        &mut self,
+        norm: &DeviceAllocationView<'_, Self::Allocation>,
+        geometry: crate::Qwen4IndexerGeometry,
+        rows: &mut [crate::Qwen4IndexerAppendRow<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        if rows.is_empty() {
+            return Err(invalid(PRIMITIVE, NumericalGeometryFailure::SegmentCount));
+        }
+        for row in rows.iter_mut() {
+            self.execute_qwen4_indexer_append(
+                row.key.reborrow(),
+                norm.reborrow(),
+                geometry,
+                row.position,
+                row.state.reborrow(),
+            )?;
+        }
+        Ok(())
+    }
 
     /// Pool: in-order F32 sum, `/ ratio`, rounded; `(1 + w)` RMS norm (sequential sum); RoPE.
     fn execute_qwen4_indexer_append(

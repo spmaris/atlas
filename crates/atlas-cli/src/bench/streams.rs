@@ -1,0 +1,279 @@
+//! `bench --streams N`: N prompts decoded together, one token of each per step.
+
+use atlas_backend::{
+    BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceSelection, ModelBackend,
+    SummationOrderBackend, select_device,
+};
+use atlas_backend_cpu::{CPU_BACKEND, CpuBackend, ReferenceDeviceMemory};
+#[cfg(feature = "rocm")]
+use atlas_backend_rocm::{ROCM_BACKEND, RocmBackend, RocmDeviceMemory};
+use atlas_checkpoint::CheckpointIndex;
+use atlas_core::ModelPlan;
+use atlas_runtime::{
+    ActivationStoreCapacity, DeviceStoreCapacity, EmbeddingSource, HostStoreCapacity,
+    KvCacheStoreCapacity, Runtime, RuntimeDeviceCapacity, RuntimeError, StageSynchronization,
+    WeightEvictionPolicy, generation_state_bytes, qwen4_streams_bytes,
+};
+use atlas_tokenizer::Tokenizer;
+
+use super::{args::BenchArgs, emit, streams_alone, streams_run};
+use crate::{
+    chat::{
+        args::{ChatBackend, summation_of},
+        capacity::{self, Budget},
+        conversation::Conversation,
+    },
+    error::CliError,
+    model_family::ModelFamily,
+};
+
+/// The same deferred device waits chat runs with.
+const SYNCHRONIZATION: StageSynchronization = StageSynchronization::Deferred {
+    experts: true,
+    rest: true,
+};
+
+/// What one batch run needs besides the runtime.
+pub struct Inputs<'a> {
+    pub args: &'a BenchArgs,
+    pub prompts: Vec<Vec<atlas_core::TokenId>>,
+    pub stop_token: u32,
+    pub context_rows: u64,
+    /// Device memory in use now, when the backend reports it.
+    pub used_memory: &'a dyn Fn() -> Option<u64>,
+}
+
+/// The rendered prompt of every stream: the set in order, then again with a
+/// numbered suffix so no two streams read the same prompt.
+fn prompt_tokens(
+    set: &[String],
+    count: usize,
+    family: ModelFamily,
+    tokenizer: &Tokenizer,
+) -> Result<Vec<Vec<atlas_core::TokenId>>, CliError> {
+    let mut prompts = Vec::with_capacity(count);
+    for slot in 0..count {
+        let text = &set[slot % set.len()];
+        let text = match slot / set.len() {
+            0 => text.clone(),
+            round => format!("{text} (variant {round})"),
+        };
+        let mut conversation = Conversation::with_options(None, family.render_options());
+        conversation.push_user(&text);
+        prompts.push(conversation.prompt_tokens(tokenizer)?);
+    }
+    Ok(prompts)
+}
+
+/// Device bytes the rows of a batched step take beyond the state the runtime
+/// reserves: a fixed part, the backend's own scratch among it, and a part per
+/// stream for each row's buffers in the scratch pool.
+const STEP_ACTIVATION_BYTES: u64 = 32 << 20;
+const STREAM_ACTIVATION_BYTES: u64 = 8 << 20;
+
+/// The single-stream budget with the KV store grown to hold `streams` states
+/// as the runtime reserves them (one shared pool for a step's or a prompt
+/// chunk's rows), and the activation reserve cut to what `streams` rows use.
+/// Both come from the weight store.
+pub(crate) fn budget(
+    plan: &ModelPlan,
+    rows: u64,
+    streams: u64,
+    base: Budget,
+) -> Result<Budget, CliError> {
+    let runtime = |source| CliError::Runtime(RuntimeError::Generation(Box::new(source)));
+    let single = generation_state_bytes(plan, rows).map_err(runtime)?;
+    let all = qwen4_streams_bytes(plan, streams.max(1), rows).map_err(runtime)?;
+    let extra = all.saturating_sub(single);
+    let activation_bytes = streams
+        .checked_mul(STREAM_ACTIVATION_BYTES)
+        .and_then(|bytes| bytes.checked_add(STEP_ACTIVATION_BYTES))
+        .map_or(base.activation_bytes, |bytes| {
+            bytes.min(base.activation_bytes)
+        });
+    let freed = base.activation_bytes - activation_bytes;
+    let Some(device_weight_bytes) = (base.device_weight_bytes + freed).checked_sub(extra) else {
+        return Err(CliError::NotEnoughMemory {
+            what: "device memory for the stream states",
+            available: base.device_weight_bytes + freed,
+            margin: extra,
+        });
+    };
+    Ok(Budget {
+        device_weight_bytes,
+        activation_bytes,
+        kv_cache_bytes: base.kv_cache_bytes + extra,
+        ..base
+    })
+}
+
+fn device_capacity(budget: Budget) -> Result<RuntimeDeviceCapacity, CliError> {
+    RuntimeDeviceCapacity::new(
+        DeviceStoreCapacity::new(budget.device_weight_bytes),
+        ActivationStoreCapacity::new(budget.activation_bytes),
+    )
+    .and_then(|partitions| {
+        partitions.with_kv_caches(KvCacheStoreCapacity::new(budget.kv_cache_bytes))
+    })
+    .map_err(CliError::Capacity)
+}
+
+fn select(
+    devices: &[DeviceInfo],
+    backend: BackendKind,
+    ordinal: u32,
+) -> Result<DeviceInfo, CliError> {
+    select_device(
+        devices,
+        DeviceSelection::Exact(DeviceId::new(backend, ordinal)),
+    )
+    .map_err(CliError::Backend)
+}
+
+/// Builds the runtime as chat does, loads every resident weight, then runs the batch.
+fn drive<B: ModelBackend + SummationOrderBackend>(
+    (checkpoint, plan): (CheckpointIndex, ModelPlan),
+    budget: Budget,
+    memory: B,
+    inputs: &Inputs<'_>,
+) -> Result<(), CliError> {
+    let capacity = device_capacity(budget)?;
+    let host = HostStoreCapacity::new(budget.host_bytes);
+    let runtime = Runtime::new(plan, checkpoint, host, capacity, memory)
+        .map_err(CliError::Runtime)?
+        .with_weight_eviction(WeightEvictionPolicy::DecayedFrequency)
+        .with_embedding_source(EmbeddingSource::CheckpointRow)
+        .with_stage_synchronization(SYNCHRONIZATION);
+    let mut runtime = runtime
+        .with_summation(summation_of(inputs.args.parallel_sum))
+        .map_err(CliError::Runtime)?;
+    runtime
+        .preload_required_weights()
+        .map_err(CliError::Runtime)?;
+    if runtime.plan().holds_packed_experts() {
+        match runtime.preload_routed_weights() {
+            Ok(_) => {}
+            Err(RuntimeError::ResidentWeightsDoNotFit {
+                required,
+                available,
+            }) => {
+                return Err(CliError::ResidentExpertsDoNotFit {
+                    required,
+                    available,
+                });
+            }
+            Err(source) => return Err(CliError::Runtime(source)),
+        }
+    }
+    let (report, divergences) = streams_run::run(&mut runtime, inputs, budget.kv_cache_bytes)?;
+    streams_run::write(&inputs.args.output, &report)?;
+    for divergence in &divergences {
+        eprintln!("{}", streams_alone::describe(divergence));
+    }
+    emit(&streams_run::table(&report))?;
+    if divergences.is_empty() {
+        Ok(())
+    } else {
+        Err(CliError::StreamsDiverge {
+            streams: divergences.iter().map(|found| found.stream).collect(),
+        })
+    }
+}
+
+pub fn run(
+    args: &BenchArgs,
+    set: &[String],
+    family: ModelFamily,
+    tokenizer: &Tokenizer,
+    stop_token: u32,
+    context_rows: u64,
+) -> Result<(), CliError> {
+    let count = usize::try_from(args.streams).unwrap_or(usize::MAX);
+    let prompts = prompt_tokens(set, count, family, tokenizer)?;
+    let loaded = family.load_plan(&args.checkpoint, args.numerics)?;
+    let host_available = capacity::available_host_bytes()?;
+    match args.backend {
+        ChatBackend::Cpu => {
+            let devices = CpuBackend::new()
+                .enumerate_devices()
+                .map_err(CliError::Backend)?;
+            let device = select(&devices, CPU_BACKEND, args.select)?;
+            let base = capacity::budget_with(
+                &loaded.1,
+                (context_rows, false),
+                host_available,
+                host_available,
+                device.kind().memory_model(),
+            )?;
+            let budget = budget(&loaded.1, context_rows, args.streams, base)?;
+            let memory = ReferenceDeviceMemory::with_reported_capacity(
+                budget.device_weight_bytes + budget.activation_bytes + budget.kv_cache_bytes,
+            );
+            let inputs = Inputs {
+                args,
+                prompts,
+                stop_token,
+                context_rows,
+                used_memory: &|| None,
+            };
+            drive(loaded, budget, memory, &inputs)
+        }
+        ChatBackend::Rocm => run_rocm(
+            args,
+            loaded,
+            host_available,
+            prompts,
+            (stop_token, context_rows),
+        ),
+    }
+}
+
+#[cfg(feature = "rocm")]
+fn run_rocm(
+    args: &BenchArgs,
+    loaded: (CheckpointIndex, ModelPlan),
+    host_available: u64,
+    prompts: Vec<Vec<atlas_core::TokenId>>,
+    (stop_token, context_rows): (u32, u64),
+) -> Result<(), CliError> {
+    let devices = RocmBackend::new()
+        .enumerate_devices()
+        .map_err(CliError::Backend)?;
+    let device = select(&devices, ROCM_BACKEND, args.select)?;
+    let ordinal = args.select;
+    let used_now = move || {
+        let devices = RocmBackend::new().enumerate_devices().ok()?;
+        select(&devices, ROCM_BACKEND, ordinal).ok()?.used_memory()
+    };
+    let device_free = device
+        .total_memory()
+        .saturating_sub(device.used_memory().unwrap_or(0));
+    let base = capacity::budget_with(
+        &loaded.1,
+        (context_rows, false),
+        device_free,
+        host_available,
+        device.kind().memory_model(),
+    )?;
+    let budget = budget(&loaded.1, context_rows, args.streams, base)?;
+    let memory = RocmDeviceMemory::open(device).map_err(CliError::Backend)?;
+    let inputs = Inputs {
+        args,
+        prompts,
+        stop_token,
+        context_rows,
+        used_memory: &used_now,
+    };
+    drive(loaded, budget, memory, &inputs)
+}
+
+#[cfg(not(feature = "rocm"))]
+fn run_rocm(
+    _args: &BenchArgs,
+    _loaded: (CheckpointIndex, ModelPlan),
+    _host_available: u64,
+    _prompts: Vec<Vec<atlas_core::TokenId>>,
+    _stop: (u32, u64),
+) -> Result<(), CliError> {
+    Err(CliError::RocmFeatureDisabled)
+}

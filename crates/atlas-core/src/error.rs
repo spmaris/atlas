@@ -106,6 +106,12 @@ pub enum PlanError {
         expected: Vec<u64>,
         actual: Vec<u64>,
     },
+    #[error("row scale {scale:?} for tensor {tensor:?} is {actual:?}, expected F32")]
+    InvalidRowScaleDType {
+        tensor: TensorId,
+        scale: TensorId,
+        actual: StoredDType,
+    },
     #[error(
         "packed tensor {tensor:?} uses unsupported logical element kind {logical_element_kind:?}"
     )]

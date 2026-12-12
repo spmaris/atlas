@@ -72,7 +72,7 @@ pub fn checkpoint(tensors: &[(String, &str, Vec<u64>)]) -> (tempfile::TempDir, C
         let width = match *dtype {
             "I64" => 8,
             "F32" => 4,
-            "U8" | "F8_E4M3" => 1,
+            "U8" | "I8" | "F8_E4M3" => 1,
             _ => 2,
         };
         let byte_len = shape.iter().product::<u64>() * width;

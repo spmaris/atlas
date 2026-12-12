@@ -4,6 +4,9 @@ pub(crate) mod prompts;
 pub(crate) mod report;
 pub(crate) mod run;
 pub(crate) mod stats;
+pub(crate) mod streams;
+mod streams_alone;
+mod streams_run;
 #[cfg(test)]
 mod tests;
 
@@ -111,6 +114,16 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
+    if args.streams > 1 {
+        return streams::run(
+            args,
+            &set.prompts,
+            family,
+            &tokenizer,
+            stop_token,
+            context_rows,
+        );
+    }
     let mut settings = run::settings(args, stop_token);
     settings.context_rows = context_rows;
     settings.render = family.render_options();

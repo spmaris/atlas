@@ -251,6 +251,10 @@ pub struct DeviceStore<A> {
     /// `spares.rs`.
     spares: Vec<OwnedDeviceAllocation<A>>,
     spare_bytes: u64,
+    /// Advances whenever a resident group's memory may be removed or reused,
+    /// so a record of device addresses taken at one value is current only
+    /// while the value is unchanged.
+    generation: u64,
 }
 
 impl<A: DeviceAllocation> DeviceStore<A> {
@@ -265,6 +269,7 @@ impl<A: DeviceAllocation> DeviceStore<A> {
             groups: BTreeMap::new(),
             spares: Vec::new(),
             spare_bytes: 0,
+            generation: 0,
         }
     }
 
@@ -361,6 +366,11 @@ impl<A: DeviceAllocation> DeviceStore<A> {
         self.groups
             .get(&group)
             .and_then(|stored| stored.tensor(tensor))
+    }
+
+    #[must_use]
+    pub(crate) const fn generation(&self) -> u64 {
+        self.generation
     }
 
     #[must_use]

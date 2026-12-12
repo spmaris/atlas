@@ -48,8 +48,8 @@ impl ReferenceDeviceMemory {
             Err(e) => return Err(e),
         };
         let (down, up) = match (
-            read_weights(&weights.down, dtype),
-            read_weights(&weights.up, dtype),
+            read_matrix(&weights.down, weights.down_scale.as_ref(), dtype),
+            read_matrix(&weights.up, weights.up_scale.as_ref(), dtype),
         ) {
             (Ok(d), Ok(u)) => (d, u),
             (Err(e), _) | (_, Err(e)) => return Err(e),

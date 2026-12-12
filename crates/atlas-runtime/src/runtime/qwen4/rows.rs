@@ -1,18 +1,80 @@
 use atlas_backend::{LowRankHyperWeights, ModelBackend};
 use atlas_core::{
     AttentionPlan, ExecutionContext, ExecutionTraceId, LowRankHyperConnectionPlan, OperationKind,
-    RoutingPlan, ScoredRoutingPlan, TensorRole, TokenPosition, WeightGroupId,
+    RoutingPlan, ScoredRoutingPlan, TensorRole, TokenMixPlan, TokenPosition, WeightGroupId,
 };
 
+use super::attention_rows::attention_streams;
+use super::gather::Picked;
 use super::kernels::{Kernels, Site, bk, step, view, view_mut};
 use super::lifecycle::need;
 use super::linear_group::members;
 use super::moe::select_experts;
-use super::row::{Row, Shared};
+use super::row::{Lane, Row, Shared};
 use super::state::{LayerState, Scratch};
 use crate::{Runtime, RuntimeError, TokenExecution};
 
 impl<B: ModelBackend> Runtime<B> {
+    /// The language-model head of operation `index` for every row at once.
+    pub(super) fn qwen4_rows_head(
+        &mut self,
+        index: usize,
+        shared_args: &Shared<'_>,
+        scratch: &mut Scratch<B::Allocation>,
+        rows: &mut [Row<B::Allocation>],
+        measured: &mut TokenExecution,
+        greedy: bool,
+    ) -> Result<Picked, RuntimeError> {
+        let operation = &shared_args.operations[index];
+        let first = need(rows.first())?;
+        let execution = ExecutionContext::new(
+            ExecutionTraceId::new(0),
+            first.token,
+            TokenPosition::new(first.current),
+        );
+        let hidden = first.hidden();
+        let group = need(operation.required_weight_groups().next())?;
+        step!(self.qwen4_ensure(group, index, execution, measured));
+        let mut k = Kernels::<B> {
+            plan: &self.plan,
+            store: &self.weights.device_store,
+            memory: &mut self.device_memory,
+            pool: scratch,
+            op: index,
+            precision: shared_args.precision,
+        };
+        let mut inputs = Vec::with_capacity(rows.len());
+        for row in rows.iter().filter(|row| row.logits) {
+            inputs.push(need(row.mixed.as_ref())?);
+        }
+        // A lone wanted row takes the single-row head, as a lone decode does.
+        let head = match inputs.as_slice() {
+            [] => Picked::Logits(Vec::new()),
+            [only] => Picked::Logits(vec![k.lm_head(group, only, hidden)?]),
+            _ => k.lm_head_rows(group, &inputs, hidden, greedy)?,
+        };
+        for row in rows.iter_mut() {
+            if let Some(last) = row.mixed.take() {
+                k.put(last);
+            }
+        }
+        let mut wanted = match head {
+            Picked::Logits(logits) => logits.into_iter(),
+            Picked::Picks(picks) => return Ok(Picked::Picks(picks)),
+        };
+        let logits: Vec<Vec<f32>> = rows
+            .iter()
+            .map(|row| {
+                if row.logits {
+                    wanted.next().unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        Ok(Picked::Logits(logits))
+    }
+
     /// The input projections of operation `index` for every row at once, read
     /// back by `qwen4_row_op`: the mixers' into `pre`, the shared expert's
     /// (enqueued with the routing operation) into `shared`.
@@ -20,7 +82,7 @@ impl<B: ModelBackend> Runtime<B> {
         &mut self,
         index: usize,
         shared_args: &Shared<'_>,
-        layers: &mut [LayerState<B::Allocation>],
+        lanes: &mut [Lane<'_, B::Allocation>],
         scratch: &mut Scratch<B::Allocation>,
         rows: &mut [Row<B::Allocation>],
         measured: &mut TokenExecution,
@@ -91,15 +153,38 @@ impl<B: ModelBackend> Runtime<B> {
             inputs.push(need(row.mixed.as_ref())?);
         }
         if let Some(plan) = routing {
-            let all = k.router_logits_rows(group, &inputs)?;
-            let Some(shared) = shared else {
-                return select_rows(rows, all, plan);
+            let device = match next.filter(|_| self.weights.routed_resident()) {
+                Some(experts) if matches!(experts.kind(), OperationKind::SparseExperts { .. }) => {
+                    k.routes_on_device(index + 1, experts, plan.top_k())?
+                }
+                _ => false,
             };
-            let (weights, hidden) = k.shared_weights(shared)?;
-            let outs = k.lin_group_rows(&inputs, &members(&weights), hidden)?;
-            for (row, out) in rows.iter_mut().zip(outs) {
-                row.shared = out;
+            if device {
+                let (joined, count) = k.router_rows_joined(group, &inputs)?;
+                k.pool.routed = Some((joined, count));
+                if let Some(shared) = shared {
+                    let (weights, hidden) = k.shared_weights(shared)?;
+                    let outs = k.lin_group_rows(&inputs, &members(&weights), hidden)?;
+                    for (row, out) in rows.iter_mut().zip(outs) {
+                        row.shared = out;
+                    }
+                }
+                // The routing operation of each row is done; `qwen4_rows_experts` selects.
+                for row in rows.iter_mut() {
+                    row.selection = Some((Vec::new(), Vec::new()));
+                }
+                return Ok(());
             }
+            let read = k.router_rows_begin(group, &inputs)?;
+            let count = inputs.len();
+            if let Some(shared) = shared {
+                let (weights, hidden) = k.shared_weights(shared)?;
+                let outs = k.lin_group_rows(&inputs, &members(&weights), hidden)?;
+                for (row, out) in rows.iter_mut().zip(outs) {
+                    row.shared = out;
+                }
+            }
+            let all = k.router_rows_finish(read, count)?;
             return select_rows(rows, all, plan);
         }
         let (weights, cols) = match (operation.token_mix(), operation.attention(), shared) {
@@ -117,24 +202,52 @@ impl<B: ModelBackend> Runtime<B> {
             ),
             _ => return Err(RuntimeError::ForwardContract),
         };
-        // The delta-net recurrence of every row in one call, in row order.
         let recurrence = match (operation.token_mix(), shared) {
-            (Some(plan), None) => match layers.get_mut(index) {
-                Some(LayerState::TokenMix { conv, recurrent }) => Some((plan, conv, recurrent)),
-                _ => return Err(RuntimeError::ForwardContract),
-            },
+            (Some(plan), None) => Some(plan),
             _ => None,
         };
         let outs = k.lin_group_rows(&inputs, &members(&weights), cols)?;
-        if let Some((plan, conv, recurrent)) = recurrence {
-            let gated = k.token_mix_rows(group, plan, outs, conv, recurrent)?;
-            for (row, gated) in rows.iter_mut().zip(gated) {
-                if let Some(spent) = row.block.replace(gated) {
-                    k.put(spent);
+        if let Some(plan) = recurrence {
+            if rows.windows(2).all(|pair| pair[0].stream < pair[1].stream) && rows.len() > 1 {
+                return token_mix_streams(&mut k, (group, plan, index), rows, lanes, outs);
+            }
+            // The delta-net recurrence of each run of one stream's rows in one call, in row order.
+            let mut outs = outs.into_iter();
+            let mut start = 0;
+            while let Some(stream) = rows.get(start).map(|row| row.stream) {
+                let run = rows[start..]
+                    .iter()
+                    .take_while(|row| row.stream == stream)
+                    .count();
+                let pres: Vec<_> = outs.by_ref().take(run).collect();
+                let Some(LayerState::TokenMix { conv, recurrent }) = lanes
+                    .get_mut(stream)
+                    .and_then(|lane| lane.layers.get_mut(index))
+                else {
+                    for mut pre in pres {
+                        k.recycle(&mut pre);
+                    }
+                    return Err(RuntimeError::ForwardContract);
+                };
+                let gated = k.token_mix_rows(group, plan, pres, conv, recurrent)?;
+                for (row, gated) in rows[start..start + run].iter_mut().zip(gated) {
+                    if let Some(spent) = row.block.replace(gated) {
+                        k.put(spent);
+                    }
                 }
+                start += run;
             }
             return Ok(());
         }
+        let outs = match (operation.attention(), shared) {
+            (Some(AttentionPlan::Grouped(plan)), None) => {
+                match attention_streams(&mut k, (group, plan, index), rows, lanes, outs)? {
+                    Some(outs) => outs,
+                    None => return Ok(()),
+                }
+            }
+            _ => outs,
+        };
         for (row, out) in rows.iter_mut().zip(outs) {
             match shared {
                 Some(_) => row.shared = out,
@@ -254,7 +367,9 @@ impl<B: ModelBackend> Kernels<'_, B> {
             let weights = LowRankHyperWeights {
                 norm: norm.view,
                 down: down.view,
+                down_scale: down.scales,
                 up: up.view,
+                up_scale: up.scales,
             };
             bk!(
                 self,
@@ -295,4 +410,40 @@ impl<B: ModelBackend> Kernels<'_, B> {
         }
         Ok(())
     }
+}
+
+/// One row of each of several streams, in rising stream order, through the
+/// recurrence in one call; each row's gated output goes to its `block`.
+fn token_mix_streams<B: ModelBackend>(
+    k: &mut Kernels<'_, B>,
+    (group, plan, index): (WeightGroupId, TokenMixPlan, usize),
+    rows: &mut [Row<B::Allocation>],
+    lanes: &mut [Lane<'_, B::Allocation>],
+    mut outs: Vec<Vec<B::Allocation>>,
+) -> Result<(), RuntimeError> {
+    let mut states = Vec::with_capacity(rows.len());
+    let mut wanted = rows.iter().map(|row| row.stream).peekable();
+    for (stream, lane) in lanes.iter_mut().enumerate() {
+        if wanted.peek() != Some(&stream) {
+            continue;
+        }
+        wanted.next();
+        match lane.layers.get_mut(index) {
+            Some(LayerState::TokenMix { conv, recurrent }) => states.push((conv, recurrent)),
+            _ => break,
+        }
+    }
+    if states.len() != rows.len() {
+        for pre in &mut outs {
+            k.recycle(pre);
+        }
+        return Err(RuntimeError::ForwardContract);
+    }
+    let gated = k.token_mix_streams(group, plan, outs, &mut states)?;
+    for (row, gated) in rows.iter_mut().zip(gated) {
+        if let Some(spent) = row.block.replace(gated) {
+            k.put(spent);
+        }
+    }
+    Ok(())
 }

@@ -1,7 +1,7 @@
 use super::*;
 use atlas_backend::implementer::qwen4::{validate_low_rank_combine, validate_low_rank_mix};
 
-fn dtype_code(dtype: StoredDType) -> u32 {
+pub(super) fn dtype_code(dtype: StoredDType) -> u32 {
     if dtype == StoredDType::F32 { 1 } else { 2 }
 }
 
@@ -14,6 +14,13 @@ impl RocmDeviceMemory {
         g: &LowRankHyperGeometry,
         mixed: &mut DeviceAllocationViewMut<'_, RocmAllocation>,
     ) -> Result<(), BackendError> {
+        match super::qwen4_linear::refuse_mixed_int8(
+            weights.down_scale.is_some(),
+            weights.up_scale.is_some(),
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
         match validate_low_rank_mix(
             self.device.id(),
             streams,
@@ -53,6 +60,13 @@ impl RocmDeviceMemory {
             }
             None => (std::ptr::null_mut(), 0),
         };
+        let scales = match (
+            super::qwen4_linear::scales_source(weights.down_scale.as_ref()),
+            super::qwen4_linear::scales_source(weights.up_scale.as_ref()),
+        ) {
+            (Ok(down), Ok(up)) => (down, up),
+            (Err(e), _) | (_, Err(e)) => return Err(e),
+        };
         let width = g.streams().saturating_mul(g.hidden());
         let (scratch, scratch_bytes) =
             match self.scratch(width.saturating_add(g.rank()).saturating_mul(4)) {
@@ -83,6 +97,10 @@ impl RocmDeviceMemory {
                 weights.down.offset(),
                 pointers.3,
                 weights.up.offset(),
+                scales.0.0,
+                scales.0.1,
+                scales.1.0,
+                scales.1.1,
                 inject_weights,
                 inject_weights_offset,
                 inject_output,
@@ -114,6 +132,10 @@ impl RocmDeviceMemory {
         g: &LowRankHyperGeometry,
         mixed: &mut [DeviceAllocationViewMut<'_, RocmAllocation>],
     ) -> Result<(), BackendError> {
+        super::qwen4_linear::refuse_mixed_int8(
+            weights.down_scale.is_some(),
+            weights.up_scale.is_some(),
+        )?;
         let used = streams.len();
         if used == 0
             || mixed.len() != used
@@ -156,8 +178,10 @@ impl RocmDeviceMemory {
         let norm = source(&weights.norm)?;
         let down = source(&weights.down)?;
         let up = source(&weights.up)?;
+        let down_scales = super::qwen4_linear::scales_source(weights.down_scale.as_ref())?;
+        let up_scales = super::qwen4_linear::scales_source(weights.up_scale.as_ref())?;
         let width = g.streams().saturating_mul(g.hidden());
-        let rows_at_once = used.min(8) as u64;
+        let rows_at_once = used.min(16) as u64;
         let (scratch, scratch_bytes) = self.scratch(
             width
                 .saturating_add(g.rank())
@@ -179,6 +203,10 @@ impl RocmDeviceMemory {
                 weights.down.offset(),
                 up,
                 weights.up.offset(),
+                down_scales.0,
+                down_scales.1,
+                up_scales.0,
+                up_scales.1,
                 inject_weights,
                 inject_weights_offset,
                 if injects.is_empty() {
@@ -298,6 +326,90 @@ impl LowRankHyperConnectionExecutionBackend for RocmDeviceMemory {
                 u32::from(numerical::rounds_to_bf16(geometry.precision())),
                 y,
                 offset,
+            )
+        };
+        status(Primitive::LowRankHyperConnection, Stage::Execute, value)
+    }
+
+    fn execute_low_rank_hyper_combine_mix(
+        &mut self,
+        streams: DeviceAllocationView<'_, Self::Allocation>,
+        block_output: DeviceAllocationView<'_, Self::Allocation>,
+        block_inject: DeviceAllocationView<'_, Self::Allocation>,
+        combine_geometry: LowRankHyperGeometry,
+        mut combined: DeviceAllocationViewMut<'_, Self::Allocation>,
+        weights: LowRankHyperWeights<'_, Self::Allocation>,
+        mut inject: Option<HyperInject<'_, Self::Allocation>>,
+        geometry: LowRankHyperGeometry,
+        mut mixed: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        self.low_rank_combine_mix(
+            [&streams, &block_output, &block_inject],
+            &combine_geometry,
+            &mut combined,
+            &weights,
+            inject.as_mut(),
+            &geometry,
+            &mut mixed,
+        )
+    }
+
+    fn execute_low_rank_hyper_combine_rows(
+        &mut self,
+        streams: &[DeviceAllocationView<'_, Self::Allocation>],
+        block_outputs: &[DeviceAllocationView<'_, Self::Allocation>],
+        injects: &[DeviceAllocationView<'_, Self::Allocation>],
+        geometry: LowRankHyperGeometry,
+        outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        let rows = streams.len();
+        if rows == 0
+            || block_outputs.len() != rows
+            || injects.len() != rows
+            || outputs.len() != rows
+            || u32::try_from(rows).is_err()
+        {
+            return Err(BackendError::NumericalGeometry {
+                primitive: NumericalPrimitive::LowRankHyperConnection,
+                reason: NumericalGeometryFailure::SegmentCount,
+            });
+        }
+        let mut pointers = [const { Vec::new() }; 3];
+        let mut offsets = [const { Vec::new() }; 4];
+        let (mut ys, mut y_offsets) = (Vec::with_capacity(rows), Vec::with_capacity(rows));
+        for (((x, block), inject), output) in streams
+            .iter()
+            .zip(block_outputs)
+            .zip(injects)
+            .zip(outputs.iter_mut())
+        {
+            validate_low_rank_combine(self.device.id(), x, block, inject, &geometry, output)?;
+            for (i, view) in [x, block, inject].into_iter().enumerate() {
+                pointers[i].push(source(view)?);
+                offsets[i].push(view.offset());
+            }
+            y_offsets.push(output.offset());
+            ys.push(destination(output)?);
+        }
+        offsets[3] = y_offsets;
+        bind_device(self.ordinal)?;
+        // SAFETY: each token is validated as `execute_low_rank_hyper_combine` validates one,
+        // proving its F32 spans on the bound device; outputs are distinct exclusive borrows and
+        // the pointer vectors outlive the call.
+        let value = unsafe {
+            ffi::atlas_hip_low_rank_hyper_combine_rows_v1(
+                pointers[0].as_ptr(),
+                offsets[0].as_ptr(),
+                pointers[1].as_ptr(),
+                offsets[1].as_ptr(),
+                pointers[2].as_ptr(),
+                offsets[2].as_ptr(),
+                rows as u32,
+                geometry.streams(),
+                geometry.hidden(),
+                u32::from(numerical::rounds_to_bf16(geometry.precision())),
+                ys.as_ptr(),
+                offsets[3].as_ptr(),
             )
         };
         status(Primitive::LowRankHyperConnection, Stage::Execute, value)

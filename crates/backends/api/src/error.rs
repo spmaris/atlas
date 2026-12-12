@@ -104,6 +104,8 @@ pub enum BackendError {
     LinearGeometryOverflow,
     #[error("linear execution does not support {stored_dtype:?} weights")]
     UnsupportedLinearDType { stored_dtype: StoredDType },
+    #[error("linear execution takes no row scales with {stored_dtype:?} weights")]
+    UnexpectedLinearRowScales { stored_dtype: StoredDType },
     #[error("linear {span:?} span offset {offset} is not aligned to {alignment}")]
     LinearSpanMisaligned {
         span: crate::LinearSpan,

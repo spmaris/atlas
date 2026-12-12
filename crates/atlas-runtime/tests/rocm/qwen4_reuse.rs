@@ -21,7 +21,7 @@ use cases::{Next, check, check_chunks};
 
 const BIG: u64 = 1 << 26;
 
-fn checkpoint(packed: bool) -> tempfile::TempDir {
+pub(super) fn checkpoint(packed: bool) -> tempfile::TempDir {
     let directory = ok(tempfile::tempdir());
     let mut json = tiny_config_json();
     if packed {
@@ -35,7 +35,7 @@ fn checkpoint(packed: bool) -> tempfile::TempDir {
     directory
 }
 
-fn runtime(root: &std::path::Path, summation: Summation) -> Runtime<RocmDeviceMemory> {
+pub(super) fn runtime(root: &std::path::Path, summation: Summation) -> Runtime<RocmDeviceMemory> {
     let config: Qwen4Config = ok(serde_json::from_slice(&ok(std::fs::read(
         root.join("config.json"),
     ))));

@@ -1,0 +1,102 @@
+//! Four real Qwen4 sequences decoded together on ROCm equal each decoded
+//! alone, logits bit for bit. Ignored: needs ROCm and the checkpoints
+//! (`ATLAS_QWEN4_Q4_ROOT` for the pack, `ATLAS_QWEN4_ROOT` for BF16). Run in release.
+
+use std::{path::PathBuf, sync::Mutex};
+
+use atlas_backend_rocm::RocmDeviceMemory;
+use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
+use atlas_core::Summation;
+use atlas_models::{ModelAdapter, qwen4::Qwen4Adapter, qwen4::Qwen4Config};
+use atlas_runtime::{
+    ActivationStoreCapacity, DeviceStoreCapacity, EmbeddingSource, HostStoreCapacity,
+    KvCacheStoreCapacity, Runtime, RuntimeDeviceCapacity, StageSynchronization,
+    WeightEvictionPolicy,
+};
+use atlas_testkit::ok;
+
+use super::qwen4_profile::{cli_sizing, device};
+use super::qwen4_streams::cases::check_streams;
+
+/// One model on the device at a time: the tests of this file run one after another.
+static DEVICE: Mutex<()> = Mutex::new(());
+
+fn root(variable: &str, default: &str) -> PathBuf {
+    match std::env::var(variable) {
+        Ok(path) => PathBuf::from(path),
+        Err(_) => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../models")
+            .join(default),
+    }
+}
+
+fn runtime(root: &std::path::Path, summation: Summation) -> Runtime<RocmDeviceMemory> {
+    let config: Qwen4Config = ok(serde_json::from_slice(&ok(std::fs::read(
+        root.join("config.json"),
+    ))));
+    let checkpoint = ok(CheckpointIndex::open(CheckpointSource::Manifest(
+        root.join("model.safetensors.index.json"),
+    )));
+    let plan = ok(Qwen4Adapter.build_plan(&config, &checkpoint));
+    let device = device();
+    let sizing = cli_sizing(&plan, &device);
+    // The single-sequence sizing holds one state; the other three come from the weights.
+    let streams = 512 << 20;
+    let capacity = ok(RuntimeDeviceCapacity::new(
+        DeviceStoreCapacity::new(sizing.device_weights - streams),
+        ActivationStoreCapacity::new(sizing.activation),
+    ));
+    let capacity = ok(capacity.with_kv_caches(KvCacheStoreCapacity::new(sizing.kv + streams)));
+    let runtime = ok(Runtime::new(
+        plan,
+        checkpoint,
+        HostStoreCapacity::new(sizing.host),
+        capacity,
+        ok(RocmDeviceMemory::open(device)),
+    ));
+    let mut runtime = ok(runtime.with_summation(summation))
+        .with_weight_eviction(WeightEvictionPolicy::DecayedFrequency)
+        .with_embedding_source(EmbeddingSource::CheckpointRow)
+        .with_stage_synchronization(StageSynchronization::Deferred {
+            experts: true,
+            rest: true,
+        });
+    ok(runtime.preload_required_weights());
+    runtime
+}
+
+/// Prompts of different lengths, one past the indexer budget; one stops early.
+fn check(root: &std::path::Path, summation: Summation) {
+    let _device = DEVICE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut rt = runtime(root, summation);
+    check_streams(&mut rt, &[3, 41, 17, 9], &[6, 6, 2, 6]);
+}
+
+#[test]
+#[ignore = "needs ROCm and the Qwen4 pack (ATLAS_QWEN4_Q4_ROOT); release"]
+fn qwen4_rocm_real_pack_streams_equal_each_alone() {
+    check(
+        &root("ATLAS_QWEN4_Q4_ROOT", "Qwen4-35B-A3B-OBLITERATED-q4"),
+        Summation::Sequential,
+    );
+}
+
+#[test]
+#[ignore = "needs ROCm and the Qwen4 pack (ATLAS_QWEN4_Q4_ROOT); release"]
+fn qwen4_rocm_real_pack_parallel_streams_equal_each_alone() {
+    check(
+        &root("ATLAS_QWEN4_Q4_ROOT", "Qwen4-35B-A3B-OBLITERATED-q4"),
+        Summation::Parallel,
+    );
+}
+
+#[test]
+#[ignore = "needs ROCm and the Qwen4 BF16 checkpoint (ATLAS_QWEN4_ROOT); release"]
+fn qwen4_rocm_real_bf16_streams_equal_each_alone() {
+    check(
+        &root("ATLAS_QWEN4_ROOT", "Qwen4-35B-A3B-OBLITERATED"),
+        Summation::Sequential,
+    );
+}

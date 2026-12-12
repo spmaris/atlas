@@ -1,0 +1,102 @@
+//! Qwen4 sequences decoded together on the CPU backend equal each sequence
+//! decoded alone, with bf16 and packed experts and in both summations.
+
+use atlas_backend_cpu::ReferenceFaultPlan;
+use atlas_core::Summation;
+use atlas_testkit::ok;
+use atlas_testkit::qwen4_fixture::tiny_config_json;
+
+use super::qwen4_streams_cases::{
+    check_prompt_rows, check_stream_refusal, check_stream_reset, check_streams,
+    check_streams_greedy,
+};
+use super::qwen4_synthetic::{BIG, Fixture, Rt, fixture, packed_fixture, runtime};
+
+/// Batches of 1, 2, 3 and 8 sequences: prompts of different lengths, one
+/// past the indexer budget, one of a single token; some stop early.
+const CASES: [(&[usize], &[usize]); 4] = [
+    (&[5], &[6]),
+    (&[3, 40], &[7, 5]),
+    (&[17, 1, 9], &[2, 8, 5]),
+    (&[2, 33, 11, 6, 21, 4, 14, 38], &[6, 4, 9, 1, 6, 7, 3, 8]),
+];
+
+fn make(f: &Fixture, summation: Summation) -> Rt {
+    ok(runtime(&f.root, BIG, ReferenceFaultPlan::new())
+        .0
+        .with_summation(summation))
+}
+
+#[test]
+fn batched_bf16_sequences_equal_each_alone() {
+    let f = fixture(&tiny_config_json());
+    let mut rt = make(&f, Summation::Sequential);
+    for (lengths, steps) in CASES {
+        check_streams(&mut rt, lengths, steps);
+    }
+}
+
+#[test]
+fn batched_greedy_tokens_equal_the_tokens_of_each_alone() {
+    let f = fixture(&tiny_config_json());
+    let mut rt = make(&f, Summation::Sequential);
+    for (lengths, steps) in CASES {
+        check_streams_greedy(&mut rt, lengths, steps);
+    }
+}
+
+#[test]
+fn batched_packed_sequences_equal_each_alone_in_both_summations() {
+    let f = packed_fixture();
+    for summation in [Summation::Sequential, Summation::Parallel] {
+        let mut rt = make(&f, summation);
+        for (lengths, steps) in CASES {
+            check_streams(&mut rt, lengths, steps);
+        }
+    }
+}
+
+/// Prompts read one row per batched step, among sequences already decoding.
+const PROMPT_CASES: [(&[usize], &[usize]); 4] = [
+    (&[2, 9, 20], &[3, 4, 2]),
+    (&[1, 5], &[4, 2]),
+    (&[17, 1, 9], &[2, 8, 5]),
+    (&[2, 33, 11, 6, 21, 4, 14, 38], &[6, 4, 9, 1, 6, 7, 3, 8]),
+];
+
+/// Runs every prompt case; the first must have a silent step and a lone wanting row.
+fn check_prompt_cases(rt: &mut Rt) {
+    for (index, (lengths, steps)) in PROMPT_CASES.into_iter().enumerate() {
+        let (silent, lone) = check_prompt_rows(rt, lengths, steps);
+        assert!(
+            index > 0 || (silent && lone),
+            "silent {silent}, lone {lone}"
+        );
+    }
+}
+
+#[test]
+fn prompts_read_row_by_row_in_the_batch_equal_each_alone() {
+    let f = fixture(&tiny_config_json());
+    check_prompt_cases(&mut make(&f, Summation::Sequential));
+}
+
+#[test]
+fn packed_prompts_read_row_by_row_equal_each_alone_in_both_summations() {
+    let f = packed_fixture();
+    for summation in [Summation::Sequential, Summation::Parallel] {
+        check_prompt_cases(&mut make(&f, summation));
+    }
+}
+
+#[test]
+fn more_sequences_than_the_kv_store_holds_are_refused_with_the_count_that_fits() {
+    let f = fixture(&tiny_config_json());
+    check_stream_refusal(&mut make(&f, Summation::Sequential));
+}
+
+#[test]
+fn a_reset_sequence_decodes_a_new_prompt_as_a_fresh_one() {
+    let f = fixture(&tiny_config_json());
+    check_stream_reset(&mut make(&f, Summation::Sequential));
+}

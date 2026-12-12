@@ -53,21 +53,37 @@ enum TokenForward {
 /// a trailing `NaN` or infinity is never silently ignored. Ties are broken in
 /// favor of the lower vocabulary index (`TokenId`).
 pub fn select_next_token(logits: &[f32]) -> Result<TokenId, RuntimeError> {
-    if logits.is_empty() {
+    const CHUNK: usize = 64;
+    let Some(&first) = logits.first() else {
         return Err(RuntimeError::EmptyLogitsSelection);
-    }
-    let mut best_index = 0_usize;
-    let mut best_value = f32::NEG_INFINITY;
-    for (index, &value) in logits.iter().enumerate() {
-        if !value.is_finite() {
+    };
+    let (mut best_index, mut best_value) = (0_usize, first);
+    // Branch-free chunk maxima keep the scan vectorized; a chunk wins only with a strictly larger value, at the
+    // first index holding it, which is the serial first-maximum rule.
+    for (chunk_index, chunk) in logits.chunks(CHUNK).enumerate() {
+        if !chunk.iter().fold(true, |ok, v| ok & v.is_finite()) {
+            let index = chunk_index * CHUNK + chunk.iter().take_while(|v| v.is_finite()).count();
             return Err(RuntimeError::NonFiniteLogit {
                 vocabulary_index: index,
-                bits: value.to_bits(),
+                bits: logits[index].to_bits(),
             });
         }
-        if index == 0 || value > best_value {
-            best_index = index;
-            best_value = value;
+        let mut lanes = [f32::NEG_INFINITY; 8];
+        let (groups, remainder) = chunk.as_chunks::<8>();
+        for &value in remainder {
+            lanes[0] = if value > lanes[0] { value } else { lanes[0] };
+        }
+        for group in groups {
+            for (lane, &value) in lanes.iter_mut().zip(group) {
+                *lane = if value > *lane { value } else { *lane };
+            }
+        }
+        let top = lanes
+            .into_iter()
+            .fold(f32::NEG_INFINITY, |a, b| if b > a { b } else { a });
+        if top > best_value {
+            best_value = top;
+            best_index = chunk_index * CHUNK + chunk.iter().take_while(|&&v| v != top).count();
         }
     }
     let token = match u64::try_from(best_index) {

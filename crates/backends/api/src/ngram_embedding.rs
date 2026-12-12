@@ -1,5 +1,6 @@
 use crate::numerical::{
-    check_mut, check_reads, checked_eps, float_weight_bytes, invalid, span_bytes,
+    check_mut, check_reads, check_row_scales, checked_eps, float_weight_bytes, invalid,
+    matrix_element_bytes, span_bytes,
 };
 use crate::{
     BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
@@ -117,10 +118,14 @@ impl NgramEmbeddingGeometry {
 
 /// Weights of one layer's n-gram embedding. `key` is `[width, embed_dim]`,
 /// `value` is `[hidden, embed_dim]`, the three norms `[width]`, `conv`
-/// `[width][conv_kernel]` with tap 0 pairing with the oldest input.
+/// `[width][conv_kernel]` with tap 0 pairing with the oldest input. A present
+/// `key_scale` (`[width]` F32) or `value_scale` (`[hidden]` F32) makes that
+/// projection I8 codes, else it is stored as the geometry's weight dtype.
 pub struct NgramEmbeddingWeights<'a, A: DeviceAllocation> {
     pub key: DeviceAllocationView<'a, A>,
+    pub key_scale: Option<DeviceAllocationView<'a, A>>,
     pub value: DeviceAllocationView<'a, A>,
+    pub value_scale: Option<DeviceAllocationView<'a, A>>,
     pub norm_key: DeviceAllocationView<'a, A>,
     pub norm_query: DeviceAllocationView<'a, A>,
     pub norm_conv: DeviceAllocationView<'a, A>,
@@ -146,6 +151,51 @@ pub trait NgramEmbeddingExecutionBackend: DeviceMemoryBackend {
         history: DeviceAllocationViewMut<'_, Self::Allocation>,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
+
+    /// `execute_ngram_embedding` of several tokens with the same weights: token
+    /// `n` reads `streams[n]` and `rows[n]` and updates `histories[n]` and
+    /// `outputs[n]`, each bit-equal to the one-token call; the default makes one
+    /// call per token in order.
+    fn execute_ngram_embedding_rows(
+        &mut self,
+        streams: &[DeviceAllocationView<'_, Self::Allocation>],
+        rows: &[DeviceAllocationView<'_, Self::Allocation>],
+        weights: &NgramEmbeddingWeights<'_, Self::Allocation>,
+        geometry: NgramEmbeddingGeometry,
+        histories: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+        outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        let count = streams.len();
+        if count == 0 || rows.len() != count || histories.len() != count || outputs.len() != count {
+            return Err(invalid(PRIMITIVE, NumericalGeometryFailure::SegmentCount));
+        }
+        for (((bundle, row), history), output) in streams
+            .iter()
+            .zip(rows)
+            .zip(histories.iter_mut())
+            .zip(outputs.iter_mut())
+        {
+            let one = NgramEmbeddingWeights {
+                key: weights.key.reborrow(),
+                key_scale: weights.key_scale.as_ref().map(|scale| scale.reborrow()),
+                value: weights.value.reborrow(),
+                value_scale: weights.value_scale.as_ref().map(|scale| scale.reborrow()),
+                norm_key: weights.norm_key.reborrow(),
+                norm_query: weights.norm_query.reborrow(),
+                norm_conv: weights.norm_conv.reborrow(),
+                conv: weights.conv.reborrow(),
+            };
+            self.execute_ngram_embedding(
+                bundle.reborrow(),
+                row.reborrow(),
+                one,
+                geometry,
+                history.reborrow(),
+                output.reborrow(),
+            )?;
+        }
+        Ok(())
+    }
 }
 
 pub fn validate_ngram_embedding<A: DeviceAllocation>(
@@ -162,11 +212,13 @@ pub fn validate_ngram_embedding<A: DeviceAllocation>(
         Err(e) => return Err(e),
     };
     let width = g.width();
+    let key_element = matrix_element_bytes(weights.key_scale.as_ref(), element);
+    let value_element = matrix_element_bytes(weights.value_scale.as_ref(), element);
     let sizes = (
         span_bytes(&[width], 4, PRIMITIVE),
         span_bytes(&[g.embed_dim], 4, PRIMITIVE),
-        span_bytes(&[width, g.embed_dim], element, PRIMITIVE),
-        span_bytes(&[g.hidden, g.embed_dim], element, PRIMITIVE),
+        span_bytes(&[width, g.embed_dim], key_element, PRIMITIVE),
+        span_bytes(&[g.hidden, g.embed_dim], value_element, PRIMITIVE),
         span_bytes(&[width], element, PRIMITIVE),
         span_bytes(&[width, g.conv_kernel], element, PRIMITIVE),
     );
@@ -182,8 +234,13 @@ pub fn validate_ngram_embedding<A: DeviceAllocation>(
         &[
             (streams, bundle, 4, NumericalOperand::Streams),
             (rows, row_bytes, 4, NumericalOperand::Input),
-            (&weights.key, key, element, NumericalOperand::Weights),
-            (&weights.value, value, element, NumericalOperand::Weights),
+            (&weights.key, key, key_element, NumericalOperand::Weights),
+            (
+                &weights.value,
+                value,
+                value_element,
+                NumericalOperand::Weights,
+            ),
             (
                 &weights.norm_key,
                 norm,
@@ -205,6 +262,14 @@ pub fn validate_ngram_embedding<A: DeviceAllocation>(
             (&weights.conv, conv, element, NumericalOperand::ConvWeight),
         ],
     ) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match check_row_scales(device, weights.key_scale.as_ref(), width, PRIMITIVE) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match check_row_scales(device, weights.value_scale.as_ref(), g.hidden, PRIMITIVE) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }

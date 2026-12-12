@@ -4,21 +4,64 @@ pub(super) fn bf16(precision: atlas_core::ActivationPrecision) -> u32 {
     u32::from(numerical::rounds_to_bf16(precision))
 }
 
+/// Kernel code of an F32, BF16 or I8 (row-scaled codes) weight dtype; every other
+/// dtype has no ROCm kernel and is refused before any device work.
+pub(super) fn dtype_code(dtype: StoredDType) -> Result<u32, BackendError> {
+    match dtype {
+        StoredDType::F32 => Ok(1),
+        StoredDType::Bf16 => Ok(2),
+        StoredDType::I8 => Ok(3),
+        _ => Err(BackendError::UnsupportedLinearDType {
+            stored_dtype: dtype,
+        }),
+    }
+}
+
+/// Refuses a pair of matrices of which only one is I8 (signalled by its row
+/// scales); the fused kernels take both as I8 or neither.
+pub(super) fn refuse_mixed_int8(first: bool, second: bool) -> Result<(), BackendError> {
+    if first != second {
+        return Err(BackendError::UnsupportedLinearDType {
+            stored_dtype: StoredDType::I8,
+        });
+    }
+    Ok(())
+}
+
+/// Device pointer and offset of optional row scales, null when absent.
+pub(super) fn scales_source(
+    row_scales: Option<&DeviceAllocationView<'_, RocmAllocation>>,
+) -> Result<(*const c_void, u64), BackendError> {
+    match row_scales {
+        Some(view) => match source(view) {
+            Ok(pointer) => Ok((pointer, view.offset())),
+            Err(e) => Err(e),
+        },
+        None => Ok((std::ptr::null(), 0)),
+    }
+}
+
 impl SequentialLinearExecutionBackend for RocmDeviceMemory {
     fn execute_sequential_linear(
         &mut self,
         input: DeviceAllocationView<'_, Self::Allocation>,
         weights: DeviceAllocationView<'_, Self::Allocation>,
+        row_scales: Option<DeviceAllocationView<'_, Self::Allocation>>,
         input_features: u64,
         output_features: u64,
         stored_weight_dtype: StoredDType,
         precision: atlas_core::ActivationPrecision,
         mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError> {
+        let dtype = match dtype_code(stored_weight_dtype) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
         match atlas_backend::implementer::qwen4::validate_sequential_linear(
             self.device.id(),
             &input,
             &weights,
+            row_scales.as_ref(),
             input_features,
             output_features,
             stored_weight_dtype,
@@ -35,6 +78,10 @@ impl SequentialLinearExecutionBackend for RocmDeviceMemory {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
+        let (scales, scales_offset) = match scales_source(row_scales.as_ref()) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
         let offset = output.offset();
         let y = match destination(&mut output) {
             Ok(v) => v,
@@ -44,22 +91,21 @@ impl SequentialLinearExecutionBackend for RocmDeviceMemory {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
-        // SAFETY: validated geometry proves the F32 input, the F32 or BF16 weight
-        // matrix and the F32 output span on the bound device; the output is a
-        // unique exclusive borrow and every owner survives launch and sync.
+        // SAFETY: validated geometry proves the F32 input, the F32, BF16 or I8
+        // weight matrix (with its F32 row scales for I8) and the F32 output span
+        // on the bound device; the output is a unique exclusive borrow and every
+        // owner survives launch and sync.
         let value = unsafe {
             ffi::atlas_hip_sequential_linear_v1(
                 x,
                 input.offset(),
                 w,
                 weights.offset(),
+                scales,
+                scales_offset,
                 input_features,
                 output_features,
-                if stored_weight_dtype == StoredDType::F32 {
-                    1
-                } else {
-                    2
-                },
+                dtype,
                 bf16(precision),
                 y,
                 offset,

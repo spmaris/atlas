@@ -154,7 +154,7 @@ fn consecutive_operations_reuse_the_same_reader_threads() {
         }
         if position == 1 {
             started = r.payload_reader_threads();
-            assert!(started > 0 && started <= 8);
+            assert!(started > 0 && started <= 32);
         }
     }
     assert_eq!(r.payload_reader_threads(), started);

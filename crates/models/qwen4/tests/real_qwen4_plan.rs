@@ -137,3 +137,23 @@ fn q4_pack_builds_a_plan_with_packed_expert_groups_and_no_bf16_experts() {
     }
     assert_eq!(expert_groups, 10_240);
 }
+
+#[test]
+#[ignore = "requires the local Qwen4-35B-A3B q4d8 pack"]
+fn q4d8_pack_builds_and_validates_the_full_plan() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../models/Qwen4-35B-A3B-OBLITERATED-q4d8");
+    let config: Qwen4Config = require_ok(serde_json::from_slice(&require_ok(fs::read(
+        root.join("config.json"),
+    ))));
+    let checkpoint = require_ok(CheckpointIndex::open(CheckpointSource::Manifest(
+        root.join("model.safetensors.index.json"),
+    )));
+    let int8 = require_ok(atlas_model_qwen4::Qwen4DenseInt8::detect(
+        &config,
+        &checkpoint,
+    ));
+    assert!(!int8.is_empty());
+    println!("int8 matrices: {}", int8.len());
+    require_ok(Qwen4Adapter.build_plan(&config, &checkpoint));
+}

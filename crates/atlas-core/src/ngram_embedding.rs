@@ -4,7 +4,7 @@ use thiserror::Error;
 
 use crate::{
     StoredDType, TensorId, TensorRole, TensorSpec, WeightGroup,
-    role_check::{FLOAT_DTYPES, check_roles},
+    role_check::{FLOAT_DTYPES, FLOAT_OR_ROW_INT8, check_roles},
 };
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
@@ -205,12 +205,12 @@ impl NgramEmbeddingPlan {
             (
                 TensorRole::NgramKeyProjectionWeight,
                 vec![width, self.embed_dim],
-                FLOAT_DTYPES,
+                FLOAT_OR_ROW_INT8,
             ),
             (
                 TensorRole::NgramValueProjectionWeight,
                 vec![self.hidden, self.embed_dim],
-                FLOAT_DTYPES,
+                FLOAT_OR_ROW_INT8,
             ),
             (
                 TensorRole::NgramConvNormalization,

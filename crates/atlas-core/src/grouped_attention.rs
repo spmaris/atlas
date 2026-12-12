@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     AttentionPlanError, TensorId, TensorRole, TensorSpec, WeightGroup,
-    role_check::{FLOAT_DTYPES, check_roles},
+    role_check::{FLOAT_DTYPES, FLOAT_OR_ROW_INT8, check_roles},
 };
 
 /// Grouped-query attention with a sigmoid output gate packed into the query
@@ -192,22 +192,22 @@ impl GroupedAttentionPlan {
             (
                 TensorRole::AttentionGatedQueryWeight,
                 vec![heads * dim * 2, self.hidden],
-                FLOAT_DTYPES,
+                FLOAT_OR_ROW_INT8,
             ),
             (
                 TensorRole::AttentionKeyWeight,
                 vec![kv * dim, self.hidden],
-                FLOAT_DTYPES,
+                FLOAT_OR_ROW_INT8,
             ),
             (
                 TensorRole::AttentionValueWeight,
                 vec![kv * dim, self.hidden],
-                FLOAT_DTYPES,
+                FLOAT_OR_ROW_INT8,
             ),
             (
                 TensorRole::AttentionOutputWeight,
                 vec![self.hidden, heads * dim],
-                FLOAT_DTYPES,
+                FLOAT_OR_ROW_INT8,
             ),
             (
                 TensorRole::AttentionQueryHeadNormalization,
@@ -229,7 +229,7 @@ impl GroupedAttentionPlan {
                     (
                         TensorRole::IndexerQueryKeyWeight,
                         vec![(n + 1) * d, self.hidden],
-                        FLOAT_DTYPES,
+                        FLOAT_OR_ROW_INT8,
                     ),
                     (TensorRole::IndexerQueryNormalization, vec![d], FLOAT_DTYPES),
                     (TensorRole::IndexerKeyNormalization, vec![d], FLOAT_DTYPES),

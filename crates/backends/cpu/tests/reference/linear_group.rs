@@ -65,6 +65,7 @@ fn group_is_bit_equal_to_the_individual_calls() {
                 .zip(grouped.iter_mut())
                 .map(|((w, r), out)| SequentialLinearSegment {
                     weights: view(w),
+                    row_scales: None,
                     output_features: *r,
                     output: view_mut(out),
                 })
@@ -81,6 +82,7 @@ fn group_is_bit_equal_to_the_individual_calls() {
                 ok(b.execute_sequential_linear(
                     view(&xa),
                     view(w),
+                    None,
                     columns,
                     *r,
                     dtype,
@@ -138,6 +140,7 @@ fn fused_tail_is_bit_equal_to_the_composed_sequence() {
             ok(b.execute_sequential_linear(
                 view(&act),
                 view(&w),
+                None,
                 inter,
                 hidden,
                 dtype,
@@ -156,6 +159,7 @@ fn fused_tail_is_bit_equal_to_the_composed_sequence() {
                 view(&gate),
                 view(&up),
                 view(&w),
+                None,
                 inter,
                 hidden,
                 dtype,

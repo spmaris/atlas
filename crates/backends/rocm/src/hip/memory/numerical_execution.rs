@@ -10,9 +10,12 @@ mod packed_routed_experts;
 mod qwen4_attention;
 mod qwen4_gdn;
 mod qwen4_hyper;
+mod qwen4_hyper_combine_mix;
 mod qwen4_linear;
 mod qwen4_linear_group;
+mod qwen4_linear_mixed;
 mod qwen4_ngram;
+mod routed_device;
 mod summation;
 mod tail_kernels;
 use super::*;
@@ -54,7 +57,7 @@ fn destination(
 impl RocmDeviceMemory {
     /// The backend's device scratch, grown to at least `byte_len` bytes. `hipFree` synchronises,
     /// so replacing a smaller scratch cannot pull it from under a queued launch.
-    fn scratch(&mut self, byte_len: u64) -> Result<(*mut c_void, u64), BackendError> {
+    pub(super) fn scratch(&mut self, byte_len: u64) -> Result<(*mut c_void, u64), BackendError> {
         let fits =
             matches!(&self.scratch, Some(a) if a.byte_len >= byte_len && a.resource.is_some());
         if !fits {

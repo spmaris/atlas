@@ -1,7 +1,7 @@
 use super::norm::rms_norm;
 use atlas_core::Summation;
 
-use super::{Rounding, Weights, matvec, sigmoid, silu, sum};
+use super::{Matrix, Rounding, matvec, sigmoid, silu, sum};
 
 #[derive(Clone, Copy)]
 pub(crate) struct NgramDims {
@@ -14,8 +14,8 @@ pub(crate) struct NgramDims {
 }
 
 pub(crate) struct NgramParams<'a> {
-    pub key: Weights<'a>,
-    pub value: Weights<'a>,
+    pub key: Matrix<'a>,
+    pub value: Matrix<'a>,
     pub norm_key: &'a [f32],
     pub norm_query: &'a [f32],
     pub norm_conv: &'a [f32],

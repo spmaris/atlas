@@ -64,6 +64,34 @@ pub(super) fn qwen4_context_limit(plan: &ModelPlan) -> Option<u64> {
 /// Prompt rows walked through the plan together unless the runtime is told otherwise.
 pub const PROMPT_CHUNK_ROWS: u64 = 16;
 
+/// Device bytes `streams` Qwen4 sequences of `rows` rows hold together with
+/// prompt chunks of `chunk` rows: each its own state, and one pool for the rows
+/// of a decode step or a prompt chunk.
+pub fn qwen4_streams_bytes_with(
+    plan: &ModelPlan,
+    streams: u64,
+    rows: u64,
+    chunk: u64,
+) -> Result<u64, GenerationError> {
+    let state = qwen4_state_bytes_with(plan, rows, 1)?;
+    let pooled = qwen4_state_bytes_with(plan, rows, streams.max(chunk))?;
+    pooled
+        .checked_sub(state)
+        .and_then(|pool| state.checked_mul(streams)?.checked_add(pool))
+        .ok_or(GenerationError::AccountingOverflow {
+            quantity: "Qwen4 stream bytes",
+        })
+}
+
+/// `qwen4_streams_bytes_with` at the default prompt chunk.
+pub fn qwen4_streams_bytes(
+    plan: &ModelPlan,
+    streams: u64,
+    rows: u64,
+) -> Result<u64, GenerationError> {
+    qwen4_streams_bytes_with(plan, streams, rows, PROMPT_CHUNK_ROWS)
+}
+
 /// Device bytes of a Qwen4 sequence state for `rows` tokens with the default
 /// prompt chunk; see `qwen4_state_bytes_with`.
 pub(super) fn qwen4_state_bytes(plan: &ModelPlan, rows: u64) -> Result<u64, GenerationError> {

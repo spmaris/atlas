@@ -68,6 +68,7 @@ fn linear(
     ok(b.execute_sequential_linear(
         v(&xa),
         v(&wa),
+        None,
         w.cols as u64,
         w.rows as u64,
         dtype,
@@ -207,11 +208,13 @@ fn parallel_linear_group_matches_ungrouped_parallel_linears() {
     let mut segments = [
         SequentialLinearSegment {
             weights: v(&wa1),
+            row_scales: None,
             output_features: 5,
             output: vm(&mut o1),
         },
         SequentialLinearSegment {
             weights: v(&wa2),
+            row_scales: None,
             output_features: 3,
             output: vm(&mut o2),
         },
@@ -259,6 +262,7 @@ fn parallel_glu_linear_gated_add_uses_the_parallel_projection() {
         v(&ga),
         v(&ua),
         v(&wa),
+        None,
         inter as u64,
         hidden as u64,
         StoredDType::Bf16,
@@ -347,7 +351,9 @@ fn parallel_hyper_mix_matches_oracle() {
                 LowRankHyperWeights {
                     norm: v(&na),
                     down: v(&da),
+                    down_scale: None,
                     up: v(&ua),
+                    up_scale: None,
                 },
                 Some(HyperInject {
                     weights: v(&ia),

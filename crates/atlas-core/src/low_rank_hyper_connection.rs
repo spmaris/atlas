@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use crate::{
     HyperConnectionEpsilon, HyperConnectionPlanError, TensorId, TensorRole, TensorSpec,
     WeightGroup, WeightGroupKind,
-    role_check::{FLOAT_DTYPES, check_roles},
+    role_check::{FLOAT_DTYPES, FLOAT_OR_ROW_INT8, check_roles},
 };
 
 /// Low-rank gated hyper-connection: the site input is the per-stream RMS
@@ -96,12 +96,12 @@ impl LowRankHyperConnectionPlan {
             (
                 TensorRole::HyperConnectionDownWeight,
                 vec![self.rank, flat],
-                FLOAT_DTYPES,
+                FLOAT_OR_ROW_INT8,
             ),
             (
                 TensorRole::HyperConnectionUpWeight,
                 vec![flat, self.rank],
-                FLOAT_DTYPES,
+                FLOAT_OR_ROW_INT8,
             ),
         ];
         if self.inject {

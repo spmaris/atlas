@@ -1,12 +1,34 @@
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_launch.h"
 #include "atlas_hip_profile.h"
 
 #include <hip/hip_runtime_api.h>
 
 #include <cstring>
 #include <limits>
+#include <mutex>
+
+FlowState& atlas_flow_state() {
+    static FlowState state;
+    return state;
+}
 
 namespace {
+// Reads and clears the fault word; true when a device wait or chain counter reported a fault.
+bool take_flow_fault() {
+    FlowState& state = atlas_flow_state();
+    std::lock_guard<std::mutex> guard(state.lock);
+    return state.fault != nullptr && __atomic_exchange_n(state.fault, 0u, __ATOMIC_ACQ_REL) != 0u;
+}
+
+// A successful device-to-host completion becomes the fault status when a fault was raised before it.
+int32_t with_flow_fault(hipError_t result) {
+    if (result == hipSuccess && take_flow_fault()) {
+        return kAtlasFlowFaultStatus;
+    }
+    return static_cast<int32_t>(result);
+}
+
 void copy_text(char* destination, uint32_t capacity, const char* source) {
     if (capacity == 0) {
         return;
@@ -21,6 +43,70 @@ bool fits_size_t(uint64_t value) {
 
 bool fits_device_ordinal(uint32_t ordinal) {
     return ordinal <= static_cast<uint32_t>(std::numeric_limits<int>::max());
+}
+
+constexpr unsigned upload_slot_count = 64;
+constexpr size_t upload_slot_bytes = 256 * 1024;
+
+struct UploadSlot {
+    void* host = nullptr;
+    hipEvent_t event = nullptr;
+    bool pending = false;
+};
+
+struct UploadPool {
+    std::mutex lock;
+    unsigned next = 0;
+    UploadSlot slots[upload_slot_count] = {};
+};
+
+UploadPool& upload_pool() {
+    static UploadPool pool;
+    return pool;
+}
+
+// Stages the bytes in pinned memory and queues the copy on stream 0. Returns false, with nothing
+// queued, when staging is unavailable so the caller can fall back to a synchronous copy.
+bool upload_staged(unsigned char* target, const void* source, size_t byte_len, int32_t* status) {
+    UploadPool& pool = upload_pool();
+    std::lock_guard<std::mutex> guard(pool.lock);
+    UploadSlot& slot = pool.slots[pool.next];
+    if (slot.host == nullptr) {
+        void* host = nullptr;
+        if (hipHostMalloc(&host, upload_slot_bytes, hipHostMallocDefault) != hipSuccess ||
+            host == nullptr) {
+            return false;
+        }
+        hipEvent_t event = nullptr;
+        if (hipEventCreateWithFlags(&event, hipEventDisableTiming) != hipSuccess) {
+            static_cast<void>(hipHostFree(host));
+            return false;
+        }
+        slot.host = host;
+        slot.event = event;
+    }
+    // The slot's previous copy may still be reading it; its event is almost always complete.
+    if (slot.pending) {
+        if (hipEventSynchronize(slot.event) != hipSuccess) {
+            return false;
+        }
+        slot.pending = false;
+    }
+    pool.next = (pool.next + 1) % upload_slot_count;
+    std::memcpy(slot.host, source, byte_len);
+    hipError_t result = atlas_flow_plain(
+        [&]() { return hipMemcpyAsync(target, slot.host, byte_len, hipMemcpyHostToDevice, nullptr); });
+    if (result == hipSuccess) {
+        result = atlas_flow_plain([&]() { return hipEventRecord(slot.event, nullptr); });
+        if (result == hipSuccess) {
+            slot.pending = true;
+        } else {
+            // Without an event the slot cannot be tracked, so drain the stream before reuse.
+            static_cast<void>(hipStreamSynchronize(nullptr));
+        }
+    }
+    *status = static_cast<int32_t>(result);
+    return true;
 }
 }
 
@@ -99,10 +185,17 @@ extern "C" int32_t atlas_hip_copy_h2d_v1(void* destination, uint64_t destination
     if (!fits_size_t(byte_len) || !fits_size_t(destination_offset)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    AtlasHipProfileScope profile("copy_h2d");
     unsigned char* target = static_cast<unsigned char*>(destination) + destination_offset;
-    return static_cast<int32_t>(
-        hipMemcpy(target, source, static_cast<size_t>(byte_len), hipMemcpyHostToDevice));
+    if (byte_len <= upload_slot_bytes) {
+        AtlasHipProfileScope staged_profile("copy_h2d_staged");
+        int32_t status = 0;
+        if (upload_staged(target, source, static_cast<size_t>(byte_len), &status)) {
+            return status;
+        }
+    }
+    AtlasHipProfileScope profile("copy_h2d");
+    return static_cast<int32_t>(atlas_flow_plain(
+        [&]() { return hipMemcpy(target, source, static_cast<size_t>(byte_len), hipMemcpyHostToDevice); }));
 }
 
 extern "C" int32_t atlas_hip_synchronize_v1(void) {
@@ -128,8 +221,8 @@ extern "C" int32_t atlas_hip_copy_d2h_v1(void* destination, const void* source,
     }
     AtlasHipProfileScope profile("copy_d2h");
     const unsigned char* origin = static_cast<const unsigned char*>(source) + source_offset;
-    return static_cast<int32_t>(
-        hipMemcpy(destination, origin, static_cast<size_t>(byte_len), hipMemcpyDeviceToHost));
+    return with_flow_fault(atlas_flow_plain(
+        [&]() { return hipMemcpy(destination, origin, static_cast<size_t>(byte_len), hipMemcpyDeviceToHost); }));
 }
 
 extern "C" int32_t atlas_hip_host_allocate_v1(uint64_t byte_len, void** out_pointer) {
@@ -191,16 +284,17 @@ extern "C" int32_t atlas_hip_copy_d2h_async_v1(void* destination, const void* so
     AtlasHipProfileScope profile("copy_d2h_async");
     const unsigned char* origin = static_cast<const unsigned char*>(source) + source_offset;
     // Stream 0, the stream every Atlas kernel launches on, so the copy is ordered after them.
-    return static_cast<int32_t>(hipMemcpyAsync(destination, origin,
-                                               static_cast<size_t>(byte_len),
-                                               hipMemcpyDeviceToHost, nullptr));
+    return static_cast<int32_t>(atlas_flow_plain([&]() {
+        return hipMemcpyAsync(destination, origin, static_cast<size_t>(byte_len), hipMemcpyDeviceToHost, nullptr);
+    }));
 }
 
 extern "C" int32_t atlas_hip_event_record_v1(void* event) {
     if (event == nullptr) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    return static_cast<int32_t>(hipEventRecord(static_cast<hipEvent_t>(event), nullptr));
+    return static_cast<int32_t>(
+        atlas_flow_plain([&]() { return hipEventRecord(static_cast<hipEvent_t>(event), nullptr); }));
 }
 
 extern "C" int32_t atlas_hip_event_synchronize_v1(void* event) {
@@ -208,7 +302,7 @@ extern "C" int32_t atlas_hip_event_synchronize_v1(void* event) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
     AtlasHipProfileScope profile("event_synchronize");
-    return static_cast<int32_t>(hipEventSynchronize(static_cast<hipEvent_t>(event)));
+    return with_flow_fault(hipEventSynchronize(static_cast<hipEvent_t>(event)));
 }
 
 extern "C" int32_t atlas_hip_error_details_v1(int32_t status, char* name,
@@ -216,6 +310,12 @@ extern "C" int32_t atlas_hip_error_details_v1(int32_t status, char* name,
                                                 uint32_t message_capacity) {
     if (name == nullptr || message == nullptr || name_capacity == 0 || message_capacity == 0) {
         return static_cast<int32_t>(hipErrorInvalidValue);
+    }
+    if (status == kAtlasFlowFaultStatus) {
+        copy_text(name, name_capacity, "AtlasFlowFault");
+        copy_text(message, message_capacity,
+                  "a device ordering wait exceeded its bound or an in-kernel chain counter overran");
+        return static_cast<int32_t>(hipSuccess);
     }
     const hipError_t error = static_cast<hipError_t>(status);
     const char* error_name = hipGetErrorName(error);

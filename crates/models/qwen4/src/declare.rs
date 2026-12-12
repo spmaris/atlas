@@ -7,7 +7,7 @@ use atlas_core::{
 use atlas_model_api::ModelError;
 
 use crate::{
-    Qwen4Config, Qwen4ExpertFormat, Qwen4LayerKind,
+    Qwen4Config, Qwen4DenseInt8, Qwen4ExpertFormat, Qwen4LayerKind,
     names::{LANGUAGE_MODEL_PREFIX, layer_prefix},
 };
 
@@ -79,10 +79,22 @@ pub(crate) struct Declaration {
     pub(crate) entries: Vec<Qwen4TensorEntry>,
     groups: Vec<(WeightGroupKind, Vec<WeightGroupMember>)>,
     format: Qwen4ExpertFormat,
+    int8: Qwen4DenseInt8,
+    // Row scales of the int8 matrices declared since the last group; they join
+    // that group after its weights.
+    pending_scales: Vec<WeightGroupMember>,
 }
 
 impl Declaration {
     pub(crate) fn new(config: &Qwen4Config, format: Qwen4ExpertFormat) -> Result<Self, ModelError> {
+        Self::with_int8(config, format, &Qwen4DenseInt8::none())
+    }
+
+    pub(crate) fn with_int8(
+        config: &Qwen4Config,
+        format: Qwen4ExpertFormat,
+        int8: &Qwen4DenseInt8,
+    ) -> Result<Self, ModelError> {
         match config.validate() {
             Ok(()) => {}
             Err(error) => return Err(error),
@@ -91,6 +103,8 @@ impl Declaration {
             entries: Vec::new(),
             groups: Vec::new(),
             format,
+            int8: int8.clone(),
+            pending_scales: Vec::new(),
         };
         match declaration.declare_all(config) {
             Ok(()) => Ok(declaration),
@@ -140,7 +154,42 @@ impl Declaration {
         self.tensor(name, shape, StoredDType::Bf16, role)
     }
 
-    pub(crate) fn group(&mut self, kind: WeightGroupKind, members: Vec<WeightGroupMember>) {
+    /// Declares the dense matrix `{base}.weight` as BF16, or as `{base}.qweight`
+    /// I8 with its `{base}.scales` F32 row scale when `base` is selected.
+    pub(crate) fn dense(
+        &mut self,
+        base: String,
+        shape: &[u64],
+        role: TensorRole,
+    ) -> WeightGroupMember {
+        if !self.int8.contains(&base) {
+            return self.bf16(format!("{base}.weight"), shape, role);
+        }
+        let scale_name = format!("{base}.scales");
+        let quantization = QuantizationMetadata::new_block(
+            [1, shape[1] as u32],
+            Some(TensorId::from_name(&scale_name)),
+        );
+        let weight = self.declare(
+            format!("{base}.qweight"),
+            shape,
+            StoredDType::I8,
+            role,
+            Some(quantization),
+            None,
+        );
+        let scale = self.tensor(
+            scale_name,
+            &shape[..1],
+            StoredDType::F32,
+            TensorRole::RowScale,
+        );
+        self.pending_scales.push(scale);
+        weight
+    }
+
+    pub(crate) fn group(&mut self, kind: WeightGroupKind, mut members: Vec<WeightGroupMember>) {
+        members.append(&mut self.pending_scales);
         self.groups.push((kind, members));
     }
 
@@ -188,8 +237,8 @@ impl Declaration {
             false,
         );
         self.group(WeightGroupKind::StreamCollapse, mixer);
-        let head = self.bf16(
-            "lm_head.weight".to_owned(),
+        let head = self.dense(
+            "lm_head".to_owned(),
             &[vocabulary, hidden],
             TensorRole::Weight,
         );
@@ -253,13 +302,13 @@ impl Declaration {
                 &[width],
                 TensorRole::HyperConnectionNormalization,
             ),
-            self.bf16(
-                format!("{prefix}input_mix_weight_down.weight"),
+            self.dense(
+                format!("{prefix}input_mix_weight_down"),
                 &[rank, width],
                 TensorRole::HyperConnectionDownWeight,
             ),
-            self.bf16(
-                format!("{prefix}input_mix_weight_up.weight"),
+            self.dense(
+                format!("{prefix}input_mix_weight_up"),
                 &[width, rank],
                 TensorRole::HyperConnectionUpWeight,
             ),
@@ -278,25 +327,25 @@ impl Declaration {
         let hidden = u64::from(config.hidden_size());
         let experts = u64::from(config.experts());
         let shared = u64::from(config.shared_expert_intermediate_size());
-        let router = self.bf16(
-            format!("{prefix}mlp.gate.weight"),
+        let router = self.dense(
+            format!("{prefix}mlp.gate"),
             &[experts, hidden],
             TensorRole::Weight,
         );
         self.group(WeightGroupKind::Router { layer }, vec![router]);
         let shared_members = vec![
-            self.bf16(
-                format!("{prefix}mlp.shared_expert.gate_proj.weight"),
+            self.dense(
+                format!("{prefix}mlp.shared_expert.gate_proj"),
                 &[shared, hidden],
                 TensorRole::ExpertGateWeight,
             ),
-            self.bf16(
-                format!("{prefix}mlp.shared_expert.up_proj.weight"),
+            self.dense(
+                format!("{prefix}mlp.shared_expert.up_proj"),
                 &[shared, hidden],
                 TensorRole::ExpertUpWeight,
             ),
-            self.bf16(
-                format!("{prefix}mlp.shared_expert.down_proj.weight"),
+            self.dense(
+                format!("{prefix}mlp.shared_expert.down_proj"),
                 &[hidden, shared],
                 TensorRole::ExpertDownWeight,
             ),

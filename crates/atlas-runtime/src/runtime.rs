@@ -59,7 +59,7 @@ pub use self::weight_eviction::WeightEvictionPolicy;
 mod quantization_execution;
 mod qwen4;
 use self::host_residency::build_expected_groups;
-pub use self::qwen4::Qwen4State;
+pub use self::qwen4::{Qwen4State, Qwen4Streams, StreamToken};
 use self::weight_eviction::Tier;
 mod device_residency;
 mod device_spares;

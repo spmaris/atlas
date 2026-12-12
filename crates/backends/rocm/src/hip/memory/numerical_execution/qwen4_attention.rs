@@ -4,6 +4,7 @@ use atlas_backend::implementer::qwen4::{
 };
 
 mod indexer;
+mod rows;
 
 type GroupList = (*const c_void, u64, u64, u64, u64);
 
@@ -67,6 +68,24 @@ impl GroupedAttentionExecutionBackend for RocmDeviceMemory {
             selection.tail_start,
         );
         self.grouped(inputs, norms, g, position, Some(list), cache, output)
+    }
+
+    fn execute_grouped_attention_rows(
+        &mut self,
+        norms: &GroupedAttentionNorms<'_, Self::Allocation>,
+        g: GroupedAttentionGeometry,
+        rows: &mut [atlas_backend::GroupedAttentionRow<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        rows::attention_rows(self, norms, g, rows)
+    }
+
+    fn execute_qwen4_indexer_append_rows(
+        &mut self,
+        norm: &DeviceAllocationView<'_, Self::Allocation>,
+        g: Qwen4IndexerGeometry,
+        rows: &mut [atlas_backend::Qwen4IndexerAppendRow<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        rows::append_rows(self, norm, g, rows)
     }
 
     fn execute_qwen4_indexer_append(

@@ -121,12 +121,21 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     acc
 }
 
-/// Row-major `rows x cols` matrix of bf16 weights kept as raw bits.
+/// int8 form of a matrix: row-major codes and one f32 scale per row.
+#[derive(Debug, Clone)]
+struct Int8Rows {
+    codes: Vec<i8>,
+    scales: Vec<f32>,
+}
+
+/// Row-major `rows x cols` matrix of bf16 weights kept as raw bits, or (when
+/// built by `new_int8`) of int8 codes with per-row scales and an empty `data`.
 #[derive(Debug, Clone)]
 pub struct Mat {
     pub rows: usize,
     pub cols: usize,
     pub data: Vec<u16>,
+    int8: Option<Int8Rows>,
 }
 
 const ROW_BLOCK: usize = 8;
@@ -134,7 +143,28 @@ const ROW_BLOCK: usize = 8;
 impl Mat {
     pub fn new(rows: usize, cols: usize, data: Vec<u16>) -> Self {
         assert_eq!(data.len(), rows * cols, "matrix data length");
-        Self { rows, cols, data }
+        Self {
+            rows,
+            cols,
+            data,
+            int8: None,
+        }
+    }
+
+    /// int8 matrix: `codes` is `rows * cols` row-major, `scales` has one entry per row.
+    pub fn new_int8(rows: usize, cols: usize, codes: Vec<i8>, scales: Vec<f32>) -> Self {
+        assert_eq!(codes.len(), rows * cols, "matrix code length");
+        assert_eq!(scales.len(), rows, "matrix scale length");
+        Self {
+            rows,
+            cols,
+            data: Vec::new(),
+            int8: Some(Int8Rows { codes, scales }),
+        }
+    }
+
+    pub fn is_int8(&self) -> bool {
+        self.int8.is_some()
     }
 
     /// Builds a matrix from f32 values by rounding each to bf16 (RNE).
@@ -146,16 +176,32 @@ impl Mat {
         Self::new(rows, cols, data)
     }
 
+    /// bf16 bits of row `i`; panics on an int8 matrix.
     pub fn row(&self, i: usize) -> &[u16] {
+        assert!(self.int8.is_none(), "bf16 row of an int8 matrix");
         &self.data[i * self.cols..(i + 1) * self.cols]
     }
 
     /// Unrounded products `W[row0..row0+rows] @ x`, every output a plain
     /// left-to-right f32 chain over the columns (`Sequential`) or the
-    /// `parallel_sum` of the column products (`Parallel`).
+    /// `parallel_sum` of the column products (`Parallel`). An int8 matrix is
+    /// always `scale * parallel_sum(code * x)`, whatever `order` says.
     pub fn matvec_raw(&self, row0: usize, rows: usize, x: &[f32], order: Summation) -> Vec<f32> {
         assert_eq!(x.len(), self.cols, "mat-vec input length");
         assert!(row0 + rows <= self.rows, "mat-vec row range");
+        if let Some(q) = &self.int8 {
+            return (0..rows)
+                .map(|r| {
+                    let n = row0 + r;
+                    let products: Vec<f32> = q.codes[n * self.cols..(n + 1) * self.cols]
+                        .iter()
+                        .zip(x)
+                        .map(|(c, xv)| f32::from(*c) * xv)
+                        .collect();
+                    q.scales[n] * parallel_sum(&products)
+                })
+                .collect();
+        }
         if order == Summation::Parallel {
             return (0..rows)
                 .map(|r| {

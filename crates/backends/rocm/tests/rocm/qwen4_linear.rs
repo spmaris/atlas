@@ -18,6 +18,7 @@ fn linear<B: Dev + SequentialLinearExecutionBackend>(
     ok(b.execute_sequential_linear(
         view(&i, columns * 4),
         view(&wa, w.len() as u64),
+        None,
         columns,
         rows,
         dtype,
@@ -76,6 +77,7 @@ fn offset_rows<B: Dev + SequentialLinearExecutionBackend>(b: &mut B, bf16: bool)
     ok(b.execute_sequential_linear(
         view(&i, columns * 4),
         view_at(&wa, skip * columns * element, rows * columns * element),
+        None,
         columns,
         rows,
         if bf16 {

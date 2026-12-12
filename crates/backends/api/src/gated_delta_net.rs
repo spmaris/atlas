@@ -210,6 +210,33 @@ pub trait GatedDeltaNetExecutionBackend: DeviceMemoryBackend {
         }
         Ok(())
     }
+
+    /// One token of each of several independent sequences: input `n` advances
+    /// `states[n]` and writes `outputs[n]`; bit-equal to one
+    /// `execute_gated_delta_net` per input, which the default makes.
+    fn execute_gated_delta_net_streams(
+        &mut self,
+        inputs: &[GatedDeltaNetInputs<'_, Self::Allocation>],
+        weights: &GatedDeltaNetWeights<'_, Self::Allocation>,
+        geometry: GatedDeltaNetGeometry,
+        states: &mut [GatedDeltaNetState<'_, Self::Allocation>],
+        outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        if inputs.is_empty() || inputs.len() != outputs.len() || inputs.len() != states.len() {
+            return Err(invalid(PRIMITIVE, NumericalGeometryFailure::SegmentCount));
+        }
+        for ((input, state), output) in inputs.iter().zip(states.iter_mut()).zip(outputs.iter_mut())
+        {
+            self.execute_gated_delta_net(
+                input.reborrow(),
+                weights.reborrow(),
+                geometry,
+                state.reborrow(),
+                output.reborrow(),
+            )?;
+        }
+        Ok(())
+    }
 }
 
 impl<A: DeviceAllocation> GatedDeltaNetInputs<'_, A> {

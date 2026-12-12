@@ -66,6 +66,175 @@ pub trait PackedRoutedExpertsBackend: DeviceMemoryBackend {
         activation: DeviceAllocationViewMut<'_, Self::Allocation>,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
+
+    /// `execute_packed_routed_experts` for several tokens at once: token `n`
+    /// reads `inputs[n]`, takes the next `counts[n]` entries of `experts` and
+    /// `router_weights`, and writes `activations[n]` and `outputs[n]`; bit-equal
+    /// to one call per token in order, which the default makes.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the operation is the explicit geometry plus its operand views"
+    )]
+    fn execute_packed_routed_experts_rows(
+        &mut self,
+        inputs: &[DeviceAllocationView<'_, Self::Allocation>],
+        experts: &[PackedExpertViews<'_, Self::Allocation>],
+        counts: &[usize],
+        router_weights: &[f32],
+        hidden: u64,
+        intermediate: u64,
+        precision: ActivationPrecision,
+        activations: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+        outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        if !rows_consistent(inputs.len(), experts.len(), counts, router_weights.len())
+            || activations.len() != inputs.len()
+            || outputs.len() != inputs.len()
+        {
+            return Err(invalid(PRIMITIVE, NumericalGeometryFailure::SegmentCount));
+        }
+        let mut first = 0;
+        for (((input, count), activation), output) in inputs
+            .iter()
+            .zip(counts)
+            .zip(activations.iter_mut())
+            .zip(outputs.iter_mut())
+        {
+            let last = first + count;
+            self.execute_packed_routed_experts(
+                input.reborrow(),
+                &experts[first..last],
+                &router_weights[first..last],
+                hidden,
+                intermediate,
+                precision,
+                activation.reborrow(),
+                output.reborrow(),
+            )?;
+            first = last;
+        }
+        Ok(())
+    }
+
+    /// A device table of `experts` (every routing candidate, in candidate
+    /// order) for `execute_routed_experts_rows` with `top_k` experts per
+    /// token, or `None` when the backend has no device routing for them.
+    fn packed_expert_table(
+        &mut self,
+        experts: &[PackedExpertViews<'_, Self::Allocation>],
+        hidden: u64,
+        intermediate: u64,
+        top_k: usize,
+    ) -> Result<Option<PackedExpertTable<Self::Allocation>>, BackendError> {
+        let _ = (experts, hidden, intermediate, top_k);
+        Ok(None)
+    }
+
+    /// Routes each token's `table.candidates` F32 logits (row `n` at
+    /// `logits[n * candidates..]`) exactly as the runtime's host selection
+    /// does: softmax with the exponential rounded from f64, the `top_k` most
+    /// probable experts with ties to the lower id, weights renormalised by
+    /// their sum in rank order and rounded to BF16. Then runs
+    /// `execute_packed_routed_experts_rows` on those experts in ascending id
+    /// order. `selection` is scratch for `inputs.len() * top_k` expert ids
+    /// and as many weights; `activations[n]` takes `top_k * intermediate`
+    /// F32 values.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the operation is the explicit geometry plus its operand views"
+    )]
+    fn execute_routed_experts_rows(
+        &mut self,
+        logits: DeviceAllocationView<'_, Self::Allocation>,
+        table: &PackedExpertTable<Self::Allocation>,
+        top_k: usize,
+        inputs: &[DeviceAllocationView<'_, Self::Allocation>],
+        hidden: u64,
+        intermediate: u64,
+        precision: ActivationPrecision,
+        selection: DeviceAllocationViewMut<'_, Self::Allocation>,
+        activations: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+        outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        let _ = (
+            logits,
+            table,
+            top_k,
+            inputs,
+            hidden,
+            intermediate,
+            precision,
+            selection,
+            activations,
+            outputs,
+        );
+        Err(BackendError::UnsupportedPrimitive {
+            primitive: PRIMITIVE,
+        })
+    }
+
+    /// One token's routed experts selected and run on the device: routes the
+    /// `table.candidates` F32 `logits` as `execute_routed_experts_rows` does,
+    /// then runs `execute_packed_routed_experts` on the `top_k` experts in
+    /// ascending id order. `selection` is scratch for `top_k` ids and as many
+    /// weights, `activation` for `top_k * intermediate` F32 and `output` takes
+    /// `hidden` F32. With `selected` the `selection` already holds the ids and
+    /// weights `execute_sequential_linear_group_routed` left, nothing is routed
+    /// and `logits` is not read. `Ok(false)` means the backend cannot run this geometry
+    /// or table that way; nothing was launched and no operand was touched.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the operation is the explicit geometry plus its operand views"
+    )]
+    fn execute_routed_experts_device(
+        &mut self,
+        logits: DeviceAllocationView<'_, Self::Allocation>,
+        table: &PackedExpertTable<Self::Allocation>,
+        top_k: usize,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        hidden: u64,
+        intermediate: u64,
+        precision: ActivationPrecision,
+        selected: bool,
+        selection: DeviceAllocationViewMut<'_, Self::Allocation>,
+        activation: DeviceAllocationViewMut<'_, Self::Allocation>,
+        output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<bool, BackendError> {
+        let _ = (
+            logits,
+            table,
+            top_k,
+            input,
+            hidden,
+            intermediate,
+            precision,
+            selected,
+            selection,
+            activation,
+            output,
+        );
+        Ok(false)
+    }
+}
+
+/// A device table of every routing candidate's packed expert, built once per
+/// layer by `packed_expert_table`. `allocation` belongs to the caller, who
+/// releases it; `flags` is backend-specific.
+pub struct PackedExpertTable<A> {
+    pub allocation: A,
+    pub candidates: usize,
+    pub flags: u32,
+}
+
+/// Whether `counts` gives every one of `rows` tokens at least one expert and
+/// together covers exactly `experts` experts and router weights.
+#[must_use]
+pub fn rows_consistent(rows: usize, experts: usize, counts: &[usize], weights: usize) -> bool {
+    rows > 0
+        && counts.len() == rows
+        && counts.iter().all(|c| *c > 0)
+        && counts.iter().try_fold(0usize, |a, c| a.checked_add(*c)) == Some(experts)
+        && weights == experts
 }
 
 const PRIMITIVE: NumericalPrimitive = NumericalPrimitive::PackedRoutedExperts;

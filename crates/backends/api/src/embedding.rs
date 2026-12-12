@@ -97,6 +97,16 @@ impl<'a, A: DeviceAllocation> DeviceAllocationViewMut<'a, A> {
         self.allocation
     }
 
+    /// The same span as a read-only view, for reading what this view was just written with.
+    #[must_use]
+    pub const fn as_view(&self) -> DeviceAllocationView<'_, A> {
+        DeviceAllocationView {
+            allocation: &*self.allocation,
+            offset: self.offset,
+            length: self.length,
+        }
+    }
+
     /// The same span, borrowed for a shorter lifetime so this view can be used again afterwards.
     pub const fn reborrow(&mut self) -> DeviceAllocationViewMut<'_, A> {
         DeviceAllocationViewMut {

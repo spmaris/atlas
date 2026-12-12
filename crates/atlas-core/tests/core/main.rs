@@ -16,6 +16,7 @@ mod packed_expert;
 mod qwen4_support;
 mod residual_streams;
 mod routing;
+mod row_int8;
 mod scored_routing;
 mod scored_routing_plan;
 mod shared_expert_plan;

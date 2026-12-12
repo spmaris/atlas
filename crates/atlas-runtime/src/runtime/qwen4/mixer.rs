@@ -338,12 +338,35 @@ impl<B: ModelBackend> Kernels<'_, B> {
         &mut self,
         group: WeightGroupId,
         plan: TokenMixPlan,
-        mut pres: Vec<Vec<B::Allocation>>,
+        pres: Vec<Vec<B::Allocation>>,
         conv: &mut B::Allocation,
         recurrent: &mut B::Allocation,
     ) -> Result<Vec<B::Allocation>, RuntimeError> {
+        self.token_mix_into(group, plan, pres, &mut [(conv, recurrent)], false)
+    }
+
+    /// One row of each of several streams through the recurrence in one
+    /// backend call: row `n` advances `states[n]`. As for `token_mix_rows`.
+    pub(super) fn token_mix_streams(
+        &mut self,
+        group: WeightGroupId,
+        plan: TokenMixPlan,
+        pres: Vec<Vec<B::Allocation>>,
+        states: &mut [(&mut B::Allocation, &mut B::Allocation)],
+    ) -> Result<Vec<B::Allocation>, RuntimeError> {
+        self.token_mix_into(group, plan, pres, states, true)
+    }
+
+    fn token_mix_into(
+        &mut self,
+        group: WeightGroupId,
+        plan: TokenMixPlan,
+        mut pres: Vec<Vec<B::Allocation>>,
+        states: &mut [(&mut B::Allocation, &mut B::Allocation)],
+        streams: bool,
+    ) -> Result<Vec<B::Allocation>, RuntimeError> {
         let mut outs = Vec::with_capacity(pres.len());
-        let result = self.token_mix_rows_into(group, plan, &pres, conv, recurrent, &mut outs);
+        let result = self.token_mix_rows_into(group, plan, &pres, states, streams, &mut outs);
         for pre in &mut pres {
             self.recycle(pre);
         }
@@ -361,8 +384,8 @@ impl<B: ModelBackend> Kernels<'_, B> {
         group: WeightGroupId,
         plan: TokenMixPlan,
         pres: &[Vec<B::Allocation>],
-        conv: &mut B::Allocation,
-        recurrent: &mut B::Allocation,
+        states: &mut [(&mut B::Allocation, &mut B::Allocation)],
+        streams: bool,
         outs: &mut Vec<B::Allocation>,
     ) -> Result<(), RuntimeError> {
         let conv_weight = self.weight(group, TensorRole::LinearAttentionConvWeight)?;
@@ -405,10 +428,13 @@ impl<B: ModelBackend> Kernels<'_, B> {
             dt_bias: dt_bias.view,
             norm: norm.view,
         };
-        let mut state = GatedDeltaNetState {
-            conv: view_mut(Site::Attention, self.op, conv)?,
-            recurrent: view_mut(Site::Attention, self.op, recurrent)?,
-        };
+        let mut views_of_states = Vec::with_capacity(states.len());
+        for (conv, recurrent) in states.iter_mut() {
+            views_of_states.push(GatedDeltaNetState {
+                conv: view_mut(Site::Attention, self.op, &mut **conv)?,
+                recurrent: view_mut(Site::Attention, self.op, &mut **recurrent)?,
+            });
+        }
         let mut views = Vec::with_capacity(outs.len());
         for out in outs.iter_mut() {
             views.push(view_mut(Site::Attention, self.op, out)?);
@@ -416,8 +442,15 @@ impl<B: ModelBackend> Kernels<'_, B> {
         bk!(
             self,
             Site::Attention,
-            self.memory
-                .execute_gated_delta_net_rows(&inputs, &weights, geometry, &mut state, &mut views)
+            match (streams, views_of_states.as_mut_slice()) {
+                (true, states) => self.memory.execute_gated_delta_net_streams(
+                    &inputs, &weights, geometry, states, &mut views
+                ),
+                (false, [state]) => self
+                    .memory
+                    .execute_gated_delta_net_rows(&inputs, &weights, geometry, state, &mut views),
+                (false, _) => return Err(RuntimeError::ForwardContract),
+            }
         );
         Ok(())
     }

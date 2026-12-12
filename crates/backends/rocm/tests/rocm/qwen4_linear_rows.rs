@@ -50,6 +50,7 @@ fn both<B: Dev + SequentialLinearGroupBackend>(
                 let r = rows[k % rows.len()];
                 SequentialLinearSegment {
                     weights: view(w, *len),
+                    row_scales: None,
                     output_features: r,
                     output: view_mut(out, r * 4),
                 }
@@ -89,15 +90,17 @@ fn both<B: Dev + SequentialLinearGroupBackend>(
 #[ignore = "requires an accessible ROCm device and /dev/kfd"]
 fn rocm_linear_group_rows_equal_one_group_per_input() {
     let mut gpu = open_gpu();
-    let shapes: [(u64, &[u64]); 3] = [
+    let shapes: [(u64, &[u64]); 5] = [
         (2048, &[8192, 4096, 32, 32]),
         (2048, &[4096, 512, 512]),
+        (520, &[37, 100]),
+        (1000, &[33, 1]),
         (70, &[33, 5, 1]),
     ];
     for summation in [Summation::Sequential, Summation::Parallel] {
         gpu.set_summation(summation);
         for (columns, rows) in shapes {
-            for inputs in [1, 3, 8, 9] {
+            for inputs in [1, 2, 3, 5, 8, 9, 12, 16] {
                 for dtype in [StoredDType::Bf16, StoredDType::F32] {
                     let precision = ActivationPrecision::Bf16;
                     let (got, want) = both(&mut gpu, columns, rows, inputs, dtype, precision);

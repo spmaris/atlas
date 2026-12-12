@@ -137,6 +137,23 @@ pub struct Qwen4IndexerKeys<'a, A: DeviceAllocation> {
     pub pooled: DeviceAllocationViewMut<'a, A>,
 }
 
+impl<A: DeviceAllocation> Qwen4IndexerKeys<'_, A> {
+    /// The same spans, borrowed for a shorter lifetime.
+    pub const fn reborrow(&mut self) -> Qwen4IndexerKeys<'_, A> {
+        Qwen4IndexerKeys {
+            tail: self.tail.reborrow(),
+            pooled: self.pooled.reborrow(),
+        }
+    }
+}
+
+/// One sequence's key of a multi-sequence indexer append: its own state and position.
+pub struct Qwen4IndexerAppendRow<'a, A: DeviceAllocation> {
+    pub key: DeviceAllocationView<'a, A>,
+    pub position: u64,
+    pub state: Qwen4IndexerKeys<'a, A>,
+}
+
 /// Attended keys: `count` ascending groups of `ratio` positions, then `tail_start..=position`.
 pub struct GroupedAttentionSelection<'a, A: DeviceAllocation> {
     pub groups: DeviceAllocationView<'a, A>,

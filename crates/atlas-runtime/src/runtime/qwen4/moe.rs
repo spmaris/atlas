@@ -5,6 +5,13 @@ use super::kernels::{Kernels, Site, keep, step, undo, undo_bk, view, view_mut};
 use super::linear_group::members;
 use crate::RuntimeError;
 
+/// A begun router readback: buffer, pending copy, logits per row.
+pub(super) type RouterRead<B> = (
+    <B as atlas_backend::DeviceMemoryBackend>::Allocation,
+    <B as atlas_backend::AsyncF32ReadbackBackend>::Pending,
+    usize,
+);
+
 fn round_bf16(value: f32) -> f32 {
     let bits = value.to_bits();
     let lsb = (bits >> 16) & 1;
@@ -24,9 +31,18 @@ pub(super) fn select_experts(logits: &[f32], top_k: usize) -> (Vec<usize>, Vec<f
         .collect();
     let total = exps.iter().fold(0.0_f32, |s, e| s + e);
     let probabilities: Vec<f32> = exps.iter().map(|e| e / total).collect();
+    // Descending probability, ties to the lower id: the stable sort's order, found by selection.
+    let rank = |a: &usize, b: &usize| {
+        probabilities[*b]
+            .total_cmp(&probabilities[*a])
+            .then(a.cmp(b))
+    };
     let mut order: Vec<usize> = (0..probabilities.len()).collect();
-    order.sort_by(|a, b| probabilities[*b].total_cmp(&probabilities[*a]));
+    if top_k < order.len() && top_k > 0 {
+        order.select_nth_unstable_by(top_k - 1, rank);
+    }
     order.truncate(top_k);
+    order.sort_by(rank);
     let mut weights: Vec<f32> = order.iter().map(|i| probabilities[*i]).collect();
     let denominator = weights.iter().fold(0.0_f32, |s, w| s + w);
     for weight in &mut weights {
@@ -80,47 +96,83 @@ impl<B: ModelBackend> Kernels<'_, B> {
         Ok((logits, held))
     }
 
-    /// `router_logits` of several rows: one grouped linear, then the readbacks,
-    /// of which only the first waits on the device.
-    pub(super) fn router_logits_rows(
+    /// `router_logits` of several rows into one buffer whose readback is
+    /// begun: (buffer, pending read, logits per row). Work enqueued before
+    /// `router_rows_finish` overlaps the copy.
+    pub(super) fn router_rows_begin(
         &mut self,
         group: WeightGroupId,
         inputs: &[&B::Allocation],
-    ) -> Result<Vec<Vec<f32>>, RuntimeError> {
+    ) -> Result<RouterRead<B>, RuntimeError> {
+        let (joined, rows) = step!(self.router_rows_joined(group, inputs));
+        let total = (rows * inputs.len()) as u64;
+        let op = self.op;
+        let begun = DeviceAllocationView::new(&joined, 0, total * 4)
+            .and_then(|source| self.memory.begin_read_f32(source, total as usize))
+            .map_err(|e| Site::Router.err(op, e));
+        match begun {
+            Ok(pending) => Ok((joined, pending, rows)),
+            Err(e) => {
+                self.put(joined);
+                Err(e)
+            }
+        }
+    }
+
+    /// The router logits of several rows in one device buffer, row after
+    /// row: (buffer, logits per row).
+    pub(super) fn router_rows_joined(
+        &mut self,
+        group: WeightGroupId,
+        inputs: &[&B::Allocation],
+    ) -> Result<(B::Allocation, usize), RuntimeError> {
         let w = step!(self.weight(group, TensorRole::Weight));
         let (rows, cols) = match w.shape {
             [rows, cols] => (*rows, *cols),
             _ => return Err(RuntimeError::ForwardContract),
         };
-        let mut held: Vec<B::Allocation> = step!(self.lin_group_rows(inputs, &[(&w, rows)], cols))
-            .into_iter()
-            .flatten()
-            .collect();
-        let mut all = Vec::with_capacity(held.len());
-        for index in 0..held.len() {
-            let mut logits = undo!(self, held, self.host_f32(rows as usize));
-            let source = undo_bk!(
-                self,
-                held,
-                Site::Router,
-                DeviceAllocationView::new(&held[index], 0, rows * 4)
-            );
-            let read = undo_bk!(
-                self,
-                held,
-                Site::Router,
-                self.memory.begin_read_f32(source, rows as usize)
-            );
-            undo_bk!(
-                self,
-                held,
-                Site::Router,
-                self.memory.finish_read_f32(read, &mut logits)
-            );
-            all.push(logits);
+        let total = rows * inputs.len() as u64;
+        let mut joined = step!(self.take(Site::Router, total * 4));
+        let (op, precision) = (self.op, self.precision);
+        let memory = &mut *self.memory;
+        let run = (|| {
+            let mut views = Vec::with_capacity(inputs.len());
+            for input in inputs {
+                views.push(view(Site::Router, op, *input)?);
+            }
+            let out = view_mut(Site::Router, op, &mut joined)?;
+            memory
+                .execute_sequential_linear_rows_joined(
+                    &views, w.view, w.scales, cols, rows, w.dtype, precision, out,
+                )
+                .map_err(|e| Site::Router.err(op, e))
+        })();
+        match run {
+            Ok(()) => Ok((joined, rows as usize)),
+            Err(e) => {
+                self.put(joined);
+                Err(e)
+            }
         }
+    }
+
+    /// The logits of `router_rows_begin`, one vector per row.
+    pub(super) fn router_rows_finish(
+        &mut self,
+        read: RouterRead<B>,
+        inputs: usize,
+    ) -> Result<Vec<Vec<f32>>, RuntimeError> {
+        let (joined, pending, count) = read;
+        let mut held = vec![joined];
+        let mut host = undo!(self, held, self.host_f32(count * inputs));
+        undo_bk!(
+            self,
+            held,
+            Site::Router,
+            self.memory.finish_read_f32(pending, &mut host)
+        );
         self.recycle(&mut held);
-        Ok(all)
+        Ok(host.chunks(count.max(1)).map(<[f32]>::to_vec).collect())
     }
 
     pub(super) fn glu(

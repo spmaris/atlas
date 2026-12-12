@@ -43,6 +43,13 @@ pub struct BenchArgs {
     /// Where the JSON report is written.
     #[arg(long)]
     pub output: PathBuf,
+    /// Decode this many prompts together, one token of each per step
+    /// (Qwen4); 1 runs each prompt alone.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
+    pub streams: u64,
+    /// With `--streams`, skip decoding each stream alone to compare tokens.
+    #[arg(long)]
+    pub skip_alone_check: bool,
 }
 
 /// Diffs two reports; fails when their generated tokens differ.

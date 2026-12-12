@@ -26,6 +26,7 @@ fn linear<B: Dev + SequentialLinearExecutionBackend>(
     ok(b.execute_sequential_linear(
         view(&i, columns * 4),
         view(&wa, w.len() as u64),
+        None,
         columns,
         rows,
         dtype,
@@ -57,6 +58,7 @@ fn group<B: Dev + SequentialLinearGroupBackend>(
         .zip(outs.iter_mut())
         .map(|(((w, len), r), out)| SequentialLinearSegment {
             weights: view(w, *len),
+            row_scales: None,
             output_features: *r,
             output: view_mut(out, r * 4),
         })
@@ -93,6 +95,7 @@ fn tail<B: Dev + GluLinearGatedAddBackend>(
         view(&gate, inter * 4),
         view(&up, inter * 4),
         view(&wa, w.len() as u64),
+        None,
         inter,
         hidden,
         dtype,
@@ -124,7 +127,9 @@ fn mix<B: Dev + LowRankHyperConnectionExecutionBackend>(
     let weights = LowRankHyperWeights {
         norm: view(&norm, (width * element) as u64),
         down: view(&down, (r * width * element) as u64),
+        down_scale: None,
         up: view(&up, (width * r * element) as u64),
+        up_scale: None,
     };
     let mut mixed = zeros(b, h as u64 * 4);
     let mut coefficients = zeros(b, s as u64 * 4);

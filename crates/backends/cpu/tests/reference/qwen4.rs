@@ -110,6 +110,7 @@ fn linear(r: &mut Rig, x: &[f32], w: &Mat, p: ActivationPrecision) -> Vec<f32> {
     ok(r.b.execute_sequential_linear(
         v(&xa),
         v(&wa),
+        None,
         w.cols as u64,
         w.rows as u64,
         StoredDType::Bf16,
@@ -134,7 +135,16 @@ fn sequential_linear_matches_oracle() {
         let (xa, wa) = (r.up(&bytes(&x)), r.up(&mat_bytes(&w)));
         let mut out = r.zeros(3);
         let span = ok(DeviceAllocationView::new(&wa, 2 * 300 * 2, 3 * 300 * 2));
-        ok(r.b.execute_sequential_linear(v(&xa), span, 300, 3, StoredDType::Bf16, p, vm(&mut out)));
+        ok(r.b.execute_sequential_linear(
+            v(&xa),
+            span,
+            None,
+            300,
+            3,
+            StoredDType::Bf16,
+            p,
+            vm(&mut out),
+        ));
         assert_bits(&r.read(&out, 3), &rows, "row range");
     }
 }
@@ -178,7 +188,9 @@ fn hyper_mix_combine_collapse_match_oracle() {
             let weights = || LowRankHyperWeights {
                 norm: v(&na),
                 down: v(&da),
+                down_scale: None,
                 up: v(&ua),
+                up_scale: None,
             };
             ok(r.b.execute_low_rank_hyper_mix(
                 v(&ha),
@@ -416,7 +428,9 @@ fn ngram_embedding_matches_oracle_over_steps() {
                 v(&ra),
                 NgramEmbeddingWeights {
                     key: v(&ka),
+                    key_scale: None,
                     value: v(&va),
+                    value_scale: None,
                     norm_key: v(&a),
                     norm_query: v(&b),
                     norm_conv: v(&c),
@@ -484,6 +498,7 @@ fn geometry_and_span_errors_are_typed() {
     let wrong = r.b.execute_sequential_linear(
         v(&x),
         v(&w),
+        None,
         4,
         2,
         StoredDType::Bf16,

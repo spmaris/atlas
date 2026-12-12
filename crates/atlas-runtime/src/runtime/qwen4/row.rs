@@ -1,9 +1,12 @@
 use atlas_backend::{DeviceAllocation, ModelBackend};
 use atlas_core::{
-    ActivationPrecision, AttentionPlan, ExecutionContext, ExecutionTraceId, Operation,
-    OperationKind, RoutingPlan, TensorRole, TokenId, TokenPosition, WeightGroupId,
+    ActivationPrecision, AttentionPlan, ExecutionContext, ExecutionTraceId,
+    LowRankHyperConnectionPlan, Operation, OperationKind, RoutingPlan, StoredDType, TensorRole,
+    TokenId, TokenPosition, WeightGroupId,
 };
 
+use super::experts_device::DeviceRoute;
+use super::forward::PendingEmbedding;
 use super::kernels::{Kernels, Site, step};
 use super::lifecycle::need;
 use super::moe::select_experts;
@@ -16,16 +19,26 @@ use crate::{Runtime, RuntimeError, TokenExecution};
 pub(super) struct Row<A> {
     pub(super) token: TokenId,
     pub(super) current: u64,
+    /// The sequence the row belongs to: its index into the walk's lanes.
+    pub(super) stream: usize,
+    pub(super) embedding_read: Option<PendingEmbedding>,
     pub(super) ngram_reads: Vec<Option<PendingNgramRows>>,
     pub(super) bundle: Option<A>,
     pub(super) mixed: Option<A>,
     pub(super) inject: Option<A>,
     pub(super) block: Option<A>,
-    acc: Option<A>,
+    pub(super) acc: Option<A>,
     /// The shared expert's input linears, enqueued by the routing operation.
     pub(super) shared: Vec<A>,
     pub(super) mix_group: Option<WeightGroupId>,
+    /// A stream combine held back for the mix that follows it: its plan and norm dtype; the
+    /// bundle, block and inject it reads stay in place until that mix runs.
+    combine: Option<(LowRankHyperConnectionPlan, StoredDType)>,
     pub(super) selection: Option<(Vec<usize>, Vec<f32>)>,
+    /// The router logits and selection buffer left on the device for `qwen4_row_routed`.
+    pub(super) routed: Option<DeviceRoute<A>>,
+    /// Whether the language-model head runs for this row.
+    pub(super) logits: bool,
     hidden: u64,
     /// The shared expert group the routing operation already made resident.
     prepared: Option<WeightGroupId>,
@@ -34,10 +47,12 @@ pub(super) struct Row<A> {
 }
 
 impl<A: DeviceAllocation> Row<A> {
-    pub(super) const fn new(token: TokenId, current: u64) -> Self {
+    pub(super) const fn new(token: TokenId, current: u64, stream: usize) -> Self {
         Self {
             token,
             current,
+            stream,
+            embedding_read: None,
             ngram_reads: Vec::new(),
             bundle: None,
             mixed: None,
@@ -46,11 +61,19 @@ impl<A: DeviceAllocation> Row<A> {
             acc: None,
             shared: Vec::new(),
             mix_group: None,
+            combine: None,
             selection: None,
+            routed: None,
+            logits: true,
             hidden: 0,
             prepared: None,
             pre: Vec::new(),
         }
+    }
+
+    /// The model width this row was embedded at.
+    pub(super) const fn hidden(&self) -> u64 {
+        self.hidden
     }
 
     pub(super) fn release_into(self, scratch: &mut Scratch<A>) {
@@ -59,13 +82,25 @@ impl<A: DeviceAllocation> Row<A> {
             .flatten()
             .chain(self.shared)
             .chain(self.pre)
+            .chain(
+                self.routed
+                    .into_iter()
+                    .flat_map(|r| [r.logits, r.selection]),
+            )
         {
             scratch.put(a);
         }
     }
 }
 
+/// One sequence's per-layer state and context capacity, as a walk sees it.
+pub(super) struct Lane<'a, A> {
+    pub(super) layers: &'a mut [LayerState<A>],
+    pub(super) capacity: u64,
+}
+
 /// What every row of one operation shares.
+#[derive(Clone, Copy)]
 pub(super) struct Shared<'a> {
     pub(super) operations: &'a [Operation],
     pub(super) streams: u32,
@@ -97,6 +132,7 @@ impl<B: ModelBackend> Runtime<B> {
         let Row {
             token,
             current,
+            embedding_read,
             ngram_reads,
             bundle,
             mixed,
@@ -105,10 +141,14 @@ impl<B: ModelBackend> Runtime<B> {
             acc,
             shared: shared_held,
             mix_group,
+            combine,
             selection,
+            routed,
             hidden,
             prepared,
             pre,
+            stream: _,
+            logits: _,
         } = row;
         let execution = ExecutionContext::new(
             ExecutionTraceId::new(0),
@@ -140,11 +180,17 @@ impl<B: ModelBackend> Runtime<B> {
         match operation.kind() {
             OperationKind::Embedding => {
                 let group = need(group)?;
-                let (bytes, hidden_size, _, dtype) = step!(self.qwen4_embedding_row(group, *token));
+                let (bytes, hidden_size, dtype) = match embedding_read.take() {
+                    Some(pending) => step!(self.embedding_wait(pending)),
+                    None => step!(self.qwen4_embedding_row(group, *token)),
+                };
                 *hidden = hidden_size;
                 let mut k = kernels!();
                 *bundle = Some(step!(k.embed(&bytes, *hidden, u64::from(streams), dtype)));
             }
+            // `qwen4_rows_ngram` ran this step's rows together and took their reads.
+            OperationKind::NgramEmbedding { .. }
+                if chunked && ngram_reads.get(index).is_some_and(Option::is_none) => {}
             OperationKind::NgramEmbedding { .. } => {
                 let plan = need(operation.ngram_embedding())?;
                 let group = need(group)?;
@@ -171,7 +217,35 @@ impl<B: ModelBackend> Runtime<B> {
                 let plan = need(operation.low_rank_hyper_connection())?;
                 let group = need(group)?;
                 let mut k = kernels!();
-                let (out, coeff) = step!(k.mix(group, plan, need(bundle.as_ref())?));
+                let (out, coeff) = match combine.take() {
+                    Some(combine_pending) => {
+                        let (streams_in, block_in, inject_in) =
+                            match (bundle.take(), block.take(), inject.take()) {
+                                (Some(a), Some(b), Some(c)) => (a, b, c),
+                                (a, b, c) => {
+                                    for spent in [a, b, c].into_iter().flatten() {
+                                        k.put(spent);
+                                    }
+                                    return Err(RuntimeError::ForwardContract);
+                                }
+                            };
+                        let both = k.combine_mix(
+                            group,
+                            combine_pending,
+                            plan,
+                            &streams_in,
+                            &block_in,
+                            &inject_in,
+                        );
+                        for spent in [streams_in, block_in, inject_in] {
+                            k.put(spent);
+                        }
+                        let made = step!(both);
+                        *bundle = Some(made.combined);
+                        (made.mixed, made.inject)
+                    }
+                    None => step!(k.mix(group, plan, need(bundle.as_ref())?)),
+                };
                 *mixed = Some(out);
                 *inject = coeff;
                 *mix_group = Some(group);
@@ -195,6 +269,8 @@ impl<B: ModelBackend> Runtime<B> {
                     chunked
                 )));
             }
+            // `qwen4_rows_op` attended every stream's row at once.
+            OperationKind::Attention { .. } if chunked && pre.is_empty() => {}
             OperationKind::Attention { .. } => {
                 let Some(AttentionPlan::Grouped(plan)) = operation.attention() else {
                     return Err(RuntimeError::ForwardContract);
@@ -244,6 +320,32 @@ impl<B: ModelBackend> Runtime<B> {
                     *prepared = Some(shared);
                 }
                 let mut k = kernels!();
+                let on_device = match operations.get(index + 1) {
+                    Some(next)
+                        if self.weights.routed_resident()
+                            && matches!(next.kind(), OperationKind::SparseExperts { .. }) =>
+                    {
+                        step!(k.routes_on_device(index + 1, next, plan.top_k()))
+                    }
+                    _ => false,
+                };
+                if on_device {
+                    let x = need(mixed.as_ref())?;
+                    let (route, linears) = step!(k.route_device(
+                        group,
+                        shared,
+                        x,
+                        plan.top_k(),
+                        plan.candidates().len()
+                    ));
+                    if shared.is_some() {
+                        *shared_held = linears;
+                    }
+                    *routed = Some(route);
+                    // The routed experts select from the logits on the device.
+                    *selection = Some((Vec::new(), Vec::new()));
+                    return Ok(None);
+                }
                 let (logits, linears) =
                     step!(k.router_logits(group, need(mixed.as_ref())?, shared));
                 if shared.is_some() {
@@ -254,49 +356,71 @@ impl<B: ModelBackend> Runtime<B> {
                 }
                 *selection = Some(select_experts(&logits, plan.top_k()));
             }
+            OperationKind::SparseExperts { .. } if block.is_some() => {}
             OperationKind::SparseExperts { .. } => {
                 let shared = need(group)?;
-                let routed = need(operation.routed_weight_groups())?;
-                let candidates: Vec<WeightGroupId> = routed.candidates().collect();
-                let (ids, weights) = need(selection.take())?;
-                let mut order: Vec<usize> = (0..ids.len()).collect();
-                order.sort_by_key(|i| ids[*i]);
-                let mut chosen = Vec::new();
-                for i in &order {
-                    chosen.push((need(candidates.get(ids[*i]).copied())?, weights[*i]));
+                // `qwen4_rows_experts` may already hold this row's routed sum.
+                if acc.is_none()
+                    && let Some(device) = routed.take()
+                {
+                    let Some(x) = mixed.as_ref() else {
+                        scratch.put(device.logits);
+                        scratch.put(device.selection);
+                        return Err(RuntimeError::ForwardContract);
+                    };
+                    *acc = step!(self.qwen4_row_routed(
+                        index,
+                        shared_args,
+                        scratch,
+                        x,
+                        device,
+                        selection,
+                        measured
+                    ));
                 }
-                self.weights
-                    .protect_weight_groups(chosen.iter().map(|(g, _)| *g).chain([shared]));
-                let x = need(mixed.as_ref())?;
-                measured.summary.expert_execution_attempted = true;
-                measured.summary.selected_expert_count += chosen.len() as u64;
-                let fused = {
-                    let k = kernels!();
-                    chosen.iter().all(|(group, _)| k.is_packed_expert(*group))
-                };
-                if fused {
-                    for (expert, _) in &chosen {
-                        step!(self.qwen4_expert_resident(expert, index, execution, measured));
+                if acc.is_none() {
+                    let routed = need(operation.routed_weight_groups())?;
+                    let candidates: Vec<WeightGroupId> = routed.candidates().collect();
+                    let (ids, weights) = need(selection.take())?;
+                    let mut order: Vec<usize> = (0..ids.len()).collect();
+                    order.sort_by_key(|i| ids[*i]);
+                    let mut chosen = Vec::new();
+                    for i in &order {
+                        chosen.push((need(candidates.get(ids[*i]).copied())?, weights[*i]));
                     }
-                    let mut k = kernels!();
-                    *acc = Some(step!(k.packed_experts(&chosen, x)));
-                    measured.summary.executed_expert_count += chosen.len() as u64;
-                } else {
-                    {
+                    self.weights
+                        .protect_weight_groups(chosen.iter().map(|(g, _)| *g).chain([shared]));
+                    let x = need(mixed.as_ref())?;
+                    measured.summary.expert_execution_attempted = true;
+                    measured.summary.selected_expert_count += chosen.len() as u64;
+                    let fused = {
+                        let k = kernels!();
+                        chosen.iter().all(|(group, _)| k.is_packed_expert(*group))
+                    };
+                    if fused {
+                        for (expert, _) in &chosen {
+                            step!(self.qwen4_expert_resident(expert, index, execution, measured));
+                        }
                         let mut k = kernels!();
-                        *acc = Some(step!(k.zeros(Site::Expert, *hidden * 4)));
-                    }
-                    for (expert, weight) in chosen {
-                        step!(self.qwen4_expert_resident(&expert, index, execution, measured));
-                        let mut k = kernels!();
-                        step!(k.expert(expert, x, weight, need(acc.as_mut())?));
-                        measured.summary.executed_expert_count += 1;
+                        *acc = Some(step!(k.packed_experts(&chosen, x)));
+                        measured.summary.executed_expert_count += chosen.len() as u64;
+                    } else {
+                        {
+                            let mut k = kernels!();
+                            *acc = Some(step!(k.zeros(Site::Expert, *hidden * 4)));
+                        }
+                        for (expert, weight) in chosen {
+                            step!(self.qwen4_expert_resident(&expert, index, execution, measured));
+                            let mut k = kernels!();
+                            step!(k.expert(expert, x, weight, need(acc.as_mut())?));
+                            measured.summary.executed_expert_count += 1;
+                        }
                     }
                 }
                 let mut k = kernels!();
                 let mut linears = std::mem::take(shared_held);
                 if linears.is_empty() {
-                    linears = step!(k.shared_linears(shared, x));
+                    linears = step!(k.shared_linears(shared, need(mixed.as_ref())?));
                 }
                 let out = step!(k.shared_expert(shared, linears, need(acc.as_ref())?));
                 if let Some(spent) = acc.take() {
@@ -304,11 +428,24 @@ impl<B: ModelBackend> Runtime<B> {
                 }
                 *block = Some(out);
             }
+            OperationKind::StreamCombine { .. } if block.is_none() => {}
             OperationKind::StreamCombine { .. } => {
                 let plan = need(operation.low_rank_hyper_connection())?;
                 let mut k = kernels!();
                 let norm =
                     step!(k.weight(need(*mix_group)?, TensorRole::HyperConnectionNormalization));
+                if !chunked
+                    && matches!(
+                        operations.get(index + 1).map(Operation::kind),
+                        Some(OperationKind::StreamMix { .. })
+                    )
+                {
+                    if let Some(spent) = mixed.take() {
+                        k.put(spent);
+                    }
+                    *combine = Some((plan, norm.dtype));
+                    return Ok(None);
+                }
                 let out = match (bundle.as_ref(), block.as_ref(), inject.as_ref()) {
                     (Some(streams_in), Some(block_in), Some(inject_in)) => {
                         step!(k.combine(plan, norm.dtype, streams_in, block_in, inject_in))

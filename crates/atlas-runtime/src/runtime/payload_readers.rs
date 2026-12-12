@@ -19,10 +19,11 @@ use atlas_checkpoint::{
     PayloadReadTiming,
 };
 
-/// Reader threads. Eight is enough to saturate an NVMe device (measured: 6
-/// threads reach 5.4 GB/s against 2.9 GB/s for one) while bounding thread and
-/// in-flight buffer counts to a small constant.
-pub(super) const MAX_READER_THREADS: usize = 8;
+/// Reader threads. Large reads are bandwidth-bound (measured: 6 threads reach
+/// 5.4 GB/s against 2.9 GB/s for one) and gain nothing past that; small row
+/// reads are latency-bound and need many more in flight. Threads start lazily,
+/// only as many as a batch has jobs.
+pub(super) const MAX_READER_THREADS: usize = 32;
 
 /// Each payload carries the thread time its own read took; the consumer adds
 /// it to the measurements of the group the payload belongs to.

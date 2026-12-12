@@ -168,6 +168,7 @@ pub enum NumericalOperand {
     DownWeights,
     UpWeights,
     InjectWeights,
+    RowScales,
     Inject,
     ConvWeight,
     State,
@@ -249,6 +250,34 @@ pub(crate) fn float_weight_bytes(dtype: atlas_core::StoredDType) -> Result<u64, 
             stored_dtype: dtype,
         }),
     }
+}
+/// Bytes per element of a weight matrix stored as I8 codes when it has row
+/// scales, else `float_bytes`.
+pub(crate) const fn matrix_element_bytes<A: DeviceAllocation>(
+    row_scales: Option<&DeviceAllocationView<'_, A>>,
+    float_bytes: u64,
+) -> u64 {
+    match row_scales {
+        Some(_) => 1,
+        None => float_bytes,
+    }
+}
+/// Checks the F32 row scales of a `rows`-row matrix, when it has them.
+pub(crate) fn check_row_scales<A: DeviceAllocation>(
+    device: DeviceId,
+    row_scales: Option<&DeviceAllocationView<'_, A>>,
+    rows: u64,
+    primitive: NumericalPrimitive,
+) -> Result<(), BackendError> {
+    let scales = match row_scales {
+        Some(v) => v,
+        None => return Ok(()),
+    };
+    let bytes = match span_bytes(&[rows], 4, primitive) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    check_read(device, scales, bytes, 4, NumericalOperand::RowScales)
 }
 /// Element count times `element_bytes`, or an overflow geometry error.
 pub(crate) fn span_bytes(

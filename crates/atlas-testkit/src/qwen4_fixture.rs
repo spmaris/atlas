@@ -4,13 +4,32 @@
 use std::path::Path;
 
 use atlas_core::StoredDType;
-use atlas_models::qwen4::{Qwen4Config, Qwen4ExpertFormat, tensor_inventory_for};
+use atlas_models::qwen4::{
+    Qwen4Config, Qwen4DenseInt8, Qwen4ExpertFormat, tensor_inventory, tensor_inventory_with_int8,
+};
 use atlas_oracle::formats::f32_to_bf16_bits;
 use atlas_oracle::qwen4::Qwen4Config as OracleConfig;
 use atlas_oracle::qwen4::ple_hash::PleHash;
 use atlas_oracle::safetensors::{TensorSpec, write_safetensors};
 
 const SHARD: &str = "model-00001-of-00001.safetensors";
+/// Name fragments of the dense matrices the model may store as int8.
+const INT8_FRAGMENTS: [&str; 14] = [
+    "in_proj_qkv",
+    "in_proj_z",
+    "linear_attn.out_proj",
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj",
+    "index_qk_proj",
+    "input_mix_weight",
+    "mlp.gate",
+    "shared_expert.",
+    "key_proj",
+    "value_proj",
+    "lm_head",
+];
 const PACK_MANIFEST: &str = r#"{"schema":"atlas.qwen4-q4-pack/v1","quantization":{"value_format":"e2m1","block_size":16,"scale_dtype":"F8_E4M3","tensor_scale":true}}"#;
 
 pub fn tiny_config_json() -> serde_json::Value {
@@ -71,7 +90,32 @@ pub fn write_tiny_qwen4_checkpoint(directory: &Path) -> Result<(), String> {
 
 /// `write_tiny_qwen4_checkpoint` for an edited tiny config.
 pub fn write_qwen4_checkpoint(directory: &Path, json: &serde_json::Value) -> Result<(), String> {
-    write_checkpoint(directory, json, Qwen4ExpertFormat::Bf16)
+    write_checkpoint(
+        directory,
+        json,
+        Qwen4ExpertFormat::Bf16,
+        &Qwen4DenseInt8::none(),
+    )
+}
+
+/// `write_qwen4_checkpoint` with every eligible dense matrix stored as
+/// `{base}.qweight` I8 codes and `{base}.scales` row scales whose base name
+/// contains one of `only` (all of them when `only` is empty).
+pub fn write_int8_qwen4_checkpoint(
+    directory: &Path,
+    json: &serde_json::Value,
+    only: &[&str],
+) -> Result<(), String> {
+    let config: Qwen4Config = serde_json::from_value(json.clone()).map_err(|e| e.to_string())?;
+    let bases = tensor_inventory(&config)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .filter_map(|entry| entry.name().strip_suffix(".weight").map(str::to_owned))
+        .filter(|base| INT8_FRAGMENTS.iter().any(|part| base.contains(part)))
+        .filter(|base| only.is_empty() || only.iter().any(|part| base.contains(part)))
+        .collect::<Vec<_>>();
+    let int8 = Qwen4DenseInt8::from_bases(bases);
+    write_checkpoint(directory, json, Qwen4ExpertFormat::Bf16, &int8)
 }
 
 /// `write_qwen4_checkpoint` with the routed experts in the `qwen4-q4/v1` pack
@@ -81,7 +125,12 @@ pub fn write_packed_qwen4_checkpoint(
     directory: &Path,
     json: &serde_json::Value,
 ) -> Result<(), String> {
-    write_checkpoint(directory, json, Qwen4ExpertFormat::PackedE2m1)?;
+    write_checkpoint(
+        directory,
+        json,
+        Qwen4ExpertFormat::PackedE2m1,
+        &Qwen4DenseInt8::none(),
+    )?;
     std::fs::write(directory.join("quant_manifest.json"), PACK_MANIFEST).map_err(|e| e.to_string())
 }
 
@@ -89,14 +138,16 @@ fn write_checkpoint(
     directory: &Path,
     json: &serde_json::Value,
     format: Qwen4ExpertFormat,
+    int8: &Qwen4DenseInt8,
 ) -> Result<(), String> {
     let config: Qwen4Config = serde_json::from_value(json.clone()).map_err(|e| e.to_string())?;
     let text = json.to_string();
     let oracle = OracleConfig::from_json(&text).map_err(|e| format!("{e:?}"))?;
     let hash = PleHash::new(&oracle, 0);
-    let entries = tensor_inventory_for(&config, format).map_err(|e| e.to_string())?;
+    let entries = tensor_inventory_with_int8(&config, format, int8).map_err(|e| e.to_string())?;
     let mut seed = 7_u64;
     let mut specs = Vec::new();
+    let mut row_scales = std::collections::BTreeMap::new();
     for entry in &entries {
         let shape: Vec<usize> = entry.shape().iter().map(|d| *d as usize).collect();
         let count: usize = shape.iter().product();
@@ -116,22 +167,18 @@ fn write_checkpoint(
                 TensorSpec::new(name, "I64", shape, bytes)
             }
             StoredDType::Bf16 => {
-                let scale = if name.contains("norm") {
-                    0.2
-                } else if name.contains("experts") || name.contains("shared_expert") {
-                    0.5
-                } else {
-                    1.0
-                };
-                let mut bytes = Vec::with_capacity(count * 2);
-                for _ in 0..count {
-                    seed = seed
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1442695040888963407);
-                    let unit = ((seed >> 40) as f32 / (1_u64 << 24) as f32) - 0.5;
-                    bytes.extend(f32_to_bf16_bits(unit * scale).to_le_bytes());
-                }
+                let values = random_floats(&mut seed, name, count);
+                let bytes = values
+                    .iter()
+                    .flat_map(|v| f32_to_bf16_bits(*v).to_le_bytes())
+                    .collect();
                 TensorSpec::new(name, "BF16", shape, bytes)
+            }
+            StoredDType::I8 => {
+                let values = random_floats(&mut seed, name, count);
+                let (codes, scales) = quantize_rows(&values, shape[1]);
+                row_scales.insert(name.replace(".qweight", ".scales"), scales);
+                TensorSpec::new(name, "I8", shape, codes.iter().map(|q| *q as u8).collect())
             }
             // Any code is a finite E2M1 value.
             StoredDType::U8 => {
@@ -151,6 +198,11 @@ fn write_checkpoint(
         };
         specs.push(spec);
     }
+    for spec in &mut specs {
+        if let Some(scales) = row_scales.get(&spec.name) {
+            spec.bytes = scales.iter().flat_map(|v| v.to_le_bytes()).collect();
+        }
+    }
     write_safetensors(&directory.join(SHARD), &specs).map_err(|e| format!("{e:?}"))?;
     let map: serde_json::Map<String, serde_json::Value> = specs
         .iter()
@@ -163,6 +215,41 @@ fn write_checkpoint(
     )
     .map_err(|e| e.to_string())?;
     std::fs::write(directory.join("config.json"), text).map_err(|e| e.to_string())
+}
+
+/// `count` pseudo-random weights scaled by what the tensor `name` is.
+fn random_floats(seed: &mut u64, name: &str, count: usize) -> Vec<f32> {
+    let scale = if name.contains("norm") {
+        0.2
+    } else if name.contains("experts") || name.contains("shared_expert") {
+        0.5
+    } else {
+        1.0
+    };
+    (0..count)
+        .map(|_| {
+            *seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (((*seed >> 40) as f32 / (1_u64 << 24) as f32) - 0.5) * scale
+        })
+        .collect()
+}
+
+/// Per-row int8 codes and scales: `s = absmax / 127`, `q = clamp(round_half_even(w / s), -127, 127)`;
+/// an all-zero row has scale 0 and codes 0.
+fn quantize_rows(values: &[f32], cols: usize) -> (Vec<i8>, Vec<f32>) {
+    let mut codes = Vec::with_capacity(values.len());
+    let mut scales = Vec::new();
+    for row in values.chunks(cols) {
+        let scale = row.iter().fold(0.0_f32, |m, v| m.max(v.abs())) / 127.0;
+        scales.push(scale);
+        codes.extend(row.iter().map(|v| match scale == 0.0 {
+            true => 0,
+            false => (v / scale).round_ties_even().clamp(-127.0, 127.0) as i8,
+        }));
+    }
+    (codes, scales)
 }
 
 /// `count` bytes of `(random & mask) | or`.

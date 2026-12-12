@@ -41,7 +41,9 @@ fn run<B: Dev + LowRankHyperConnectionExecutionBackend>(b: &mut B, c: &Case) -> 
     let weights = || LowRankHyperWeights {
         norm: view(&norm, wb),
         down: view(&down, (r * width * element) as u64),
+        down_scale: None,
         up: view(&up, (width * r * element) as u64),
+        up_scale: None,
     };
     let mut mixed = zeros(b, h as u64 * 4);
     let mut coefficients = zeros(b, s as u64 * 4);

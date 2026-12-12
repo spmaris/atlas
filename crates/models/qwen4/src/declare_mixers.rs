@@ -42,13 +42,13 @@ impl Declaration {
                 &[value_heads, hidden],
                 TensorRole::LinearAttentionBetaWeight,
             ),
-            self.bf16(
-                format!("{p}in_proj_qkv.weight"),
+            self.dense(
+                format!("{p}in_proj_qkv"),
                 &[qkv, hidden],
                 TensorRole::LinearAttentionQkvWeight,
             ),
-            self.bf16(
-                format!("{p}in_proj_z.weight"),
+            self.dense(
+                format!("{p}in_proj_z"),
                 &[value_heads * value_dim, hidden],
                 TensorRole::LinearAttentionGateWeight,
             ),
@@ -57,8 +57,8 @@ impl Declaration {
                 &[value_dim],
                 TensorRole::LinearAttentionOutputNormalization,
             ),
-            self.bf16(
-                format!("{p}out_proj.weight"),
+            self.dense(
+                format!("{p}out_proj"),
                 &[hidden, value_heads * value_dim],
                 TensorRole::LinearAttentionOutputWeight,
             ),
@@ -78,23 +78,23 @@ impl Declaration {
         let index_heads = u64::from(config.text.indexer_n_heads + config.text.indexer_kv_heads);
         let p = format!("{prefix}self_attn.");
         vec![
-            self.bf16(
-                format!("{p}q_proj.weight"),
+            self.dense(
+                format!("{p}q_proj"),
                 &[heads * head_dim * 2, hidden],
                 TensorRole::AttentionGatedQueryWeight,
             ),
-            self.bf16(
-                format!("{p}k_proj.weight"),
+            self.dense(
+                format!("{p}k_proj"),
                 &[kv_heads * head_dim, hidden],
                 TensorRole::AttentionKeyWeight,
             ),
-            self.bf16(
-                format!("{p}v_proj.weight"),
+            self.dense(
+                format!("{p}v_proj"),
                 &[kv_heads * head_dim, hidden],
                 TensorRole::AttentionValueWeight,
             ),
-            self.bf16(
-                format!("{p}o_proj.weight"),
+            self.dense(
+                format!("{p}o_proj"),
                 &[hidden, heads * head_dim],
                 TensorRole::AttentionOutputWeight,
             ),
@@ -108,8 +108,8 @@ impl Declaration {
                 &[head_dim],
                 TensorRole::AttentionKeyHeadNormalization,
             ),
-            self.bf16(
-                format!("{p}indexer.index_qk_proj.weight"),
+            self.dense(
+                format!("{p}indexer.index_qk_proj"),
                 &[index_heads * index_dim, hidden],
                 TensorRole::IndexerQueryKeyWeight,
             ),
@@ -148,13 +148,13 @@ impl Declaration {
                 &[width, 1, kernel],
                 TensorRole::NgramConvWeight,
             ),
-            self.bf16(
-                format!("{p}key_proj.weight"),
+            self.dense(
+                format!("{p}key_proj"),
                 &[width, embed],
                 TensorRole::NgramKeyProjectionWeight,
             ),
-            self.bf16(
-                format!("{p}value_proj.weight"),
+            self.dense(
+                format!("{p}value_proj"),
                 &[hidden, embed],
                 TensorRole::NgramValueProjectionWeight,
             ),

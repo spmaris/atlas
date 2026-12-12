@@ -1,5 +1,6 @@
 use crate::numerical::{
-    check_mut, check_reads, checked_eps, float_weight_bytes, invalid, span_bytes,
+    check_mut, check_reads, check_row_scales, checked_eps, float_weight_bytes, invalid,
+    matrix_element_bytes, span_bytes,
 };
 use crate::{
     BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
@@ -85,11 +86,15 @@ impl LowRankHyperGeometry {
 }
 
 /// The three weights every mix needs. `norm` is `[streams * hidden]`, `down`
-/// is `[rank, streams * hidden]`, `up` is `[streams * hidden, rank]`.
+/// is `[rank, streams * hidden]`, `up` is `[streams * hidden, rank]`. A
+/// present `down_scale` (`[rank]` F32) or `up_scale` (`[streams * hidden]` F32)
+/// makes that matrix I8 codes, else it is stored as the geometry's weight dtype.
 pub struct LowRankHyperWeights<'a, A: DeviceAllocation> {
     pub norm: DeviceAllocationView<'a, A>,
     pub down: DeviceAllocationView<'a, A>,
+    pub down_scale: Option<DeviceAllocationView<'a, A>>,
     pub up: DeviceAllocationView<'a, A>,
+    pub up_scale: Option<DeviceAllocationView<'a, A>>,
 }
 
 /// `[streams, streams * hidden]` inject projection and its `[streams]` output.
@@ -143,7 +148,9 @@ pub trait LowRankHyperConnectionExecutionBackend: DeviceMemoryBackend {
             let one = LowRankHyperWeights {
                 norm: weights.norm.reborrow(),
                 down: weights.down.reborrow(),
+                down_scale: weights.down_scale.as_ref().map(|scale| scale.reborrow()),
                 up: weights.up.reborrow(),
+                up_scale: weights.up_scale.as_ref().map(|scale| scale.reborrow()),
             };
             self.execute_low_rank_hyper_mix(
                 bundle.reborrow(),
@@ -175,6 +182,70 @@ pub trait LowRankHyperConnectionExecutionBackend: DeviceMemoryBackend {
         geometry: LowRankHyperGeometry,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
+
+    /// `execute_low_rank_hyper_combine` into `combined`, then `execute_low_rank_hyper_mix` of `combined`;
+    /// outputs are bit-equal to the two calls, which the default makes in order.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the combine and the mix keep their own operands"
+    )]
+    fn execute_low_rank_hyper_combine_mix(
+        &mut self,
+        streams: DeviceAllocationView<'_, Self::Allocation>,
+        block_output: DeviceAllocationView<'_, Self::Allocation>,
+        block_inject: DeviceAllocationView<'_, Self::Allocation>,
+        combine_geometry: LowRankHyperGeometry,
+        mut combined: DeviceAllocationViewMut<'_, Self::Allocation>,
+        weights: LowRankHyperWeights<'_, Self::Allocation>,
+        inject: Option<HyperInject<'_, Self::Allocation>>,
+        geometry: LowRankHyperGeometry,
+        mixed: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        self.execute_low_rank_hyper_combine(
+            streams,
+            block_output,
+            block_inject,
+            combine_geometry,
+            combined.reborrow(),
+        )?;
+        self.execute_low_rank_hyper_mix(combined.as_view(), weights, inject, geometry, mixed)
+    }
+
+    /// `execute_low_rank_hyper_combine` for several tokens: token `n` reads
+    /// `streams[n]`, `block_outputs[n]` and `injects[n]` and writes
+    /// `outputs[n]`; the default makes one call per token in order.
+    fn execute_low_rank_hyper_combine_rows(
+        &mut self,
+        streams: &[DeviceAllocationView<'_, Self::Allocation>],
+        block_outputs: &[DeviceAllocationView<'_, Self::Allocation>],
+        injects: &[DeviceAllocationView<'_, Self::Allocation>],
+        geometry: LowRankHyperGeometry,
+        outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        let rows = streams.len();
+        if rows == 0
+            || block_outputs.len() != rows
+            || injects.len() != rows
+            || outputs.len() != rows
+        {
+            return Err(invalid(PRIMITIVE, NumericalGeometryFailure::SegmentCount));
+        }
+        for (((x, block), inject), output) in streams
+            .iter()
+            .zip(block_outputs)
+            .zip(injects)
+            .zip(outputs.iter_mut())
+        {
+            self.execute_low_rank_hyper_combine(
+                x.reborrow(),
+                block.reborrow(),
+                inject.reborrow(),
+                geometry,
+                output.reborrow(),
+            )?;
+        }
+        Ok(())
+    }
 }
 
 /// Spans of a mix, with inject for the block mix and without for the collapse.
@@ -199,9 +270,15 @@ pub fn validate_low_rank_mix<A: DeviceAllocation>(
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let matrix = match span_bytes(&[width, g.rank], element, PRIMITIVE) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let down_element = matrix_element_bytes(weights.down_scale.as_ref(), element);
+    let up_element = matrix_element_bytes(weights.up_scale.as_ref(), element);
+    let sizes = (
+        span_bytes(&[width, g.rank], down_element, PRIMITIVE),
+        span_bytes(&[width, g.rank], up_element, PRIMITIVE),
+    );
+    let (down, up) = match sizes {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => return Err(e),
     };
     match check_reads(
         device,
@@ -215,13 +292,21 @@ pub fn validate_low_rank_mix<A: DeviceAllocation>(
             ),
             (
                 &weights.down,
-                matrix,
-                element,
+                down,
+                down_element,
                 NumericalOperand::DownWeights,
             ),
-            (&weights.up, matrix, element, NumericalOperand::UpWeights),
+            (&weights.up, up, up_element, NumericalOperand::UpWeights),
         ],
     ) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match check_row_scales(device, weights.down_scale.as_ref(), g.rank, PRIMITIVE) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match check_row_scales(device, weights.up_scale.as_ref(), width, PRIMITIVE) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
