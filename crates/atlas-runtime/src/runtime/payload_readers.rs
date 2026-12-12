@@ -1,7 +1,7 @@
 //! Persistent reader threads for checkpoint payload read-ahead.
 //!
-//! Threads are started lazily on the first batch and live as long as the
-//! runtime. A job is one positioned tensor read into an owned buffer; the
+//! Two lanes (large and small reads) each start threads lazily on their first
+//! batch; threads live as long as the runtime. A job is one positioned tensor read into an owned buffer; the
 //! thread does nothing else. Each batch has its own reply channel,
 //! so results never mix between batches.
 
@@ -19,11 +19,17 @@ use atlas_checkpoint::{
     PayloadReadTiming,
 };
 
-/// Reader threads. Large reads are bandwidth-bound (measured: 6 threads reach
-/// 5.4 GB/s against 2.9 GB/s for one) and gain nothing past that; small row
-/// reads are latency-bound and need many more in flight. Threads start lazily,
-/// only as many as a batch has jobs.
-pub(super) const MAX_READER_THREADS: usize = 32;
+/// Reader threads for batches with any large read. Large reads are
+/// bandwidth-bound (6 threads reach 5.4 GB/s against 2.9 GB/s for one) and
+/// slow down with more than 8 in flight.
+pub(super) const MAX_LARGE_READER_THREADS: usize = 8;
+
+/// Reader threads for batches of only small reads. Small row reads are
+/// latency-bound and need many more in flight.
+pub(super) const MAX_SMALL_READER_THREADS: usize = 32;
+
+/// A batch whose every read is at most this many bytes uses the small lane.
+const SMALL_READ_BYTES: u64 = 64 * 1024;
 
 /// Each payload carries the thread time its own read took; the consumer adds
 /// it to the measurements of the group the payload belongs to.
@@ -48,38 +54,35 @@ struct QueuedJob {
     reply: Reply,
 }
 
-pub(super) struct PayloadReaders {
-    checkpoint: Arc<CheckpointIndex>,
+/// One queue with its own lazily started threads and thread cap.
+struct Lane {
+    cap: usize,
     sender: Option<Sender<QueuedJob>>,
     receiver: Arc<Mutex<Receiver<QueuedJob>>>,
     workers: Vec<JoinHandle<()>>,
 }
 
-impl PayloadReaders {
-    pub(super) fn new(checkpoint: Arc<CheckpointIndex>) -> Self {
+impl Lane {
+    fn new(cap: usize) -> Self {
         let (sender, receiver) = channel();
         Self {
-            checkpoint,
+            cap,
             sender: Some(sender),
             receiver: Arc::new(Mutex::new(receiver)),
             workers: Vec::new(),
         }
     }
 
-    pub(super) fn thread_count(&self) -> usize {
-        self.workers.len()
-    }
-
-    /// Queues `jobs` and returns the receiver of their results, or gives every
-    /// job back if no thread could be started or the queue is closed. Results
-    /// arrive tagged with the job's position in `jobs`.
-    pub(super) fn submit(
+    /// Queues `jobs`; gives every job back if no thread could be started or
+    /// the queue is closed.
+    fn submit(
         &mut self,
+        checkpoint: &Arc<CheckpointIndex>,
         jobs: Vec<ReadJob>,
     ) -> Result<Receiver<(usize, PayloadRead)>, Vec<ReadJob>> {
-        let wanted = jobs.len().min(MAX_READER_THREADS);
+        let wanted = jobs.len().min(self.cap);
         while self.workers.len() < wanted {
-            let checkpoint = Arc::clone(&self.checkpoint);
+            let checkpoint = Arc::clone(checkpoint);
             let receiver = Arc::clone(&self.receiver);
             let spawned = std::thread::Builder::new()
                 .name("atlas-payload-read".to_owned())
@@ -117,18 +120,64 @@ impl PayloadReaders {
             Err(returned.into_iter().map(|(_, job)| job).collect())
         }
     }
-}
 
-impl Drop for PayloadReaders {
     /// Closes the queue; threads finish queued reads, then exit and are
     /// joined. A thread that panicked is ignored.
-    fn drop(&mut self) {
+    fn close(&mut self) {
         self.sender = None;
         for handle in self.workers.drain(..) {
             match handle.join() {
                 Ok(()) | Err(_) => {}
             }
         }
+    }
+}
+
+/// True when every read in the batch is small enough for the small lane.
+fn is_small_batch(jobs: &[ReadJob]) -> bool {
+    jobs.iter().all(|job| job.byte_len <= SMALL_READ_BYTES)
+}
+
+pub(super) struct PayloadReaders {
+    checkpoint: Arc<CheckpointIndex>,
+    large: Lane,
+    small: Lane,
+}
+
+impl PayloadReaders {
+    pub(super) fn new(checkpoint: Arc<CheckpointIndex>) -> Self {
+        Self {
+            checkpoint,
+            large: Lane::new(MAX_LARGE_READER_THREADS),
+            small: Lane::new(MAX_SMALL_READER_THREADS),
+        }
+    }
+
+    pub(super) fn thread_count(&self) -> usize {
+        self.large.workers.len() + self.small.workers.len()
+    }
+
+    /// Queues `jobs` and returns the receiver of their results, or gives every
+    /// job back if no thread could be started or the queue is closed. Results
+    /// arrive tagged with the job's position in `jobs`. A batch goes to the
+    /// small lane only if all its reads are small; it is never split.
+    pub(super) fn submit(
+        &mut self,
+        jobs: Vec<ReadJob>,
+    ) -> Result<Receiver<(usize, PayloadRead)>, Vec<ReadJob>> {
+        let lane = if is_small_batch(&jobs) {
+            &mut self.small
+        } else {
+            &mut self.large
+        };
+        lane.submit(&self.checkpoint, jobs)
+    }
+}
+
+impl Drop for PayloadReaders {
+    fn drop(&mut self) {
+        self.large.close();
+        self.small.close();
     }
 }
 
@@ -170,3 +219,6 @@ fn reader_loop(checkpoint: &CheckpointIndex, receiver: &Mutex<Receiver<QueuedJob
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
