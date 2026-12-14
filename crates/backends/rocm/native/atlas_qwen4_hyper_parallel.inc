@@ -65,14 +65,17 @@ __device__ __forceinline__ void mix_down_row(const float* __restrict__ hn, const
                                     const unsigned char* __restrict__ inject_weights, uint64_t streams,
                                     uint64_t width, uint64_t rank, uint32_t bf16, uint32_t down_vector,
                                     uint32_t inject_vector, float* __restrict__ bottleneck,
-                                    float* __restrict__ inject_out, uint64_t row, uint32_t lane) {
+                                    float* __restrict__ inject_out, uint64_t row, uint32_t lane,
+                                    bool early = false, const uint2* ahead = nullptr) {
     const uint64_t down_bytes = width * atlas_q4_element(DownW);
     const uint64_t inject_bytes = width * atlas_q4_element(Dtype);
     const float count = static_cast<float>(streams);
     const uint64_t total = rank + (inject_weights != nullptr ? streams : 0u);
     const uint64_t load = row < total ? row : total - 1u;
+    // `early`: `ahead` holds the int8 down row's codes, loaded by the caller (`team_codes_ahead`), row below `rank`.
     const float partial =
-        load < rank ? team_partial<DownW, kSummationLanes, (DownW == 3u ? 4u : kMixDownWindow)>(
+        early ? team_partial_ahead<kSummationLanes, 4u>(ahead, width, PlainInput{hn}, lane)
+        : load < rank ? team_partial<DownW, kSummationLanes, (DownW == 3u ? 4u : kMixDownWindow)>(
                           down + load * down_bytes, width, PlainInput{hn}, lane, down_vector != 0u)
                     : team_partial<Dtype, kSummationLanes, kMixDownWindow>(
                           inject_weights + (load - rank) * inject_bytes, width, PlainInput{hn}, lane,
@@ -151,7 +154,10 @@ template <uint32_t UpW>
 __device__ __forceinline__ void mix_up_short_block(const float* __restrict__ hn, const float* __restrict__ bottleneck,
                                           const unsigned char* __restrict__ up, const float* __restrict__ up_scales,
                                           uint64_t streams, uint64_t hidden, uint64_t rank, uint32_t bf16,
-                                          float* __restrict__ mixed, uint32_t block) {
+                                          float* __restrict__ mixed, uint32_t block,
+                                          bool early = false, const uint2* codes_ahead = nullptr,
+                                          const float* scales_ahead = nullptr) {
+    // `early`: the int8 codes and scales of the (at most kUpStreamsInFlight) streams are in the `*_ahead` arrays.
     constexpr uint32_t per = UpW == 2u ? 8u : 4u;
     constexpr uint32_t cpg = kSummationGroup / per;
     const uint64_t j = static_cast<uint64_t>(block) * (kUpBlock / 32u) + threadIdx.x / 32u;
@@ -172,7 +178,7 @@ __device__ __forceinline__ void mix_up_short_block(const float* __restrict__ hn,
             const uint64_t s = first + u < streams ? first + u : streams - 1u;
             const unsigned char* row = up + (s * hidden + j) * row_bytes;
             if constexpr (UpW == 3u) {
-                codes[u] = reinterpret_cast<const uint2*>(row)[active ? lane : 0u];
+                codes[u] = early ? codes_ahead[u] : reinterpret_cast<const uint2*>(row)[active ? lane : 0u];
             } else {
 #pragma unroll
                 for (uint32_t q = 0; q < cpg; ++q) w[u][q] = reinterpret_cast<const Chunk*>(row)[(active ? lane : 0u) * cpg + q];
@@ -193,7 +199,8 @@ __device__ __forceinline__ void mix_up_short_block(const float* __restrict__ hn,
                 }
             }
             const uint64_t s = first + u < streams ? first + u : streams - 1u;
-            sums[u] = atlas_q4_scaled<UpW>(team_sum<32u, kUpBlock>(partial), up_scales, s * hidden + j);
+            const float sum = team_sum<32u, kUpBlock>(partial);
+            sums[u] = early ? __fmul_rn(scales_ahead[u], sum) : atlas_q4_scaled<UpW>(sum, up_scales, s * hidden + j);
         }
         // Lane u forms stream u's gate (one double exp per wave); lane 0 sums in stream order.
         float mine = sums[0];
@@ -420,45 +427,22 @@ int32_t launch_mix_tail_parallel(const MixRows& rows, uint32_t used, const unsig
     return launch_mix_up_parallel<W>(rows, used, up, up_scales, streams, hidden, rank, bf16);
 }
 
-template <uint32_t Dtype, uint32_t W>
-int32_t launch_mix_chain(const MixRows& rows, const unsigned char* norm, const unsigned char* down,
-                         const float* down_scales, const unsigned char* up, const float* up_scales,
-                         const unsigned char* inject_weights, uint64_t streams, uint64_t hidden, uint64_t rank,
-                         float epsilon, uint32_t bf16, uint32_t x_vector) {
-    const uint64_t width = streams * hidden;
-    const uint32_t down_vector = atlas_q4_vector_rows(down, width, atlas_q4_element(W));
-    const uint32_t inject_vector =
-        inject_weights == nullptr || atlas_q4_vector_rows(inject_weights, width, atlas_q4_element(Dtype));
-    const uint64_t down_rows = rank + (inject_weights != nullptr ? streams : 0u);
-    const uint32_t blocks = (rows.combine_x != nullptr ? mix_chain_grid(width, kChainBlock) : 0u) +
-                            mix_chain_grid(width, kMixNormSlice) + mix_chain_grid(down_rows, kChainTeams) +
-                            mix_chain_grid(hidden, kUpBlock / 32u);
-    return ATLAS_HIP_FLOW((mix_chain<Dtype, W>), dim3(blocks), dim3(kChainBlock), 0, nullptr, norm, down,
-                            down_scales, up, up_scales, inject_weights, streams, hidden, rank, epsilon, bf16, x_vector,
-                            down_vector, inject_vector, rows);
-}
-
-__global__ void low_rank_combine(const float* x, const float* block, const float* inject, uint64_t hidden,
-                                 uint64_t n, uint32_t bf16, float* output) {
+__global__ void low_rank_combine(FlowGate gate, const float* x, const float* block, const float* inject,
+                                 uint64_t hidden, uint64_t n, uint32_t bf16, float* output) {
+    atlas_flow_wait(gate);
     const uint64_t stride = static_cast<uint64_t>(gridDim.x) * blockDim.x;
     for (uint64_t i = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += stride) {
         const float scaled = atlas_q4_round(__fmul_rn(block[i % hidden], inject[i / hidden]), bf16);
         output[i] = atlas_q4_round(__fadd_rn(x[i], scaled), bf16);
     }
-}
-
-// A single row with up rows of at most 32 groups takes the one-launch chain (needs aligned up rows too).
-template <uint32_t Dtype>
-bool mix_chain_taken(uint32_t used, uint64_t rank, const unsigned char* up, const float* down_scales) {
-    if (used != 1u || rank % 8u != 0u || rank > 32u * kSummationGroup) return false;
-    return atlas_q4_vector_rows(up, rank, atlas_q4_element(down_scales != nullptr ? 3u : Dtype)) != 0u;
+    atlas_flow_done(gate);
 }
 
 // The pending combine of `rows` as its own launch, into the bundle the mix reads.
 int32_t launch_pending_combine(const MixRows& rows, uint64_t hidden, uint64_t width) {
-    return ATLAS_HIP_LAUNCH(low_rank_combine, dim3(atlas_q4_grid(width, atlas_q4_threads)), dim3(atlas_q4_threads), 0,
-                            nullptr, rows.combine_x, rows.combine_block, rows.combine_inject, hidden, width,
-                            rows.combine_bf16, const_cast<float*>(rows.x[0]));
+    return ATLAS_HIP_FLOW(low_rank_combine, dim3(atlas_q4_grid(width, atlas_q4_threads)), dim3(atlas_q4_threads), 0,
+                          nullptr, rows.combine_x, rows.combine_block, rows.combine_inject, hidden, width,
+                          rows.combine_bf16, const_cast<float*>(rows.x[0]));
 }
 
 template <uint32_t Dtype>

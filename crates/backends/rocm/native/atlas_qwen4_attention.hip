@@ -242,13 +242,15 @@ __device__ inline void attend_body(const float* gated_query, const float* key, c
 }
 
 template <bool kSelected>
-__global__ void attend(const float* gated_query, const float* key, const float* value,
+__global__ void attend(FlowGate gate, const float* gated_query, const float* key, const float* value,
                        const unsigned char* norm_query, const unsigned char* norm_key, float* keys, float* values,
                        uint64_t heads, uint64_t kv_heads, uint64_t head_dim, uint64_t rotary, float epsilon,
                        float base, float position, uint64_t row, float scale, uint64_t length, uint32_t dtype,
                        uint32_t bf16, KeyMap map, float* output) {
+    atlas_flow_wait(gate);
     attend_body<kSelected>(gated_query, key, value, norm_query, norm_key, keys, values, heads, kv_heads, head_dim,
                            rotary, epsilon, base, position, row, scale, length, dtype, bf16, map, output, blockIdx.x);
+    atlas_flow_done(gate);
 }
 
 constexpr uint32_t kAttentionRowsMax = 16u;
@@ -359,7 +361,7 @@ int32_t grouped_attention(const void* gated_query, uint64_t gated_query_offset, 
     float* value_cache = atlas_output_at(values, values_offset);
     const float where = static_cast<float>(position);
     if (map.groups == nullptr) {
-        return ATLAS_HIP_LAUNCH(
+        return ATLAS_HIP_FLOW(
             attend<false>, dim3(static_cast<uint32_t>(heads)), dim3(atlas_q4_threads), 0, nullptr,
             atlas_input_at(gated_query, gated_query_offset), atlas_input_at(key, key_offset),
             atlas_input_at(value, value_offset), atlas_bytes_at(norm_query, norm_query_offset),
@@ -368,7 +370,7 @@ int32_t grouped_attention(const void* gated_query, uint64_t gated_query_offset, 
             atlas_output_at(output, output_offset));
     }
     const uint64_t length = map.selected + (position + 1u - map.tail_start);
-    return ATLAS_HIP_LAUNCH(
+    return ATLAS_HIP_FLOW(
         attend<true>, dim3(static_cast<uint32_t>(heads)), dim3(atlas_q4_threads), 0, nullptr,
         atlas_input_at(gated_query, gated_query_offset), atlas_input_at(key, key_offset),
         atlas_input_at(value, value_offset), atlas_bytes_at(norm_query, norm_query_offset),

@@ -74,10 +74,13 @@ __global__ __launch_bounds__(R* H) void glu_linear_gated_add(
 }
 
 template <uint32_t Dtype>
-__global__ __launch_bounds__(kParallelBlock) void parallel_linear_group(const float* __restrict__ input,
+__global__ __launch_bounds__(kParallelBlock) void parallel_linear_group(FlowGate gate,
+                                                                        const float* __restrict__ input,
                                                                         LinearSegments segments, uint64_t columns,
                                                                         uint32_t bf16) {
+    atlas_flow_wait(gate);
     parallel_group_rows<Dtype>(input, segments, columns, bf16, blockIdx.x, gridDim.x);
+    atlas_flow_done(gate);
 }
 
 // `glu_linear_gated_add` in the parallel order: the rounded GLU vector is already in `activation`.
@@ -164,14 +167,11 @@ int32_t launch_parallel_linear(const float* input, const unsigned char* weights,
                             weights, scales, columns, rows, bf16, vector, output);
 }
 
-__global__ void rounded_glu(FlowGate flow, const float* gate, const float* up, uint64_t n, uint32_t bf16,
-                            float* output) {
-    atlas_flow_wait(flow);
+__global__ void rounded_glu(const float* gate, const float* up, uint64_t n, uint32_t bf16, float* output) {
     const uint64_t stride = static_cast<uint64_t>(gridDim.x) * blockDim.x;
     for (uint64_t i = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += stride) {
         output[i] = glu_value(gate[i], up[i], bf16);
     }
-    atlas_flow_done(flow);
 }
 
 __global__ void rounded_add(FlowGate gate, const float* left, const float* right, uint64_t n, uint32_t bf16,
@@ -184,15 +184,13 @@ __global__ void rounded_add(FlowGate gate, const float* left, const float* right
     atlas_flow_done(gate);
 }
 
-__global__ void rounded_weighted_accumulate(FlowGate gate, const float* contribution, float weight, uint64_t n,
-                                            uint32_t bf16, float* accumulator) {
-    atlas_flow_wait(gate);
+__global__ void rounded_weighted_accumulate(const float* contribution, float weight, uint64_t n, uint32_t bf16,
+                                            float* accumulator) {
     const uint64_t stride = static_cast<uint64_t>(gridDim.x) * blockDim.x;
     for (uint64_t i = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += stride) {
         const float scaled = atlas_q4_round(__fmul_rn(contribution[i], weight), bf16);
         accumulator[i] = atlas_q4_round(__fadd_rn(accumulator[i], scaled), bf16);
     }
-    atlas_flow_done(gate);
 }
 
 __global__ void rounded_gated_add(const float* base, const float* gated, const float* logit, uint64_t n,
@@ -263,7 +261,7 @@ extern "C" int32_t atlas_hip_rounded_glu_v1(const void* gate, uint64_t gate_offs
         !atlas_q4_valid_span(output, output_offset, features, 4u)) {
         return atlas_q4_invalid();
     }
-    return ATLAS_HIP_FLOW(rounded_glu, dim3(atlas_q4_grid(features, atlas_q4_threads)), dim3(atlas_q4_threads), 0,
+    return ATLAS_HIP_LAUNCH(rounded_glu, dim3(atlas_q4_grid(features, atlas_q4_threads)), dim3(atlas_q4_threads), 0,
                             nullptr, atlas_input_at(gate, gate_offset), atlas_input_at(up, up_offset), features,
                             bf16_rounding, atlas_output_at(output, output_offset));
 }
@@ -289,7 +287,7 @@ extern "C" int32_t atlas_hip_rounded_weighted_accumulate_v1(const void* contribu
         !atlas_q4_valid_span(accumulator, accumulator_offset, features, 4u)) {
         return atlas_q4_invalid();
     }
-    return ATLAS_HIP_FLOW(rounded_weighted_accumulate, dim3(atlas_q4_grid(features, atlas_q4_threads)),
+    return ATLAS_HIP_LAUNCH(rounded_weighted_accumulate, dim3(atlas_q4_grid(features, atlas_q4_threads)),
                             dim3(atlas_q4_threads), 0, nullptr, atlas_input_at(contribution, contribution_offset),
                             weight, features, bf16_rounding, atlas_output_at(accumulator, accumulator_offset));
 }
@@ -337,14 +335,14 @@ extern "C" int32_t atlas_hip_sequential_linear_group_v1(const void* input, uint6
         const float* in = atlas_input_at(input, input_offset);
         const dim3 grid(static_cast<uint32_t>(blocks));
         if (dtype == 3u) {
-            return ATLAS_HIP_LAUNCH(parallel_linear_group<3u>, grid, dim3(kParallelBlock), 0, nullptr, in, table,
+            return ATLAS_HIP_FLOW(parallel_linear_group<3u>, grid, dim3(kParallelBlock), 0, nullptr, in, table,
                                     columns, bf16_rounding);
         }
         if (dtype == 2u) {
-            return ATLAS_HIP_LAUNCH(parallel_linear_group<2u>, grid, dim3(kParallelBlock), 0, nullptr, in, table,
+            return ATLAS_HIP_FLOW(parallel_linear_group<2u>, grid, dim3(kParallelBlock), 0, nullptr, in, table,
                                     columns, bf16_rounding);
         }
-        return ATLAS_HIP_LAUNCH(parallel_linear_group<1u>, grid, dim3(kParallelBlock), 0, nullptr, in, table, columns,
+        return ATLAS_HIP_FLOW(parallel_linear_group<1u>, grid, dim3(kParallelBlock), 0, nullptr, in, table, columns,
                                 bf16_rounding);
     }
     return ATLAS_HIP_LAUNCH((tiled_linear_group<2u, 16, 16, 512>), dim3(static_cast<uint32_t>(blocks)), dim3(256), 0,

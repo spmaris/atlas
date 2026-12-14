@@ -54,9 +54,10 @@ __device__ inline float ordered_sum(const float* terms, uint64_t count) {
 // Rows `[0, width)` are the key projection, written to `output` (scratch until the tail writes the
 // final contents); rows `[width, width + hidden)` the value projection, written to `value`.
 template <uint32_t Dtype>
-__global__ void ngram_projection(const NgramRows table, const unsigned char* __restrict__ key_weights,
+__global__ void ngram_projection(FlowGate gate, const NgramRows table, const unsigned char* __restrict__ key_weights,
                                  const unsigned char* __restrict__ value_weights, uint64_t width, uint64_t hidden,
                                  uint64_t embed_dim, uint32_t bf16, uint32_t vector) {
+    atlas_flow_wait(gate);
     const float* __restrict__ rows = table.rows[blockIdx.y];
     float* __restrict__ output = table.output[blockIdx.y];
     float* __restrict__ value = table.scratch[blockIdx.y];
@@ -70,13 +71,16 @@ __global__ void ngram_projection(const NgramRows table, const unsigned char* __r
         value[r] = atlas_q4_round(
             atlas_q4_row_dot<Dtype, kProjectionWindow>(value_weights + r * row_bytes, embed_dim, rows, vector != 0u), bf16);
     }
+    atlas_flow_done(gate);
 }
 
 // The same rows from int8 codes and their F32 row scales, in the parallel order (one team per row).
 __global__ __launch_bounds__(kParallelBlock) void ngram_projection_int8(
-    const NgramRows table, const unsigned char* __restrict__ key_weights, const float* __restrict__ key_scales,
-    const unsigned char* __restrict__ value_weights, const float* __restrict__ value_scales, uint64_t width,
-    uint64_t hidden, uint64_t embed_dim, uint32_t bf16, uint32_t vector) {
+    FlowGate gate, const NgramRows table, const unsigned char* __restrict__ key_weights,
+    const float* __restrict__ key_scales, const unsigned char* __restrict__ value_weights,
+    const float* __restrict__ value_scales, uint64_t width, uint64_t hidden, uint64_t embed_dim, uint32_t bf16,
+    uint32_t vector) {
+    atlas_flow_wait(gate);
     constexpr uint32_t teams = kParallelBlock / kSummationLanes;
     const float* __restrict__ rows = table.rows[blockIdx.y];
     float* __restrict__ output = table.output[blockIdx.y];
@@ -92,6 +96,7 @@ __global__ __launch_bounds__(kParallelBlock) void ngram_projection_int8(
                 value[row - width] = atlas_q4_round(__fmul_rn(value_scales[row - width], sum), bf16);
             }
         });
+    atlas_flow_done(gate);
 }
 
 // One workgroup per row forms the stream-wide quantities. Every elementwise term is computed by all
@@ -99,8 +104,9 @@ __global__ __launch_bounds__(kParallelBlock) void ngram_projection_int8(
 // so no chain waits on global loads. The F32 output holds the key, then the gated value, until
 // `ngram_conv` finishes it.
 __global__ __launch_bounds__(kTailThreads) void ngram_tail(
-    const NgramRows table, const unsigned char* norm_key, const unsigned char* norm_query, uint64_t streams,
-    uint64_t hidden, float epsilon, float gate_scale, uint32_t dtype, uint32_t bf16) {
+    FlowGate flow, const NgramRows table, const unsigned char* norm_key, const unsigned char* norm_query,
+    uint64_t streams, uint64_t hidden, float epsilon, float gate_scale, uint32_t dtype, uint32_t bf16) {
+    atlas_flow_wait(flow);
     __shared__ float lds[kMaxWidth];
     __shared__ float inverse[kMaxStreams];
     __shared__ float gate[kMaxStreams];
@@ -150,13 +156,14 @@ __global__ __launch_bounds__(kTailThreads) void ngram_tail(
     if (threadIdx.x < streams) {
         scratch[hidden + threadIdx.x] = inverse_rms(ordered_sum(lds + threadIdx.x * hidden, hidden), hidden, epsilon);
     }
+    atlas_flow_done(flow);
 }
 
 // Channel `c` normalises its gated value, convolves it over the history of its channel, shifts that
 // history and adds the convolution to the gated value. The shift loads a batch of rows before storing them.
-__global__ void ngram_conv(const NgramRows table, const unsigned char* __restrict__ norm_conv,
-                           const unsigned char* __restrict__ conv, uint64_t width, uint64_t hidden, uint64_t kernel,
-                           uint64_t dilation, uint32_t dtype, uint32_t bf16) {
+__device__ inline void ngram_conv_body(const NgramRows table, const unsigned char* __restrict__ norm_conv,
+                                       const unsigned char* __restrict__ conv, uint64_t width, uint64_t hidden,
+                                       uint64_t kernel, uint64_t dilation, uint32_t dtype, uint32_t bf16) {
     const float* __restrict__ inverse = table.scratch[blockIdx.y] + hidden;
     float* __restrict__ history = table.history[blockIdx.y];
     float* __restrict__ output = table.output[blockIdx.y];
@@ -186,6 +193,14 @@ __global__ void ngram_conv(const NgramRows table, const unsigned char* __restric
     }
     history[(history_rows - 1u) * width + c] = normed;
     output[c] = atlas_q4_round(__fadd_rn(gated, convolved), bf16);
+}
+
+__global__ void ngram_conv(FlowGate gate, const NgramRows table, const unsigned char* __restrict__ norm_conv,
+                           const unsigned char* __restrict__ conv, uint64_t width, uint64_t hidden, uint64_t kernel,
+                           uint64_t dilation, uint32_t dtype, uint32_t bf16) {
+    atlas_flow_wait(gate);
+    ngram_conv_body(table, norm_conv, conv, width, hidden, kernel, dilation, dtype, bf16);
+    atlas_flow_done(gate);
 }
 
 // Validates the shape and the shared weight spans and resolves their pointers into `w`.
@@ -266,19 +281,19 @@ int32_t launch_ngram(const NgramShared& w, const NgramRows& table, uint32_t used
     const dim3 grid(atlas_q4_grid(width + w.hidden, kProjectionThreads), used);
     const int32_t status =
         w.key_scales != nullptr
-            ? ATLAS_HIP_LAUNCH(ngram_projection_int8,
+            ? ATLAS_HIP_FLOW(ngram_projection_int8,
                                dim3(atlas_q4_grid(width + w.hidden, kParallelBlock / kSummationLanes), used),
                                dim3(kParallelBlock), 0, nullptr, table, w.key, w.key_scales, w.value, w.value_scales,
                                width, w.hidden, w.embed_dim, w.bf16, w.vector)
-        : w.dtype == 2u ? ATLAS_HIP_LAUNCH(ngram_projection<2u>, grid, dim3(kProjectionThreads), 0, nullptr, table,
+        : w.dtype == 2u ? ATLAS_HIP_FLOW(ngram_projection<2u>, grid, dim3(kProjectionThreads), 0, nullptr, table,
                                            w.key, w.value, width, w.hidden, w.embed_dim, w.bf16, w.vector)
-                        : ATLAS_HIP_LAUNCH(ngram_projection<1u>, grid, dim3(kProjectionThreads), 0, nullptr, table,
+                        : ATLAS_HIP_FLOW(ngram_projection<1u>, grid, dim3(kProjectionThreads), 0, nullptr, table,
                                            w.key, w.value, width, w.hidden, w.embed_dim, w.bf16, w.vector);
     if (status != 0) return status;
-    const int32_t tail = ATLAS_HIP_LAUNCH(ngram_tail, dim3(used), dim3(kTailThreads), 0, nullptr, table, w.norm_key,
+    const int32_t tail = ATLAS_HIP_FLOW(ngram_tail, dim3(used), dim3(kTailThreads), 0, nullptr, table, w.norm_key,
                                           w.norm_query, w.streams, w.hidden, w.epsilon, w.gate_scale, w.dtype, w.bf16);
     if (tail != 0) return tail;
-    return ATLAS_HIP_LAUNCH(ngram_conv, dim3(atlas_q4_grid(width, atlas_q4_threads), used), dim3(atlas_q4_threads), 0,
+    return ATLAS_HIP_FLOW(ngram_conv, dim3(atlas_q4_grid(width, atlas_q4_threads), used), dim3(atlas_q4_threads), 0,
                             nullptr, table, w.norm_conv, w.conv, width, w.hidden, w.kernel, w.dilation, w.dtype, w.bf16);
 }
 }  // namespace

@@ -28,11 +28,13 @@ __device__ inline void append_body(const float* key, const unsigned char* norm, 
     if (j < head_dim) pooled_row[j] = x[j];
 }
 
-__global__ void append_key(const float* key, const unsigned char* norm, uint64_t head_dim, uint64_t ratio,
-                           uint64_t slot, uint32_t complete, uint64_t rotary, float epsilon, float base, float start,
-                           uint32_t dtype, uint32_t bf16, float* tail, float* pooled_row) {
+__global__ void append_key(FlowGate gate, const float* key, const unsigned char* norm, uint64_t head_dim,
+                           uint64_t ratio, uint64_t slot, uint32_t complete, uint64_t rotary, float epsilon,
+                           float base, float start, uint32_t dtype, uint32_t bf16, float* tail, float* pooled_row) {
+    atlas_flow_wait(gate);
     append_body(key, norm, head_dim, ratio, slot, complete, rotary, epsilon, base, start, dtype, bf16, tail,
                 pooled_row);
+    atlas_flow_done(gate);
 }
 
 constexpr uint32_t kAppendRowsMax = 16u;
@@ -126,7 +128,7 @@ extern "C" int32_t atlas_hip_qwen4_indexer_append_v1(const void* key, uint64_t k
     }
     const uint64_t slot = position % ratio;
     const uint64_t group = position / ratio;
-    return ATLAS_HIP_LAUNCH(append_key, dim3(1u), dim3(atlas_q4_threads), 0, nullptr, atlas_input_at(key, key_offset),
+    return ATLAS_HIP_FLOW(append_key, dim3(1u), dim3(atlas_q4_threads), 0, nullptr, atlas_input_at(key, key_offset),
                             atlas_bytes_at(norm, norm_offset), head_dim, ratio, slot,
                             static_cast<uint32_t>(slot + 1u == ratio), rotary_dim, epsilon, rope_base,
                             static_cast<float>(group * ratio), dtype, bf16_rounding, atlas_output_at(tail, tail_offset),

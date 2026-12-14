@@ -114,6 +114,44 @@ __device__ inline float team_partial(const unsigned char* row, uint64_t columns,
     return acc;
 }
 
+// Groups of one int8 row a lane can hold when its codes are loaded ahead (rows of up to 64 x 16 groups of a team).
+constexpr uint32_t kAheadGroups = 16u;
+
+// The codes `team_partial` would load for lane `lane` of an int8 vector row of at most L x kAheadGroups groups, loaded
+// before the input is ready; `team_partial_ahead` then adds them in the same order, so only the load moves.
+template <uint32_t L>
+__device__ inline void team_codes_ahead(const unsigned char* row, uint64_t columns, uint32_t lane, uint2* w) {
+    const uint2* codes = reinterpret_cast<const uint2*>(row);
+    const uint64_t groups = (columns + kSummationGroup - 1u) / kSummationGroup;
+#pragma unroll
+    for (uint32_t k = 0; k < kAheadGroups; ++k) {
+        const uint64_t gi = lane + static_cast<uint64_t>(k) * L;
+        w[k] = codes[gi < groups ? gi : groups - 1u];
+    }
+}
+
+template <uint32_t L, uint32_t U, class InputAt>
+__device__ inline float team_partial_ahead(const uint2* w, uint64_t columns, InputAt input_at, uint32_t lane) {
+    const uint64_t groups = (columns + kSummationGroup - 1u) / kSummationGroup;
+    float acc = 0.0f;
+#pragma unroll
+    for (uint32_t k = 0; k < kAheadGroups; k += U) {
+        float x[U][kSummationGroup];
+#pragma unroll
+        for (uint32_t u = 0; u < U; ++u) {
+            const uint64_t gi = lane + static_cast<uint64_t>(k + u) * L;
+            const uint64_t gc = gi < groups ? gi : groups - 1u;
+#pragma unroll
+            for (uint32_t i = 0; i < kSummationGroup; ++i) x[u][i] = input_at(gc * kSummationGroup + i);
+        }
+#pragma unroll
+        for (uint32_t u = 0; u < U; ++u) {
+            if (lane + static_cast<uint64_t>(k + u) * L < groups) acc = atlas_q4_i8_dot8(acc, w[k + u], x[u]);
+        }
+    }
+    return acc;
+}
+
 // `team_partial` of a vector row against `N` inputs at once: the weights of each group are loaded once and every
 // input has its own accumulator, which sees the same groups in the same order as `team_partial` would give it.
 template <uint32_t Dtype, uint32_t L, uint32_t U, uint32_t N>

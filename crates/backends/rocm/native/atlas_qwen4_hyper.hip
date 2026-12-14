@@ -399,7 +399,7 @@ extern "C" int32_t atlas_hip_low_rank_hyper_combine_v1(const void* streams_data,
         !atlas_q4_valid_span(output, output_offset, width, 4u)) {
         return atlas_q4_invalid();
     }
-    return ATLAS_HIP_LAUNCH(low_rank_combine, dim3(atlas_q4_grid(width, atlas_q4_threads)), dim3(atlas_q4_threads), 0,
+    return ATLAS_HIP_FLOW(low_rank_combine, dim3(atlas_q4_grid(width, atlas_q4_threads)), dim3(atlas_q4_threads), 0,
                             nullptr, atlas_input_at(streams_data, streams_offset), atlas_input_at(block, block_offset),
                             atlas_input_at(inject, inject_offset), hidden, width, bf16_rounding,
                             atlas_output_at(output, output_offset));

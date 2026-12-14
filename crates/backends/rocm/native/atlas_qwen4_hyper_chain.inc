@@ -75,7 +75,8 @@ __device__ __forceinline__ void mix_chain_body(
     const float* __restrict__ down_scales, const unsigned char* __restrict__ up, const float* __restrict__ up_scales,
     const unsigned char* __restrict__ inject_weights, uint64_t streams, uint64_t hidden, uint64_t rank,
     float epsilon, uint32_t bf16, uint32_t x_vector, uint32_t down_vector, uint32_t inject_vector,
-    const MixRows rows, uint32_t* fault) {
+    const MixRows rows, const FlowGate& gate) {
+    uint32_t* fault = gate.fault;
     static_assert(!Plain || (Dtype == 2u && W == 3u && kMixTileThreads<Dtype> == kChainBlock),
                   "the plain chain runs the inject tiles on the chain's blocks");
     const uint64_t width = streams * hidden;
@@ -87,6 +88,7 @@ __device__ __forceinline__ void mix_chain_body(
     const bool combine = rows.combine_x != nullptr;
     const uint32_t combine_blocks = combine ? mix_chain_grid(width, kChainBlock) : 0u;
     if (blockIdx.x < combine_blocks) {
+        atlas_flow_wait(gate);
         const uint64_t i = static_cast<uint64_t>(blockIdx.x) * kChainBlock + threadIdx.x;
         if (i < width) {
             const float scaled = atlas_q4_round(__fmul_rn(rows.combine_block[i % hidden], rows.combine_inject[i / hidden]),
@@ -99,6 +101,7 @@ __device__ __forceinline__ void mix_chain_body(
     }
     const uint32_t b = blockIdx.x - combine_blocks;
     if (b < norm_blocks) {
+        atlas_flow_wait(gate);
         if (combine) mix_chain_wait(3u, combine_blocks, fault);
         if constexpr (Plain) {
             mix_norm_block_plain<Dtype>(rows.x[0], norm, streams, hidden, epsilon, bf16, x_vector, rows.hn[0], b);
@@ -109,6 +112,7 @@ __device__ __forceinline__ void mix_chain_body(
     } else if (b < norm_blocks + inject_blocks) {
         if constexpr (Plain) {
             // `mix_down`'s inject tiles (one row group, since streams <= kMixTileRows) over the normed bundle.
+            atlas_flow_wait(gate);
             mix_chain_wait(0u, norm_blocks, fault);
             const Chunk* inject_chunks = reinterpret_cast<const Chunk*>(inject_weights);
             const uint64_t per_row = width / 8u;
@@ -126,17 +130,41 @@ __device__ __forceinline__ void mix_chain_body(
             mix_chain_finish(up_blocks + inject_blocks, fault);
         }
     } else if (b < norm_blocks + inject_blocks + down_blocks) {
-        mix_chain_wait(0u, norm_blocks, fault);
         const uint64_t row =
             static_cast<uint64_t>(b - norm_blocks - inject_blocks) * kChainTeams + threadIdx.x / kSummationLanes;
+        const uint32_t lane = threadIdx.x % kSummationLanes;
+        // An int8 down row's codes are loaded before the phase wait, so their latency overlaps it.
+        atlas_flow_wait(gate);
+        uint2 ahead[kAheadGroups];
+        const bool early = W == 3u && down_vector != 0u && row < rank &&
+                           (width / kSummationGroup + kSummationLanes - 1u) / kSummationLanes <= kAheadGroups;
+        if (early) team_codes_ahead<kSummationLanes>(down + row * width, width, lane, ahead);
+        mix_chain_wait(0u, norm_blocks, fault);
         mix_down_row<Dtype, W, kChainBlock>(rows.hn[0], down, down_scales, Plain ? nullptr : inject_weights, streams,
                                             width, rank, bf16, down_vector, inject_vector, rows.bottleneck[0],
-                                            rows.inject[0], row, threadIdx.x % kSummationLanes);
+                                            rows.inject[0], row, lane, early, ahead);
         mix_chain_publish(1u);
     } else {
+        // Likewise the up codes and scales of the wave's column, for at most kUpStreamsInFlight int8 streams.
+        const uint32_t block = b - norm_blocks - inject_blocks - down_blocks;
+        const uint64_t j = static_cast<uint64_t>(block) * (kUpBlock / 32u) + threadIdx.x / 32u;
+        const uint32_t lane = threadIdx.x % 32u;
+        atlas_flow_wait(gate);
+        uint2 codes[kUpStreamsInFlight];
+        float scales[kUpStreamsInFlight];
+        const bool early = W == 3u && streams <= kUpStreamsInFlight && j < hidden;
+        if (early) {
+            const uint32_t at = static_cast<uint64_t>(lane) * kSummationGroup < rank ? lane : 0u;
+#pragma unroll
+            for (uint32_t u = 0; u < kUpStreamsInFlight; ++u) {
+                const uint64_t r = (u < streams ? u : streams - 1u) * hidden + j;
+                codes[u] = reinterpret_cast<const uint2*>(up + r * rank)[at];
+                scales[u] = up_scales[r];
+            }
+        }
         mix_chain_wait(1u, down_blocks, fault);
         mix_up_short_block<W>(rows.hn[0], rows.bottleneck[0], up, up_scales, streams, hidden, rank, bf16,
-                              rows.mixed[0], b - norm_blocks - inject_blocks - down_blocks);
+                              rows.mixed[0], block, early, codes, scales);
         mix_chain_finish(up_blocks + inject_blocks, fault);
     }
 }
@@ -148,8 +176,33 @@ __global__ __launch_bounds__(kChainBlock) void mix_chain(
     const unsigned char* __restrict__ inject_weights, uint64_t streams, uint64_t hidden, uint64_t rank,
     float epsilon, uint32_t bf16, uint32_t x_vector, uint32_t down_vector, uint32_t inject_vector,
     const MixRows rows) {
-    atlas_flow_wait(gate);
+    // Every role waits on the gate itself; down and up rows then load their weights before their phase wait.
     mix_chain_body<Dtype, W, Plain>(norm, down, down_scales, up, up_scales, inject_weights, streams, hidden, rank,
-                                    epsilon, bf16, x_vector, down_vector, inject_vector, rows, gate.fault);
+                                    epsilon, bf16, x_vector, down_vector, inject_vector, rows, gate);
     atlas_flow_done(gate);
+}
+
+// A single row with up rows of at most 32 groups takes the one-launch chain (needs aligned up rows too).
+template <uint32_t Dtype>
+bool mix_chain_taken(uint32_t used, uint64_t rank, const unsigned char* up, const float* down_scales) {
+    if (used != 1u || rank % 8u != 0u || rank > 32u * kSummationGroup) return false;
+    return atlas_q4_vector_rows(up, rank, atlas_q4_element(down_scales != nullptr ? 3u : Dtype)) != 0u;
+}
+
+template <uint32_t Dtype, uint32_t W>
+int32_t launch_mix_chain(const MixRows& rows, const unsigned char* norm, const unsigned char* down,
+                         const float* down_scales, const unsigned char* up, const float* up_scales,
+                         const unsigned char* inject_weights, uint64_t streams, uint64_t hidden, uint64_t rank,
+                         float epsilon, uint32_t bf16, uint32_t x_vector) {
+    const uint64_t width = streams * hidden;
+    const uint32_t down_vector = atlas_q4_vector_rows(down, width, atlas_q4_element(W));
+    const uint32_t inject_vector =
+        inject_weights == nullptr || atlas_q4_vector_rows(inject_weights, width, atlas_q4_element(Dtype));
+    const uint64_t down_rows = rank + (inject_weights != nullptr ? streams : 0u);
+    const uint32_t blocks = (rows.combine_x != nullptr ? mix_chain_grid(width, kChainBlock) : 0u) +
+                            mix_chain_grid(width, kMixNormSlice) + mix_chain_grid(down_rows, kChainTeams) +
+                            mix_chain_grid(hidden, kUpBlock / 32u);
+    return ATLAS_HIP_FLOW((mix_chain<Dtype, W>), dim3(blocks), dim3(kChainBlock), 0, nullptr, norm, down,
+                            down_scales, up, up_scales, inject_weights, streams, hidden, rank, epsilon, bf16, x_vector,
+                            down_vector, inject_vector, rows);
 }
