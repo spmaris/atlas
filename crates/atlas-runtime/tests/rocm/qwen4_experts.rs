@@ -1,6 +1,6 @@
 //! The fused routed experts on ROCm against the CPU reference: bit-equal for
 //! random packed experts at the model shape, at an odd small shape and with
-//! unaligned code views.
+//! unaligned code views, one token at a time and several tokens per launch.
 
 use atlas_backend::{
     BackendError, DeviceAllocationView, DeviceAllocationViewMut, DeviceDiscovery, DeviceId,
@@ -207,6 +207,153 @@ fn fused_routed_experts_are_bit_equal_to_the_cpu_reference() {
                 want.chunks(4)
                     .any(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) != 0.0)
             );
+        }
+    }
+}
+
+/// Runs `tokens` tokens through one rows call; token `t` takes the experts
+/// `picks[t]` of the shared pool, so tokens repeat experts as streams do.
+/// Returns every token's activations, then every token's output.
+fn run_rows<M: Readback>(
+    memory: &mut M,
+    pool: &[(Matrix, Matrix)],
+    picks: &[Vec<usize>],
+    seed: u64,
+    hidden: u64,
+    inter: u64,
+    precision: ActivationPrecision,
+) -> Vec<Vec<u8>> {
+    let mut upload = |bytes: &[u8]| -> Upload<M> {
+        let mut a = ok(memory.allocate_device_bytes(bytes.len() as u64));
+        ok(memory.populate_device_allocation_from_host(&mut a, 0, bytes));
+        (a, 0)
+    };
+    let tokens: Vec<_> = (0..picks.len())
+        .map(|t| upload(&case(seed + t as u64, hidden as usize, 16, 1).input))
+        .collect();
+    let mats: Vec<_> = pool
+        .iter()
+        .map(|(gate_up, down)| {
+            let mut one = |m: &Matrix| {
+                (
+                    upload(&m.codes),
+                    upload(&m.scales),
+                    upload(&m.tensor_scale),
+                    (m.codes.len() as u64, m.scales.len() as u64),
+                )
+            };
+            (one(gate_up), one(down))
+        })
+        .collect();
+    let mut rng = Rng(seed ^ 0x9E37_79B9);
+    let weights: Vec<f32> = picks
+        .iter()
+        .flatten()
+        .map(|_| f32::from_bits(((rng.next() % 1000) as f32 / 1000.0).to_bits() & 0xFFFF_0000))
+        .collect();
+    let counts: Vec<usize> = picks.iter().map(Vec::len).collect();
+    let mut activations: Vec<_> = counts
+        .iter()
+        .map(|c| ok(memory.allocate_device_bytes(*c as u64 * inter * 4)))
+        .collect();
+    let mut ys: Vec<_> = picks
+        .iter()
+        .map(|_| ok(memory.allocate_device_bytes(hidden * 4)))
+        .collect();
+    ok(memory.wait());
+    let mut result = Vec::new();
+    {
+        let experts: Vec<_> = picks
+            .iter()
+            .flatten()
+            .map(|e| PackedExpertViews {
+                gate_up: packed::<M>(&mats[*e].0),
+                down: packed::<M>(&mats[*e].1),
+            })
+            .collect();
+        let xv: Vec<_> = tokens.iter().map(|x| view::<M>(x, hidden * 4)).collect();
+        let mut av: Vec<_> = activations
+            .iter_mut()
+            .zip(&counts)
+            .map(|(a, c)| ok(DeviceAllocationViewMut::new(a, 0, *c as u64 * inter * 4)))
+            .collect();
+        let mut ov: Vec<_> = ys
+            .iter_mut()
+            .map(|y| ok(DeviceAllocationViewMut::new(y, 0, hidden * 4)))
+            .collect();
+        ok(memory.execute_packed_routed_experts_rows(
+            &xv, &experts, &counts, &weights, hidden, inter, precision, &mut av, &mut ov,
+        ));
+        ok(memory.wait());
+    }
+    for (a, c) in activations.iter().zip(&counts) {
+        result.push(ok(memory.read(a, *c as u64 * inter * 4)));
+    }
+    for y in &ys {
+        result.push(ok(memory.read(y, hidden * 4)));
+    }
+    let mut all: Vec<_> = tokens.into_iter().map(|t| t.0).collect();
+    all.extend(activations);
+    all.extend(ys);
+    for (gate_up, down) in mats {
+        for m in [gate_up, down] {
+            all.extend([m.0.0, m.1.0, m.2.0]);
+        }
+    }
+    for mut a in all {
+        ok(memory.release_device_allocation(&mut a));
+    }
+    result
+}
+
+/// Several tokens per launch, whose slots read shared experts: the rows
+/// kernels group the slots of a launch by token and expert, so tokens that
+/// pick the same experts, in the same or another order, must still give the
+/// bits of one call per token.
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn fused_routed_expert_rows_with_shared_experts_are_bit_equal_to_the_cpu_reference() {
+    let devices = ok(RocmBackend::new().enumerate_devices());
+    let device = ok(select_device(
+        &devices,
+        DeviceSelection::Exact(DeviceId::new(atlas_backend_rocm::ROCM_BACKEND, 0)),
+    ));
+    let mut rocm = ok(RocmDeviceMemory::open(device));
+    let mut cpu = ReferenceDeviceMemory::new();
+    // The model shape (wide gate-up and down kernels) and a smaller wide shape.
+    for (seed, hidden, inter) in [(31_u64, 2048_usize, 512_usize), (37, 1024, 512)] {
+        let pool = case(seed, hidden, inter, 10).experts;
+        let mut rng = Rng(seed + 1);
+        for tokens in [2_usize, 3, 5, 8, 16] {
+            // Eight distinct experts per token from a pool of ten, so most
+            // experts are shared by many tokens; the last token takes fewer.
+            let picks: Vec<Vec<usize>> = (0..tokens)
+                .map(|t| {
+                    let mut ids: Vec<usize> = (0..10).collect();
+                    for i in (1..ids.len()).rev() {
+                        ids.swap(i, rng.next() as usize % (i + 1));
+                    }
+                    ids.truncate(if t + 1 == tokens { 3 } else { 8 });
+                    ids
+                })
+                .collect();
+            for precision in [ActivationPrecision::Bf16, ActivationPrecision::F32] {
+                let (h, i) = (hidden as u64, inter as u64);
+                let want = run_rows(&mut cpu, &pool, &picks, seed, h, i, precision);
+                let got = run_rows(&mut rocm, &pool, &picks, seed, h, i, precision);
+                for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+                    assert!(
+                        g == w,
+                        "H={hidden} I={inter} tokens={tokens} [{k}] {precision:?}"
+                    );
+                }
+                assert!(
+                    want.last()
+                        .unwrap_or(&Vec::new())
+                        .chunks(4)
+                        .any(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) != 0.0)
+                );
+            }
         }
     }
 }

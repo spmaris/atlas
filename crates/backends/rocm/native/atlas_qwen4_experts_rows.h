@@ -53,24 +53,27 @@ __device__ inline ExpertPointers slot_expert(const SlotTable& table, uint32_t s)
             table.down_codes[s],    table.down_scales[s],    table.down_tensor_scale[s]};
 }
 
-// Grid (ceil(intermediate / 16), slots): `packed_experts_gate_up_wide` for the slot's expert and token.
+// Grid (slots, ceil(intermediate / 16)): `packed_experts_gate_up_wide` for the slot's expert and token. Slots run
+// along x so that the slots of one row tile are resident together and slots that share an expert read its rows from
+// the cache.
 template <uint32_t Bpt, bool Dev>
 __global__ __launch_bounds__(kWideThreads) void rows_gate_up_wide(FlowGate gate, SlotTable table,
                                                                   uint64_t hidden, uint64_t intermediate,
                                                                   uint32_t bf16, uint32_t scale_words) {
     atlas_flow_wait(gate);
     extern __shared__ __attribute__((aligned(16))) float shared[];
-    const uint32_t s = blockIdx.y;
+    const uint32_t s = blockIdx.x;
     const ExpertPointers x = slot_expert<Dev>(table, s);
     const float* input = table.input[table.row_of[s]];
-    gate_up_wide_body<Bpt>(shared, input, x.gate_up_codes, x.gate_up_scales, x.gate_up_tensor_scale, hidden,
+    gate_up_wide_body<Bpt, true>(shared, input, x.gate_up_codes, x.gate_up_scales, x.gate_up_tensor_scale, hidden,
                            intermediate, bf16, scale_words, reinterpret_cast<uintptr_t>(input) % 16u == 0u ? 1u : 0u,
                            table.activation[s]);
     atlas_flow_done(gate);
 }
 
-// Grid (ceil(hidden / kDownRows), tokens), one wave per expert of the widest token: `packed_experts_down_wide`
-// for token blockIdx.y, whose waves past its own expert count only keep the barriers.
+// Grid (tokens, ceil(hidden / kDownRows)), one wave per expert of the widest token: `packed_experts_down_wide`
+// for token blockIdx.x (tokens along x for the same reason as the gate-up grid), whose waves past its own expert
+// count only keep the barriers.
 template <uint32_t Bpt, bool Dev>
 __global__ __launch_bounds__(512) void rows_down_wide(FlowGate gate, SlotTable table, uint32_t width,
                                                       uint64_t hidden, uint64_t intermediate, uint32_t bf16,
@@ -78,7 +81,8 @@ __global__ __launch_bounds__(512) void rows_down_wide(FlowGate gate, SlotTable t
     (void)scale_words;
     atlas_flow_wait(gate);
     extern __shared__ __attribute__((aligned(16))) float shared[];
-    const uint32_t r = blockIdx.y;
+    const uint32_t r = blockIdx.x;
+    const uint32_t tile = blockIdx.y;
     const uint32_t count = table.count[r];
     const uint32_t expert = __builtin_amdgcn_readfirstlane(threadIdx.x / 32u);
     const bool active = expert < count;
@@ -93,7 +97,7 @@ __global__ __launch_bounds__(512) void rows_down_wide(FlowGate gate, SlotTable t
     float ts = 0.0f;
     if (active) {
         const ExpertPointers x = slot_expert<Dev>(table, s);
-        load_down_rows<Bpt>(x.down_codes, x.down_scales, hidden, intermediate, c, slot, code, scale);
+        load_down_rows<Bpt, true>(x.down_codes, x.down_scales, hidden, intermediate, c, slot, code, scale);
         ts = x.down_tensor_scale[0];
         const float* act = table.activation[s];
         stage_input(staged, act, static_cast<uint32_t>(intermediate), lane, 32u,
@@ -110,7 +114,7 @@ __global__ __launch_bounds__(512) void rows_down_wide(FlowGate gate, SlotTable t
         for (uint32_t e = 0; e < count; ++e) {
             accumulator = atlas_q4_round(__fadd_rn(accumulator, contribution[e * kDownRows + threadIdx.x]), bf16);
         }
-        const uint64_t i = static_cast<uint64_t>(blockIdx.x) * kDownRows + threadIdx.x;
+        const uint64_t i = static_cast<uint64_t>(tile) * kDownRows + threadIdx.x;
         if (i < hidden) table.output[r][i] = accumulator;
     }
     atlas_flow_done(gate);
@@ -131,19 +135,17 @@ size_t wide_shared(uint64_t columns, bool down, uint32_t width) {
 template <uint32_t Bpt, bool Dev>
 int32_t launch_gate_up(const SlotTable& table, uint32_t slots, uint64_t hidden, uint64_t intermediate, uint32_t bf16,
                        uint32_t scale_words) {
-    return ATLAS_HIP_FLOW((rows_gate_up_wide<Bpt, Dev>),
-                            dim3(static_cast<uint32_t>(atlas_ceil_div(intermediate, kWideThreads / 16u)), slots),
-                            dim3(kWideThreads), gate_up_shared<Bpt>(), nullptr, table, hidden, intermediate, bf16,
-                            scale_words);
+    const uint32_t tiles = static_cast<uint32_t>(atlas_ceil_div(intermediate, kWideThreads / 16u));
+    return ATLAS_HIP_FLOW((rows_gate_up_wide<Bpt, Dev>), dim3(slots, tiles), dim3(kWideThreads), gate_up_shared<Bpt>(),
+                          nullptr, table, hidden, intermediate, bf16, scale_words);
 }
 
 template <uint32_t Bpt, bool Dev>
 int32_t launch_down(const SlotTable& table, uint32_t rows, uint32_t width, uint64_t hidden, uint64_t intermediate,
                     uint32_t bf16, uint32_t scale_words) {
-    return ATLAS_HIP_FLOW((rows_down_wide<Bpt, Dev>),
-                            dim3(static_cast<uint32_t>(atlas_ceil_div(hidden, kDownRows)), rows),
-                            dim3(32u * width), down_shared<Bpt>(width), nullptr, table, width, hidden, intermediate,
-                            bf16, scale_words);
+    const uint32_t tiles = static_cast<uint32_t>(atlas_ceil_div(hidden, kDownRows));
+    return ATLAS_HIP_FLOW((rows_down_wide<Bpt, Dev>), dim3(rows, tiles), dim3(32u * width), down_shared<Bpt>(width),
+                          nullptr, table, width, hidden, intermediate, bf16, scale_words);
 }
 
 template <bool Dev>

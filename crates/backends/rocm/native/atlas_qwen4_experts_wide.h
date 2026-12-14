@@ -72,18 +72,20 @@ constexpr size_t down_shared(uint32_t width) {
 // Block (blockIdx.x, expert) of the gate-up launch: 256 threads = 16 (gate, up) row pairs of one expert,
 // `activation` already pointing at that expert's slice. `shared` is the dynamic shared memory: the staged
 // input, then the 256 values E4M3(b) * ts.
-template <uint32_t Bpt>
+// `Tr`: the row tile is blockIdx.y instead of blockIdx.x.
+template <uint32_t Bpt, bool Tr = false>
 __device__ inline void gate_up_wide_body(float* shared, const float* input, const unsigned char* gate_up_codes,
                                          const unsigned char* gate_up_scales, const float* tensor_scale,
                                          uint64_t hidden, uint64_t intermediate, uint32_t bf16, uint32_t scale_words,
                                          uint32_t vector_input, float* activation) {
     (void)scale_words;
+    const uint32_t tile = Tr ? blockIdx.y : blockIdx.x;
     float* staged = shared;
     float* s_eff = shared + WideShape<Bpt>::staged;
     const uint32_t c = threadIdx.x & 7u;
     const uint32_t slot = threadIdx.x >> 3;  // row slot: even gate, odd up
     const bool up = (slot & 1u) != 0u;
-    const uint64_t i = static_cast<uint64_t>(blockIdx.x) * (kWideThreads / 16u) + (slot >> 1);
+    const uint64_t i = static_cast<uint64_t>(tile) * (kWideThreads / 16u) + (slot >> 1);
     const bool row_ok = i < intermediate;
     const uint64_t row = (row_ok ? i : 0u) + (up ? intermediate : 0u);
     uint2 code[Bpt];
@@ -120,13 +122,15 @@ __device__ inline void down_lane_rows(const uint2 (&code)[kWidePasses][Bpt], con
 }
 
 // Codes and scales of one wave's expert for the block's rows (rows past `hidden` read row 0).
-template <uint32_t Bpt>
+// `Tr`: the row tile is blockIdx.y instead of blockIdx.x.
+template <uint32_t Bpt, bool Tr = false>
 __device__ inline void load_down_rows(const unsigned char* codes, const unsigned char* scales, uint64_t hidden,
                                       uint64_t intermediate, uint32_t c, uint32_t slot,
                                       uint2 (&code)[kWidePasses][Bpt], uint32_t (&scale)[kWidePasses][Bpt]) {
+    const uint32_t tile = Tr ? blockIdx.y : blockIdx.x;
 #pragma unroll
     for (uint32_t pass = 0; pass < kWidePasses; ++pass) {
-        const uint64_t i = static_cast<uint64_t>(blockIdx.x) * (kWideRows * kWidePasses) + pass * kWideRows + slot;
+        const uint64_t i = static_cast<uint64_t>(tile) * (kWideRows * kWidePasses) + pass * kWideRows + slot;
         const uint64_t row = i < hidden ? i : 0u;
         load_lane_blocks<Bpt>(codes + row * (intermediate / 2u), scales + row * WideShape<Bpt>::blocks, c, code[pass],
                               scale[pass]);

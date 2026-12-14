@@ -3,6 +3,7 @@
 #include "atlas_qwen4_parallel.h"
 #include "atlas_qwen4_tiled.h"
 #include "atlas_qwen4_wave_rows.h"
+#include "atlas_qwen4_lane_rows.h"
 
 #pragma clang fp contract(off)
 
@@ -185,6 +186,46 @@ __global__ __launch_bounds__(kWaveBlock) void wave_linear_group_rows(FlowGate ga
     atlas_flow_done(gate);
 }
 
+// `lane_rows_from` over the segment table for int8 rows of 512 CH columns: N inputs (the first `table.used` of them
+// are stored), S waves and 32 rows per block.
+template <uint32_t N, uint32_t S, uint32_t J, uint32_t CH>
+__global__ __launch_bounds__(kLaneBlock<S>) void lane_linear_group_rows(FlowGate gate, RowsTable table,
+                                                                      uint64_t columns, uint32_t bf16) {
+    atlas_flow_wait(gate);
+    const RowsSegment& segment = table.items[segment_of(table)];
+    lane_rows_from<3u, N, S, J, CH>(
+        table.inputs, table.used, columns, segment.rows, (blockIdx.x - segment.first_block) * 32ull,
+        static_cast<uint64_t>(gridDim.x) * 32ull, [&](uint64_t row) { return segment.weights + row * columns; },
+        [&](uint32_t n, uint64_t row, float sum) {
+            segment.outputs[n][row] = atlas_q4_round(atlas_q4_scaled<3u>(sum, segment.scales, row), bf16);
+        });
+    atlas_flow_done(gate);
+}
+
+// `lane_linear_group_rows` for more than N inputs: block pairs 2b, 2b + 1 take the same 32 rows, the first for
+// inputs 0..N-1 and the second for inputs N..used-1, so the second reads the weights from the cache.
+template <uint32_t N, uint32_t S, uint32_t J, uint32_t CH>
+__global__ __launch_bounds__(kLaneBlock<S>) void lane_linear_group_rows_split(FlowGate gate, RowsTable table,
+                                                                            uint64_t columns, uint32_t bf16) {
+    atlas_flow_wait(gate);
+    const uint32_t half = blockIdx.x & 1u;
+    const uint32_t block = blockIdx.x >> 1u;
+    uint32_t index = 0u;
+    for (uint32_t i = 1u; i < table.count; ++i) {
+        if (block >= table.items[i].first_block) index = i;
+    }
+    const RowsSegment& segment = table.items[index];
+    const uint32_t base = half * N;
+    const uint32_t used = half != 0u ? table.used - N : N;
+    lane_rows_from<3u, N, S, J, CH>(
+        table.inputs + base, used, columns, segment.rows, (block - segment.first_block) * 32ull,
+        static_cast<uint64_t>(gridDim.x >> 1u) * 32ull, [&](uint64_t row) { return segment.weights + row * columns; },
+        [&](uint32_t n, uint64_t row, float sum) {
+            segment.outputs[base + n][row] = atlas_q4_round(atlas_q4_scaled<3u>(sum, segment.scales, row), bf16);
+        });
+    atlas_flow_done(gate);
+}
+
 // `tiled_rows_from` for BF16 rows with R x kRowsMax summing threads: thread r + R n sums row r against input n.
 // `input_at(n, column)` is column `column` of input n and `epilogue(n, row, sum)` takes a finished in-range sum.
 template <uint32_t R, uint32_t H, uint32_t T, class InputAt, class Epilogue>
@@ -310,9 +351,13 @@ int32_t linear_group_rows_batch(const AtlasHipLinearSegmentV1* segments, uint32_
     const bool wave = parallel != 0u && dtype != 1u;
     // Two to kFewMax inputs of int8 or BF16 rows take the team kernel, which is cheaper than the wave one for so few
     // inputs.
-    const bool pair = used >= 2u && used <= kFewMax && wave;
+    // Three or more inputs of int8 rows of 2048 columns take the lane kernel, which loads each weight once for all
+    // inputs and reads the inputs as scalars.
+    const bool split = ATLAS_Q4_ROWS_WIDE && used > 8u;
+    const bool lane = wave && dtype == 3u && used >= 3u && (used <= 8u || split) && columns == 2048u;
+    const bool pair = used >= 2u && used <= kFewMax && wave && !lane;
     const uint64_t rows_per_block =
-        pair ? kTeams : (wave ? kWaveBlockRows<kRowsMax> : (parallel != 0u ? kTeams : 16u));
+        lane ? 32u : (pair ? kTeams : (wave ? kWaveBlockRows<kRowsMax> : (parallel != 0u ? kTeams : 16u)));
     for (uint32_t n = 0; n < used && grouped; ++n) {
         if (!atlas_q4_valid_span(inputs[n], input_offsets[n], columns, 4u)) return atlas_q4_invalid();
         table.inputs[n] = atlas_input_at(inputs[n], input_offsets[n]);
@@ -351,6 +396,19 @@ int32_t linear_group_rows_batch(const AtlasHipLinearSegmentV1* segments, uint32_
         return 0;
     }
     const dim3 grid(static_cast<uint32_t>(blocks < atlas_max_grid ? blocks : atlas_max_grid));
+    if (lane) {
+        if (used <= 4u) {
+            return ATLAS_HIP_FLOW((lane_linear_group_rows<4u, 32u, 2u, 4u>), grid, dim3(kLaneBlock<32u>), 0, nullptr,
+                                  table, columns, bf16_rounding);
+        }
+        if (used <= 8u) {
+            return ATLAS_HIP_FLOW((lane_linear_group_rows<8u, 32u, 2u, 4u>), grid, dim3(kLaneBlock<32u>), 0, nullptr,
+                                  table, columns, bf16_rounding);
+        }
+        const uint64_t pairs = blocks < atlas_max_grid / 2u ? blocks : atlas_max_grid / 2u;
+        return ATLAS_HIP_FLOW((lane_linear_group_rows_split<8u, 32u, 2u, 4u>), dim3(static_cast<uint32_t>(2u * pairs)),
+                              dim3(kLaneBlock<32u>), 0, nullptr, table, columns, bf16_rounding);
+    }
     if (pair) {
         return dtype == 3u ? launch_group_few<3u>(used, grid, table, columns, bf16_rounding)
                            : launch_group_few<2u>(used, grid, table, columns, bf16_rounding);

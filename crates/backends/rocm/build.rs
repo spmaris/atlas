@@ -54,6 +54,7 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_qwen4_experts_wide.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_glu_rows.inc".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_wave_rows.h".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_lane_rows.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_hyper.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_hyper_parallel.inc".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_hyper_chain.inc".to_owned(),

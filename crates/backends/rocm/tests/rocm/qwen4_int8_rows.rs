@@ -14,6 +14,23 @@ fn inputs<B: Dev>(b: &mut B, columns: u64, count: usize) -> Vec<B::Allocation> {
         .collect()
 }
 
+/// `inputs` with every fifth value of input `n` from offset `n` set to +0.0 and every eleventh to -0.0.
+fn inputs_with_zeros<B: Dev>(b: &mut B, columns: u64, count: usize) -> Vec<B::Allocation> {
+    (0..count)
+        .map(|n| {
+            let mut x = lcg(3 + n as u64, columns as usize, 3.0);
+            for (i, v) in x.iter_mut().enumerate() {
+                if (i + n) % 5 == 0 {
+                    *v = 0.0;
+                } else if (i + n) % 11 == 0 {
+                    *v = -0.0;
+                }
+            }
+            upload(b, &f32_bytes(&x))
+        })
+        .collect()
+}
+
 fn group_rows<B: Dev + SequentialLinearGroupBackend>(
     b: &mut B,
     columns: u64,
@@ -22,6 +39,17 @@ fn group_rows<B: Dev + SequentialLinearGroupBackend>(
     precision: ActivationPrecision,
 ) -> Vec<Vec<f32>> {
     let xs = inputs(b, columns, count);
+    group_rows_of(b, xs, columns, rows, count, precision)
+}
+
+fn group_rows_of<B: Dev + SequentialLinearGroupBackend>(
+    b: &mut B,
+    xs: Vec<B::Allocation>,
+    columns: u64,
+    rows: &[u64],
+    count: usize,
+    precision: ActivationPrecision,
+) -> Vec<Vec<f32>> {
     let matrices: Vec<_> = rows
         .iter()
         .map(|r| {
@@ -82,6 +110,38 @@ fn rocm_int8_linear_group_rows_are_bit_identical_to_the_cpu_reference() {
                     for (k, (g, c)) in g.iter().zip(&c).enumerate() {
                         let name = format!(
                             "int8_rows {columns} {rows:?} x{count} [{k}] {precision:?} {summation:?}"
+                        );
+                        exact(&name, g, c);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Int8 rows of 2048 columns take the lane kernel from three inputs on (four- and eight-input forms, and the split
+/// form past eight), and the wave or team kernels below; every input count from 1 to 16, with row counts that are
+/// not multiples of the lane kernel's 32 rows per block and inputs that hold zeros of both signs.
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_int8_lane_rows_are_bit_identical_to_the_cpu_reference() {
+    let segments: [&[u64]; 3] = [
+        &[1, 31, 33, 100],
+        &[4096, 31],
+        &[2048, 100, 1, 33, 32, 64, 31],
+    ];
+    for summation in SUMMATIONS {
+        let (mut gpu, mut cpu) = devices(summation);
+        for rows in segments {
+            for count in 1..=16 {
+                for precision in PRECISIONS {
+                    let xg = inputs_with_zeros(&mut gpu, 2048, count);
+                    let g = group_rows_of(&mut gpu, xg, 2048, rows, count, precision);
+                    let xc = inputs_with_zeros(&mut cpu, 2048, count);
+                    let c = group_rows_of(&mut cpu, xc, 2048, rows, count, precision);
+                    for (k, (g, c)) in g.iter().zip(&c).enumerate() {
+                        let name = format!(
+                            "lane_rows {rows:?} x{count} [{k}] {precision:?} {summation:?}"
                         );
                         exact(&name, g, c);
                     }
