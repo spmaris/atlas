@@ -11,6 +11,7 @@ use atlas_core::{
 mod router_action;
 mod selected_weights;
 mod token_routing;
+pub(crate) use token_routing::RoutingStage;
 
 enum SelectionData {
     None,

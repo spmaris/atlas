@@ -6,6 +6,17 @@ enum RouterProgress {
     Computed,
 }
 
+/// How much of a routed operation's prefix one call runs.
+#[derive(Clone, Debug)]
+pub(crate) enum RoutingStage {
+    /// Router, selection and weight resolution.
+    Whole,
+    /// The router and its selection only.
+    Decide,
+    /// Weight resolution for a selection decided earlier.
+    Resolve(RoutingDecision),
+}
+
 impl crate::TokenExecution {
     pub fn route_and_prepare<B: LinearExecutionBackend + RouterScoreReadbackBackend>(
         &mut self,
@@ -13,6 +24,21 @@ impl crate::TokenExecution {
         router_operation: usize,
         routed_operation: usize,
         input: ActivationId,
+    ) -> Result<RoutingDecision, RuntimeError> {
+        self.route_stage(
+            runtime,
+            (router_operation, routed_operation),
+            input,
+            RoutingStage::Whole,
+        )
+    }
+
+    pub(crate) fn route_stage<B: LinearExecutionBackend + RouterScoreReadbackBackend>(
+        &mut self,
+        runtime: &mut Runtime<B>,
+        (router_operation, routed_operation): (usize, usize),
+        input: ActivationId,
+        stage: RoutingStage,
     ) -> Result<RoutingDecision, RuntimeError> {
         let started = Instant::now();
         let before_activation = runtime.activation_store.quarantined_bytes();
@@ -24,8 +50,8 @@ impl crate::TokenExecution {
             router_operation,
             routed_operation,
             input,
-            &mut measurements,
-            &mut progress,
+            (&mut measurements, &mut progress),
+            stage,
         );
         self.record_router(measurements);
         self.quarantine(
@@ -89,8 +115,8 @@ impl crate::TokenExecution {
         router_operation: usize,
         routed_operation: usize,
         input: ActivationId,
-        measurements: &mut RoutingMeasurements,
-        progress: &mut RouterProgress,
+        (measurements, progress): (&mut RoutingMeasurements, &mut RouterProgress),
+        stage: RoutingStage,
     ) -> Result<RoutingDecision, RuntimeError> {
         let layer = match runtime.plan.operations().get(router_operation) {
             Some(op) if executable_routing(op.routing()) => match op.kind() {
@@ -120,24 +146,14 @@ impl crate::TokenExecution {
             execution,
             activation: input,
         };
-        let actions = match runtime.next_actions(router_operation, Some(operation_input), None) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let mut routed = None;
-        for action in actions {
-            match runtime.execute_router_scheduler_action(action, measurements) {
-                Ok(RouterActionOutcome::Prepared(_)) => {}
-                Ok(RouterActionOutcome::Routed(decision)) => routed = Some(decision),
-                Err(e) => return Err(e),
-            }
-        }
-        let decision = match routed {
-            Some(v) => v,
-            None => {
-                return Err(RuntimeError::RoutingContract {
-                    operation: router_operation,
-                });
+        let decide_only = matches!(stage, RoutingStage::Decide);
+        let decision = match stage {
+            RoutingStage::Resolve(decision) => decision,
+            RoutingStage::Whole | RoutingStage::Decide => {
+                match self.decide(runtime, router_operation, operation_input, measurements) {
+                    Ok(decision) => decision,
+                    Err(e) => return Err(e),
+                }
             }
         };
         tracing::info!(
@@ -153,6 +169,9 @@ impl crate::TokenExecution {
             "routing operation summary"
         );
         *progress = RouterProgress::Computed;
+        if decide_only {
+            return Ok(decision);
+        }
         let actions =
             match runtime.next_actions(routed_operation, Some(operation_input), Some(&decision)) {
                 Ok(v) => v,
@@ -278,11 +297,40 @@ impl crate::TokenExecution {
                 }
             }
         }
-        runtime.payloads.clear_prefetch();
+        runtime.payloads.finish_prefetch();
         runtime.weights.clear_weight_protection();
         match primary {
             Some(e) => Err(e),
             None => Ok(decision),
+        }
+    }
+}
+
+impl crate::TokenExecution {
+    fn decide<B: LinearExecutionBackend + RouterScoreReadbackBackend>(
+        &mut self,
+        runtime: &mut Runtime<B>,
+        router_operation: usize,
+        operation_input: OperationInput,
+        measurements: &mut RoutingMeasurements,
+    ) -> Result<RoutingDecision, RuntimeError> {
+        let actions = match runtime.next_actions(router_operation, Some(operation_input), None) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let mut routed = None;
+        for action in actions {
+            match runtime.execute_router_scheduler_action(action, measurements) {
+                Ok(RouterActionOutcome::Prepared(_)) => {}
+                Ok(RouterActionOutcome::Routed(decision)) => routed = Some(decision),
+                Err(e) => return Err(e),
+            }
+        }
+        match routed {
+            Some(v) => Ok(v),
+            None => Err(RuntimeError::RoutingContract {
+                operation: router_operation,
+            }),
         }
     }
 }

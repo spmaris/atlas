@@ -305,18 +305,26 @@ where
         let prefill_started = Instant::now();
         let skip = usize::try_from(reused).unwrap_or(usize::MAX);
         let pending = earlier.get(skip..).unwrap_or_default();
-        for (position, token) in (reused..).zip(pending) {
-            if observer.prompt_token(position) == GenerationControl::Stop {
+        let positions: Vec<(u64, TokenId)> = (reused..).zip(pending.iter().copied()).collect();
+        for group in positions.chunks(super::prefill_batch::PREFILL_LANES) {
+            let polled = group
+                .iter()
+                .take_while(|&&(position, _)| {
+                    observer.prompt_token(position) != GenerationControl::Stop
+                })
+                .count();
+            // A prompt token selects nothing: its forward stops after the last
+            // attention operation, so no logits exist to release.
+            let mut ready = group.get(..polled).unwrap_or_default();
+            while !ready.is_empty() {
+                let done = self.prefill_lanes(request, caches, ready)?;
+                ready = ready.get(done.max(1)..).unwrap_or_default();
+            }
+            if polled < group.len() {
                 return Ok((
                     GenerationStopReason::Observer,
                     nanoseconds(prefill_started.elapsed()),
                 ));
-            }
-            // A prompt token selects nothing: its forward stops after the last
-            // attention operation, so no logits exist to release.
-            match self.forward_prefill_position(request, caches, *token, position) {
-                Ok(()) => {}
-                Err(error) => return Err((position, error)),
             }
         }
         let first = match u64::try_from(earlier.len()) {
@@ -384,20 +392,6 @@ where
             input_token = selected_token;
         }
         Ok((GenerationStopReason::TokenLimit, prompt_nanoseconds))
-    }
-
-    fn forward_prefill_position(
-        &mut self,
-        request: &GenerationRequest,
-        caches: &[LayerCaches],
-        token: TokenId,
-        position: u64,
-    ) -> Result<(), RuntimeError> {
-        let execution = ExecutionContext::new(request.trace(), token, TokenPosition::new(position));
-        match self.execute_prefill_forward(execution, caches) {
-            Ok(_summary) => Ok(()),
-            Err(error) => Err(error),
-        }
     }
 
     fn forward_position(

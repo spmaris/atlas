@@ -83,42 +83,81 @@ impl InFlight {
 pub(super) struct PayloadPrefetch {
     groups: BTreeMap<WeightGroupId, VecDeque<Option<PayloadRead>>>,
     in_flight: Option<InFlight>,
+    /// Earlier batches still in flight while read-ahead is retained across
+    /// routed operations.
+    earlier: Vec<InFlight>,
+    /// Keeps unclaimed read-ahead across routed operations until released.
+    retain: bool,
     nanoseconds: u128,
 }
 
 impl PayloadPrefetch {
     pub(super) fn collect(&mut self) {
-        let Some(mut batch) = self.in_flight.take() else {
+        let batches = self.earlier.drain(..).chain(self.in_flight.take());
+        let batches: Vec<InFlight> = batches.collect();
+        if batches.is_empty() {
             return;
-        };
-        let started = Instant::now();
-        while let Ok((index, read)) = batch.results.recv() {
-            batch.store(index, read);
         }
-        for (group, range) in std::mem::take(&mut batch.groups) {
-            let slots = batch.take_range(range);
-            self.groups.insert(group, slots);
+        let started = Instant::now();
+        for mut batch in batches {
+            while let Ok((index, read)) = batch.results.recv() {
+                batch.store(index, read);
+            }
+            for (group, range) in std::mem::take(&mut batch.groups) {
+                let slots = batch.take_range(range);
+                self.groups.insert(group, slots);
+            }
         }
         self.add_nanoseconds(started);
     }
 
     pub(super) fn take_group(&mut self, group: WeightGroupId) -> VecDeque<Option<PayloadRead>> {
-        let Some(batch) = self.in_flight.as_mut() else {
-            return self.groups.remove(&group).unwrap_or_default();
-        };
-        let Some(position) = batch.groups.iter().position(|(id, _)| *id == group) else {
-            return self.groups.remove(&group).unwrap_or_default();
-        };
+        if let Some(slots) = Self::take_from(&mut self.in_flight, group, &mut self.nanoseconds) {
+            return slots;
+        }
+        let holder = self
+            .earlier
+            .iter()
+            .position(|batch| batch.groups.iter().any(|(id, _)| *id == group));
+        if let Some(index) = holder {
+            let mut batch = Some(self.earlier.remove(index));
+            let taken = Self::take_from(&mut batch, group, &mut self.nanoseconds);
+            if let Some(batch) = batch {
+                self.earlier.insert(index, batch);
+            }
+            if let Some(slots) = taken {
+                return slots;
+            }
+        }
+        self.groups.remove(&group).unwrap_or_default()
+    }
+
+    fn take_from(
+        in_flight: &mut Option<InFlight>,
+        group: WeightGroupId,
+        nanoseconds: &mut u128,
+    ) -> Option<VecDeque<Option<PayloadRead>>> {
+        let batch = in_flight.as_mut()?;
+        let position = batch.groups.iter().position(|(id, _)| *id == group)?;
         let (_, range) = batch.groups.remove(position);
         let started = Instant::now();
         let slots = batch.take_range(range);
         if batch.groups.is_empty() {
             // Every read of the batch belongs to a taken group, so every reply
             // has arrived unless the readers are gone.
-            self.in_flight = None;
+            *in_flight = None;
         }
-        self.add_nanoseconds(started);
-        slots
+        *nanoseconds = nanoseconds.saturating_add(started.elapsed().as_nanos());
+        Some(slots)
+    }
+
+    /// Groups read ahead and not yet taken.
+    fn pending(&self) -> impl Iterator<Item = WeightGroupId> + '_ {
+        self.in_flight
+            .iter()
+            .chain(&self.earlier)
+            .flat_map(|batch| batch.groups.iter().map(|(group, _)| *group))
+            .chain(self.groups.keys().copied())
     }
 
     fn add_nanoseconds(&mut self, started: Instant) {
@@ -143,10 +182,18 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     /// to the serial path, so no read-ahead holds bytes the store would
     /// refuse.
     pub(super) fn prefetch_group_payloads(&mut self, groups: &[WeightGroupId]) {
-        self.payloads.clear_prefetch();
+        if !self.payloads.prefetch.retain {
+            self.payloads.clear_prefetch();
+        }
+        let pending: Vec<WeightGroupId> = self.payloads.prefetch.pending().collect();
+        let held = pending
+            .iter()
+            .filter_map(|group| self.weights.expected_groups.get(group))
+            .fold(0_u64, |sum, expected| sum.saturating_add(expected.byte_len));
         // The selection below never spends more than this, so the bound only
-        // needs to be exact up to it.
-        let mut wanted: u64 = 0;
+        // needs to be exact up to it. Bytes already read ahead and not yet
+        // taken will need admission too.
+        let mut wanted: u64 = held;
         for group in groups {
             let Some(expected) = self.weights.expected_groups.get(group) else {
                 break;
@@ -155,7 +202,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 wanted = wanted.saturating_add(expected.byte_len);
             }
         }
-        let mut budget = self.weights.host_admission_bound(wanted);
+        let mut budget = self
+            .weights
+            .host_admission_bound(wanted)
+            .saturating_sub(held);
         let mut selected: Vec<(WeightGroupId, usize)> = Vec::new();
         let mut tasks: Vec<ReadJob> = Vec::new();
         for group in groups {
@@ -164,6 +214,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             };
             if self.weights.host_store.group(*group).is_some()
                 || selected.iter().any(|(id, _)| id == group)
+                || pending.contains(group)
             {
                 continue;
             }
@@ -200,7 +251,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             .collect();
         match self.payloads.readers.submit(jobs) {
             Ok(results) => {
-                self.payloads.prefetch.in_flight = Some(InFlight::new(results, selected, reads));
+                let batch = Some(InFlight::new(results, selected, reads));
+                let prefetch = &mut self.payloads.prefetch;
+                if let Some(earlier) = std::mem::replace(&mut prefetch.in_flight, batch) {
+                    prefetch.earlier.push(earlier);
+                }
             }
             Err(returned) => {
                 for job in returned {
@@ -210,7 +265,13 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 }
             }
         }
-        self.payloads.prefetch.nanoseconds = started.elapsed().as_nanos();
+        let submitted = started.elapsed().as_nanos();
+        let prefetch = &mut self.payloads.prefetch;
+        prefetch.nanoseconds = if prefetch.retain {
+            prefetch.nanoseconds.saturating_add(submitted)
+        } else {
+            submitted
+        };
     }
 
     #[must_use]
@@ -231,6 +292,23 @@ impl PayloadSource {
             }
         }
         self.prefetch.nanoseconds = 0;
+    }
+
+    /// Ends one routed operation's read-ahead: unclaimed reads are discarded
+    /// unless read-ahead is retained across operations.
+    pub(super) fn finish_prefetch(&mut self) {
+        if !self.prefetch.retain {
+            self.clear_prefetch();
+        }
+    }
+
+    /// Keeps (`true`) or stops keeping read-ahead across routed operations.
+    /// Stopping discards what is still unclaimed.
+    pub(super) fn retain_prefetch(&mut self, retain: bool) {
+        self.prefetch.retain = retain;
+        if !retain {
+            self.clear_prefetch();
+        }
     }
 }
 

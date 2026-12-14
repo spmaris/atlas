@@ -101,3 +101,27 @@ fn decayed_frequency_evicts_the_rarely_used_group_where_lru_evicts_the_older_one
     assert_eq!(first(&recency), Some(often));
     assert_eq!(first(&decayed), Some(once));
 }
+
+#[test]
+fn replayed_uses_leave_the_keys_of_the_same_uses_made_in_order() {
+    let (a, b) = (id(1), id(2));
+    let mut in_order = EvictionOrder::default();
+    in_order.record_decision([a]);
+    for (first, second) in [([a], [b]), ([b], [a])] {
+        in_order.record_decision(first);
+        in_order.record_decision(second);
+    }
+    let mut replayed = EvictionOrder::default();
+    replayed.record_decision([a]);
+    replayed.defer_use_times();
+    for (group, at) in [(b, 3), (a, 5), (a, 2), (b, 4)] {
+        replayed.replay_at = Some(at);
+        replayed.record_decision([group]);
+    }
+    replayed.replay_at = None;
+    replayed.replay_deferred();
+    assert_eq!(replayed.clock(), in_order.clock());
+    for group in [a, b] {
+        assert_eq!(replayed.key(group), in_order.key(group));
+    }
+}

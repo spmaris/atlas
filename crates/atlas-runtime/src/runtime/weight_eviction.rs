@@ -367,6 +367,25 @@ impl<A> WeightResidency<A> {
         self.eviction.routed_resident = resident;
     }
 
+    /// Decisions recorded so far under `DecayedFrequency`.
+    pub(super) const fn decision_clock(&self) -> u64 {
+        self.eviction.order.clock()
+    }
+
+    /// The decision deferred uses of the next protections replay at.
+    pub(super) const fn set_decision_time(&mut self, at: Option<u64>) {
+        self.eviction.order.replay_at = at;
+    }
+
+    /// Starts (`true`) or ends deferring use times; ending replays them.
+    pub(super) fn defer_use_times(&mut self, defer: bool) {
+        if defer {
+            self.eviction.order.defer_use_times();
+        } else {
+            self.eviction.order.replay_deferred();
+        }
+    }
+
     pub(super) fn clear_weight_protection(&mut self) {
         self.eviction.protected.clear();
     }

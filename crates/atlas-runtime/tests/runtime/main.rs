@@ -7,6 +7,7 @@ mod embedding_source;
 mod execution_context;
 mod forward_hyper_connection;
 mod forward_scored_routing;
+mod generation_prefill_lanes;
 mod generation_prompt;
 mod generation_synthetic;
 mod host_staging;

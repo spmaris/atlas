@@ -49,6 +49,11 @@ pub(super) struct EvictionOrder {
     /// are lazily dropped; victim choice falls back to a full scan.
     device: BTreeSet<(u64, WeightGroupId)>,
     host: BTreeSet<(u64, WeightGroupId)>,
+    /// While deferring: each group's key before its first deferred use and
+    /// the decisions its uses are replayed at.
+    deferred: Option<BTreeMap<WeightGroupId, (u64, Vec<u64>)>>,
+    /// The decision the next deferred uses are replayed at.
+    pub(super) replay_at: Option<u64>,
 }
 
 impl EvictionOrder {
@@ -98,16 +103,51 @@ impl EvictionOrder {
     }
 
     /// Decayed frequency: one decision used every group of `routed` once. A
-    /// decision with no routed group does not advance the clock.
+    /// decision with no routed group does not advance the clock. While uses
+    /// are deferred the keys still follow the decisions as they happen, and
+    /// each use is also kept for replay at `replay_at` (default: now).
     pub(super) fn record_decision(&mut self, routed: impl IntoIterator<Item = WeightGroupId>) {
         let mut routed = routed.into_iter().peekable();
         if routed.peek().is_none() {
             return;
         }
         self.clock = self.clock.saturating_add(1);
+        let now = self.clock;
+        let mut deferred = self.deferred.take();
         for group in routed {
-            let key = decayed_key_after_use(self.key(group), self.clock);
+            let old = self.key(group);
+            if let Some(deferred) = deferred.as_mut() {
+                let uses = &mut deferred.entry(group).or_insert((old, Vec::new())).1;
+                uses.push(self.replay_at.unwrap_or(now));
+            }
+            self.rekey(group, decayed_key_after_use(old, now));
+        }
+        self.deferred = deferred;
+    }
+
+    /// Starts keeping uses for `replay_deferred`.
+    pub(super) fn defer_use_times(&mut self) {
+        self.deferred.get_or_insert_with(BTreeMap::new);
+    }
+
+    /// Re-keys every group used since `defer_use_times` as if its uses had
+    /// been recorded at their replay decisions, in increasing order, so
+    /// decisions made out of order leave the keys they would have left in
+    /// order.
+    pub(super) fn replay_deferred(&mut self) {
+        for (group, (old, mut times)) in self.deferred.take().unwrap_or_default() {
+            times.sort_unstable();
+            let key = times
+                .iter()
+                .fold(old, |key, &now| decayed_key_after_use(key, now));
+            if let Some(&last) = times.last() {
+                self.clock = self.clock.max(last);
+            }
             self.rekey(group, key);
         }
+    }
+
+    pub(super) const fn clock(&self) -> u64 {
+        self.clock
     }
 }

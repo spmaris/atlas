@@ -14,8 +14,27 @@ impl crate::TokenExecution {
     where
         B: ModelBackend,
     {
+        self.route_and_execute_stage(
+            runtime,
+            (router_operation, routed_operation),
+            input,
+            super::routing_execution::RoutingStage::Whole,
+        )
+    }
+
+    /// `route_and_execute` for a `Whole` or `Resolve` stage.
+    pub(crate) fn route_and_execute_stage<B>(
+        &mut self,
+        runtime: &mut Runtime<B>,
+        (router_operation, routed_operation): (usize, usize),
+        input: ActivationId,
+        stage: super::routing_execution::RoutingStage,
+    ) -> Result<(RoutingDecision, SchedulerActionOutcome), RuntimeError>
+    where
+        B: ModelBackend,
+    {
         let decision =
-            match self.route_and_prepare(runtime, router_operation, routed_operation, input) {
+            match self.route_stage(runtime, (router_operation, routed_operation), input, stage) {
                 Ok(v) => v,
                 Err(e) => return Err(e),
             };

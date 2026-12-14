@@ -136,3 +136,39 @@ fn clearing_after_a_partial_take_returns_the_other_buffers_to_the_pool() {
     assert!(source.prefetch.in_flight.is_none());
     assert!(source.prefetch.take_group(group(2)).is_empty());
 }
+
+#[test]
+fn ending_retention_returns_every_held_batch_to_the_pool() {
+    let (_directory, index) = fixture();
+    let capacity = match read_of(&index) {
+        Ok((payload, _)) => payload.into_buffer().capacity(),
+        Err(error) => panic!("unexpected error: {error:?}"),
+    };
+    let (early_reply, early) = channel();
+    let (late_reply, late) = channel();
+    let mut source = PayloadSource {
+        checkpoint: Arc::clone(&index),
+        prefetch: PayloadPrefetch {
+            earlier: vec![InFlight::new(early, vec![(group(1), 1), (group(2), 1)], 2)],
+            in_flight: Some(InFlight::new(late, vec![(group(3), 1)], 1)),
+            ..PayloadPrefetch::default()
+        },
+        readers: PayloadReaders::new(Arc::clone(&index)),
+        pool: PayloadBufferPool::with_cap(10 * capacity),
+    };
+    source.retain_prefetch(true);
+    for position in 0..2 {
+        require_ok(early_reply.send((position, read_of(&index))));
+    }
+    require_ok(late_reply.send((0, read_of(&index))));
+    drop((early_reply, late_reply));
+    assert_eq!(source.prefetch.pending().count(), 3);
+    source.finish_prefetch();
+    assert_eq!(source.prefetch.pending().count(), 3);
+    assert_eq!(present(&source.prefetch.take_group(group(2))), vec![true]);
+    source.retain_prefetch(false);
+    assert_eq!(source.prefetch.pending().count(), 0);
+    assert!(source.prefetch.earlier.is_empty());
+    assert!(source.prefetch.in_flight.is_none());
+    assert_eq!(source.pool.bytes(), 2 * capacity);
+}

@@ -46,12 +46,14 @@ use self::views::weight_view_1d;
 mod final_normalization;
 mod forward_plan;
 mod generation;
+mod language_model_head;
 pub(crate) use self::generation::HeldCaches;
 use self::generation::LayerCaches;
 pub use self::generation::{
     PROMPT_CHUNK_ROWS, generation_kv_bytes, generation_kv_geometries, generation_state_bytes,
     qwen4_draft_bytes, qwen4_streams_bytes, sequence_reuse_bytes,
 };
+mod prefill_batch;
 mod residual;
 mod token_forward;
 mod token_window;
