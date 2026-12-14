@@ -7,8 +7,10 @@ use super::qwen4_draft::cases::{PROMPT, draft_fixture};
 use super::qwen4_reuse::runtime;
 #[path = "../runtime/qwen4_draft_gen_cases.rs"]
 mod gen_cases;
+use atlas_runtime::DraftPolicy;
 use gen_cases::{
-    Turn, check, check_split_undo, conversation, filler, mixed, plain_picks, right, wrong,
+    Turn, check, check_at, check_split_undo, conversation, conversation_at, deep, filler, mixed,
+    mixed_one, mixed_two, plain_picks, right, wrong,
 };
 
 #[test]
@@ -39,8 +41,49 @@ fn rocm_split_walks_undo_to_any_kept_row() {
     for hidden in [8, 32] {
         let f = draft_fixture(hidden);
         let make = || runtime(&f.root, Summation::Sequential);
-        for rows in [2, 4] {
+        for rows in [2, 3, 4] {
             check_split_undo(&make, rows);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs ROCm"]
+fn rocm_chained_drafting_equals_plain_generation() {
+    for hidden in [8, 32] {
+        let f = draft_fixture(hidden);
+        let make = || runtime(&f.root, Summation::Sequential).with_prompt_chunk(3);
+        let long = filler(5, 11);
+        let turns = [Turn::new(&PROMPT, 14), Turn::new(&long, 13)];
+        for depth in 2..=3 {
+            let hooks = [
+                right as _,
+                wrong as _,
+                mixed as _,
+                mixed_one as _,
+                mixed_two as _,
+            ];
+            for hook in std::iter::once(None).chain(hooks.map(Some)) {
+                let _ = check_at(&make, &turns, false, deep(depth), hook);
+            }
+            for p_min in [0.3, 2.0] {
+                let policy = DraftPolicy {
+                    tau: 0.0,
+                    p_min,
+                    depth,
+                };
+                let _ = check_at(&make, &turns, false, policy, None);
+            }
+            for hook in [right, wrong, mixed] {
+                let _ = conversation_at(&make, hook, (None, None), deep(depth));
+            }
+            let picks = plain_picks(&mut make(), &filler(1, 9), 7);
+            for stop in &picks[1..4] {
+                let _ = conversation_at(&make, right, (Some(*stop), None), deep(depth));
+            }
+            for limit in 1..=4 {
+                let _ = conversation_at(&make, right, (None, Some(limit)), deep(depth));
+            }
         }
     }
 }

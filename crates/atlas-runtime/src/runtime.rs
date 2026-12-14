@@ -147,6 +147,8 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     draft: Option<qwen4::DraftNorms<B::Allocation>>,
     draft_hook: Option<crate::DraftHook>,
     draft_stats: Option<crate::DraftStats>,
+    /// Wall nanoseconds of each decode-loop walk of the last drafting generation.
+    draft_walks: Vec<u64>,
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
@@ -235,6 +237,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             draft: None,
             draft_hook: None,
             draft_stats: None,
+            draft_walks: Vec::new(),
             prompt_chunk: forward::PROMPT_CHUNK_ROWS,
         })
     }

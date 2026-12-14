@@ -144,13 +144,14 @@ impl<B: ModelBackend> Runtime<B> {
         steps: &mut Vec<GenerationStep>,
     ) -> Result<(GenerationStopReason, u64), (u64, RuntimeError)> {
         self.draft_stats = None;
+        self.draft_walks.clear();
         let greedy = matches!(request.selection(), crate::TokenSelection::Greedy);
-        if let Some(tau) = request.draft_tau()
+        if let Some(policy) = request.draft_policy()
             && greedy
             && self.qwen4_draft_enabled()
         {
             let output = (tokens, steps);
-            return self.qwen4_draft_loop(request, observer, held, reused, output, tau);
+            return self.qwen4_draft_loop(request, observer, held, reused, output, policy);
         }
         let (last, earlier) = match request.prompt().split_last() {
             Some(value) => value,

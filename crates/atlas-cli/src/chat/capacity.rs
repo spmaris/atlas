@@ -196,18 +196,19 @@ pub fn available_host_bytes() -> Result<u64, CliError> {
     }
 }
 
-/// `budget` with the bytes a drafting generation holds besides its state
-/// moved from the weight store to the KV store when `draft`.
+/// `budget` with the bytes a drafting generation of up to `depth` drafted
+/// rows per walk holds besides its state moved from the weight store to the
+/// KV store; unchanged without drafting (`None`).
 pub fn with_draft(
     plan: &ModelPlan,
     rows: u64,
     budget: Budget,
-    draft: bool,
+    depth: Option<u32>,
 ) -> Result<Budget, CliError> {
-    if !draft {
+    let Some(depth) = depth else {
         return Ok(budget);
-    }
-    let extra = qwen4_draft_bytes(plan, rows).map_err(|_| CliError::BudgetOverflow {
+    };
+    let extra = qwen4_draft_bytes(plan, rows, depth).map_err(|_| CliError::BudgetOverflow {
         quantity: "draft bytes",
     })?;
     let Some(device_weight_bytes) = budget.device_weight_bytes.checked_sub(extra) else {

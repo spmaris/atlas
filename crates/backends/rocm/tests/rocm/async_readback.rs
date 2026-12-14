@@ -147,3 +147,96 @@ fn rocm_greedy_rows_equal_the_host_pick() {
         }
     );
 }
+
+#[test]
+#[ignore = "requires accessible ROCm ordinal and /dev/kfd"]
+fn rocm_top1_rows_equal_the_host_pick_and_the_probability_is_close() {
+    let mut b = open();
+    let nan = f32::from_bits(0x7fc0_0001);
+    let n = 248_320_usize;
+    let mut seed = 0x9e37_79b9_u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / (1_u32 << 24) as f32
+    };
+    let random: Vec<f32> = (0..n).map(|_| next() * 24.0 - 12.0).collect();
+    let peaked: Vec<f32> = (0..n)
+        .map(|i| {
+            if i == 123_456 {
+                30.0
+            } else {
+                next() * 4.0 - 2.0
+            }
+        })
+        .collect();
+    let mut tied = vec![-1.0_f32; n];
+    tied[247_000] = 5.0;
+    tied[1_024] = 5.0;
+    tied[n - 1] = 5.0;
+    let mut zeros = vec![-1.0_f32; n];
+    zeros[7] = -0.0;
+    zeros[200_000] = 0.0;
+    zeros[9] = 0.0;
+    let mut bad = random.clone();
+    bad[2_048] = f32::INFINITY;
+    bad[1_500] = nan;
+    bad[200_900] = f32::NEG_INFINITY;
+    let mut infinite = random.clone();
+    infinite[77_777] = f32::INFINITY;
+    let rows = [random, peaked, tied, zeros, bad, infinite];
+    let flat: Vec<f32> = rows.concat();
+    let y = upload(&mut b, &bytes(&flat));
+    ok(b.wait());
+    let view = ok(DeviceAllocationView::new(&y, 0, flat.len() as u64 * 4));
+    let tops = ok(b.top1_rows(view, n, rows.len()));
+    let expected: Vec<(GreedyPick, f32)> = rows.iter().map(|r| pick_top1(r).unwrap()).collect();
+    for (row, (got, want)) in tops.iter().zip(&expected).enumerate() {
+        assert_eq!(got.0, want.0, "row {row}: pick");
+        let difference = |value: f32, reference: f64| {
+            if reference == 0.0 {
+                f64::from(value.abs())
+            } else {
+                (f64::from(value) - reference).abs() / reference
+            }
+        };
+        // The host's sequential F32 sum of 248320 terms is the noisier side, so the device is
+        // also held to a sum in double.
+        let exact = match got.0 {
+            GreedyPick::Token(index) => {
+                let top = rows[row][index as usize];
+                1.0 / rows[row]
+                    .iter()
+                    .map(|v| f64::from((v - top).exp()))
+                    .sum::<f64>()
+            }
+            GreedyPick::NonFinite { .. } => 0.0,
+        };
+        let (to_host, to_exact) = (
+            difference(got.1, f64::from(want.1)),
+            difference(got.1, exact),
+        );
+        println!(
+            "row {row}: {:?} device {:e} host {:e} relative difference {to_host:e}, to the double sum {to_exact:e}",
+            got.0, got.1, want.1
+        );
+        assert!(to_exact < 1e-6, "row {row}: probability {to_exact}");
+        assert!(to_host < 5e-3, "row {row}: probability {to_host}");
+    }
+    assert_eq!(tops[2].0, GreedyPick::Token(1_024));
+    assert_eq!(tops[3].0, GreedyPick::Token(7));
+    assert_eq!(
+        tops[4].0,
+        GreedyPick::NonFinite {
+            index: 1_500,
+            bits: nan.to_bits()
+        }
+    );
+    assert_eq!(
+        tops[5].0,
+        GreedyPick::NonFinite {
+            index: 77_777,
+            bits: f32::INFINITY.to_bits()
+        }
+    );
+    assert_eq!(tops[4].1, 0.0);
+}

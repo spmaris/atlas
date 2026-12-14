@@ -10,7 +10,8 @@ pub struct GenerationRequest {
     max_generated_tokens: u64,
     stop_token: Option<TokenId>,
     selection: TokenSelection,
-    draft_tau: Option<u32>,
+    /// The draft policy's `tau` and `p_min` bits and its depth.
+    draft: Option<(u32, u32, u32)>,
 }
 
 impl GenerationRequest {
@@ -28,7 +29,7 @@ impl GenerationRequest {
             max_generated_tokens,
             stop_token: None,
             selection: TokenSelection::Greedy,
-            draft_tau: None,
+            draft: None,
         }
     }
 
@@ -45,7 +46,7 @@ impl GenerationRequest {
             max_generated_tokens,
             stop_token: None,
             selection: TokenSelection::Greedy,
-            draft_tau: None,
+            draft: None,
         }
     }
 
@@ -65,15 +66,40 @@ impl GenerationRequest {
     /// draft a second row whenever the head's top token has at least
     /// probability `tau`. The steps stay those of plain greedy generation.
     #[must_use]
-    pub const fn with_draft(mut self, tau: f32) -> Self {
-        self.draft_tau = Some(tau.to_bits());
+    pub const fn with_draft(self, tau: f32) -> Self {
+        self.with_draft_policy(DraftPolicy::new(tau))
+    }
+
+    /// `with_draft` with up to `policy.depth` drafted rows per walk, each
+    /// drafted from the head's own streams for the row before it; the depth
+    /// is clamped to `1..=MAX_DRAFT_DEPTH`.
+    #[must_use]
+    pub const fn with_draft_policy(mut self, policy: DraftPolicy) -> Self {
+        let depth = match policy.depth {
+            0 => 1,
+            depth if depth > MAX_DRAFT_DEPTH => MAX_DRAFT_DEPTH,
+            depth => depth,
+        };
+        self.draft = Some((policy.tau.to_bits(), policy.p_min.to_bits(), depth));
         self
     }
 
     #[must_use]
     pub const fn draft_tau(&self) -> Option<f32> {
-        match self.draft_tau {
-            Some(bits) => Some(f32::from_bits(bits)),
+        match self.draft {
+            Some((tau, _, _)) => Some(f32::from_bits(tau)),
+            None => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn draft_policy(&self) -> Option<DraftPolicy> {
+        match self.draft {
+            Some((tau, p_min, depth)) => Some(DraftPolicy {
+                tau: f32::from_bits(tau),
+                p_min: f32::from_bits(p_min),
+                depth,
+            }),
             None => None,
         }
     }
@@ -132,12 +158,38 @@ pub trait GenerationObserver {
 /// position and the head's top token, the token to draft, if any.
 pub type DraftHook = fn(u64, Option<TokenId>) -> Option<TokenId>;
 
+/// The most drafted rows one walk carries.
+pub const MAX_DRAFT_DEPTH: u32 = 3;
+const DEPTH: usize = MAX_DRAFT_DEPTH as usize;
+
+/// How a drafting generation drafts: the first drafted row of a walk needs
+/// the head's top probability to reach `tau`, every further one `p_min`, and
+/// a walk carries at most `depth` drafted rows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DraftPolicy {
+    pub tau: f32,
+    pub p_min: f32,
+    pub depth: u32,
+}
+
+impl DraftPolicy {
+    /// One drafted row per walk at threshold `tau`.
+    #[must_use]
+    pub const fn new(tau: f32) -> Self {
+        Self {
+            tau,
+            p_min: 0.0,
+            depth: 1,
+        }
+    }
+}
+
 /// What drafting did over one generation.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DraftStats {
-    /// Steps that walked a drafted second row.
+    /// Drafted rows walked.
     pub drafted: u64,
-    /// Drafted rows whose token was the trunk's pick.
+    /// Drafted rows whose token was the trunk's pick and that were emitted.
     pub accepted: u64,
     /// Drafted rows undone: rejected, or the generation stopped before them.
     pub rollbacks: u64,
@@ -146,6 +198,39 @@ pub struct DraftStats {
     /// Draft head calls and their wall time, prompt rows included.
     pub head_calls: u64,
     pub head_nanoseconds: u128,
+    /// Trunk walks by how many drafted rows they carried, from none.
+    pub walks_by_drafts: [u64; DEPTH + 1],
+    /// Drafted and accepted rows by their place in the walk, from the first.
+    pub drafted_by_depth: [u64; DEPTH],
+    pub accepted_by_depth: [u64; DEPTH],
+    /// Trunk walks by how many steps they emitted, from none.
+    pub walks_by_emitted: [u64; DEPTH + 2],
+}
+
+impl DraftStats {
+    /// Adds `other`'s counts to these.
+    pub fn add(&mut self, other: &Self) {
+        self.drafted += other.drafted;
+        self.accepted += other.accepted;
+        self.rollbacks += other.rollbacks;
+        self.trunk_walks += other.trunk_walks;
+        self.head_calls += other.head_calls;
+        self.head_nanoseconds += other.head_nanoseconds;
+        let pairs = [
+            (&mut self.walks_by_drafts[..], &other.walks_by_drafts[..]),
+            (&mut self.drafted_by_depth[..], &other.drafted_by_depth[..]),
+            (
+                &mut self.accepted_by_depth[..],
+                &other.accepted_by_depth[..],
+            ),
+            (&mut self.walks_by_emitted[..], &other.walks_by_emitted[..]),
+        ];
+        for (sum, add) in pairs {
+            for (sum, add) in sum.iter_mut().zip(add) {
+                *sum += add;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

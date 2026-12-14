@@ -9,7 +9,7 @@ use super::qwen4_draft_gen_cases::{
 };
 use super::qwen4_synthetic::{BIG, Rt, runtime};
 
-fn make(root: &std::path::Path, chunk: u64) -> impl Fn() -> Rt + '_ {
+pub(super) fn make(root: &std::path::Path, chunk: u64) -> impl Fn() -> Rt + '_ {
     move || {
         runtime(root, BIG, ReferenceFaultPlan::new())
             .0
@@ -17,17 +17,11 @@ fn make(root: &std::path::Path, chunk: u64) -> impl Fn() -> Rt + '_ {
     }
 }
 
-fn total(stats: &[DraftStats]) -> DraftStats {
-    stats
-        .iter()
-        .fold(DraftStats::default(), |sum, s| DraftStats {
-            drafted: sum.drafted + s.drafted,
-            accepted: sum.accepted + s.accepted,
-            rollbacks: sum.rollbacks + s.rollbacks,
-            trunk_walks: sum.trunk_walks + s.trunk_walks,
-            head_calls: sum.head_calls + s.head_calls,
-            head_nanoseconds: sum.head_nanoseconds + s.head_nanoseconds,
-        })
+pub(super) fn total(stats: &[DraftStats]) -> DraftStats {
+    stats.iter().fold(DraftStats::default(), |mut sum, s| {
+        sum.add(s);
+        sum
+    })
 }
 
 #[test]
@@ -97,7 +91,7 @@ fn a_stop_on_the_first_row_of_a_drafted_walk_undoes_the_second() {
 #[test]
 fn split_walks_undo_to_any_kept_row() {
     let f = draft_fixture(8);
-    for rows in [2, 4] {
+    for rows in [2, 3, 4] {
         check_split_undo(&make(&f.root, 1), rows);
     }
 }

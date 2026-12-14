@@ -30,6 +30,7 @@ mod rows;
 mod rows_calls;
 mod rows_tail;
 mod split;
+mod split_tail;
 mod state;
 mod streams;
 mod walk;

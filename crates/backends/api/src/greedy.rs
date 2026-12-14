@@ -24,3 +24,18 @@ pub fn pick_greedy(row: &[f32]) -> Option<GreedyPick> {
     }
     best.map(|(index, _)| GreedyPick::Token(index as u64))
 }
+
+/// The pick of `row` on the host with, for a token, its softmax probability
+/// `1 / sum(exp(v - top))` in F32 (zero for a non-finite pick); `None` for an
+/// empty row.
+pub fn pick_top1(row: &[f32]) -> Option<(GreedyPick, f32)> {
+    match pick_greedy(row) {
+        Some(GreedyPick::Token(index)) => {
+            let top = *row.get(usize::try_from(index).ok()?)?;
+            let sum: f32 = row.iter().map(|v| (v - top).exp()).sum();
+            Some((GreedyPick::Token(index), 1.0 / sum))
+        }
+        Some(pick) => Some((pick, 0.0)),
+        None => None,
+    }
+}

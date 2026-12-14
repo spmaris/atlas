@@ -1,4 +1,6 @@
-use crate::{BackendError, DeviceAllocationView, DeviceMemoryBackend, GreedyPick, pick_greedy};
+use crate::{
+    BackendError, DeviceAllocationView, DeviceMemoryBackend, GreedyPick, pick_greedy, pick_top1,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AsyncReadbackOperation {
@@ -77,6 +79,26 @@ pub trait AsyncF32ReadbackBackend: DeviceMemoryBackend {
         let all = self.finish_read_f32_rows(pending, count, vocabulary)?;
         all.iter()
             .map(|row| pick_greedy(row).ok_or(BackendError::AsyncReadbackTicket))
+            .collect()
+    }
+
+    /// Like `greedy_rows`, with each token pick's softmax probability
+    /// `1 / sum(exp(v - top))` in F32 (zero for a non-finite pick). This reads
+    /// the logits back; a backend may reduce on the device, summing in another
+    /// order.
+    fn top1_rows(
+        &mut self,
+        logits: DeviceAllocationView<'_, Self::Allocation>,
+        vocabulary: usize,
+        rows: usize,
+    ) -> Result<Vec<(GreedyPick, f32)>, BackendError> {
+        let count = vocabulary
+            .checked_mul(rows)
+            .ok_or(BackendError::AsyncReadbackTicket)?;
+        let pending = self.begin_read_f32(logits, count)?;
+        let all = self.finish_read_f32_rows(pending, count, vocabulary)?;
+        all.iter()
+            .map(|row| pick_top1(row).ok_or(BackendError::AsyncReadbackTicket))
             .collect()
     }
 }

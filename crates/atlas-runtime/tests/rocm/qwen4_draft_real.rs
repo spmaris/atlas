@@ -206,3 +206,58 @@ fn qwen4_rocm_real_draft_head_follows_the_trunk() {
     ok(rt.release_qwen4_streams(streams));
     assert!(hits * 10 > steps * 6, "acceptance {hits}/{steps}");
 }
+
+#[test]
+#[ignore = "needs ROCm, the stock pack and reference rows; release"]
+fn qwen4_rocm_real_draft_top_equals_the_host_top1_of_the_logits() {
+    let Ok(reference) = std::env::var("ATLAS_QWEN4_DRAFT_REF") else {
+        return;
+    };
+    let _device = DEVICE.lock().unwrap_or_else(PoisonError::into_inner);
+    let pack: PathBuf = root("ATLAS_QWEN4_STOCK_ROOT", "Qwen4-35B-A3B-q4d8");
+    let mut rt = runtime(&pack, atlas_core::Summation::Parallel);
+    ok(rt.enable_qwen4_draft());
+    let prompts = prompts(Path::new(&reference));
+    let prompt = ok(prompts.iter().min_by_key(|p| p.want.len()).ok_or("prompts"));
+    let rows = prompt.want.len().min(32);
+    let width = prompt.hidden.len() / prompt.want.len();
+    let mut logits_state = ok(rt.new_qwen4_state(rows as u64));
+    let mut top_state = ok(rt.new_qwen4_state(rows as u64));
+    let mut worst = 0.0_f64;
+    for row in 0..rows {
+        let values = &prompt.hidden[row * width..(row + 1) * width];
+        let token = TokenId::new(prompt.ids[row + 1]);
+        let a = ok(rt.upload_qwen4_hidden(values, &mut logits_state));
+        let b = ok(rt.upload_qwen4_hidden(values, &mut top_state));
+        let logits = ok(rt.run_qwen4_draft_rows(vec![(a, token)], &mut logits_state));
+        let host = ok(draft_top1(&logits).ok_or("finite logits"));
+        let (device, _) =
+            ok(rt.run_qwen4_draft_top(vec![(b, token)], &mut top_state, (true, false)));
+        let device = ok(device.ok_or("finite top"));
+        assert_eq!(device.0, host.0, "row {row}: token");
+        let relative = f64::from((device.1 - host.1).abs() / host.1);
+        println!(
+            "row {row}: token {} device p {:e} host p {:e} relative difference {relative:e}",
+            host.0.value(),
+            device.1,
+            host.1
+        );
+        assert!(relative < 5e-3, "row {row}: probability {relative}");
+        // The device sums the F32 terms in F64, so it must sit far closer to
+        // that sum than to the host's sequential F32 one.
+        let top = logits[usize::try_from(host.0.value()).unwrap_or(usize::MAX)];
+        let sum: f64 = logits
+            .iter()
+            .map(|value| f64::from((value - top).exp()))
+            .sum();
+        let exact = ((f64::from(device.1) - 1.0 / sum) * sum).abs();
+        assert!(exact < 1e-6, "row {row}: probability against F64 {exact}");
+        worst = worst.max(relative);
+    }
+    println!(
+        "{}: {rows} rows, worst relative difference {worst:e}",
+        prompt.name
+    );
+    ok(rt.release_qwen4_state(logits_state));
+    ok(rt.release_qwen4_state(top_state));
+}

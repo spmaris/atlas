@@ -64,6 +64,7 @@ impl<B: ModelBackend> Runtime<B> {
         let mut wanted = match head {
             Picked::Logits(logits) => logits.into_iter(),
             Picked::Picks(picks) => return Ok(Picked::Picks(picks)),
+            Picked::Tops(tops) => return Ok(Picked::Tops(tops)),
         };
         let logits: Vec<Vec<f32>> = rows
             .iter()

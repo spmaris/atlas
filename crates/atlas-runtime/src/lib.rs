@@ -45,8 +45,8 @@ pub use error::{
     RuntimeError, SchedulerError,
 };
 pub use generation::{
-    DraftHook, DraftStats, GenerationControl, GenerationObserver, GenerationOutcome,
-    GenerationRequest, GenerationStep, GenerationStopReason, logits_digest,
+    DraftHook, DraftPolicy, DraftStats, GenerationControl, GenerationObserver, GenerationOutcome,
+    GenerationRequest, GenerationStep, GenerationStopReason, MAX_DRAFT_DEPTH, logits_digest,
 };
 pub use host_store::{HostStore, HostStoreCapacity, HostTensorBuffer, HostWeightGroup};
 pub use kv_cache_store::{

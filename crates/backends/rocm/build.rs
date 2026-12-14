@@ -33,6 +33,7 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_indexer.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_row_gather.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_argmax_rows.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_top1_rows.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_common.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_tiled.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_parallel.h".to_owned(),
@@ -101,6 +102,7 @@ fn main() {
         .file("native/atlas_indexer.hip")
         .file("native/atlas_row_gather.hip")
         .file("native/atlas_argmax_rows.hip")
+        .file("native/atlas_top1_rows.hip")
         .file("native/atlas_qwen4_linear.hip")
         .file("native/atlas_qwen4_linear_routed.hip")
         .file("native/atlas_qwen4_linear_rows.hip")

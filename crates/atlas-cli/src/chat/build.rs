@@ -75,8 +75,8 @@ pub struct Target<'a> {
     pub context_rows: u64,
     /// Keep the sequence state between generations (chat) or not (bench).
     pub reuse: bool,
-    /// Draft with the multi-token-prediction head at this threshold.
-    pub draft: Option<f32>,
+    /// Draft with the multi-token-prediction head by this policy.
+    pub draft: Option<atlas_runtime::DraftPolicy>,
 }
 
 pub struct DeviceReport {
@@ -163,7 +163,7 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
     device_capacity: RuntimeDeviceCapacity,
     memory: B,
     summation: Summation,
-    (reuse, rows, draft): (Option<u64>, u64, Option<f32>),
+    (reuse, rows, draft): (Option<u64>, u64, Option<atlas_runtime::DraftPolicy>),
     device: &DeviceReport,
     mode: Mode<'_, '_>,
 ) -> Result<(), CliError> {
@@ -225,7 +225,7 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
     let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| match runtime
         .generate_observed(
             match draft {
-                Some(tau) => request.with_draft(tau),
+                Some(policy) => request.with_draft_policy(policy),
                 None => request,
             },
             &mut SinkObserver { sink },
@@ -281,7 +281,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         summation: summation_of(args.parallel_sum),
         context_rows,
         reuse: true,
-        draft: draft_of(args.mtp_draft, args.mtp_tau),
+        draft: draft_of(args.mtp_draft, args.mtp_tau, args.mtp_depth, args.mtp_p_min),
     };
     run_target(&target, &mut |generate, device, _preload, _resident| {
         super::drive(&settings, &tokenizer, generate, device.backend)
@@ -339,8 +339,12 @@ fn run_mode(target: &Target<'_>, mode: Mode<'_, '_>) -> Result<(), CliError> {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
-            let budget =
-                capacity::with_draft(&plan, target.context_rows, budget, target.draft.is_some())?;
+            let budget = capacity::with_draft(
+                &plan,
+                target.context_rows,
+                budget,
+                target.draft.map(|d| d.depth),
+            )?;
             let capacity = match device_capacity(budget) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
@@ -413,7 +417,12 @@ fn run_rocm(
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let budget = capacity::with_draft(&plan, target.context_rows, budget, target.draft.is_some())?;
+    let budget = capacity::with_draft(
+        &plan,
+        target.context_rows,
+        budget,
+        target.draft.map(|d| d.depth),
+    )?;
     let capacity = match device_capacity(budget) {
         Ok(value) => value,
         Err(error) => return Err(error),

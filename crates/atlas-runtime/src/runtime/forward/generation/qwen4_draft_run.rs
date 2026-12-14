@@ -1,6 +1,6 @@
 use super::*;
 use crate::runtime::qwen4::{Held, Qwen4Hidden, Qwen4Split};
-use crate::{DraftHook, DraftStats, TokenSampler, draft_top1};
+use crate::{DraftHook, DraftPolicy, DraftStats, TokenSampler};
 
 /// One drafting generation's moving parts.
 struct Turn<'a, A> {
@@ -11,8 +11,18 @@ struct Turn<'a, A> {
     steps: &'a mut Vec<GenerationStep>,
     split: &'a mut Qwen4Split<A>,
     stats: DraftStats,
-    tau: f32,
+    policy: DraftPolicy,
     hook: Option<DraftHook>,
+    /// The last head call's kept streams with the head position after it.
+    bundle: Option<(u64, Qwen4Hidden<A>)>,
+}
+
+impl<A> Turn<'_, A> {
+    /// The head flags of a call on committed rows: the top probability when
+    /// a threshold gates the first draft, and the streams when drafts chain.
+    fn committed(&self) -> (bool, bool) {
+        (self.policy.tau > 0.0, self.policy.depth > 1)
+    }
 }
 
 type Looped = Result<(GenerationStopReason, u64), (u64, RuntimeError)>;
@@ -59,9 +69,18 @@ impl<B: ModelBackend> Runtime<B> {
         self.draft_stats
     }
 
+    /// The wall time of each trunk walk of the last drafting generation: the
+    /// chained head calls before it, the trunk walk, and the head call on its
+    /// emitted rows.
+    #[must_use]
+    pub fn qwen4_draft_walk_nanoseconds(&self) -> &[u64] {
+        &self.draft_walks
+    }
+
     /// `qwen4_loop` with the draft head: each step may walk the head's guess
-    /// for the next token as a second row and keep it when the trunk picks
-    /// that token. Every step is the one plain greedy generation emits.
+    /// for the next token, and up to `policy.depth` chained guesses, as rows
+    /// after the trunk's and keep each while the trunk picks its token.
+    /// Every step is the one plain greedy generation emits.
     pub(super) fn qwen4_draft_loop(
         &mut self,
         request: &GenerationRequest,
@@ -69,10 +88,11 @@ impl<B: ModelBackend> Runtime<B> {
         held: &mut Held<B::Allocation>,
         reused: u64,
         output: (&mut Vec<TokenId>, &mut Vec<GenerationStep>),
-        tau: f32,
+        policy: DraftPolicy,
     ) -> Looped {
+        let slots = usize::try_from(policy.depth).unwrap_or(1).max(1);
         let mut split = self
-            .new_qwen4_split(&mut held.state, 1)
+            .new_qwen4_split(&mut held.state, slots)
             .map_err(|error| (reused, error))?;
         let mut turn = Turn {
             request,
@@ -82,10 +102,14 @@ impl<B: ModelBackend> Runtime<B> {
             steps: output.1,
             split: &mut split,
             stats: DraftStats::default(),
-            tau,
+            policy,
             hook: self.draft_hook,
+            bundle: None,
         };
         let looped = self.qwen4_draft_turn(&mut turn, reused);
+        if let Some((_, streams)) = turn.bundle.take() {
+            turn.held.state.recycle_hidden(streams);
+        }
         let stats = turn.stats;
         let position = turn.held.state.position();
         self.draft_stats = Some(stats);
@@ -96,26 +120,106 @@ impl<B: ModelBackend> Runtime<B> {
         }
     }
 
+    /// The draft head on `rows` with `flags` (probability, keep): its top
+    /// token, the kept streams replacing the turn's.
     fn qwen4_draft_head(
         &mut self,
         turn: &mut Turn<'_, B::Allocation>,
         rows: Vec<(Qwen4Hidden<B::Allocation>, TokenId)>,
+        flags: (bool, bool),
     ) -> Result<Option<(TokenId, f32)>, (u64, RuntimeError)> {
         let started = Instant::now();
         let state = &mut turn.held.state;
-        // Without a threshold only the top token matters, picked on the device.
-        let top = match turn.tau > 0.0 {
-            true => self
-                .run_qwen4_draft_rows(rows, state)
-                .map(|logits| draft_top1(&logits)),
-            false => self
-                .run_qwen4_draft_pick(rows, state)
-                .map(|token| token.map(|token| (token, 1.0))),
-        };
-        let top = top.map_err(|error| (state.position(), error))?;
+        if let Some((_, streams)) = turn.bundle.take() {
+            state.recycle_hidden(streams);
+        }
+        let (top, streams) = self
+            .run_qwen4_draft_top(rows, state, flags)
+            .map_err(|error| (state.position(), error))?;
         turn.stats.head_calls += 1;
         turn.stats.head_nanoseconds += started.elapsed().as_nanos();
+        match (streams, state.draft_position()) {
+            (Some(streams), Some(seat)) => turn.bundle = Some((seat, streams)),
+            (Some(streams), None) => state.recycle_hidden(streams),
+            (None, _) => {}
+        }
         Ok(top)
+    }
+
+    /// The rows to draft after the trunk's row at `at`, at most `most`: the
+    /// first from the head's guess `top` (gated by `tau`), each further one
+    /// from a head call on the streams the head kept for the row before it
+    /// (gated by `p_min`); the first that fails ends the chain. The head's
+    /// position goes back to where it stood, so it reads only committed rows.
+    fn qwen4_draft_chain(
+        &mut self,
+        turn: &mut Turn<'_, B::Allocation>,
+        top: Option<(TokenId, f32)>,
+        at: u64,
+        most: usize,
+    ) -> Result<Vec<TokenId>, (u64, RuntimeError)> {
+        let (mut drafts, mut top) = (Vec::new(), top);
+        let seat = turn.held.state.draft_position();
+        let (mut chained, mut failed) = (false, None);
+        while drafts.len() < most {
+            let floor = match drafts.is_empty() {
+                true => turn.policy.tau,
+                false => turn.policy.p_min,
+            };
+            let proposed = match turn.hook {
+                Some(hook) => hook(at + drafts.len() as u64, top.map(|(token, _)| token)),
+                None => top
+                    .filter(|(_, probability)| *probability >= floor)
+                    .map(|(token, _)| token),
+            };
+            let Some(token) = proposed else { break };
+            drafts.push(token);
+            if drafts.len() == most {
+                break;
+            }
+            let streams = match turn.bundle.take() {
+                Some((from, streams)) if Some(from) == turn.held.state.draft_position() => streams,
+                Some((_, streams)) => {
+                    turn.held.state.recycle_hidden(streams);
+                    break;
+                }
+                None => break,
+            };
+            if !chained
+                && let Err(error) = self.save_split_tails(&mut turn.held.state, turn.split, most)
+            {
+                turn.held.state.recycle_hidden(streams);
+                failed = Some((turn.held.state.position(), error));
+                break;
+            }
+            chained = true;
+            let flags = (turn.policy.p_min > 0.0, drafts.len() + 1 < most);
+            match self.qwen4_draft_head(turn, vec![(streams, token)], flags) {
+                Ok(next) => top = next,
+                Err(error) => {
+                    failed = Some(error);
+                    break;
+                }
+            }
+        }
+        if chained {
+            if let Some((_, streams)) = turn.bundle.take() {
+                turn.held.state.recycle_hidden(streams);
+            }
+            let state = &mut turn.held.state;
+            if let (Some(seat), Some(end)) = (seat, state.draft_position()) {
+                state.seat_draft(seat);
+                // The chained rows wrote the head's indexer tail past `seat`.
+                let undone = self.restore_split_tails(state, turn.split, (end, end - seat));
+                if let (Err(error), None) = (undone, &failed) {
+                    failed = Some((state.position(), error));
+                }
+            }
+        }
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(drafts),
+        }
     }
 
     fn qwen4_draft_turn(&mut self, turn: &mut Turn<'_, B::Allocation>, reused: u64) -> Looped {
@@ -146,7 +250,8 @@ impl<B: ModelBackend> Runtime<B> {
                     .get(start + 1..start + 1 + run.len())
                     .ok_or((position, RuntimeError::ForwardContract))?;
                 let rows = hidden.into_iter().zip(next.iter().copied()).collect();
-                draft = self.qwen4_draft_head(turn, rows)?;
+                let flags = turn.committed();
+                draft = self.qwen4_draft_head(turn, rows, flags)?;
             }
             if taken < rows.len() {
                 return Ok((
@@ -171,19 +276,21 @@ impl<B: ModelBackend> Runtime<B> {
         let mut sampler = TokenSampler::new(request.selection());
         let mut input = *last;
         let mut at = first;
+        self.draft_walks.clear();
         while at < end {
-            let proposed = match turn.hook {
-                Some(hook) => hook(at, draft.map(|(token, _)| token)),
-                None => draft
-                    .filter(|(_, probability)| *probability >= turn.tau)
-                    .map(|(token, _)| token),
-            };
+            let walk_started = Instant::now();
+            // A marking step walks alone; a walk stays within the context and the token limit.
             let marking = at == first && turn.held.mark.is_some();
-            let room = at + 2 <= turn.held.state.context_capacity() && end - at >= 2;
-            let next = match proposed.filter(|_| room && !marking) {
-                Some(guess) => self.qwen4_draft_pair(turn, &mut sampler, (input, guess), end)?,
-                None => self.qwen4_draft_single(turn, &mut sampler, input, (first, end))?,
+            let room = turn.held.state.context_capacity().min(end);
+            let most = match marking {
+                true => 0,
+                false => usize::try_from(room.saturating_sub(at + 1))
+                    .unwrap_or(usize::MAX)
+                    .min(usize::try_from(turn.policy.depth).unwrap_or(1)),
             };
+            let drafts = self.qwen4_draft_chain(turn, draft, at, most)?;
+            let next = self.qwen4_draft_step(turn, &mut sampler, input, &drafts, (first, end))?;
+            self.draft_walks.push(nanoseconds(walk_started.elapsed()));
             match next {
                 Next::Stop(reason) => return Ok((reason, prompt_nanoseconds)),
                 Next::Continue(token, guess) => {

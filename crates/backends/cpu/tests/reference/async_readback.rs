@@ -78,3 +78,41 @@ fn greedy_rows_pick_the_lowest_maximum_and_the_lowest_non_finite_index() {
     assert!(b.greedy_rows(view(), 5, 7).is_err());
     assert!(b.greedy_rows(view(), 0, 6).is_err());
 }
+
+#[test]
+fn top1_rows_pick_like_greedy_rows_with_the_softmax_probability_of_the_host_sum() {
+    let mut b = ReferenceDeviceMemory::new();
+    let nan = f32::from_bits(0x7fc0_0001);
+    let rows: [[f32; 5]; 5] = [
+        [1.0, 3.0, 3.0, 2.0, -1.0],
+        [-0.0, 0.0, -0.0, -1.0, -2.0],
+        [1.0, nan, 9.0, f32::INFINITY, nan],
+        [-3.0, -2.0, -2.5, -2.0, -9.0],
+        [4.0, 4.0, 4.0, 4.0, 4.0],
+    ];
+    let flat: Vec<f32> = rows.concat();
+    let y = allocation(&mut b, &bytes(&flat));
+    let view = || ok(DeviceAllocationView::new(&y, 0, 100));
+    let tops = ok(b.top1_rows(view(), 5, 5));
+    let expected: Vec<(GreedyPick, f32)> = rows.iter().map(|r| pick_top1(r).unwrap()).collect();
+    assert_eq!(tops, expected);
+    let picks = ok(b.greedy_rows(view(), 5, 5));
+    assert_eq!(tops.iter().map(|t| t.0).collect::<Vec<_>>(), picks);
+    assert_eq!(tops[0].0, GreedyPick::Token(1));
+    assert_eq!(tops[1].0, GreedyPick::Token(0));
+    assert_eq!(
+        tops[2],
+        (
+            GreedyPick::NonFinite {
+                index: 1,
+                bits: nan.to_bits()
+            },
+            0.0
+        )
+    );
+    assert_eq!(tops[4], (GreedyPick::Token(0), 0.2));
+    let sum: f32 = rows[0].iter().map(|v| (v - 3.0).exp()).sum();
+    assert_eq!(tops[0].1.to_bits(), (1.0 / sum).to_bits());
+    assert!(b.top1_rows(view(), 5, 6).is_err());
+    assert!(b.top1_rows(view(), 0, 5).is_err());
+}

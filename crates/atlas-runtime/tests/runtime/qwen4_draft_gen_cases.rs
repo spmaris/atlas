@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use atlas_backend::ModelBackend;
 use atlas_core::{ExecutionTraceId, TokenId, TokenPosition};
 use atlas_runtime::{
-    DraftHook, DraftStats, GenerationControl, GenerationObserver, GenerationOutcome,
+    DraftHook, DraftPolicy, DraftStats, GenerationControl, GenerationObserver, GenerationOutcome,
     GenerationRequest, GenerationStep, Runtime,
 };
 use atlas_testkit::ok;
@@ -46,6 +46,25 @@ pub fn mixed(at: u64, head: Option<TokenId>) -> Option<TokenId> {
         wrong(at, head)
     } else {
         right(at, head)
+    }
+}
+
+/// `mixed` shifted by one position.
+pub fn mixed_one(at: u64, head: Option<TokenId>) -> Option<TokenId> {
+    mixed(at + 2, head)
+}
+
+/// `mixed` shifted by two positions.
+pub fn mixed_two(at: u64, head: Option<TokenId>) -> Option<TokenId> {
+    mixed(at + 1, head)
+}
+
+/// Drafting by `policy` with the head's thresholds at zero and `depth` rows.
+pub const fn deep(depth: u32) -> DraftPolicy {
+    DraftPolicy {
+        tau: 0.0,
+        p_min: 0.0,
+        depth,
     }
 }
 
@@ -104,7 +123,7 @@ pub fn plain_picks<B: ModelBackend>(
         .collect()
 }
 
-fn request(turn: Turn<'_>, tau: Option<f32>) -> GenerationRequest {
+fn request(turn: Turn<'_>, policy: Option<DraftPolicy>) -> GenerationRequest {
     let mut request = GenerationRequest::from_prompt(
         ExecutionTraceId::new(0),
         turn.prompt.iter().map(|id| TokenId::new(*id)).collect(),
@@ -113,8 +132,8 @@ fn request(turn: Turn<'_>, tau: Option<f32>) -> GenerationRequest {
     if let Some(token) = turn.stop_token {
         request = request.with_stop_token(TokenId::new(token));
     }
-    match tau {
-        Some(tau) => request.with_draft(tau),
+    match policy {
+        Some(policy) => request.with_draft_policy(policy),
         None => request,
     }
 }
@@ -122,9 +141,9 @@ fn request(turn: Turn<'_>, tau: Option<f32>) -> GenerationRequest {
 fn generate<B: ModelBackend>(
     runtime: &mut Runtime<B>,
     turn: Turn<'_>,
-    tau: Option<f32>,
+    policy: Option<DraftPolicy>,
 ) -> GenerationOutcome {
-    ok(runtime.generate_observed(request(turn, tau), &mut StopAfter(turn.stop_after)))
+    ok(runtime.generate_observed(request(turn, policy), &mut StopAfter(turn.stop_after)))
 }
 
 /// Every step field but the timings, and how the generation ended.
@@ -153,14 +172,25 @@ fn assert_same(label: &str, got: &GenerationOutcome, plain: &GenerationOutcome) 
     }
 }
 
-/// Generates `turns` in order on a plain runtime and on a drafting one with
-/// `hook` (or the head at `tau`), both reusing their held state when
-/// `reuse`; every turn must match. Returns the drafting stats of each turn.
+/// `check_at` drafting one row per walk at `tau`.
 pub fn check<B: ModelBackend>(
     make: &dyn Fn() -> Runtime<B>,
     turns: &[Turn<'_>],
     reuse: bool,
     tau: f32,
+    hook: Option<DraftHook>,
+) -> Vec<DraftStats> {
+    check_at(make, turns, reuse, DraftPolicy::new(tau), hook)
+}
+
+/// Generates `turns` in order on a plain runtime and on a drafting one with
+/// `hook` (or the head by `policy`), both reusing their held state when
+/// `reuse`; every turn must match. Returns the drafting stats of each turn.
+pub fn check_at<B: ModelBackend>(
+    make: &dyn Fn() -> Runtime<B>,
+    turns: &[Turn<'_>],
+    reuse: bool,
+    policy: DraftPolicy,
     hook: Option<DraftHook>,
 ) -> Vec<DraftStats> {
     let with_reuse = |runtime: Runtime<B>| match reuse {
@@ -186,19 +216,29 @@ pub fn check<B: ModelBackend>(
             want.steps().first().map(|s| s.position().value()),
             Some(first)
         );
-        let got = generate(&mut drafting, *turn, Some(tau));
+        let got = generate(&mut drafting, *turn, Some(policy));
         assert_same(&format!("turn {index}"), &got, &want);
         stats.push(ok(drafting.qwen4_draft_stats().ok_or("no draft stats")));
     }
     stats
 }
 
-/// A conversation: the first prompt, its continuation with every generated
-/// token, then a divergent turn restoring the mark.
+/// `conversation_at` drafting one row per walk.
 pub fn conversation<B: ModelBackend>(
     make: &dyn Fn() -> Runtime<B>,
     hook: DraftHook,
     stop: (Option<u64>, Option<usize>),
+) -> Vec<DraftStats> {
+    conversation_at(make, hook, stop, deep(1))
+}
+
+/// A conversation: the first prompt, its continuation with every generated
+/// token, then a divergent turn restoring the mark.
+pub fn conversation_at<B: ModelBackend>(
+    make: &dyn Fn() -> Runtime<B>,
+    hook: DraftHook,
+    stop: (Option<u64>, Option<usize>),
+    policy: DraftPolicy,
 ) -> Vec<DraftStats> {
     let first = filler(1, 9);
     let mut plain = make().with_sequence_reuse(REUSE_ROWS);
@@ -221,7 +261,7 @@ pub fn conversation<B: ModelBackend>(
         Turn::new(&diverge, 5),
         Turn::new(&live, 6),
     ];
-    check(make, &turns, true, 0.0, Some(hook))
+    check_at(make, &turns, true, policy, Some(hook))
 }
 
 fn ids(seed: u64, count: usize) -> Vec<TokenId> {
@@ -249,12 +289,12 @@ fn one_by_one<B: ModelBackend>(
         .collect()
 }
 
-/// A split walk of `rows` rows undone to its first `kept` rows leaves the
+/// A split walk of `rows` rows, kept whole or undone to its first `kept` rows, leaves the
 /// state those rows leave alone: the walk's kept logits and a later split walk
 /// on the same slots equal token-by-token generation, bit for bit.
 pub fn check_split_undo<B: ModelBackend>(make: &dyn Fn() -> Runtime<B>, rows: usize) {
     let (prompt, walk, after) = (ids(2, 5), ids(3, rows), ids(4, rows));
-    for kept in 1..rows {
+    for kept in 1..=rows {
         let mut plain = make();
         let mut state = ok(plain.new_qwen4_state(32));
         let _ = one_by_one(&mut plain, &mut state, &prompt);
@@ -267,7 +307,9 @@ pub fn check_split_undo<B: ModelBackend>(make: &dyn Fn() -> Runtime<B>, rows: us
         let _ = one_by_one(&mut rt, &mut state, &prompt);
         let mut split = ok(rt.new_qwen4_split(&mut state, rows - 1));
         let walked = ok(rt.run_qwen4_split_rows(&walk, &mut state, &mut split));
-        ok(rt.undo_qwen4_split_rows(&mut state, &mut split, kept, rows - kept));
+        if kept < rows {
+            ok(rt.undo_qwen4_split_rows(&mut state, &mut split, kept, rows - kept));
+        }
         assert_eq!(state.position(), (prompt.len() + kept) as u64);
         let later = ok(rt.run_qwen4_split_rows(&after, &mut state, &mut split));
         ok(rt.release_qwen4_split(split));

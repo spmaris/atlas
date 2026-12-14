@@ -5,9 +5,11 @@ use super::kernels::{Kernels, Site, step, undo, undo_bk};
 use super::lifecycle::need;
 use crate::RuntimeError;
 
-/// What the language-model head of several rows produced: greedy picks made on the device, or logits.
+/// What the language-model head of several rows produced: greedy picks made on the device, picks with
+/// their probabilities made on the device, or logits.
 pub(super) enum Picked {
     Picks(Vec<GreedyPick>),
+    Tops(Vec<(GreedyPick, f32)>),
     Logits(Vec<Vec<f32>>),
 }
 
@@ -103,8 +105,36 @@ impl<B: ModelBackend> Kernels<'_, B> {
         Ok(picks)
     }
 
+    /// The pick and softmax probability of the first `count` floats of every
+    /// buffer of `outs`, reduced on the device; the buffers go back to the pool.
+    fn top_rows_f32(
+        &mut self,
+        outs: Vec<B::Allocation>,
+        count: usize,
+    ) -> Result<Vec<(GreedyPick, f32)>, RuntimeError> {
+        let bytes = count as u64 * 4;
+        let rows = outs.len();
+        let joined = step!(self.join_rows_f32(outs, count));
+        let mut held = vec![joined];
+        let source = undo_bk!(
+            self,
+            held,
+            Site::Router,
+            DeviceAllocationView::new(&held[0], 0, bytes * rows as u64)
+        );
+        let tops = undo_bk!(
+            self,
+            held,
+            Site::Router,
+            self.memory.top1_rows(source, count, rows)
+        );
+        self.recycle(&mut held);
+        Ok(tops)
+    }
+
     /// `lm_head` of every input: one projection launch, one readback; with
-    /// `greedy`, the picks instead of the logits where the weights allow.
+    /// `greedy`, the picks instead of the logits where the weights allow, and
+    /// from the draft head the picks with their probabilities whatever its weights.
     pub(super) fn lm_head_rows(
         &mut self,
         group: WeightGroupId,
@@ -117,10 +147,33 @@ impl<B: ModelBackend> Kernels<'_, B> {
             Some(v) => *v,
             None => return Err(RuntimeError::ForwardContract),
         };
-        if !matches!(
+        let grouped = matches!(
             w.dtype,
             StoredDType::Bf16 | StoredDType::F32 | StoredDType::I8
-        ) {
+        );
+        // The draft head picks on the device whatever its weights; the trunk keeps host picks.
+        if greedy && vocabulary > 0 && self.op >= self.plan.trunk_len() {
+            let outs = if grouped {
+                let outs = step!(self.lin_group_rows(inputs, &[(&w, vocabulary)], hidden));
+                outs.into_iter().flatten().collect()
+            } else {
+                let mut outs = Vec::with_capacity(inputs.len());
+                for input in inputs {
+                    match self.lin(input, &w, 0, vocabulary, hidden) {
+                        Ok(out) => outs.push(out),
+                        Err(error) => {
+                            self.recycle(&mut outs);
+                            return Err(error);
+                        }
+                    }
+                }
+                outs
+            };
+            return self
+                .top_rows_f32(outs, vocabulary as usize)
+                .map(Picked::Tops);
+        }
+        if !grouped {
             let mut all = Vec::with_capacity(inputs.len());
             for input in inputs {
                 all.push(step!(self.lm_head(group, input, hidden)));

@@ -296,7 +296,7 @@ impl<B: ModelBackend> Runtime<B> {
         }
         match result? {
             Picked::Logits(mut logits) => logits.pop().filter(|row| !row.is_empty()),
-            Picked::Picks(_) => None,
+            Picked::Picks(_) | Picked::Tops(_) => None,
         }
         .ok_or(RuntimeError::ForwardContract)
     }
@@ -337,8 +337,8 @@ impl<B: ModelBackend> Runtime<B> {
             scratch,
             &mut measured,
             span,
-            greedy,
             false,
+            greedy,
         )?;
         state.draft_position = Some(at + count);
         Ok(picked)

@@ -63,6 +63,14 @@ pub struct BenchArgs {
     /// Draft only when the head's top probability reaches this.
     #[arg(long, default_value_t = 0.0, requires = "mtp_draft")]
     pub mtp_tau: f32,
+    /// Draft up to this many rows per walk, each further one from the head's
+    /// own streams for the row before it.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=3), requires = "mtp_draft")]
+    pub mtp_depth: u32,
+    /// Draft a second or later row only when the head's top probability
+    /// reaches this; the first row that does not ends the walk's drafts.
+    #[arg(long, default_value_t = 0.0, requires = "mtp_draft")]
+    pub mtp_p_min: f32,
 }
 
 /// Diffs two reports; fails when their generated tokens differ.

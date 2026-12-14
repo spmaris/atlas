@@ -10,10 +10,11 @@ use atlas_backend_rocm::{ROCM_BACKEND, RocmBackend, RocmDeviceMemory};
 use atlas_checkpoint::CheckpointIndex;
 use atlas_core::ModelPlan;
 use atlas_runtime::{
-    ActivationStoreCapacity, DeviceStoreCapacity, EmbeddingSource, HostStoreCapacity,
+    ActivationStoreCapacity, DeviceStoreCapacity, DraftPolicy, EmbeddingSource, HostStoreCapacity,
     KvCacheStoreCapacity, Runtime, RuntimeDeviceCapacity, RuntimeError, StageSynchronization,
     WeightEvictionPolicy, generation_state_bytes, qwen4_streams_bytes,
 };
+
 use atlas_tokenizer::Tokenizer;
 
 use super::{args::BenchArgs, emit, mtp, pair, prompts::PromptSet, streams_alone, streams_run};
@@ -178,7 +179,7 @@ fn drive<B: ModelBackend + SummationOrderBackend>(
     if inputs.args.mtp_draft {
         capacity::check_draft(runtime.plan())?;
         runtime.enable_qwen4_draft().map_err(CliError::Runtime)?;
-        let (report, diverged) = mtp::run(&mut runtime, inputs, inputs.args.mtp_tau)?;
+        let (report, diverged) = mtp::run(&mut runtime, inputs, draft_policy(inputs.args))?;
         mtp::write(&inputs.args.output, &report)?;
         emit(&mtp::table(&report))?;
         return if diverged.is_empty() {
@@ -248,7 +249,12 @@ pub fn run(
                 device.kind().memory_model(),
             )?;
             let budget = budget(&loaded.1, context_rows, args.streams, base)?;
-            let budget = capacity::with_draft(&loaded.1, context_rows, budget, args.mtp_draft)?;
+            let budget = capacity::with_draft(
+                &loaded.1,
+                context_rows,
+                budget,
+                args.mtp_draft.then_some(args.mtp_depth),
+            )?;
             let memory = ReferenceDeviceMemory::with_reported_capacity(
                 budget.device_weight_bytes + budget.activation_bytes + budget.kv_cache_bytes,
             );
@@ -299,7 +305,12 @@ fn run_rocm(
         device.kind().memory_model(),
     )?;
     let budget = budget(&loaded.1, context_rows, args.streams, base)?;
-    let budget = capacity::with_draft(&loaded.1, context_rows, budget, args.mtp_draft)?;
+    let budget = capacity::with_draft(
+        &loaded.1,
+        context_rows,
+        budget,
+        args.mtp_draft.then_some(args.mtp_depth),
+    )?;
     let memory = RocmDeviceMemory::open(device).map_err(CliError::Backend)?;
     let inputs = Inputs {
         args,
@@ -320,4 +331,13 @@ fn run_rocm(
     _stop: (u32, u64),
 ) -> Result<(), CliError> {
     Err(CliError::RocmFeatureDisabled)
+}
+
+/// The draft policy the `--mtp-*` arguments select.
+const fn draft_policy(args: &BenchArgs) -> DraftPolicy {
+    DraftPolicy {
+        tau: args.mtp_tau,
+        p_min: args.mtp_p_min,
+        depth: args.mtp_depth,
+    }
 }

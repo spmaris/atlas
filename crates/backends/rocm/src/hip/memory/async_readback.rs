@@ -266,6 +266,15 @@ impl AsyncF32ReadbackBackend for RocmDeviceMemory {
         self.greedy_rows_device(logits, vocabulary, rows)
     }
 
+    fn top1_rows(
+        &mut self,
+        logits: DeviceAllocationView<'_, Self::Allocation>,
+        vocabulary: usize,
+        rows: usize,
+    ) -> Result<Vec<(GreedyPick, f32)>, BackendError> {
+        self.top1_rows_device(logits, vocabulary, rows)
+    }
+
     fn finish_read_f32_rows(
         &mut self,
         pending: Self::Pending,

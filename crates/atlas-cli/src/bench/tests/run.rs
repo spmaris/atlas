@@ -33,6 +33,8 @@ fn args() -> BenchArgs {
         pair_rows: false,
         mtp_draft: false,
         mtp_tau: 0.0,
+        mtp_depth: 1,
+        mtp_p_min: 0.0,
     }
 }
 

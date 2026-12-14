@@ -20,6 +20,7 @@ mod greedy_rows;
 mod numerical_execution;
 mod release;
 mod routing_readback;
+mod top1_rows;
 
 use release::{ReleaseFailure, release_resource};
 

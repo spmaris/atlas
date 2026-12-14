@@ -18,6 +18,7 @@ mod memory_only_execution_boundary;
 mod qwen4_chunk;
 mod qwen4_draft;
 mod qwen4_draft_cases;
+mod qwen4_draft_chain;
 mod qwen4_draft_gen;
 mod qwen4_draft_gen_cases;
 mod qwen4_indexed;

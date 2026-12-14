@@ -7,6 +7,7 @@ use atlas_backend::{DeviceAllocation, ModelBackend};
 use atlas_core::{ExecutionContext, ExecutionTraceId, TokenId, TokenPosition};
 
 use super::kernels::{Site, view, view_mut};
+use super::split_tail::SplitTail;
 use super::state::{LayerState, Qwen4State};
 use crate::{Runtime, RuntimeError, TokenExecution};
 
@@ -14,6 +15,10 @@ use crate::{Runtime, RuntimeError, TokenExecution};
 /// they stood after row `k` of the last split walk.
 pub struct Qwen4Split<A> {
     pub(super) pieces: Vec<Vec<Vec<A>>>,
+    /// Per operation, its indexer tail as it stood before the last walk.
+    pub(super) tails: Vec<Option<SplitTail<A>>>,
+    /// The rows of the last walk.
+    pub(super) walked: usize,
 }
 
 /// The pieces of one layer a row updates in place.
@@ -83,8 +88,11 @@ impl<B: ModelBackend> Runtime<B> {
                     .collect()
             })
             .collect();
+        let tails = self.new_split_tails(state)?;
         let mut split = Qwen4Split {
             pieces: Vec::with_capacity(sizes.len()),
+            tails,
+            walked: 0,
         };
         for layer in sizes {
             split.pieces.push(Vec::with_capacity(slots));
@@ -113,7 +121,7 @@ impl<B: ModelBackend> Runtime<B> {
         &mut self,
         split: Qwen4Split<B::Allocation>,
     ) -> Result<(), RuntimeError> {
-        let mut first = Ok(());
+        let mut first = self.release_split_tails(split.tails);
         for mut copy in split.pieces.into_iter().flatten().flatten() {
             if let Err(error) = self.device_memory.release_device_allocation(&mut copy)
                 && first.is_ok()
@@ -145,20 +153,11 @@ impl<B: ModelBackend> Runtime<B> {
         Ok(logits)
     }
 
-    /// Undoes the last row of the split walk that left `state` where it is:
-    /// `undo_qwen4_split_rows` with one row kept and one dropped.
-    pub(crate) fn undo_qwen4_split_row(
-        &mut self,
-        state: &mut Qwen4State<B::Allocation>,
-        split: &mut Qwen4Split<B::Allocation>,
-    ) -> Result<(), RuntimeError> {
-        self.undo_qwen4_split_rows(state, split, 1, 1)
-    }
-
     /// Undoes the last `dropped` rows of the split walk that left `state` where
     /// it is, whose first `kept` rows stay: the in-place pieces as they stood
     /// after row `kept - 1`, `dropped` n-gram ids fewer and the position
-    /// `dropped` rows back. Checks everything before changing anything.
+    /// `dropped` rows back, and the indexer tail slots those rows wrote as
+    /// they stood before the walk. Checks everything before changing anything.
     #[doc(hidden)]
     pub fn undo_qwen4_split_rows(
         &mut self,
@@ -185,9 +184,10 @@ impl<B: ModelBackend> Runtime<B> {
                         .get(slot)
                         .is_some_and(|copies| copies.len() == in_place(layer).len())
                 });
-        if !fits {
+        if !fits || !Self::split_tails_fit(state, split) {
             return Err(RuntimeError::ForwardContract);
         }
+        self.restore_split_tails(state, split, (state.position, back))?;
         for (layer, slots) in state.layers.iter_mut().zip(&split.pieces) {
             let copies = slots.get(slot).ok_or(RuntimeError::ForwardContract)?;
             for (piece, copy) in in_place(layer).into_iter().zip(copies) {

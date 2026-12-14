@@ -263,7 +263,7 @@ impl<B: ModelBackend> Runtime<B> {
     ) -> Result<Vec<f32>, RuntimeError> {
         match self.qwen4_walk_picked(tokens, position, state, measured, stop, false)? {
             Picked::Logits(mut logits) => Ok(logits.pop().unwrap_or_default()),
-            Picked::Picks(_) => Err(RuntimeError::ForwardContract),
+            Picked::Picks(_) | Picked::Tops(_) => Err(RuntimeError::ForwardContract),
         }
     }
 

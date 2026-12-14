@@ -66,6 +66,7 @@ pub(super) fn picked_tokens(picked: Picked) -> Result<Vec<TokenId>, RuntimeError
                 }),
             })
             .collect(),
+        Picked::Tops(_) => Err(RuntimeError::ForwardContract),
         Picked::Logits(logits) => logits.iter().map(|row| select_next_token(row)).collect(),
     }
 }
@@ -205,7 +206,7 @@ impl<B: ModelBackend> Runtime<B> {
                 .zip(logits)
                 .map(|(row, logits)| row.logits.then_some(logits))
                 .collect()),
-            Picked::Picks(_) => Err(RuntimeError::ForwardContract),
+            Picked::Picks(_) | Picked::Tops(_) => Err(RuntimeError::ForwardContract),
         }
     }
 
@@ -313,6 +314,7 @@ impl<B: ModelBackend> Runtime<B> {
         let picked = result?;
         let count = match &picked {
             Picked::Picks(picks) => picks.len(),
+            Picked::Tops(tops) => tops.len(),
             Picked::Logits(logits) => logits.len(),
         };
         if count != tokens.len() && !(stop.is_some() && count == 0) {

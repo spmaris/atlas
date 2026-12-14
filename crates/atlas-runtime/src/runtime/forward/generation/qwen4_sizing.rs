@@ -19,10 +19,11 @@ pub fn sequence_reuse_bytes(plan: &ModelPlan) -> Result<u64, GenerationError> {
     sequence_reuse_bytes_over(plan, false)
 }
 
-/// Extra device bytes a drafting Qwen4 generation of `rows` tokens holds on
-/// top of `generation_state_bytes` and `sequence_reuse_bytes`: the draft
-/// head's layer, its mark copies and the copies that undo a drafted row.
-pub fn qwen4_draft_bytes(plan: &ModelPlan, rows: u64) -> Result<u64, GenerationError> {
+/// Extra device bytes a drafting Qwen4 generation of `rows` tokens with up
+/// to `depth` drafted rows per walk holds on top of `generation_state_bytes`
+/// and `sequence_reuse_bytes`: the draft head's layer, its mark copies and
+/// the `depth` copies that undo drafted rows.
+pub fn qwen4_draft_bytes(plan: &ModelPlan, rows: u64, depth: u32) -> Result<u64, GenerationError> {
     let overflow = || GenerationError::AccountingOverflow {
         quantity: "Qwen4 draft bytes",
     };
@@ -32,9 +33,12 @@ pub fn qwen4_draft_bytes(plan: &ModelPlan, rows: u64) -> Result<u64, GenerationE
     let mark = sequence_reuse_bytes_over(plan, true)?
         .checked_sub(sequence_reuse_bytes(plan)?)
         .ok_or_else(overflow)?;
+    let slots = sequence_reuse_bytes(plan)?
+        .checked_mul(u64::from(depth.max(1)))
+        .ok_or_else(overflow)?;
     state
         .checked_add(mark)
-        .and_then(|bytes| bytes.checked_add(sequence_reuse_bytes(plan).ok()?))
+        .and_then(|bytes| bytes.checked_add(slots))
         .ok_or_else(overflow)
 }
 

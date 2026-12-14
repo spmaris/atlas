@@ -1,7 +1,7 @@
 use std::{num::NonZeroUsize, path::PathBuf};
 
 use atlas_core::Summation;
-use atlas_runtime::{SamplingConfig, TokenSelection};
+use atlas_runtime::{DraftPolicy, SamplingConfig, TokenSelection};
 use clap::{Args, ValueEnum};
 
 use crate::error::CliError;
@@ -76,11 +76,29 @@ pub struct ChatArgs {
     /// Draft only when the head's top probability reaches this.
     #[arg(long, default_value_t = 0.0, requires = "mtp_draft")]
     pub mtp_tau: f32,
+    /// Draft up to this many rows per walk, each further one from the head's
+    /// own streams for the row before it.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=3), requires = "mtp_draft")]
+    pub mtp_depth: u32,
+    /// Draft a second or later row only when the head's top probability
+    /// reaches this; the first row that does not ends the walk's drafts.
+    #[arg(long, default_value_t = 0.0, requires = "mtp_draft")]
+    pub mtp_p_min: f32,
 }
 
-/// The draft threshold `--mtp-draft` and `--mtp-tau` select.
-pub(crate) const fn draft_of(mtp_draft: bool, tau: f32) -> Option<f32> {
-    if mtp_draft { Some(tau) } else { None }
+/// The draft policy `--mtp-draft`, `--mtp-tau`, `--mtp-depth` and
+/// `--mtp-p-min` select.
+pub(crate) const fn draft_of(
+    mtp_draft: bool,
+    tau: f32,
+    depth: u32,
+    p_min: f32,
+) -> Option<DraftPolicy> {
+    if mtp_draft {
+        Some(DraftPolicy { tau, p_min, depth })
+    } else {
+        None
+    }
 }
 
 /// The summation order a `--parallel-sum` flag selects.
