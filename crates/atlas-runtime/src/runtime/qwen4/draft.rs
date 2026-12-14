@@ -102,11 +102,8 @@ impl<B: ModelBackend> Runtime<B> {
                 .find_map(|operation| operation.low_rank_hyper_connection()),
         )?
         .norm_eps();
-        let norms = DraftNorms {
-            embedding: self.read_draft_norm(group, TensorRole::DraftEmbeddingNormalization)?,
-            hidden: self.read_draft_norm(group, TensorRole::DraftHiddenNormalization)?,
-            epsilon,
-        };
+        let embedding = self.read_draft_norm(group, TensorRole::DraftEmbeddingNormalization)?;
+        let hidden = self.read_draft_norm(group, TensorRole::DraftHiddenNormalization)?;
         let trunk = plan.operations().len();
         let mut items = Vec::new();
         let mut required = 0_u64;
@@ -155,7 +152,16 @@ impl<B: ModelBackend> Runtime<B> {
             TokenPosition::new(0),
         );
         let summary = self.load_preload_items(&items, execution, true, started)?;
-        self.draft = Some(norms);
+        // Uploaded once here and kept on the device for every draft call.
+        let mut pool = Scratch::default();
+        let mut k = self.qwen4_kernels(&mut pool);
+        let embedding = k.upload(Site::Stream, &embedding)?;
+        let hidden = k.upload(Site::Stream, &hidden)?;
+        self.draft = Some(DraftNorms {
+            embedding,
+            hidden,
+            epsilon,
+        });
         Ok(summary)
     }
 

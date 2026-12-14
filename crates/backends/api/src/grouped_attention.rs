@@ -154,6 +154,13 @@ pub struct GroupedAttentionRow<'a, A: DeviceAllocation> {
     pub output: DeviceAllocationViewMut<'a, A>,
 }
 
+/// One token of a same-sequence attention call: its own inputs and output;
+/// the position and cache come from the call.
+pub struct GroupedAttentionSequenceRow<'a, A: DeviceAllocation> {
+    pub inputs: GroupedAttentionInputs<'a, A>,
+    pub output: DeviceAllocationViewMut<'a, A>,
+}
+
 impl<A: DeviceAllocation> GroupedAttentionRow<'_, A> {
     /// Views of the inputs, then mutable views of the caches and output, for one call.
     fn parts(
@@ -274,6 +281,81 @@ pub trait GroupedAttentionExecutionBackend: DeviceMemoryBackend {
         Ok(())
     }
 
+    /// `execute_grouped_attention` of the tokens of one sequence at positions
+    /// `first, first + 1, ...` against its one cache, in row order: row `r`
+    /// writes cache row `first + r` and attends `0..=first + r`.
+    fn execute_grouped_attention_sequence(
+        &mut self,
+        norms: &GroupedAttentionNorms<'_, Self::Allocation>,
+        geometry: GroupedAttentionGeometry,
+        first: u64,
+        rows: &mut [GroupedAttentionSequenceRow<'_, Self::Allocation>],
+        mut cache: GroupedAttentionCache<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        if rows.is_empty() {
+            return Err(invalid(PRIMITIVE, NumericalGeometryFailure::SegmentCount));
+        }
+        for (r, row) in rows.iter_mut().enumerate() {
+            let position = match sequence_position(first, r) {
+                Ok(position) => position,
+                Err(e) => return Err(e),
+            };
+            let inputs = GroupedAttentionInputs {
+                gated_query: row.inputs.gated_query.reborrow(),
+                key: row.inputs.key.reborrow(),
+                value: row.inputs.value.reborrow(),
+            };
+            let cache = GroupedAttentionCache {
+                keys: cache.keys.reborrow(),
+                values: cache.values.reborrow(),
+            };
+            match self.execute_grouped_attention(
+                inputs,
+                norms.reborrow(),
+                geometry,
+                position,
+                cache,
+                row.output.reborrow(),
+            ) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// `execute_qwen4_indexer_append` of the keys of one sequence at positions
+    /// `first, first + 1, ...` into its one state, in order.
+    fn execute_qwen4_indexer_append_sequence(
+        &mut self,
+        norm: &DeviceAllocationView<'_, Self::Allocation>,
+        geometry: crate::Qwen4IndexerGeometry,
+        first: u64,
+        keys: &[DeviceAllocationView<'_, Self::Allocation>],
+        mut state: crate::Qwen4IndexerKeys<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        if keys.is_empty() {
+            return Err(invalid(PRIMITIVE, NumericalGeometryFailure::SegmentCount));
+        }
+        for (r, key) in keys.iter().enumerate() {
+            let position = match sequence_position(first, r) {
+                Ok(position) => position,
+                Err(e) => return Err(e),
+            };
+            match self.execute_qwen4_indexer_append(
+                key.reborrow(),
+                norm.reborrow(),
+                geometry,
+                position,
+                state.reborrow(),
+            ) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
     /// Pool: in-order F32 sum, `/ ratio`, rounded; `(1 + w)` RMS norm (sequential sum); RoPE.
     fn execute_qwen4_indexer_append(
         &mut self,
@@ -298,6 +380,14 @@ pub trait GroupedAttentionExecutionBackend: DeviceMemoryBackend {
         pooled: DeviceAllocationView<'_, Self::Allocation>,
         scores: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
+}
+
+/// Position of row `r` of a same-sequence call starting at `first`.
+pub fn sequence_position(first: u64, r: usize) -> Result<u64, BackendError> {
+    match u64::try_from(r).ok().and_then(|r| first.checked_add(r)) {
+        Some(position) => Ok(position),
+        None => Err(invalid(PRIMITIVE, NumericalGeometryFailure::Position)),
+    }
 }
 
 pub fn validate_grouped_attention<A: DeviceAllocation>(

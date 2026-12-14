@@ -8,11 +8,12 @@ use crate::{
     LowRankHyperConnectionExecutionBackend, MultiplyExecutionBackend,
     NgramEmbeddingExecutionBackend, OverlappedCompressorPoolExecutionBackend,
     PackedF4ExecutionBackend, PackedRoutedExpertsBackend, PrefixAttentionExecutionBackend,
-    ResidualExecutionBackend, RmsNormalizationExecutionBackend, RotaryExecutionBackend,
-    RoundedElementwiseExecutionBackend, RouterScoreReadbackBackend, RowGatherExecutionBackend,
-    ScaleExecutionBackend, SequentialLinearExecutionBackend, SequentialLinearGroupBackend,
-    SiluExecutionBackend, SingleTokenAttentionExecutionBackend, SinkAttentionExecutionBackend,
-    TailRotaryExecutionBackend, UnweightedRmsNormalizationExecutionBackend,
+    Qwen4RowsBackend, ResidualExecutionBackend, RmsNormalizationExecutionBackend,
+    RotaryExecutionBackend, RoundedElementwiseExecutionBackend, RouterScoreReadbackBackend,
+    RowGatherExecutionBackend, ScaleExecutionBackend, SequentialLinearExecutionBackend,
+    SequentialLinearGroupBackend, SiluExecutionBackend, SingleTokenAttentionExecutionBackend,
+    SinkAttentionExecutionBackend, TailRotaryExecutionBackend,
+    UnweightedRmsNormalizationExecutionBackend,
 };
 
 pub trait ModelBackend:
@@ -55,6 +56,7 @@ pub trait ModelBackend:
     + GluLinearGatedAddBackend
     + BlockScaledE2m1LinearBackend
     + PackedRoutedExpertsBackend
+    + Qwen4RowsBackend
 {
 }
 
@@ -99,5 +101,6 @@ impl<T> ModelBackend for T where
         + BlockScaledE2m1LinearBackend
         + BlockScaledE2m1LinearBackend
         + PackedRoutedExpertsBackend
+        + Qwen4RowsBackend
 {
 }

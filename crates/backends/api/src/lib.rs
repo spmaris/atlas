@@ -37,6 +37,7 @@ mod packed_routed_experts;
 mod prefix_attention;
 mod quantization;
 mod qwen4_indexer;
+mod qwen4_rows;
 mod readback;
 mod rotary;
 mod rounded_elementwise;
@@ -77,6 +78,7 @@ pub use greedy::{GreedyPick, pick_greedy};
 pub use grouped_attention::{
     GroupedAttentionCache, GroupedAttentionExecutionBackend, GroupedAttentionGeometry,
     GroupedAttentionInputs, GroupedAttentionNorms, GroupedAttentionRow,
+    GroupedAttentionSequenceRow,
 };
 pub use hadamard_fp4::{
     FP4_QUANT_BLOCK, HadamardFp4ExecutionBackend, HadamardFp4Geometry, IndexerNumerics,
@@ -121,6 +123,7 @@ pub use quantization::{
 pub use qwen4_indexer::{
     GroupedAttentionSelection, Qwen4IndexerAppendRow, Qwen4IndexerGeometry, Qwen4IndexerKeys,
 };
+pub use qwen4_rows::Qwen4RowsBackend;
 pub use readback::BoundedF32ReadbackBackend;
 pub use rotary::{RotaryExecutionBackend, RotaryParameters};
 pub use rounded_elementwise::RoundedElementwiseExecutionBackend;

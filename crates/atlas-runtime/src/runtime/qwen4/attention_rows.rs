@@ -16,15 +16,18 @@ use crate::RuntimeError;
 
 /// One stream's attention state of one layer and the position its token writes.
 pub(super) struct StreamCache<'s, A> {
-    keys: &'s mut A,
-    values: &'s mut A,
-    index: &'s mut [A],
-    position: u64,
+    pub(super) keys: &'s mut A,
+    pub(super) values: &'s mut A,
+    pub(super) index: &'s mut [A],
+    pub(super) position: u64,
 }
+
+/// The indexer geometry, the key norm and one projected indexer key per row.
+pub(super) type IndexerKeys<'a, A> = (Qwen4IndexerGeometry, DeviceAllocationView<'a, A>, Vec<A>);
 
 /// Whether the token at `position` attends to every earlier position, so no
 /// indexer selection is needed.
-fn attends_all(plan: GroupedAttentionPlan, position: u64) -> bool {
+pub(super) fn attends_all(plan: GroupedAttentionPlan, position: u64) -> bool {
     match plan.indexer() {
         None => true,
         Some(ix) if ix.ratio == 0 => false,
@@ -97,7 +100,7 @@ pub(super) fn attention_streams<B: ModelBackend>(
     Ok(None)
 }
 
-impl<B: ModelBackend> Kernels<'_, B> {
+impl<'a, B: ModelBackend> Kernels<'a, B> {
     /// Indexer key append and attention of every stream's token from its input
     /// `xs` and projections `pres` (gated query, key, value); returns each
     /// stream's attention output before the output projection. `pres` goes back
@@ -205,6 +208,50 @@ impl<B: ModelBackend> Kernels<'_, B> {
         caches: &mut [StreamCache<'_, B::Allocation>],
         capacity: u64,
     ) -> Result<(), RuntimeError> {
+        let (geometry, key_norm, mut keys) = self.indexer_keys(group, plan, xs, capacity)?;
+        let op = self.op;
+        let mut rows = Vec::with_capacity(keys.len());
+        let mut built = Ok(());
+        for (key, cache) in keys.iter().zip(caches.iter_mut()) {
+            let [tail, pooled, ..] = &mut *cache.index else {
+                built = Err(RuntimeError::ForwardContract);
+                break;
+            };
+            match (
+                view(Site::Attention, op, key),
+                view_mut(Site::Attention, op, tail),
+                view_mut(Site::Attention, op, pooled),
+            ) {
+                (Ok(key), Ok(tail), Ok(pooled)) => rows.push(Qwen4IndexerAppendRow {
+                    key,
+                    position: cache.position,
+                    state: Qwen4IndexerKeys { tail, pooled },
+                }),
+                (Err(e), ..) | (_, Err(e), _) | (_, _, Err(e)) => {
+                    built = Err(e);
+                    break;
+                }
+            }
+        }
+        let run = built.and_then(|()| {
+            self.memory
+                .execute_qwen4_indexer_append_rows(&key_norm, geometry, &mut rows)
+                .map_err(|e| Site::Attention.err(op, e))
+        });
+        drop(rows);
+        self.recycle(&mut keys);
+        run
+    }
+
+    /// The indexer geometry, the key norm and the indexer key of every row of
+    /// `xs`, one allocation per row, projected for all of them at once.
+    pub(super) fn indexer_keys(
+        &mut self,
+        group: WeightGroupId,
+        plan: GroupedAttentionPlan,
+        xs: &[&B::Allocation],
+        capacity: u64,
+    ) -> Result<IndexerKeys<'a, B::Allocation>, RuntimeError> {
         let ix = need(plan.indexer())?;
         let (heads, head_dim, ratio) = (
             u64::from(ix.heads),
@@ -254,42 +301,11 @@ impl<B: ModelBackend> Kernels<'_, B> {
                 key_norm.dtype,
             )
         );
-        let mut keys: Vec<B::Allocation> = self
+        let keys = self
             .lin_group_rows(xs, &[(&key_weight, head_dim)], hidden)?
             .into_iter()
             .flatten()
             .collect();
-        let op = self.op;
-        let mut rows = Vec::with_capacity(keys.len());
-        let mut built = Ok(());
-        for (key, cache) in keys.iter().zip(caches.iter_mut()) {
-            let [tail, pooled, ..] = &mut *cache.index else {
-                built = Err(RuntimeError::ForwardContract);
-                break;
-            };
-            match (
-                view(Site::Attention, op, key),
-                view_mut(Site::Attention, op, tail),
-                view_mut(Site::Attention, op, pooled),
-            ) {
-                (Ok(key), Ok(tail), Ok(pooled)) => rows.push(Qwen4IndexerAppendRow {
-                    key,
-                    position: cache.position,
-                    state: Qwen4IndexerKeys { tail, pooled },
-                }),
-                (Err(e), ..) | (_, Err(e), _) | (_, _, Err(e)) => {
-                    built = Err(e);
-                    break;
-                }
-            }
-        }
-        let run = built.and_then(|()| {
-            self.memory
-                .execute_qwen4_indexer_append_rows(&key_norm.view, geometry, &mut rows)
-                .map_err(|e| Site::Attention.err(op, e))
-        });
-        drop(rows);
-        self.recycle(&mut keys);
-        run
+        Ok((geometry, key_norm.view, keys))
     }
 }

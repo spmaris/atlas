@@ -72,7 +72,7 @@ impl<B: ModelBackend> Runtime<B> {
         tau: f32,
     ) -> Looped {
         let mut split = self
-            .new_qwen4_split(&mut held.state)
+            .new_qwen4_split(&mut held.state, 1)
             .map_err(|error| (reused, error))?;
         let mut turn = Turn {
             request,

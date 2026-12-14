@@ -5,13 +5,13 @@ use atlas_core::{
 };
 
 use super::attention_rows::attention_streams;
+use super::attention_sequence::attention_sequence;
 use super::gather::Picked;
 use super::kernels::{Kernels, Site, bk, step, view, view_mut};
 use super::lifecycle::need;
 use super::linear_group::members;
 use super::moe::select_experts;
 use super::row::{Lane, Row, Shared};
-use super::split::copy_pieces;
 use super::state::{LayerState, Scratch};
 use crate::{Runtime, RuntimeError, TokenExecution};
 
@@ -222,14 +222,14 @@ impl<B: ModelBackend> Runtime<B> {
                     .iter()
                     .take_while(|row| row.stream == stream)
                     .count();
-                let mut pres: Vec<_> = outs.by_ref().take(run).collect();
+                let pres: Vec<_> = outs.by_ref().take(run).collect();
                 let Some(lane) = lanes.get_mut(stream) else {
                     for mut pre in pres {
                         k.recycle(&mut pre);
                     }
                     return Err(RuntimeError::ForwardContract);
                 };
-                let copies = lane.split.as_deref_mut().and_then(|s| s.get_mut(index));
+                let slots = lane.split.as_deref_mut().and_then(|s| s.get_mut(index));
                 let Some(LayerState::TokenMix { conv, recurrent }) = lane.layers.get_mut(index)
                 else {
                     for mut pre in pres {
@@ -237,16 +237,8 @@ impl<B: ModelBackend> Runtime<B> {
                     }
                     return Err(RuntimeError::ForwardContract);
                 };
-                let gated = match copies {
-                    Some(copies) if run > 1 => {
-                        let rest = pres.split_off(1);
-                        let mut gated = k.token_mix_rows(group, plan, pres, conv, recurrent)?;
-                        copy_pieces(k.memory, vec![&mut *conv, &mut *recurrent], copies)?;
-                        gated.extend(k.token_mix_rows(group, plan, rest, conv, recurrent)?);
-                        gated
-                    }
-                    _ => k.token_mix_rows(group, plan, pres, conv, recurrent)?,
-                };
+                let slots = slots.map_or(&mut [][..], Vec::as_mut_slice);
+                let gated = k.token_mix_rows(group, plan, pres, (conv, recurrent), slots)?;
                 for (row, gated) in rows[start..start + run].iter_mut().zip(gated) {
                     if let Some(spent) = row.block.replace(gated) {
                         k.put(spent);
@@ -258,7 +250,12 @@ impl<B: ModelBackend> Runtime<B> {
         }
         let outs = match (operation.attention(), shared) {
             (Some(AttentionPlan::Grouped(plan)), None) => {
-                match attention_streams(&mut k, (group, plan, index), rows, lanes, outs)? {
+                let at = (group, plan, index);
+                let outs = match attention_streams(&mut k, at, rows, lanes, outs)? {
+                    Some(outs) => outs,
+                    None => return Ok(()),
+                };
+                match attention_sequence(&mut k, at, rows, lanes, outs)? {
                     Some(outs) => outs,
                     None => return Ok(()),
                 }

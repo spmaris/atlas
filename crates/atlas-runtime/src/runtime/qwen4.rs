@@ -3,10 +3,12 @@
 //! embeddings, fused-gate-up experts with a gated shared expert).
 
 mod attention_rows;
+mod attention_sequence;
 mod draft;
 mod draft_input;
 mod draft_step;
 mod experts_device;
+mod experts_draft;
 mod experts_rows;
 mod forward;
 mod gather;
@@ -25,6 +27,7 @@ mod reads;
 mod retained;
 mod row;
 mod rows;
+mod rows_calls;
 mod rows_tail;
 mod split;
 mod state;

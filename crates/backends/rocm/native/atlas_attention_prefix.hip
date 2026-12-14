@@ -14,8 +14,9 @@ namespace {
 // 128-element sequential partials and ascending partial order, and only then writes elements
 // (elementwise), so the output may alias the input. `rotary` and `attention` stay scalar.
 // One block of ATLAS_DOT_THREADS threads, as `atlas_block_dot` requires.
-__global__ void rms(const float* x, const unsigned char* w, uint64_t n,
+__global__ void rms(FlowGate gate, const float* x, const unsigned char* w, uint64_t n,
                     uint32_t dtype, float epsilon, float* y) {
+    atlas_flow_wait(gate);
     const float sum = atlas_block_dot(n, [&](uint64_t k) { return __fmul_rn(x[k], x[k]); });
     const float scale = 1.0f / sqrtf(sum / static_cast<float>(n) + epsilon);
     for (uint64_t i = threadIdx.x; i < n; i += blockDim.x) {
@@ -23,6 +24,7 @@ __global__ void rms(const float* x, const unsigned char* w, uint64_t n,
             : __uint_as_float(static_cast<uint32_t>(reinterpret_cast<const uint16_t*>(w)[i]) << 16u);
         y[i] = __fmul_rn(__fmul_rn(x[i], scale), weight);
     }
+    atlas_flow_done(gate);
 }
 __global__ void rotary(const float* x, uint64_t n, uint64_t width,
                        uint64_t dims, float base, uint64_t position, float* y) {
@@ -66,7 +68,7 @@ extern "C" int32_t atlas_hip_rms_v1(const void* input, uint64_t io, const void* 
     uint64_t wo, uint64_t n, uint32_t dtype, float epsilon, void* output, uint64_t oo) {
     if ((dtype != 1u && dtype != 2u) || !std::isfinite(epsilon) || epsilon <= 0.0f ||
         !valid_span(input,io,n,4u) || !valid_span(weights,wo,n,dtype == 1u ? 4u : 2u) || !valid_span(output,oo,n,4u)) return static_cast<int32_t>(hipErrorInvalidValue);
-    return ATLAS_HIP_LAUNCH(rms,dim3(1),dim3(ATLAS_DOT_THREADS),0,nullptr,atlas_input_at(input,io),static_cast<const unsigned char*>(weights)+wo,n,dtype,epsilon,atlas_output_at(output,oo));
+    return ATLAS_HIP_FLOW(rms,dim3(1),dim3(ATLAS_DOT_THREADS),0,nullptr,atlas_input_at(input,io),static_cast<const unsigned char*>(weights)+wo,n,dtype,epsilon,atlas_output_at(output,oo));
 }
 extern "C" int32_t atlas_hip_rotary_v1(const void* input, uint64_t io, uint64_t heads,
     uint64_t width, uint64_t dims, float base, uint64_t position, void* output, uint64_t oo) {

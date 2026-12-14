@@ -103,8 +103,9 @@ impl<A: DeviceAllocation> Row<A> {
 pub(super) struct Lane<'a, A> {
     pub(super) layers: &'a mut [LayerState<A>],
     pub(super) capacity: u64,
-    /// Takes copies of the in-place pieces after the lane's first row.
-    pub(super) split: Option<&'a mut [Vec<A>]>,
+    /// Per operation, slot `k` takes copies of the in-place pieces after the
+    /// lane's row `k`, for every row but the last.
+    pub(super) split: Option<&'a mut [Vec<Vec<A>>]>,
 }
 
 /// What every row of one operation shares.

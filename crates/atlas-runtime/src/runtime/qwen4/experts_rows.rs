@@ -35,9 +35,14 @@ impl<B: ModelBackend> Runtime<B> {
         {
             return Ok(());
         }
+        // The draft head's experts stay resident once `enable_qwen4_draft` ran.
+        let draft = operation
+            .required_weight_groups()
+            .next()
+            .is_some_and(|g| self.plan.is_draft_group(g));
         let Some(first) = rows.first().filter(|_| {
             rows.len() > 1
-                && self.weights.routed_resident()
+                && (self.weights.routed_resident() || draft)
                 && matches!(operation.kind(), OperationKind::SparseExperts { .. })
         }) else {
             return Ok(());
@@ -75,7 +80,20 @@ impl<B: ModelBackend> Runtime<B> {
                 .flatten()
                 .all(|(group, _)| k.is_packed_expert(*group))
         };
-        if !packed {
+        if !packed && draft {
+            let groups = chosen.iter().flatten().map(|(g, _)| *g).chain([shared]);
+            self.weights.protect_weight_groups(groups);
+            return self.qwen4_rows_experts_unpacked(
+                index,
+                shared_args,
+                scratch,
+                rows,
+                measured,
+                &chosen,
+                execution,
+            );
+        }
+        if !packed || !self.weights.routed_resident() {
             return Ok(());
         }
         self.weights

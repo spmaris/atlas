@@ -88,6 +88,28 @@ impl GroupedAttentionExecutionBackend for RocmDeviceMemory {
         rows::append_rows(self, norm, g, rows)
     }
 
+    fn execute_grouped_attention_sequence(
+        &mut self,
+        norms: &GroupedAttentionNorms<'_, Self::Allocation>,
+        g: GroupedAttentionGeometry,
+        first: u64,
+        rows: &mut [atlas_backend::GroupedAttentionSequenceRow<'_, Self::Allocation>],
+        cache: GroupedAttentionCache<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        rows::attention_sequence(self, norms, g, first, rows, cache)
+    }
+
+    fn execute_qwen4_indexer_append_sequence(
+        &mut self,
+        norm: &DeviceAllocationView<'_, Self::Allocation>,
+        g: Qwen4IndexerGeometry,
+        first: u64,
+        keys: &[DeviceAllocationView<'_, Self::Allocation>],
+        state: Qwen4IndexerKeys<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        rows::append_sequence(self, norm, g, first, keys, state)
+    }
+
     fn execute_qwen4_indexer_append(
         &mut self,
         key: DeviceAllocationView<'_, Self::Allocation>,

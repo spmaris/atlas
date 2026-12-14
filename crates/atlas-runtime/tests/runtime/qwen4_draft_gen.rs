@@ -5,7 +5,7 @@ use atlas_runtime::DraftStats;
 
 use super::qwen4_draft_cases::{PROMPT, draft_fixture};
 use super::qwen4_draft_gen_cases::{
-    Turn, check, conversation, filler, mixed, plain_picks, right, wrong,
+    Turn, check, check_split_undo, conversation, filler, mixed, plain_picks, right, wrong,
 };
 use super::qwen4_synthetic::{BIG, Rt, runtime};
 
@@ -92,4 +92,12 @@ fn a_stop_on_the_first_row_of_a_drafted_walk_undoes_the_second() {
     assert_eq!(stats[0].rollbacks, 1);
     let stats = conversation(&make(&f.root, 4), right, (None, Some(3)));
     assert_eq!(stats[0].rollbacks, 0);
+}
+
+#[test]
+fn split_walks_undo_to_any_kept_row() {
+    let f = draft_fixture(8);
+    for rows in [2, 4] {
+        check_split_undo(&make(&f.root, 1), rows);
+    }
 }

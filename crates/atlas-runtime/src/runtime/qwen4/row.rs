@@ -92,6 +92,8 @@ impl<B: ModelBackend> Runtime<B> {
                 let mut k = kernels!();
                 *bundle = Some(step!(k.embed(&bytes, *hidden, u64::from(streams), dtype)));
             }
+            // `qwen4_rows_draft_input` ran this step's rows together.
+            OperationKind::DraftInput if kept.is_none() && bundle.is_some() => {}
             OperationKind::DraftInput => {
                 let group = need(group)?;
                 let embedding = need(
@@ -118,9 +120,9 @@ impl<B: ModelBackend> Runtime<B> {
                     op: index,
                     precision,
                 };
-                let out = k.draft_input(group, norms, &trunk, &bytes, *hidden, dtype);
+                let out = k.draft_inputs(group, norms, &[&trunk], &[&bytes], *hidden, dtype);
                 k.put(trunk);
-                *bundle = Some(step!(out));
+                *bundle = step!(out).pop();
             }
             // `qwen4_rows_ngram` ran this step's rows together and took their reads.
             OperationKind::NgramEmbedding { .. }

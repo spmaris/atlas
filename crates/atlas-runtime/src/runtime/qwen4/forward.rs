@@ -13,7 +13,7 @@ use super::kernels::step;
 use super::lifecycle::need;
 use super::reads::Reads;
 use super::row::{Lane, Row, Shared};
-use super::split::{Qwen4Split, copy_pieces, in_place};
+use super::split::{Qwen4Split, snap_ngram};
 use super::state::{Qwen4State, Scratch};
 use crate::observability::add_elapsed;
 use crate::runtime::payload_readers::ReadJob;
@@ -292,7 +292,7 @@ impl<B: ModelBackend> Runtime<B> {
     /// `qwen4_walk_picked` that, with `keep`, also returns every row's streams
     /// entering the trunk's stream collapse, in row order; the caller owns
     /// them. A walk that stops before the collapse keeps none. With `split`
-    /// the in-place pieces are copied there after the first row.
+    /// the in-place pieces are copied there after every row but the last.
     pub(super) fn qwen4_walk_kept(
         &mut self,
         tokens: &[TokenId],
@@ -457,7 +457,7 @@ impl<B: ModelBackend> Runtime<B> {
             step!(self.qwen4_rows_ngram(index, &shared, lanes, scratch, rows, measured));
             step!(self.qwen4_rows_experts(index, &shared, scratch, rows, measured));
             step!(self.qwen4_rows_tail(index, &shared, scratch, rows));
-            let mut logits = Vec::new();
+            let (mut logits, total) = (Vec::new(), rows.len());
             for (number, row) in rows.iter_mut().enumerate() {
                 let lane = lanes
                     .get_mut(row.stream)
@@ -472,17 +472,9 @@ impl<B: ModelBackend> Runtime<B> {
                 {
                     logits.push(out);
                 }
-                if number == 0
-                    && matches!(operation.kind(), OperationKind::NgramEmbedding { .. })
-                    && let Some(split) = lane.split.as_deref_mut()
-                {
-                    let layer = layers.get_mut(index).ok_or(RuntimeError::ForwardContract)?;
-                    let copies = split.get_mut(index).ok_or(RuntimeError::ForwardContract)?;
-                    step!(copy_pieces(
-                        &mut self.device_memory,
-                        in_place(layer),
-                        copies
-                    ));
+                if matches!(operation.kind(), OperationKind::NgramEmbedding { .. }) {
+                    let (memory, split) = (&mut self.device_memory, lane.split.as_deref_mut());
+                    step!(snap_ngram(memory, layers, split, index, (number, total)));
                 }
             }
             step!(self.qwen4_rows_post(index, &shared, scratch, rows));

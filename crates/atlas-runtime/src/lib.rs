@@ -59,7 +59,6 @@ pub use residency::{
     ResidencyTransition, TierFailure, TierState,
 };
 pub use runtime::EmbeddingSource;
-pub use runtime::Qwen4State;
 pub use runtime::RequiredPreloadSummary;
 pub use runtime::RouterActionOutcome;
 pub use runtime::StageSynchronization;
@@ -74,6 +73,7 @@ pub use runtime::{
     Runtime, RuntimeDeviceCapacity, SchedulerActionOutcome,
 };
 pub use runtime::{Qwen4Hidden, Qwen4Streams, StreamToken, draft_top1};
+pub use runtime::{Qwen4Split, Qwen4State};
 pub use runtime::{host_staging_bytes, routed_weight_bytes};
 pub use sampling::{
     SamplingConfig, SamplingError, TokenChoice, TokenSampler, TokenSelection, sample_token,

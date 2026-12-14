@@ -91,8 +91,8 @@ __device__ inline float rope_value(const float* x, uint64_t i, uint64_t rotary, 
 // `head_norm` and `rotate` do, and the first head of each kv head writes the cache row. Position `row` is read
 // from LDS and the `value` input, never from the cache row other workgroups are writing. Softmax and the value
 // sum add in position order; short contexts keep the scores in LDS, longer ones recompute them per 256-position
-// chunk in three passes (max, total, weighted sum).
-template <bool kSelected>
+// chunk in three passes (max, total, weighted sum). Without `kWrite` the cache row is left to an earlier launch.
+template <bool kSelected, bool kWrite = true>
 __device__ inline void attend_body(const float* gated_query, const float* key, const float* value,
                                    const unsigned char* norm_query, const unsigned char* norm_key, float* keys,
                                    float* values, uint64_t heads, uint64_t kv_heads, uint64_t head_dim,
@@ -147,7 +147,7 @@ __device__ inline void attend_body(const float* gated_query, const float* key, c
     }
     __syncthreads();
     const uint64_t stride = kv_heads * head_dim;
-    if (head % group == 0u && t < head_dim) {
+    if (kWrite && head % group == 0u && t < head_dim) {
         keys[row * stride + kh * head_dim + t] = k[t];
         values[row * stride + kh * head_dim + t] = value[kh * head_dim + t];
     }
@@ -276,6 +276,61 @@ __global__ void attend_rows(FlowGate gate, AttentionRows rows, const unsigned ch
     atlas_flow_done(gate);
 }
 
+// The key half of `attend_body` for tokens of one sequence, and it must stay exactly that: block (kh, y) norms and
+// rotates token y's key of kv head kh with the same arithmetic in the same order and writes it, with the value, to
+// cache row `position[y]`. Each cache element is the float `attend_body` keeps in LDS, so later reads score alike.
+__global__ void write_sequence_keys(FlowGate gate, AttentionRows rows, const unsigned char* norm_key,
+                                    uint64_t kv_heads, uint64_t head_dim, uint64_t rotary, float epsilon, float base,
+                                    uint32_t dtype, uint32_t bf16) {
+    __shared__ alignas(16) float k[kMaxHeadDim];
+    __shared__ float inverse_k;
+    atlas_flow_wait(gate);
+    const uint32_t t = threadIdx.x;
+    const uint32_t r = blockIdx.y;
+    const uint64_t kh = blockIdx.x;
+    if (t < head_dim) k[t] = rows.key[r][kh * head_dim + t];
+    __syncthreads();
+    if (t == 0u) inverse_k = norm_inverse(k, head_dim, epsilon);
+    float cosine = 0.0f;
+    float sine = 0.0f;
+    if (t < rotary) rope_angle(t, rotary, base, static_cast<float>(rows.position[r]), bf16, cosine, sine);
+    __syncthreads();
+    float normed = 0.0f;
+    if (t < head_dim) {
+        normed = atlas_q4_round(
+            __fmul_rn(__fmul_rn(k[t], inverse_k), __fadd_rn(1.0f, atlas_q4_weight(norm_key, t, dtype))), bf16);
+    }
+    __syncthreads();
+    if (t < head_dim) k[t] = normed;
+    __syncthreads();
+    float rotated = 0.0f;
+    if (t < rotary) rotated = rope_value(k, t, rotary, cosine, sine, bf16);
+    __syncthreads();
+    if (t < rotary) k[t] = rotated;
+    __syncthreads();
+    if (t < head_dim) {
+        const uint64_t at = rows.position[r] * kv_heads * head_dim + kh * head_dim + t;
+        rows.keys[r][at] = k[t];
+        rows.values[r][at] = rows.value[r][kh * head_dim + t];
+    }
+    atlas_flow_done(gate);
+}
+
+// `attend_rows` for tokens of one sequence whose cache rows `write_sequence_keys` already wrote: every block only
+// reads the cache, its own token's key still from LDS as the one-token kernel does.
+__global__ void attend_sequence(FlowGate gate, AttentionRows rows, const unsigned char* norm_query,
+                                const unsigned char* norm_key, uint64_t heads, uint64_t kv_heads, uint64_t head_dim,
+                                uint64_t rotary, float epsilon, float base, float scale, uint32_t dtype,
+                                uint32_t bf16) {
+    atlas_flow_wait(gate);
+    const uint32_t r = blockIdx.y;
+    attend_body<false, false>(rows.gated_query[r], rows.key[r], rows.value[r], norm_query, norm_key, rows.keys[r],
+                              rows.values[r], heads, kv_heads, head_dim, rotary, epsilon, base,
+                              static_cast<float>(rows.position[r]), rows.position[r], scale, rows.position[r] + 1u,
+                              dtype, bf16, KeyMap{nullptr, 0u, 1u, 0u}, rows.output[r], blockIdx.x);
+    atlas_flow_done(gate);
+}
+
 int32_t grouped_attention(const void* gated_query, uint64_t gated_query_offset, const void* key,
                           uint64_t key_offset, const void* value, uint64_t value_offset, const void* norm_query,
                           uint64_t norm_query_offset, const void* norm_key, uint64_t norm_key_offset, uint64_t heads,
@@ -358,7 +413,7 @@ extern "C" int32_t atlas_hip_grouped_attention_selected_v1(
                              keys_offset, values, values_offset, output, output_offset, map);
 }
 
-// One token of one sequence for atlas_hip_grouped_attention_rows_v1; pointers already offset.
+// One token for atlas_hip_grouped_attention_rows_v1 and _sequence_v1; pointers already offset.
 struct AtlasAttentionRow {
     const void* gated_query;
     const void* key;
@@ -369,11 +424,12 @@ struct AtlasAttentionRow {
     uint64_t position;
 };
 
-extern "C" int32_t atlas_hip_grouped_attention_rows_v1(
-    const AtlasAttentionRow* rows, uint32_t used, const void* norm_query, uint64_t norm_query_offset,
-    const void* norm_key, uint64_t norm_key_offset, uint64_t heads, uint64_t kv_heads, uint64_t head_dim,
-    uint64_t rotary_dim, float epsilon, float rope_base, float scale, uint64_t max_context, uint32_t dtype,
-    uint32_t bf16_rounding) {
+namespace {
+// Whether the shared arguments and every row of a rows call are valid.
+bool attention_rows_valid(const AtlasAttentionRow* rows, uint32_t used, const void* norm_query,
+                          uint64_t norm_query_offset, const void* norm_key, uint64_t norm_key_offset, uint64_t heads,
+                          uint64_t kv_heads, uint64_t head_dim, uint64_t rotary_dim, float epsilon, float rope_base,
+                          float scale, uint64_t max_context, uint32_t dtype, uint32_t bf16_rounding) {
     const uint64_t element = dtype == 2u ? 2u : 4u;
     if (rows == nullptr || used == 0u || (dtype != 1u && dtype != 2u) || bf16_rounding > 1u || heads == 0u ||
         kv_heads == 0u || heads % kv_heads != 0u || head_dim == 0u || head_dim > kMaxHeadDim || rotary_dim == 0u ||
@@ -382,13 +438,73 @@ extern "C" int32_t atlas_hip_grouped_attention_rows_v1(
         max_context > UINT64_MAX / (kv_heads * head_dim) ||
         !atlas_q4_valid_span(norm_query, norm_query_offset, head_dim, element) ||
         !atlas_q4_valid_span(norm_key, norm_key_offset, head_dim, element)) {
-        return atlas_q4_invalid();
+        return false;
     }
     for (uint32_t n = 0; n < used; ++n) {
         const AtlasAttentionRow& row = rows[n];
         if (row.gated_query == nullptr || row.key == nullptr || row.value == nullptr || row.keys == nullptr ||
             row.values == nullptr || row.output == nullptr || row.position >= max_context ||
             row.position >= (1ull << 24)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Rows `start..start + count` (at most kAttentionRowsMax) as a kernel table.
+AttentionRows attention_table(const AtlasAttentionRow* rows, uint32_t start, uint32_t count) {
+    AttentionRows table = {};
+    for (uint32_t r = 0; r < count; ++r) {
+        const AtlasAttentionRow& row = rows[start + r];
+        table.gated_query[r] = static_cast<const float*>(row.gated_query);
+        table.key[r] = static_cast<const float*>(row.key);
+        table.value[r] = static_cast<const float*>(row.value);
+        table.keys[r] = static_cast<float*>(row.keys);
+        table.values[r] = static_cast<float*>(row.values);
+        table.output[r] = static_cast<float*>(row.output);
+        table.position[r] = row.position;
+    }
+    return table;
+}
+}  // namespace
+
+extern "C" int32_t atlas_hip_grouped_attention_rows_v1(
+    const AtlasAttentionRow* rows, uint32_t used, const void* norm_query, uint64_t norm_query_offset,
+    const void* norm_key, uint64_t norm_key_offset, uint64_t heads, uint64_t kv_heads, uint64_t head_dim,
+    uint64_t rotary_dim, float epsilon, float rope_base, float scale, uint64_t max_context, uint32_t dtype,
+    uint32_t bf16_rounding) {
+    if (!attention_rows_valid(rows, used, norm_query, norm_query_offset, norm_key, norm_key_offset, heads, kv_heads,
+                              head_dim, rotary_dim, epsilon, rope_base, scale, max_context, dtype, bf16_rounding)) {
+        return atlas_q4_invalid();
+    }
+    const unsigned char* nq = atlas_bytes_at(norm_query, norm_query_offset);
+    const unsigned char* nk = atlas_bytes_at(norm_key, norm_key_offset);
+    for (uint32_t start = 0; start < used; start += kAttentionRowsMax) {
+        const uint32_t count = used - start < kAttentionRowsMax ? used - start : kAttentionRowsMax;
+        const AttentionRows table = attention_table(rows, start, count);
+        const int32_t attended =
+            ATLAS_HIP_FLOW(attend_rows, dim3(static_cast<uint32_t>(heads), count), dim3(atlas_q4_threads), 0,
+                             nullptr, table, nq, nk, heads, kv_heads, head_dim, rotary_dim, epsilon, rope_base, scale,
+                             dtype, bf16_rounding);
+        if (attended != 0) return attended;
+    }
+    return 0;
+}
+
+// Tokens of one sequence at consecutive positions against its one cache: per chunk of rows, one launch writes every
+// token's cache row, the next attends each token over rows `0..=position`. Equal to one-token calls in row order.
+extern "C" int32_t atlas_hip_grouped_attention_sequence_v1(
+    const AtlasAttentionRow* rows, uint32_t used, const void* norm_query, uint64_t norm_query_offset,
+    const void* norm_key, uint64_t norm_key_offset, uint64_t heads, uint64_t kv_heads, uint64_t head_dim,
+    uint64_t rotary_dim, float epsilon, float rope_base, float scale, uint64_t max_context, uint32_t dtype,
+    uint32_t bf16_rounding) {
+    if (!attention_rows_valid(rows, used, norm_query, norm_query_offset, norm_key, norm_key_offset, heads, kv_heads,
+                              head_dim, rotary_dim, epsilon, rope_base, scale, max_context, dtype, bf16_rounding)) {
+        return atlas_q4_invalid();
+    }
+    for (uint32_t n = 1; n < used; ++n) {
+        if (rows[n].keys != rows[0].keys || rows[n].values != rows[0].values ||
+            rows[n].position != rows[0].position + n) {
             return atlas_q4_invalid();
         }
     }
@@ -396,19 +512,14 @@ extern "C" int32_t atlas_hip_grouped_attention_rows_v1(
     const unsigned char* nk = atlas_bytes_at(norm_key, norm_key_offset);
     for (uint32_t start = 0; start < used; start += kAttentionRowsMax) {
         const uint32_t count = used - start < kAttentionRowsMax ? used - start : kAttentionRowsMax;
-        AttentionRows table = {};
-        for (uint32_t r = 0; r < count; ++r) {
-            const AtlasAttentionRow& row = rows[start + r];
-            table.gated_query[r] = static_cast<const float*>(row.gated_query);
-            table.key[r] = static_cast<const float*>(row.key);
-            table.value[r] = static_cast<const float*>(row.value);
-            table.keys[r] = static_cast<float*>(row.keys);
-            table.values[r] = static_cast<float*>(row.values);
-            table.output[r] = static_cast<float*>(row.output);
-            table.position[r] = row.position;
-        }
+        const AttentionRows table = attention_table(rows, start, count);
+        const int32_t written =
+            ATLAS_HIP_FLOW(write_sequence_keys, dim3(static_cast<uint32_t>(kv_heads), count),
+                             dim3(atlas_q4_threads), 0, nullptr, table, nk, kv_heads, head_dim, rotary_dim, epsilon,
+                             rope_base, dtype, bf16_rounding);
+        if (written != 0) return written;
         const int32_t attended =
-            ATLAS_HIP_FLOW(attend_rows, dim3(static_cast<uint32_t>(heads), count), dim3(atlas_q4_threads), 0,
+            ATLAS_HIP_FLOW(attend_sequence, dim3(static_cast<uint32_t>(heads), count), dim3(atlas_q4_threads), 0,
                              nullptr, table, nq, nk, heads, kv_heads, head_dim, rotary_dim, epsilon, rope_base, scale,
                              dtype, bf16_rounding);
         if (attended != 0) return attended;

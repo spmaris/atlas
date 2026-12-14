@@ -5,7 +5,10 @@ use atlas_core::{Summation, TokenId, TokenPosition};
 use atlas_runtime::select_next_token;
 use atlas_testkit::ok;
 
+use std::sync::PoisonError;
+
 use super::qwen4_reuse::runtime;
+use super::qwen4_streams_real::{DEVICE, root, runtime as real_runtime};
 #[path = "../runtime/qwen4_draft_cases.rs"]
 pub(super) mod cases;
 use cases::{check_head, check_pick, draft_fixture, head_run};
@@ -17,6 +20,35 @@ fn rocm_draft_head_logits_equal_the_oracle_in_every_call_pattern() {
         let f = draft_fixture(hidden);
         let make = || runtime(&f.root, Summation::Sequential);
         check_head(&make, &f.view, 9);
+    }
+}
+
+/// Parallel summation needs a packed checkpoint, so the batched head (draft
+/// input, BF16 experts and shared tail in row calls) is checked on the real
+/// pack: every multi-row call's logits equal the single-row call's bit for bit.
+#[test]
+#[ignore = "needs ROCm and the q4d8 pack; release"]
+fn rocm_real_parallel_draft_head_rows_equal_single_rows() {
+    let _device = DEVICE.lock().unwrap_or_else(PoisonError::into_inner);
+    let pack = root("ATLAS_QWEN4_STOCK_ROOT", "Qwen4-35B-A3B-q4d8");
+    let mut rt = real_runtime(&pack, Summation::Parallel);
+    let single = head_run(&mut rt, 6, &[1]);
+    for calls in [&[2][..], &[4], &[3, 1, 2]] {
+        let multi = head_run(&mut rt, 6, calls);
+        assert_eq!(multi.picks, single.picks, "calls {calls:?}");
+        assert_eq!(multi.hidden, single.hidden, "calls {calls:?}");
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let mut compared = 0;
+        for (row, (m, s)) in multi.logits.iter().zip(&single.logits).enumerate() {
+            let Some(m) = m else { continue };
+            assert_eq!(
+                Some(bits(m)),
+                s.as_deref().map(bits),
+                "calls {calls:?} row {row}"
+            );
+            compared += 1;
+        }
+        assert!(compared > 0, "calls {calls:?}");
     }
 }
 

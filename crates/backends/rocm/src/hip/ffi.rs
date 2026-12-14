@@ -488,7 +488,7 @@ unsafe extern "C" {
         output: *mut c_void,
         output_offset: u64,
     ) -> i32;
-    pub(crate) fn atlas_hip_gated_delta_net_rows_v1(
+    pub(crate) fn atlas_hip_gated_delta_net_rows_snap_v1(
         qkv: *const *const c_void,
         qkv_offsets: *const u64,
         z: *const *const c_void,
@@ -521,6 +521,10 @@ unsafe extern "C" {
         recurrent_offset: u64,
         outputs: *const *mut c_void,
         output_offsets: *const u64,
+        snap_convs: *const *mut c_void,
+        snap_conv_offsets: *const u64,
+        snap_recurrents: *const *mut c_void,
+        snap_recurrent_offsets: *const u64,
         used: u32,
     ) -> i32;
     pub(crate) fn atlas_hip_gated_delta_net_streams_v1(
@@ -1110,5 +1114,56 @@ unsafe extern "C" {
         token: u64,
         output: *mut c_void,
         output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_rms_rows_v1(
+        inputs: *const *const c_void,
+        input_offsets: *const u64,
+        weights: *const *const c_void,
+        weight_offsets: *const u64,
+        outputs: *const *mut c_void,
+        output_offsets: *const u64,
+        count: u32,
+        features: u64,
+        dtype: u32,
+        epsilon: f32,
+        bf16_rounding: u32,
+    ) -> i32;
+    pub(crate) fn atlas_hip_rounded_binary_rows_v1(
+        glu: u32,
+        lefts: *const *const c_void,
+        left_offsets: *const u64,
+        rights: *const *const c_void,
+        right_offsets: *const u64,
+        outputs: *const *mut c_void,
+        output_offsets: *const u64,
+        count: u32,
+        features: u64,
+        bf16_rounding: u32,
+    ) -> i32;
+    pub(crate) fn atlas_hip_rounded_weighted_accumulate_rows_v1(
+        contributions: *const *const c_void,
+        contribution_offsets: *const u64,
+        weights: *const f32,
+        counts: *const u32,
+        accumulators: *const *mut c_void,
+        accumulator_offsets: *const u64,
+        accumulator_count: u32,
+        features: u64,
+        bf16_rounding: u32,
+    ) -> i32;
+    pub(crate) fn atlas_hip_sequential_linear_pairs_v1(
+        inputs: *const *const c_void,
+        input_offsets: *const u64,
+        weights: *const *const c_void,
+        weight_offsets: *const u64,
+        scales: *const *const c_void,
+        scales_offsets: *const u64,
+        rows: *const u64,
+        outputs: *const *mut c_void,
+        output_offsets: *const u64,
+        count: u32,
+        columns: u64,
+        dtype: u32,
+        bf16_rounding: u32,
     ) -> i32;
 }

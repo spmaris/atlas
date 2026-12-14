@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 
 use atlas_backend::ModelBackend;
-use atlas_core::{ExecutionTraceId, TokenId};
+use atlas_core::{ExecutionTraceId, TokenId, TokenPosition};
 use atlas_runtime::{
     DraftHook, DraftStats, GenerationControl, GenerationObserver, GenerationOutcome,
     GenerationRequest, GenerationStep, Runtime,
@@ -222,4 +222,61 @@ pub fn conversation<B: ModelBackend>(
         Turn::new(&live, 6),
     ];
     check(make, &turns, true, 0.0, Some(hook))
+}
+
+fn ids(seed: u64, count: usize) -> Vec<TokenId> {
+    filler(seed, count).into_iter().map(TokenId::new).collect()
+}
+
+fn bits(rows: &[Vec<f32>]) -> Vec<Vec<u32>> {
+    rows.iter()
+        .map(|row| row.iter().map(|v| v.to_bits()).collect())
+        .collect()
+}
+
+/// Token-by-token logits of `tokens` at the state's next positions.
+fn one_by_one<B: ModelBackend>(
+    rt: &mut Runtime<B>,
+    state: &mut atlas_runtime::Qwen4State<B::Allocation>,
+    tokens: &[TokenId],
+) -> Vec<Vec<f32>> {
+    tokens
+        .iter()
+        .map(|token| {
+            let at = TokenPosition::new(state.position());
+            ok(rt.run_qwen4_token(*token, at, state))
+        })
+        .collect()
+}
+
+/// A split walk of `rows` rows undone to its first `kept` rows leaves the
+/// state those rows leave alone: the walk's kept logits and a later split walk
+/// on the same slots equal token-by-token generation, bit for bit.
+pub fn check_split_undo<B: ModelBackend>(make: &dyn Fn() -> Runtime<B>, rows: usize) {
+    let (prompt, walk, after) = (ids(2, 5), ids(3, rows), ids(4, rows));
+    for kept in 1..rows {
+        let mut plain = make();
+        let mut state = ok(plain.new_qwen4_state(32));
+        let _ = one_by_one(&mut plain, &mut state, &prompt);
+        let want_walk = one_by_one(&mut plain, &mut state, &walk[..kept]);
+        let want_after = one_by_one(&mut plain, &mut state, &after);
+        ok(plain.release_qwen4_state(state));
+
+        let mut rt = make();
+        let mut state = ok(rt.new_qwen4_state(32));
+        let _ = one_by_one(&mut rt, &mut state, &prompt);
+        let mut split = ok(rt.new_qwen4_split(&mut state, rows - 1));
+        let walked = ok(rt.run_qwen4_split_rows(&walk, &mut state, &mut split));
+        ok(rt.undo_qwen4_split_rows(&mut state, &mut split, kept, rows - kept));
+        assert_eq!(state.position(), (prompt.len() + kept) as u64);
+        let later = ok(rt.run_qwen4_split_rows(&after, &mut state, &mut split));
+        ok(rt.release_qwen4_split(split));
+        ok(rt.release_qwen4_state(state));
+        assert_eq!(
+            bits(&walked[..kept]),
+            bits(&want_walk),
+            "x{rows} kept {kept}"
+        );
+        assert_eq!(bits(&later), bits(&want_after), "x{rows} kept {kept}");
+    }
 }

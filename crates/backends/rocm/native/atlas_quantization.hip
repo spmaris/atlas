@@ -97,9 +97,11 @@ __global__ void kv_fake_quant(float* x, uint64_t elements, uint64_t block) {
     }
 }
 
-__global__ void bf16_round(float* x, uint64_t elements) {
+__global__ void bf16_round(FlowGate gate, float* x, uint64_t elements) {
+    atlas_flow_wait(gate);
     const uint64_t index = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (index < elements) x[index] = atlas_bf16_round(x[index]);
+    atlas_flow_done(gate);
 }
 
 bool valid_span(const void* p, uint64_t offset, uint64_t count) {
@@ -150,5 +152,5 @@ extern "C" int32_t atlas_hip_bf16_round_v1(void* span, uint64_t offset, uint64_t
     constexpr uint32_t threads = 256u;
     uint32_t grid = 0u;
     if (!grid_of(elements, threads, &grid)) return static_cast<int32_t>(hipErrorInvalidConfiguration);
-    return ATLAS_HIP_LAUNCH(bf16_round, dim3(grid), dim3(threads), 0, nullptr, atlas_float_at(span, offset), elements);
+    return ATLAS_HIP_FLOW(bf16_round, dim3(grid), dim3(threads), 0, nullptr, atlas_float_at(span, offset), elements);
 }

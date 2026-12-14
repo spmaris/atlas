@@ -108,90 +108,25 @@ impl GatedDeltaNetExecutionBackend for RocmDeviceMemory {
         state: &mut GatedDeltaNetState<'_, Self::Allocation>,
         outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
     ) -> Result<(), BackendError> {
-        let used = match u32::try_from(inputs.len()) {
-            Ok(used) if used > 0 && inputs.len() == outputs.len() => used,
-            _ => {
-                return Err(BackendError::NumericalGeometry {
-                    primitive: NumericalPrimitive::GatedDeltaNet,
-                    reason: NumericalGeometryFailure::SegmentCount,
-                });
-            }
-        };
-        let mut reads: [Vec<*const c_void>; 4] = Default::default();
-        let mut read_offsets: [Vec<u64>; 4] = Default::default();
-        let mut outs = Vec::with_capacity(inputs.len());
-        let mut out_offsets = Vec::with_capacity(inputs.len());
-        for (input, output) in inputs.iter().zip(outputs.iter_mut()) {
-            validate_gated_delta_net(self.device.id(), input, weights, &g, state, output)?;
-            for (slot, view) in [&input.qkv, &input.z, &input.beta, &input.alpha]
-                .into_iter()
-                .enumerate()
-            {
-                reads[slot].push(source(view)?);
-                read_offsets[slot].push(view.offset());
-            }
-            out_offsets.push(output.offset());
-            outs.push(destination(output)?);
+        self.gated_delta_net_rows(inputs, weights, g, state, outputs, &mut [])
+    }
+
+    fn execute_gated_delta_net_rows_snapshots(
+        &mut self,
+        inputs: &[GatedDeltaNetInputs<'_, Self::Allocation>],
+        weights: &GatedDeltaNetWeights<'_, Self::Allocation>,
+        g: GatedDeltaNetGeometry,
+        state: &mut GatedDeltaNetState<'_, Self::Allocation>,
+        outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+        snapshots: &mut [Option<GatedDeltaNetState<'_, Self::Allocation>>],
+    ) -> Result<(), BackendError> {
+        if snapshots.len() != inputs.len() {
+            return Err(BackendError::NumericalGeometry {
+                primitive: NumericalPrimitive::GatedDeltaNet,
+                reason: NumericalGeometryFailure::SegmentCount,
+            });
         }
-        let parameters = (
-            source(&weights.conv)?,
-            source(&weights.a_log)?,
-            source(&weights.dt_bias)?,
-            source(&weights.norm)?,
-        );
-        let (conv_offset, recurrent_offset) = (state.conv.offset(), state.recurrent.offset());
-        let targets = (
-            destination(&mut state.conv)?,
-            destination(&mut state.recurrent)?,
-        );
-        bind_device(self.ordinal)?;
-        let query_scale = (g.key_dim() as f64).powf(-0.5) as f32;
-        // SAFETY: every row is validated as the one-token call validates it, so each
-        // activation, parameter, state and output span is on the bound device; the
-        // outputs and the state are unique exclusive borrows and the pointer and
-        // offset vectors outlive the call.
-        let value = unsafe {
-            ffi::atlas_hip_gated_delta_net_rows_v1(
-                reads[0].as_ptr(),
-                read_offsets[0].as_ptr(),
-                reads[1].as_ptr(),
-                read_offsets[1].as_ptr(),
-                reads[2].as_ptr(),
-                read_offsets[2].as_ptr(),
-                reads[3].as_ptr(),
-                read_offsets[3].as_ptr(),
-                parameters.0,
-                weights.conv.offset(),
-                parameters.1,
-                weights.a_log.offset(),
-                parameters.2,
-                weights.dt_bias.offset(),
-                parameters.3,
-                weights.norm.offset(),
-                g.key_heads(),
-                g.value_heads(),
-                g.key_dim(),
-                g.value_dim(),
-                g.conv_kernel(),
-                g.l2_epsilon(),
-                g.norm_epsilon(),
-                query_scale,
-                if g.weight_dtype() == StoredDType::F32 {
-                    1
-                } else {
-                    2
-                },
-                u32::from(numerical::rounds_to_bf16(g.precision())),
-                targets.0,
-                conv_offset,
-                targets.1,
-                recurrent_offset,
-                outs.as_ptr(),
-                out_offsets.as_ptr(),
-                used,
-            )
-        };
-        status(Primitive::GatedDeltaNet, Stage::Execute, value)
+        self.gated_delta_net_rows(inputs, weights, g, state, outputs, snapshots)
     }
 
     fn execute_gated_delta_net_streams(
@@ -288,6 +223,138 @@ impl GatedDeltaNetExecutionBackend for RocmDeviceMemory {
                 state_offsets[1].as_ptr(),
                 outs.as_ptr(),
                 out_offsets.as_ptr(),
+                used,
+            )
+        };
+        status(Primitive::GatedDeltaNet, Stage::Execute, value)
+    }
+}
+
+impl RocmDeviceMemory {
+    /// One rows launch; `snapshots` is empty (no snapshots) or has one entry per row.
+    fn gated_delta_net_rows(
+        &mut self,
+        inputs: &[GatedDeltaNetInputs<'_, RocmAllocation>],
+        weights: &GatedDeltaNetWeights<'_, RocmAllocation>,
+        g: GatedDeltaNetGeometry,
+        state: &mut GatedDeltaNetState<'_, RocmAllocation>,
+        outputs: &mut [DeviceAllocationViewMut<'_, RocmAllocation>],
+        snapshots: &mut [Option<GatedDeltaNetState<'_, RocmAllocation>>],
+    ) -> Result<(), BackendError> {
+        let used = match u32::try_from(inputs.len()) {
+            Ok(used) if used > 0 && inputs.len() == outputs.len() => used,
+            _ => {
+                return Err(BackendError::NumericalGeometry {
+                    primitive: NumericalPrimitive::GatedDeltaNet,
+                    reason: NumericalGeometryFailure::SegmentCount,
+                });
+            }
+        };
+        let mut reads: [Vec<*const c_void>; 4] = Default::default();
+        let mut read_offsets: [Vec<u64>; 4] = Default::default();
+        let mut outs = Vec::with_capacity(inputs.len());
+        let mut out_offsets = Vec::with_capacity(inputs.len());
+        for (input, output) in inputs.iter().zip(outputs.iter_mut()) {
+            validate_gated_delta_net(self.device.id(), input, weights, &g, state, output)?;
+            for (slot, view) in [&input.qkv, &input.z, &input.beta, &input.alpha]
+                .into_iter()
+                .enumerate()
+            {
+                reads[slot].push(source(view)?);
+                read_offsets[slot].push(view.offset());
+            }
+            out_offsets.push(output.offset());
+            outs.push(destination(output)?);
+        }
+        // Null arrays when there are no snapshots; else one entry per row, null where `None`.
+        let mut snaps: [Vec<*mut c_void>; 2] = Default::default();
+        let mut snap_offsets: [Vec<u64>; 2] = Default::default();
+        let rows = inputs.iter().zip(outputs.iter()).zip(snapshots.iter_mut());
+        for ((input, output), snapshot) in rows {
+            let Some(snapshot) = snapshot else {
+                snaps.iter_mut().for_each(|v| v.push(std::ptr::null_mut()));
+                snap_offsets.iter_mut().for_each(|v| v.push(0));
+                continue;
+            };
+            validate_gated_delta_net(self.device.id(), input, weights, &g, snapshot, output)?;
+            snap_offsets[0].push(snapshot.conv.offset());
+            snap_offsets[1].push(snapshot.recurrent.offset());
+            snaps[0].push(destination(&mut snapshot.conv)?);
+            snaps[1].push(destination(&mut snapshot.recurrent)?);
+        }
+        let pointers = |v: &Vec<*mut c_void>| {
+            if snapshots.is_empty() {
+                std::ptr::null()
+            } else {
+                v.as_ptr()
+            }
+        };
+        let offsets = |v: &Vec<u64>| {
+            if snapshots.is_empty() {
+                std::ptr::null()
+            } else {
+                v.as_ptr()
+            }
+        };
+        let parameters = (
+            source(&weights.conv)?,
+            source(&weights.a_log)?,
+            source(&weights.dt_bias)?,
+            source(&weights.norm)?,
+        );
+        let (conv_offset, recurrent_offset) = (state.conv.offset(), state.recurrent.offset());
+        let targets = (
+            destination(&mut state.conv)?,
+            destination(&mut state.recurrent)?,
+        );
+        bind_device(self.ordinal)?;
+        let query_scale = (g.key_dim() as f64).powf(-0.5) as f32;
+        // SAFETY: every row is validated as the one-token call validates it, so each
+        // activation, parameter, state, snapshot and output span is on the bound
+        // device; the outputs, the state and the snapshots are unique exclusive
+        // borrows and the pointer and offset vectors outlive the call.
+        let value = unsafe {
+            ffi::atlas_hip_gated_delta_net_rows_snap_v1(
+                reads[0].as_ptr(),
+                read_offsets[0].as_ptr(),
+                reads[1].as_ptr(),
+                read_offsets[1].as_ptr(),
+                reads[2].as_ptr(),
+                read_offsets[2].as_ptr(),
+                reads[3].as_ptr(),
+                read_offsets[3].as_ptr(),
+                parameters.0,
+                weights.conv.offset(),
+                parameters.1,
+                weights.a_log.offset(),
+                parameters.2,
+                weights.dt_bias.offset(),
+                parameters.3,
+                weights.norm.offset(),
+                g.key_heads(),
+                g.value_heads(),
+                g.key_dim(),
+                g.value_dim(),
+                g.conv_kernel(),
+                g.l2_epsilon(),
+                g.norm_epsilon(),
+                query_scale,
+                if g.weight_dtype() == StoredDType::F32 {
+                    1
+                } else {
+                    2
+                },
+                u32::from(numerical::rounds_to_bf16(g.precision())),
+                targets.0,
+                conv_offset,
+                targets.1,
+                recurrent_offset,
+                outs.as_ptr(),
+                out_offsets.as_ptr(),
+                pointers(&snaps[0]),
+                offsets(&snap_offsets[0]),
+                pointers(&snaps[1]),
+                offsets(&snap_offsets[1]),
                 used,
             )
         };

@@ -333,16 +333,18 @@ impl<B: ModelBackend> Kernels<'_, B> {
     /// The gated delta-net recurrence of every row in order, in one backend
     /// call, from each row's precomputed input projections (qkv, z, beta,
     /// alpha); returns each row's gated output before the output projection.
+    /// Unless `slots` is empty, the call also leaves the state after row `k`
+    /// in `slots[k]` (`[conv, recurrent]`) for every row but the last.
     /// `pres` goes back to the pool on every path.
     pub(super) fn token_mix_rows(
         &mut self,
         group: WeightGroupId,
         plan: TokenMixPlan,
         pres: Vec<Vec<B::Allocation>>,
-        conv: &mut B::Allocation,
-        recurrent: &mut B::Allocation,
+        (conv, recurrent): (&mut B::Allocation, &mut B::Allocation),
+        slots: &mut [Vec<B::Allocation>],
     ) -> Result<Vec<B::Allocation>, RuntimeError> {
-        self.token_mix_into(group, plan, pres, &mut [(conv, recurrent)], false)
+        self.token_mix_into(group, plan, pres, &mut [(conv, recurrent)], Some(slots))
     }
 
     /// One row of each of several streams through the recurrence in one
@@ -354,7 +356,7 @@ impl<B: ModelBackend> Kernels<'_, B> {
         pres: Vec<Vec<B::Allocation>>,
         states: &mut [(&mut B::Allocation, &mut B::Allocation)],
     ) -> Result<Vec<B::Allocation>, RuntimeError> {
-        self.token_mix_into(group, plan, pres, states, true)
+        self.token_mix_into(group, plan, pres, states, None)
     }
 
     fn token_mix_into(
@@ -363,10 +365,10 @@ impl<B: ModelBackend> Kernels<'_, B> {
         plan: TokenMixPlan,
         mut pres: Vec<Vec<B::Allocation>>,
         states: &mut [(&mut B::Allocation, &mut B::Allocation)],
-        streams: bool,
+        slots: Option<&mut [Vec<B::Allocation>]>,
     ) -> Result<Vec<B::Allocation>, RuntimeError> {
         let mut outs = Vec::with_capacity(pres.len());
-        let result = self.token_mix_rows_into(group, plan, &pres, states, streams, &mut outs);
+        let result = self.token_mix_rows_into(group, plan, &pres, states, slots, &mut outs);
         for pre in &mut pres {
             self.recycle(pre);
         }
@@ -385,7 +387,7 @@ impl<B: ModelBackend> Kernels<'_, B> {
         plan: TokenMixPlan,
         pres: &[Vec<B::Allocation>],
         states: &mut [(&mut B::Allocation, &mut B::Allocation)],
-        streams: bool,
+        slots: Option<&mut [Vec<B::Allocation>]>,
         outs: &mut Vec<B::Allocation>,
     ) -> Result<(), RuntimeError> {
         let conv_weight = self.weight(group, TensorRole::LinearAttentionConvWeight)?;
@@ -439,16 +441,45 @@ impl<B: ModelBackend> Kernels<'_, B> {
         for out in outs.iter_mut() {
             views.push(view_mut(Site::Attention, self.op, out)?);
         }
+        // Row `k` of several snapshots into `slots[k]`; the last row needs none.
+        let streams = slots.is_none();
+        let mut snapshots = Vec::new();
+        if let Some(slots) = slots.filter(|slots| !slots.is_empty() && inputs.len() > 1) {
+            if slots.len() + 1 < inputs.len() {
+                return Err(RuntimeError::ForwardContract);
+            }
+            for slot in slots.iter_mut().take(inputs.len() - 1) {
+                let [conv, recurrent] = slot.as_mut_slice() else {
+                    return Err(RuntimeError::ForwardContract);
+                };
+                snapshots.push(Some(GatedDeltaNetState {
+                    conv: view_mut(Site::Attention, self.op, conv)?,
+                    recurrent: view_mut(Site::Attention, self.op, recurrent)?,
+                }));
+            }
+            snapshots.push(None);
+        }
+        let memory = &mut *self.memory;
         bk!(
             self,
             Site::Attention,
             match (streams, views_of_states.as_mut_slice()) {
-                (true, states) => self.memory.execute_gated_delta_net_streams(
+                (true, states) => memory.execute_gated_delta_net_streams(
                     &inputs, &weights, geometry, states, &mut views
                 ),
-                (false, [state]) => self
-                    .memory
-                    .execute_gated_delta_net_rows(&inputs, &weights, geometry, state, &mut views),
+                (false, [state]) if snapshots.is_empty() => {
+                    memory.execute_gated_delta_net_rows(
+                        &inputs, &weights, geometry, state, &mut views,
+                    )
+                }
+                (false, [state]) => memory.execute_gated_delta_net_rows_snapshots(
+                    &inputs,
+                    &weights,
+                    geometry,
+                    state,
+                    &mut views,
+                    &mut snapshots
+                ),
                 (false, _) => return Err(RuntimeError::ForwardContract),
             }
         );

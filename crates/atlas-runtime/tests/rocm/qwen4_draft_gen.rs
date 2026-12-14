@@ -7,7 +7,9 @@ use super::qwen4_draft::cases::{PROMPT, draft_fixture};
 use super::qwen4_reuse::runtime;
 #[path = "../runtime/qwen4_draft_gen_cases.rs"]
 mod gen_cases;
-use gen_cases::{Turn, check, conversation, filler, mixed, plain_picks, right, wrong};
+use gen_cases::{
+    Turn, check, check_split_undo, conversation, filler, mixed, plain_picks, right, wrong,
+};
 
 #[test]
 #[ignore = "needs ROCm"]
@@ -28,5 +30,17 @@ fn rocm_drafting_equals_plain_generation() {
         assert!(stats[0].drafted > 0);
         let stats = conversation(&make, right, (None, Some(2)));
         assert_eq!(stats[0].rollbacks, 1);
+    }
+}
+
+#[test]
+#[ignore = "needs ROCm"]
+fn rocm_split_walks_undo_to_any_kept_row() {
+    for hidden in [8, 32] {
+        let f = draft_fixture(hidden);
+        let make = || runtime(&f.root, Summation::Sequential);
+        for rows in [2, 4] {
+            check_split_undo(&make, rows);
+        }
     }
 }

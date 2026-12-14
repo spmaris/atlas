@@ -79,3 +79,5 @@ impl PackedRoutedExpertsBackend for ReferenceDeviceMemory {
         self.numerical_finish(primitive, Stage::Execute, Some(serial), offset, bytes)
     }
 }
+
+impl atlas_backend::Qwen4RowsBackend for ReferenceDeviceMemory {}

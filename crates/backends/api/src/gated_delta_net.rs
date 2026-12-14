@@ -2,8 +2,9 @@ use crate::numerical::{
     check_mut, check_reads, checked_eps, float_weight_bytes, invalid, span_bytes,
 };
 use crate::{
-    BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
-    DeviceMemoryBackend, NumericalGeometryFailure, NumericalOperand, NumericalPrimitive,
+    BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut,
+    DeviceCopyExecutionBackend, DeviceId, DeviceMemoryBackend, NumericalGeometryFailure,
+    NumericalOperand, NumericalPrimitive,
 };
 use atlas_core::{ActivationPrecision, StoredDType};
 
@@ -207,6 +208,41 @@ pub trait GatedDeltaNetExecutionBackend: DeviceMemoryBackend {
                 state.reborrow(),
                 output.reborrow(),
             )?;
+        }
+        Ok(())
+    }
+
+    /// `execute_gated_delta_net_rows` that also leaves, in `snapshots[n]` where
+    /// it is `Some`, the conv tail and recurrent state as they stand after row
+    /// `n`; one entry per row. The outputs and the final `state` are the rows
+    /// call's. The default runs one call per row and copies the state out.
+    fn execute_gated_delta_net_rows_snapshots(
+        &mut self,
+        inputs: &[GatedDeltaNetInputs<'_, Self::Allocation>],
+        weights: &GatedDeltaNetWeights<'_, Self::Allocation>,
+        geometry: GatedDeltaNetGeometry,
+        state: &mut GatedDeltaNetState<'_, Self::Allocation>,
+        outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+        snapshots: &mut [Option<GatedDeltaNetState<'_, Self::Allocation>>],
+    ) -> Result<(), BackendError>
+    where
+        Self: DeviceCopyExecutionBackend,
+    {
+        if inputs.is_empty() || inputs.len() != outputs.len() || inputs.len() != snapshots.len() {
+            return Err(invalid(PRIMITIVE, NumericalGeometryFailure::SegmentCount));
+        }
+        for ((input, output), snapshot) in inputs.iter().zip(outputs.iter_mut()).zip(snapshots) {
+            self.execute_gated_delta_net(
+                input.reborrow(),
+                weights.reborrow(),
+                geometry,
+                state.reborrow(),
+                output.reborrow(),
+            )?;
+            if let Some(snapshot) = snapshot {
+                self.execute_device_copy(state.conv.as_view(), snapshot.conv.reborrow())?;
+                self.execute_device_copy(state.recurrent.as_view(), snapshot.recurrent.reborrow())?;
+            }
         }
         Ok(())
     }

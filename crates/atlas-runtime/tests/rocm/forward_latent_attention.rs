@@ -99,6 +99,7 @@ trait Backend:
     + atlas_backend::GluLinearGatedAddBackend
     + atlas_backend::BlockScaledE2m1LinearBackend
     + atlas_backend::PackedRoutedExpertsBackend
+    + atlas_backend::Qwen4RowsBackend
     + atlas_backend::AsyncF32ReadbackBackend
 {
 }
@@ -143,6 +144,7 @@ impl<T> Backend for T where
         + atlas_backend::GluLinearGatedAddBackend
         + atlas_backend::BlockScaledE2m1LinearBackend
         + atlas_backend::PackedRoutedExpertsBackend
+        + atlas_backend::Qwen4RowsBackend
         + atlas_backend::AsyncF32ReadbackBackend
 {
 }

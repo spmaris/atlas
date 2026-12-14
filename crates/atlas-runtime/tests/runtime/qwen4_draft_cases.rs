@@ -147,7 +147,7 @@ pub(super) fn check_head<B: ModelBackend>(
         None,
         "single rows vs oracle"
     );
-    for calls in [&[2][..], &[3, 1, 2], &[7]] {
+    for calls in [&[2][..], &[3, 1, 2], &[4], &[7]] {
         let multi = head_run(&mut make(), steps, calls);
         assert_eq!(multi.picks, single.picks);
         assert_eq!(

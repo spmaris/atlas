@@ -17,8 +17,8 @@ pub type KeptLogits<A> = (Vec<Vec<f32>>, Vec<Qwen4Hidden<A>>);
 impl<B: ModelBackend> Runtime<B> {
     /// Consecutive tokens at the state's next positions in one walk, returning
     /// each row's logits and trunk streams. With `split`, the in-place pieces
-    /// as they stood after the first row are copied there, so the rows after
-    /// it can be undone with `undo_qwen4_split_row`.
+    /// as they stood after each row but the last are copied to its slots, so
+    /// the rows after any of them can be undone with `undo_qwen4_split_rows`.
     pub(crate) fn run_qwen4_rows_logits_kept(
         &mut self,
         tokens: &[TokenId],

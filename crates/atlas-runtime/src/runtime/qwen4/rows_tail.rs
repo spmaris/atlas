@@ -26,6 +26,9 @@ impl<B: ModelBackend> Runtime<B> {
         if rows.len() < 2 {
             return Ok(());
         }
+        if matches!(operation.kind(), OperationKind::DraftInput) {
+            return self.qwen4_rows_draft_input(index, shared_args, scratch, rows);
+        }
         let mut k = Kernels::<B> {
             plan: &self.plan,
             store: &self.weights.device_store,

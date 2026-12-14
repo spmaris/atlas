@@ -34,6 +34,13 @@ struct GdnStates {
     uint32_t count;
 };
 
+// Rows form only: where non-null, `conv[r]` and `recurrent[r]` receive the conv tail and recurrent state as they
+// stand after row r of `GdnRows`, laid out as the live state. Each block stores the slice it owns.
+struct GdnSnaps {
+    float* conv[kGdnRowsMax];
+    float* recurrent[kGdnRowsMax];
+};
+
 __device__ inline float softplus(float x) {
     return x > 20.0f ? x : static_cast<float>(log1p(static_cast<double>(atlas_exp_rounded(x))));
 }
@@ -46,9 +53,10 @@ __device__ inline float softplus(float x) {
 // flight while the conv runs, and writes the updated column once: the intermediate decayed store of the
 // uncached loop is dead (overwritten by the update of the same element) and its reload is the value
 // already in the register. The tokens of `rows` run one after another; a cached column stays in registers
-// between them and is stored once at the end.
-template <bool Cached>
-__device__ __forceinline__ void gated_delta_net_body(const GdnRows rows, const GdnStates states,
+// between them and is stored once at the end. Snapshots of `snaps` are extra stores of values each thread
+// owns (its channels' tails, its state column), so they need no barrier and change nothing else.
+template <bool Cached, bool Snap>
+__device__ __forceinline__ void gated_delta_net_body(const GdnRows rows, const GdnStates states, const GdnSnaps snaps,
                                 const unsigned char* conv, const unsigned char* a_log, const unsigned char* dt_bias,
                                 const unsigned char* norm, uint64_t key_heads, uint64_t value_heads,
                                 uint64_t key_dim, uint64_t value_dim, uint64_t kernel, float l2_epsilon,
@@ -136,6 +144,11 @@ __device__ __forceinline__ void gated_delta_net_body(const GdnRows rows, const G
         const float activated = atlas_q4_round(atlas_q4_silu(atlas_q4_round(accumulator, bf16)), bf16);
         for (uint64_t t = 0; t + 1u < keep; ++t) tail[t] = taps[t + 1u];
         tail[keep - 1u] = x;
+        if (Snap && snaps.conv[r] != nullptr) {
+            float* snap = snaps.conv[r] + channel * keep;
+            for (uint64_t t = 0; t + 1u < keep; ++t) snap[t] = taps[t + 1u];
+            snap[keep - 1u] = x;
+        }
         if (item < key_dim) {
             q[item] = activated;
         } else if (item < 2u * key_dim) {
@@ -203,6 +216,16 @@ __device__ __forceinline__ void gated_delta_net_body(const GdnRows rows, const G
             }
         }
         head_out[threadIdx.x] = atlas_q4_round(result, bf16);
+        if (Snap && snaps.recurrent[r] != nullptr) {
+            float* snap = snaps.recurrent[r] + head * key_dim * value_dim;
+            if constexpr (Cached) {
+#pragma unroll
+                for (uint32_t i = 0; i < kCachedDim; ++i) snap[i * value_dim + j] = column[i];
+            } else {
+                // This thread alone wrote these elements of `state` above.
+                for (uint64_t i = 0; i < key_dim; ++i) snap[i * value_dim + j] = state[i * value_dim + j];
+            }
+        }
     }
     __syncthreads();
     if (active) {
@@ -244,20 +267,41 @@ __global__ __launch_bounds__(kGdnWideThreads) void gated_delta_net(
     uint64_t key_dim, uint64_t value_dim, uint64_t kernel, float l2_epsilon, float norm_epsilon, float query_scale,
     uint32_t dtype, uint32_t bf16, float* conv_state, float* recurrent) {
     atlas_flow_wait(gate);
-    gated_delta_net_body<Cached>(rows, states, conv, a_log, dt_bias, norm, key_heads, value_heads, key_dim, value_dim,
-                                 kernel, l2_epsilon, norm_epsilon, query_scale, dtype, bf16, conv_state, recurrent);
+    gated_delta_net_body<Cached, false>(rows, states, GdnSnaps{}, conv, a_log, dt_bias, norm, key_heads, value_heads,
+                                        key_dim, value_dim, kernel, l2_epsilon, norm_epsilon, query_scale, dtype, bf16,
+                                        conv_state, recurrent);
+    atlas_flow_done(gate);
+}
+
+// `gated_delta_net` for a rows launch that also stores snapshots: a kernel of its own, so launches without
+// snapshots keep the plain kernel's arguments and code.
+template <bool Cached>
+__global__ __launch_bounds__(kGdnWideThreads) void gated_delta_net_snap(
+    FlowGate gate, const GdnRows rows, const GdnSnaps snaps, const unsigned char* conv, const unsigned char* a_log,
+    const unsigned char* dt_bias, const unsigned char* norm, uint64_t key_heads, uint64_t value_heads,
+    uint64_t key_dim, uint64_t value_dim, uint64_t kernel, float l2_epsilon, float norm_epsilon, float query_scale,
+    uint32_t dtype, uint32_t bf16, float* conv_state, float* recurrent) {
+    atlas_flow_wait(gate);
+    gated_delta_net_body<Cached, true>(rows, GdnStates{}, snaps, conv, a_log, dt_bias, norm, key_heads, value_heads,
+                                       key_dim, value_dim, kernel, l2_epsilon, norm_epsilon, query_scale, dtype, bf16,
+                                       conv_state, recurrent);
     atlas_flow_done(gate);
 }
 }  // namespace
 
-extern "C" int32_t atlas_hip_gated_delta_net_rows_v1(
+// `atlas_hip_gated_delta_net_rows_v1` that also stores the state after row n to `snap_convs[n]` and
+// `snap_recurrents[n]` where those are non-null; null arrays store nothing. Both arrays are null or neither, and
+// per row both entries are null or neither.
+extern "C" int32_t atlas_hip_gated_delta_net_rows_snap_v1(
     const void* const* qkv, const uint64_t* qkv_offsets, const void* const* z, const uint64_t* z_offsets,
     const void* const* beta, const uint64_t* beta_offsets, const void* const* alpha, const uint64_t* alpha_offsets,
     const void* conv, uint64_t conv_offset, const void* a_log, uint64_t a_log_offset, const void* dt_bias,
     uint64_t dt_bias_offset, const void* norm, uint64_t norm_offset, uint64_t key_heads, uint64_t value_heads,
     uint64_t key_dim, uint64_t value_dim, uint64_t kernel, float l2_epsilon, float norm_epsilon, float query_scale,
     uint32_t dtype, uint32_t bf16_rounding, void* conv_state, uint64_t conv_state_offset, void* recurrent,
-    uint64_t recurrent_offset, void* const* outputs, const uint64_t* output_offsets, uint32_t used) {
+    uint64_t recurrent_offset, void* const* outputs, const uint64_t* output_offsets, void* const* snap_convs,
+    const uint64_t* snap_conv_offsets, void* const* snap_recurrents, const uint64_t* snap_recurrent_offsets,
+    uint32_t used) {
     const uint64_t element = dtype == 2u ? 2u : 4u;
     if ((dtype != 1u && dtype != 2u) || bf16_rounding > 1u || key_heads == 0u || value_heads == 0u ||
         value_heads % key_heads != 0u || key_dim == 0u || key_dim > kMaxDim || value_dim == 0u ||
@@ -265,7 +309,9 @@ extern "C" int32_t atlas_hip_gated_delta_net_rows_v1(
         !atlas_positive_finite(l2_epsilon) || !atlas_positive_finite(norm_epsilon) || !std::isfinite(query_scale) ||
         value_heads > UINT64_MAX / (value_dim * key_dim) || used == 0u || qkv == nullptr || qkv_offsets == nullptr ||
         z == nullptr || z_offsets == nullptr || beta == nullptr || beta_offsets == nullptr || alpha == nullptr ||
-        alpha_offsets == nullptr || outputs == nullptr || output_offsets == nullptr) {
+        alpha_offsets == nullptr || outputs == nullptr || output_offsets == nullptr ||
+        (snap_convs == nullptr) != (snap_recurrents == nullptr) ||
+        (snap_convs != nullptr && (snap_conv_offsets == nullptr || snap_recurrent_offsets == nullptr))) {
         return atlas_q4_invalid();
     }
     const uint64_t key_width = key_heads * key_dim;
@@ -287,11 +333,19 @@ extern "C" int32_t atlas_hip_gated_delta_net_rows_v1(
             !atlas_q4_valid_span(outputs[n], output_offsets[n], value_width, 4u)) {
             return atlas_q4_invalid();
         }
+        if (snap_convs == nullptr || (snap_convs[n] == nullptr && snap_recurrents[n] == nullptr)) continue;
+        if (!atlas_q4_valid_span(snap_convs[n], snap_conv_offsets[n], channels * (kernel - 1u), 4u) ||
+            !atlas_q4_valid_span(snap_recurrents[n], snap_recurrent_offsets[n], value_heads * key_dim * value_dim, 4u)) {
+            return atlas_q4_invalid();
+        }
     }
     const auto run = key_dim == kCachedDim ? gated_delta_net<true> : gated_delta_net<false>;
+    const auto run_snap = key_dim == kCachedDim ? gated_delta_net_snap<true> : gated_delta_net_snap<false>;
     const uint32_t threads = key_dim == kCachedDim ? kGdnWideThreads : atlas_q4_threads;
     for (uint32_t start = 0; start < used; start += kGdnRowsMax) {
         GdnRows rows = {};
+        GdnSnaps snaps = {};
+        bool snapped = false;
         rows.count = used - start < kGdnRowsMax ? used - start : kGdnRowsMax;
         for (uint32_t r = 0; r < rows.count; ++r) {
             const uint32_t n = start + r;
@@ -300,16 +354,44 @@ extern "C" int32_t atlas_hip_gated_delta_net_rows_v1(
             rows.beta[r] = atlas_input_at(beta[n], beta_offsets[n]);
             rows.alpha[r] = atlas_input_at(alpha[n], alpha_offsets[n]);
             rows.output[r] = atlas_output_at(outputs[n], output_offsets[n]);
+            if (snap_convs != nullptr && snap_convs[n] != nullptr) {
+                snaps.conv[r] = atlas_output_at(snap_convs[n], snap_conv_offsets[n]);
+                snaps.recurrent[r] = atlas_output_at(snap_recurrents[n], snap_recurrent_offsets[n]);
+                snapped = true;
+            }
         }
-        const int32_t status = ATLAS_HIP_FLOW(
-            run, dim3(static_cast<uint32_t>(key_heads)), dim3(threads), 0, nullptr, rows, GdnStates{},
-            atlas_bytes_at(conv, conv_offset), atlas_bytes_at(a_log, a_log_offset),
-            atlas_bytes_at(dt_bias, dt_bias_offset), atlas_bytes_at(norm, norm_offset), key_heads, value_heads, key_dim,
-            value_dim, kernel, l2_epsilon, norm_epsilon, query_scale, dtype, bf16_rounding,
-            atlas_output_at(conv_state, conv_state_offset), atlas_output_at(recurrent, recurrent_offset));
+        const dim3 grid(static_cast<uint32_t>(key_heads));
+        const int32_t status =
+            snapped ? ATLAS_HIP_FLOW(run_snap, grid, dim3(threads), 0, nullptr, rows, snaps,
+                                     atlas_bytes_at(conv, conv_offset), atlas_bytes_at(a_log, a_log_offset),
+                                     atlas_bytes_at(dt_bias, dt_bias_offset), atlas_bytes_at(norm, norm_offset),
+                                     key_heads, value_heads, key_dim, value_dim, kernel, l2_epsilon, norm_epsilon,
+                                     query_scale, dtype, bf16_rounding, atlas_output_at(conv_state, conv_state_offset),
+                                     atlas_output_at(recurrent, recurrent_offset))
+                    : ATLAS_HIP_FLOW(run, grid, dim3(threads), 0, nullptr, rows, GdnStates{},
+                                     atlas_bytes_at(conv, conv_offset), atlas_bytes_at(a_log, a_log_offset),
+                                     atlas_bytes_at(dt_bias, dt_bias_offset), atlas_bytes_at(norm, norm_offset),
+                                     key_heads, value_heads, key_dim, value_dim, kernel, l2_epsilon, norm_epsilon,
+                                     query_scale, dtype, bf16_rounding, atlas_output_at(conv_state, conv_state_offset),
+                                     atlas_output_at(recurrent, recurrent_offset));
         if (status != 0) return status;
     }
     return 0;
+}
+
+extern "C" int32_t atlas_hip_gated_delta_net_rows_v1(
+    const void* const* qkv, const uint64_t* qkv_offsets, const void* const* z, const uint64_t* z_offsets,
+    const void* const* beta, const uint64_t* beta_offsets, const void* const* alpha, const uint64_t* alpha_offsets,
+    const void* conv, uint64_t conv_offset, const void* a_log, uint64_t a_log_offset, const void* dt_bias,
+    uint64_t dt_bias_offset, const void* norm, uint64_t norm_offset, uint64_t key_heads, uint64_t value_heads,
+    uint64_t key_dim, uint64_t value_dim, uint64_t kernel, float l2_epsilon, float norm_epsilon, float query_scale,
+    uint32_t dtype, uint32_t bf16_rounding, void* conv_state, uint64_t conv_state_offset, void* recurrent,
+    uint64_t recurrent_offset, void* const* outputs, const uint64_t* output_offsets, uint32_t used) {
+    return atlas_hip_gated_delta_net_rows_snap_v1(
+        qkv, qkv_offsets, z, z_offsets, beta, beta_offsets, alpha, alpha_offsets, conv, conv_offset, a_log,
+        a_log_offset, dt_bias, dt_bias_offset, norm, norm_offset, key_heads, value_heads, key_dim, value_dim, kernel,
+        l2_epsilon, norm_epsilon, query_scale, dtype, bf16_rounding, conv_state, conv_state_offset, recurrent,
+        recurrent_offset, outputs, output_offsets, nullptr, nullptr, nullptr, nullptr, used);
 }
 
 extern "C" int32_t atlas_hip_gated_delta_net_streams_v1(
