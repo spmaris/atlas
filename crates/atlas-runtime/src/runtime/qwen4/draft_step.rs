@@ -5,7 +5,7 @@ use atlas_backend::{GreedyPick, ModelBackend};
 use atlas_core::{TokenId, TokenPosition};
 
 use super::draft::{Qwen4Hidden, draft_top1, hidden_rows};
-use super::gather::Picked;
+use super::gather::{Pick, Picked};
 use super::row::Row;
 use super::split::Qwen4Split;
 use super::state::Qwen4State;
@@ -40,7 +40,7 @@ impl<B: ModelBackend> Runtime<B> {
             position,
             state,
             measured,
-            (None, false, true),
+            (None, Pick::Logits, true),
             split,
         )?;
         match picked {
@@ -92,7 +92,7 @@ impl<B: ModelBackend> Runtime<B> {
         if let Some(last) = walked.last_mut() {
             last.keep = keep;
         }
-        let result = self.qwen4_draft_walk(&mut walked, state, true);
+        let result = self.qwen4_draft_walk(&mut walked, state, Pick::Greedy);
         // With `keep` the collapse left the last row's head streams in `kept`.
         let streams = match (&result, keep) {
             (Ok(_), true) => walked.last_mut().and_then(|row| row.kept.take()),

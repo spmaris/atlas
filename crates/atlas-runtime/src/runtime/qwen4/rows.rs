@@ -6,7 +6,7 @@ use atlas_core::{
 
 use super::attention_rows::attention_streams;
 use super::attention_sequence::attention_sequence;
-use super::gather::Picked;
+use super::gather::{Pick, Picked};
 use super::kernels::{Kernels, Site, bk, step, view, view_mut};
 use super::lifecycle::need;
 use super::linear_group::members;
@@ -24,7 +24,7 @@ impl<B: ModelBackend> Runtime<B> {
         scratch: &mut Scratch<B::Allocation>,
         rows: &mut [Row<B::Allocation>],
         measured: &mut TokenExecution,
-        greedy: bool,
+        pick: Pick,
     ) -> Result<Picked, RuntimeError> {
         let operation = &shared_args.operations[index];
         let first = need(rows.first())?;
@@ -51,10 +51,10 @@ impl<B: ModelBackend> Runtime<B> {
         // A lone wanted row takes the single-row head, as a lone decode does.
         let head = match inputs.as_slice() {
             [] => Picked::Logits(Vec::new()),
-            [only] if !greedy || index < self.plan.trunk_len() => {
+            [only] if pick == Pick::Logits || index < self.plan.trunk_len() => {
                 Picked::Logits(vec![k.lm_head(group, only, hidden)?])
             }
-            _ => k.lm_head_rows(group, &inputs, hidden, greedy)?,
+            _ => k.lm_head_rows(group, &inputs, hidden, pick)?,
         };
         for row in rows.iter_mut() {
             if let Some(last) = row.mixed.take() {

@@ -39,12 +39,15 @@ fn runtime(
 }
 
 fn generate(runtime: &mut Runtime<ReferenceDeviceMemory>, positions: u64) -> GenerationOutcome {
-    ok(runtime.generate(GenerationRequest::new(
-        ExecutionTraceId::new(6291),
-        TokenId::new(INITIAL),
-        TokenPosition::new(0),
-        positions,
-    )))
+    ok(runtime.generate(
+        GenerationRequest::new(
+            ExecutionTraceId::new(6291),
+            TokenId::new(INITIAL),
+            TokenPosition::new(0),
+            positions,
+        )
+        .with_logits_digests(true),
+    ))
 }
 
 fn required_groups(t: &adapter_fixture::AdapterTiny) -> Vec<WeightGroupId> {
@@ -57,7 +60,7 @@ fn required_groups(t: &adapter_fixture::AdapterTiny) -> Vec<WeightGroupId> {
     seen.into_iter().collect()
 }
 
-fn token_digests(outcome: &GenerationOutcome) -> Vec<(u64, u64)> {
+fn token_digests(outcome: &GenerationOutcome) -> Vec<(u64, Option<u64>)> {
     outcome
         .steps()
         .iter()

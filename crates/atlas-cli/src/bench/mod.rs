@@ -80,6 +80,7 @@ fn build_report(
         required_weight_load_ms,
         resident_weight_load_ms,
         resident_weight_bytes,
+        logits_digests: !args.no_logits_digest,
         runs,
         summary,
     }

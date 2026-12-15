@@ -146,3 +146,101 @@ fn the_table_header_shows_the_summation_order() {
     report.meta.summation = "parallel".to_owned();
     assert!(super::super::report::table(&report).starts_with("summation: parallel\n"));
 }
+
+fn turn_over(ids: &[u64], window_ms: Option<u64>) -> crate::chat::session::TurnStats {
+    let steps = ids.iter().map(|id| step(*id, 1_000_000, 0)).collect();
+    let mut stats = turn(steps, 0);
+    let start = std::time::Instant::now();
+    stats.generated_window =
+        window_ms.map(|ms| (start, start + std::time::Duration::from_millis(ms)));
+    stats
+}
+
+#[test]
+fn wall_tokens_per_second_counts_the_tokens_after_the_first_over_the_window() {
+    let run = Run::from_turn(
+        0,
+        0,
+        "p",
+        String::new(),
+        &turn_over(&[1, 2, 3, 4, 5], Some(200)),
+        0,
+    );
+    assert_eq!(run.wall_decode_ms, Some(200.0));
+    assert_eq!(run.wall_tok_s, Some(20.0));
+    let single = Run::from_turn(0, 0, "p", String::new(), &turn_over(&[1], Some(0)), 0);
+    assert!(single.wall_decode_ms.is_none() && single.wall_tok_s.is_none());
+    let unstamped = Run::from_turn(0, 0, "p", String::new(), &turn_over(&[1, 2], None), 0);
+    assert!(unstamped.wall_tok_s.is_none());
+}
+
+#[test]
+fn the_summary_pools_wall_tokens_per_second_over_the_runs() {
+    let fast = Run::from_turn(
+        0,
+        0,
+        "p",
+        String::new(),
+        &turn_over(&[1, 2, 3], Some(100)),
+        0,
+    );
+    let slow = Run::from_turn(
+        1,
+        0,
+        "p",
+        String::new(),
+        &turn_over(&[1, 2, 3, 4, 5, 6], Some(400)),
+        0,
+    );
+    let single = Run::from_turn(2, 0, "p", String::new(), &turn_over(&[1], None), 0);
+    let report = report(vec![fast, slow, single]);
+    // (2 + 5) tokens over 0.5 s.
+    assert_eq!(report.summary.wall_tok_s, Some(14.0));
+    let none = super::support::report(vec![run(0, &[1], 1)]);
+    assert!(none.summary.wall_tok_s.is_none());
+}
+
+#[test]
+fn the_summary_line_states_the_wall_rate_and_the_digest_setting() {
+    let fast = Run::from_turn(
+        0,
+        0,
+        "p",
+        String::new(),
+        &turn_over(&[1, 2, 3], Some(100)),
+        0,
+    );
+    let mut report = report(vec![fast]);
+    let line = super::super::report::table(&report);
+    assert!(
+        line.contains("tok/s=1000.00 wall_tok/s=20.00 warm_tok/s="),
+        "{line}"
+    );
+    assert!(line.contains("logits_digests=on digest="), "{line}");
+    assert!(line.contains("wall_tok/s  digest\n"), "{line}");
+    report.logits_digests = false;
+    assert!(super::super::report::table(&report).contains("logits_digests=off digest="));
+    let value: serde_json::Value = ok(serde_json::to_value(&report));
+    assert_eq!(value["logits_digests"], serde_json::json!(false));
+    assert_eq!(value["summary"]["wall_tok_s"], serde_json::json!(20.0));
+    assert_eq!(value["runs"][0]["wall_tok_s"], serde_json::json!(20.0));
+}
+
+#[test]
+fn a_report_without_the_wall_fields_or_digest_flag_still_parses() {
+    let original = report(vec![run(0, &[5, 6], 2)]);
+    let mut value: serde_json::Value = ok(serde_json::to_value(&original));
+    if let Some(object) = value.as_object_mut() {
+        object.remove("logits_digests");
+    }
+    if let Some(object) = value["summary"].as_object_mut() {
+        object.remove("wall_tok_s");
+    }
+    if let Some(object) = value["runs"][0].as_object_mut() {
+        object.remove("wall_tok_s");
+        object.remove("wall_decode_ms");
+    }
+    let parsed: Report = ok(serde_json::from_value(value));
+    assert!(parsed.logits_digests);
+    assert!(parsed.summary.wall_tok_s.is_none() && parsed.runs[0].wall_tok_s.is_none());
+}

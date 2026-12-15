@@ -48,15 +48,18 @@ fn adapter_runtime(
 }
 
 fn generate(runtime: &mut Runtime<ReferenceDeviceMemory>) -> GenerationOutcome {
-    ok(runtime.generate(GenerationRequest::new(
-        ExecutionTraceId::new(6291),
-        TokenId::new(3),
-        TokenPosition::new(0),
-        6,
-    )))
+    ok(runtime.generate(
+        GenerationRequest::new(
+            ExecutionTraceId::new(6291),
+            TokenId::new(3),
+            TokenPosition::new(0),
+            6,
+        )
+        .with_logits_digests(true),
+    ))
 }
 
-fn digests(outcome: &GenerationOutcome) -> Vec<(u64, u64)> {
+fn digests(outcome: &GenerationOutcome) -> Vec<(u64, Option<u64>)> {
     outcome
         .steps()
         .iter()

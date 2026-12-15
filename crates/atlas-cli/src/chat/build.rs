@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{path::Path, time::Instant};
 
 use atlas_backend::{
     BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceSelection, ModelBackend,
@@ -33,10 +33,14 @@ const CHAT_SYNCHRONIZATION: StageSynchronization = StageSynchronization::Deferre
 
 struct SinkObserver<'a> {
     sink: &'a mut dyn TokenSink,
+    /// When the first and the latest generated token were reported.
+    window: Option<(Instant, Instant)>,
 }
 
 impl GenerationObserver for SinkObserver<'_> {
     fn generated(&mut self, step: &GenerationStep) -> GenerationControl {
+        let now = Instant::now();
+        self.window = Some((self.window.map_or(now, |(first, _)| first), now));
         self.sink.accept(step.selected_token().value())
     }
 
@@ -45,7 +49,7 @@ impl GenerationObserver for SinkObserver<'_> {
     }
 }
 
-fn stats(outcome: &GenerationOutcome) -> TurnStats {
+fn stats(outcome: &GenerationOutcome, generated_window: Option<(Instant, Instant)>) -> TurnStats {
     TurnStats {
         prompt_tokens: outcome.prompt_tokens(),
         reused_tokens: outcome.reused_prompt_tokens(),
@@ -62,6 +66,7 @@ fn stats(outcome: &GenerationOutcome) -> TurnStats {
                 summary: step.summary().clone(),
             })
             .collect(),
+        generated_window,
     }
 }
 
@@ -222,16 +227,18 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
             return driven.and(released);
         }
     };
-    let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| match runtime
-        .generate_observed(
+    let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| {
+        let mut observer = SinkObserver { sink, window: None };
+        match runtime.generate_observed(
             match draft {
                 Some(policy) => request.with_draft_policy(policy),
                 None => request,
             },
-            &mut SinkObserver { sink },
+            &mut observer,
         ) {
-        Ok(outcome) => Ok(stats(&outcome)),
-        Err(source) => Err(CliError::Generation(source)),
+            Ok(outcome) => Ok(stats(&outcome, observer.window)),
+            Err(source) => Err(CliError::Generation(source)),
+        }
     };
     drive(&mut generate, device, &preload, resident.as_ref())
 }
@@ -270,6 +277,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         stop_token,
         context_rows,
         selection,
+        logits_digests: false,
         render: family.render_options(),
     };
     let target = Target {

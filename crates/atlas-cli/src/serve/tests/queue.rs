@@ -53,6 +53,7 @@ fn fake_launch() -> (Launch, Gate) {
                 prompt_nanoseconds: 0,
                 total_nanoseconds: 0,
                 steps: Vec::new(),
+                generated_window: None,
             })
         };
         jobs(Engine::Single(&mut generate))

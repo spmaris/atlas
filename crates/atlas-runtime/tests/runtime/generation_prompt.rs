@@ -17,6 +17,7 @@ fn prompt_request(prompt: &[u64], count: u64) -> GenerationRequest {
         prompt.iter().copied().map(TokenId::new).collect(),
         count,
     )
+    .with_logits_digests(true)
 }
 
 fn legacy_request(count: u64) -> GenerationRequest {
@@ -26,6 +27,7 @@ fn legacy_request(count: u64) -> GenerationRequest {
         TokenPosition::new(0),
         count,
     )
+    .with_logits_digests(true)
 }
 
 #[derive(Default)]

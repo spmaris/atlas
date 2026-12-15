@@ -115,7 +115,7 @@ fn assert_steps_match(
         );
         assert_eq!(
             step.logits_digest(),
-            logits_digest(&position.logits),
+            Some(logits_digest(&position.logits)),
             "position {} logits row (bit-exact digest)",
             first + i
         );
@@ -135,7 +135,8 @@ fn compare_generation(policy: Option<QuantizedInputPolicy>, numerics: NumericsMo
             TokenId::new(INITIAL),
             TokenPosition::new(0),
             POSITIONS,
-        ),
+        )
+        .with_logits_digests(true),
     );
     assert_eq!(outcome.steps().len(), POSITIONS as usize);
     let mut fed = vec![INITIAL as u32];
@@ -153,7 +154,8 @@ fn compare_prompt(policy: Option<QuantizedInputPolicy>, numerics: NumericsMode) 
     let outcome = run(
         &t,
         policy,
-        GenerationRequest::from_prompt(ExecutionTraceId::new(6331), prompt, GENERATED),
+        GenerationRequest::from_prompt(ExecutionTraceId::new(6331), prompt, GENERATED)
+            .with_logits_digests(true),
     );
     assert_eq!(outcome.steps().len(), GENERATED as usize);
     // The prompt, then every generated token but the last: 41 positions, so
@@ -196,7 +198,8 @@ fn a_prompt_longer_than_the_window_prefills_indexed_selections() {
     let outcome = run(
         &t,
         Some(qat_policy()),
-        GenerationRequest::from_prompt(ExecutionTraceId::new(6332), prompt, 3),
+        GenerationRequest::from_prompt(ExecutionTraceId::new(6332), prompt, 3)
+            .with_logits_digests(true),
     );
     let mut fed: Vec<u32> = tokens.iter().map(|token| *token as u32).collect();
     fed.extend(
@@ -240,7 +243,8 @@ fn an_observer_stop_inside_an_indexed_run_is_a_bit_exact_prefix_and_evicts_every
             TokenId::new(INITIAL),
             TokenPosition::new(0),
             POSITIONS,
-        ),
+        )
+        .with_logits_digests(true),
         &mut observer,
     ));
     assert_eq!(outcome.stop_reason(), GenerationStopReason::Observer);
@@ -265,6 +269,7 @@ fn a_fault_in_an_indexed_layer_leaves_the_store_consistent_and_a_fresh_run_exact
             TokenPosition::new(0),
             20,
         )
+        .with_logits_digests(true)
     };
     // The indexer score and the row gather run once per token once a compressed
     // row is visible (from position 3 on).
@@ -355,6 +360,7 @@ fn the_indexer_caches_count_toward_the_kv_capacity_and_a_short_store_is_refused_
             TokenPosition::new(0),
             POSITIONS,
         )
+        .with_logits_digests(true)
     };
     let exact = kv_bytes(&t, POSITIONS);
     let sized = {
@@ -414,12 +420,15 @@ fn too_little_activation_capacity_fails_the_step_typed_and_releases_everything()
         device,
         ReferenceDeviceMemory::with_reported_capacity(1 << 28),
     ));
-    match runtime.generate(GenerationRequest::new(
-        ExecutionTraceId::new(6336),
-        TokenId::new(INITIAL),
-        TokenPosition::new(0),
-        POSITIONS,
-    )) {
+    match runtime.generate(
+        GenerationRequest::new(
+            ExecutionTraceId::new(6336),
+            TokenId::new(INITIAL),
+            TokenPosition::new(0),
+            POSITIONS,
+        )
+        .with_logits_digests(true),
+    ) {
         Err(RuntimeError::Generation(error)) => match *error {
             GenerationError::StepFailed { primary, .. } => assert!(
                 matches!(

@@ -239,7 +239,9 @@ impl<B: ModelBackend> Runtime<B> {
                 position: at,
                 selected_token,
                 selected_logit,
-                logits_digest: crate::logits_digest(&logits),
+                logits_digest: request
+                    .logits_digests()
+                    .then(|| crate::logits_digest(&logits)),
                 summary: measured.finish(),
                 latency_nanoseconds,
                 kv_committed_rows: held.state.position(),

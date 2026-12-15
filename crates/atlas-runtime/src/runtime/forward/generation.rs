@@ -404,7 +404,8 @@ where
     ) -> Result<(ForwardOutcome, u128), RuntimeError> {
         let execution = ExecutionContext::new(request.trace(), token, TokenPosition::new(position));
         let started = Instant::now();
-        let forward = self.execute_forward(execution, Some(caches), choice);
+        let digest = request.logits_digests();
+        let forward = self.execute_forward(execution, Some(caches), choice, digest);
         let latency_nanoseconds = started.elapsed().as_nanos();
         match forward {
             Ok(outcome) => Ok((outcome, latency_nanoseconds)),

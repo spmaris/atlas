@@ -92,6 +92,7 @@ fn request(count: u64) -> GenerationRequest {
         TokenPosition::new(0),
         count,
     )
+    .with_logits_digests(true)
 }
 
 /// Weights whose language-model head is replaced by a fixed pseudo-random
@@ -319,7 +320,7 @@ fn one_token_generation_equals_the_single_token_forward_bit_for_bit() {
         forward.selected_logit().to_bits()
     );
     assert_eq!(step.logits_digest(), forward.logits_digest());
-    assert_ne!(step.logits_digest(), 0);
+    assert_ne!(step.logits_digest(), Some(0));
     let (a, b) = (step.summary(), forward.summary());
     assert_eq!(
         (
@@ -341,7 +342,7 @@ fn one_token_generation_equals_the_single_token_forward_bit_for_bit() {
     assert_eq!(step.kv_capacity_rows(), 1);
     assert_eq!(
         step.logits_digest(),
-        logits_digest(&forward_logits(&single, forward.logits()))
+        Some(logits_digest(&forward_logits(&single, forward.logits())))
     );
     let again = ok(generating.generate(request(1)));
     assert_eq!(again.steps()[0].logits_digest(), step.logits_digest());
@@ -379,6 +380,7 @@ fn every_refusal_precedes_backend_memory_work_and_leaves_stores_untouched() {
             TokenPosition::new(position),
             count,
         )
+        .with_logits_digests(true)
     };
     let refused = [
         (request(0), "zero"),

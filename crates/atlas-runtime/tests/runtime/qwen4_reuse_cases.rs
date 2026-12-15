@@ -39,6 +39,7 @@ fn request(prompt: &[u64], new_tokens: u64) -> GenerationRequest {
         prompt.iter().map(|id| TokenId::new(*id)).collect(),
         new_tokens,
     )
+    .with_logits_digests(true)
 }
 
 fn assert_same(turn: usize, got: &GenerationOutcome, fresh: &GenerationOutcome) {

@@ -64,12 +64,15 @@ fn generate(
         ReferenceDeviceMemory::with_reported_capacity(1 << 28),
     ));
     runtime = runtime.with_weight_eviction(policy);
-    let outcome = runtime.generate(GenerationRequest::new(
-        ExecutionTraceId::new(6291),
-        TokenId::new(INITIAL),
-        TokenPosition::new(0),
-        POSITIONS,
-    ));
+    let outcome = runtime.generate(
+        GenerationRequest::new(
+            ExecutionTraceId::new(6291),
+            TokenId::new(INITIAL),
+            TokenPosition::new(0),
+            POSITIONS,
+        )
+        .with_logits_digests(true),
+    );
     let (mut device_evictions, mut host_evictions) = (0, 0);
     if let Ok(done) = &outcome {
         for step in done.steps() {
@@ -137,7 +140,7 @@ fn assert_oracle(t: &adapter_fixture::AdapterTiny, outcome: &GenerationOutcome) 
         );
         assert_eq!(
             step.logits_digest(),
-            logits_digest(&position.logits),
+            Some(logits_digest(&position.logits)),
             "position {p} logits"
         );
     }

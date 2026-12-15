@@ -20,6 +20,7 @@ fn settings(prompt: Option<&str>) -> Settings {
         stop_token: STOP,
         context_rows: 4096,
         selection: TokenSelection::Greedy,
+        logits_digests: false,
         render: ChatRenderOptions::default(),
     }
 }
@@ -40,6 +41,7 @@ fn answer(request: &GenerationRequest, sink: &mut dyn TokenSink) -> TurnStats {
         prompt_nanoseconds: 0,
         total_nanoseconds: 3_000_000,
         steps: Vec::new(),
+        generated_window: None,
     }
 }
 
@@ -134,6 +136,7 @@ fn milliseconds_per_token_counts_only_the_time_after_the_prompt() {
         prompt_nanoseconds: 2_000_000,
         total_nanoseconds: 10_000_000,
         steps: Vec::new(),
+        generated_window: None,
     };
     assert_eq!(stats.milliseconds_per_token(), Some(2.0));
     let none = TurnStats {

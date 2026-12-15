@@ -5,6 +5,16 @@ use super::kernels::{Kernels, Site, step, undo, undo_bk};
 use super::lifecycle::need;
 use crate::RuntimeError;
 
+/// What a walk's language-model head is asked for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Pick {
+    /// Every row's logits on the host.
+    Logits,
+    /// Several rows' greedy picks made on the device where the weights allow
+    /// and the draft head's tops; else the logits.
+    Greedy,
+}
+
 /// What the language-model head of several rows produced: greedy picks made on the device, picks with
 /// their probabilities made on the device, or logits.
 pub(super) enum Picked {
@@ -133,14 +143,14 @@ impl<B: ModelBackend> Kernels<'_, B> {
     }
 
     /// `lm_head` of every input: one projection launch, one readback; with
-    /// `greedy`, the picks instead of the logits where the weights allow, and
+    /// `Pick::Greedy`, the picks instead of the logits where the weights allow, and
     /// from the draft head the picks with their probabilities whatever its weights.
     pub(super) fn lm_head_rows(
         &mut self,
         group: WeightGroupId,
         inputs: &[&B::Allocation],
         hidden: u64,
-        greedy: bool,
+        pick: Pick,
     ) -> Result<Picked, RuntimeError> {
         let w = step!(self.weight(group, TensorRole::Weight));
         let vocabulary = match w.shape.first() {
@@ -152,7 +162,7 @@ impl<B: ModelBackend> Kernels<'_, B> {
             StoredDType::Bf16 | StoredDType::F32 | StoredDType::I8
         );
         // The draft head picks on the device whatever its weights; the trunk keeps host picks.
-        if greedy && vocabulary > 0 && self.op >= self.plan.trunk_len() {
+        if pick == Pick::Greedy && vocabulary > 0 && self.op >= self.plan.trunk_len() {
             let outs = if grouped {
                 let outs = step!(self.lin_group_rows(inputs, &[(&w, vocabulary)], hidden));
                 outs.into_iter().flatten().collect()
@@ -183,7 +193,7 @@ impl<B: ModelBackend> Kernels<'_, B> {
         let outs = step!(self.lin_group_rows(inputs, &[(&w, vocabulary)], hidden));
         let outs = outs.into_iter().flatten().collect();
         let vocabulary = vocabulary as usize;
-        if greedy && vocabulary > 0 {
+        if pick == Pick::Greedy && vocabulary > 0 {
             return self.pick_rows_f32(outs, vocabulary).map(Picked::Picks);
         }
         self.read_rows_f32(outs, vocabulary).map(Picked::Logits)

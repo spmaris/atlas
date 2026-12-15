@@ -36,6 +36,7 @@ fn stats() -> TurnStats {
         prompt_nanoseconds: 0,
         total_nanoseconds: 6_000_000,
         steps: Vec::new(),
+        generated_window: None,
     }
 }
 

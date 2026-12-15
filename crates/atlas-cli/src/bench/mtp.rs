@@ -66,6 +66,8 @@ pub struct DraftTotals {
     /// Trunk walks by the number of tokens they emitted, from none.
     pub walks_by_emitted: [u64; 5],
     pub all_equal: bool,
+    /// Whether every step of both runs carried the digest of its logits.
+    pub logits_digests: bool,
     pub digest: String,
 }
 
@@ -107,7 +109,7 @@ fn timed<B: ModelBackend>(
 }
 
 /// Every step field but the timings.
-fn fields(step: &GenerationStep) -> (u64, u64, u64, u32, u64, u64, u64) {
+fn fields(step: &GenerationStep) -> (u64, u64, u64, u32, Option<u64>, u64, u64) {
     (
         step.input_token().value(),
         step.position().value(),
@@ -151,7 +153,8 @@ pub fn run<B: ModelBackend>(
             prompt.clone(),
             inputs.args.max_new_tokens,
         )
-        .with_stop_token(TokenId::new(u64::from(inputs.stop_token)));
+        .with_stop_token(TokenId::new(u64::from(inputs.stop_token)))
+        .with_logits_digests(!inputs.args.no_logits_digest);
         let mut run = DraftStats::default();
         let mut found = None;
         let mut tokens = Vec::new();
@@ -223,6 +226,7 @@ pub fn run<B: ModelBackend>(
         accepted_by_depth: sum.accepted_by_depth,
         walks_by_emitted: sum.walks_by_emitted,
         all_equal: diverged.is_empty(),
+        logits_digests: !inputs.args.no_logits_digest,
         digest: stats::hex(stats::fnv1a(&digests)),
     };
     Ok((
@@ -262,7 +266,7 @@ pub fn table(report: &DraftReport) -> String {
     }
     let t = &report.totals;
     text.push_str(&format!(
-        "mtp_draft tau={} plain_tok/s={:.1} draft_tok/s={:.1} plain_p50_ms={:.2} draft_p50_ms={:.2} walk_mean_ms={:.2} walk_p50_ms={:.2} draft_rate={:.3} acceptance={:.3} tok/walk={:.3} head_ms={:.2} rollbacks={} all_equal={} digest={} depth={} p_min={} walks_by_drafts={:?} drafted_by_depth={:?} accepted_by_depth={:?} walks_by_emitted={:?}",
+        "mtp_draft tau={} plain_tok/s={:.1} draft_tok/s={:.1} plain_p50_ms={:.2} draft_p50_ms={:.2} walk_mean_ms={:.2} walk_p50_ms={:.2} draft_rate={:.3} acceptance={:.3} tok/walk={:.3} head_ms={:.2} rollbacks={} all_equal={} logits_digests={} digest={} depth={} p_min={} walks_by_drafts={:?} drafted_by_depth={:?} accepted_by_depth={:?} walks_by_emitted={:?}",
         t.tau,
         value(t.plain_tokens_per_second),
         value(t.draft_tokens_per_second),
@@ -276,6 +280,7 @@ pub fn table(report: &DraftReport) -> String {
         value(t.head_ms),
         t.rollbacks,
         t.all_equal,
+        if t.logits_digests { "on" } else { "off" },
         t.digest,
         t.depth,
         t.p_min,

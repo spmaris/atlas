@@ -7,7 +7,7 @@ use atlas_core::{
     ExecutionContext, ExecutionTraceId, OperationKind, TokenId, TokenPosition, WeightGroupId,
 };
 
-use super::gather::Picked;
+use super::gather::{Pick, Picked};
 use super::kernels::step;
 use super::lifecycle::need;
 use super::row::{Lane, Row, Shared};
@@ -153,13 +153,13 @@ impl<B: ModelBackend> Runtime<B> {
         measured: &mut TokenExecution,
         stop: Option<usize>,
     ) -> Result<Vec<f32>, RuntimeError> {
-        match self.qwen4_walk_picked(tokens, position, state, measured, stop, false)? {
+        match self.qwen4_walk_picked(tokens, position, state, measured, stop, Pick::Logits)? {
             Picked::Logits(mut logits) => Ok(logits.pop().unwrap_or_default()),
             Picked::Picks(_) | Picked::Tops(_) => Err(RuntimeError::ForwardContract),
         }
     }
 
-    /// `qwen4_walk` that, with `greedy`, returns the greedy picks of several
+    /// `qwen4_walk` that, with `Pick::Greedy`, returns the greedy picks of several
     /// rows when their logits stay on the device, else every row's logits.
     pub(super) fn qwen4_walk_picked(
         &mut self,
@@ -168,17 +168,10 @@ impl<B: ModelBackend> Runtime<B> {
         state: &mut Qwen4State<B::Allocation>,
         measured: &mut TokenExecution,
         stop: Option<usize>,
-        greedy: bool,
+        pick: Pick,
     ) -> Result<Picked, RuntimeError> {
-        self.qwen4_walk_kept(
-            tokens,
-            position,
-            state,
-            measured,
-            (stop, greedy, false),
-            None,
-        )
-        .map(|(picked, _)| picked)
+        self.qwen4_walk_kept(tokens, position, state, measured, (stop, pick, false), None)
+            .map(|(picked, _)| picked)
     }
 
     /// `qwen4_walk_picked` that, with `keep`, also returns every row's streams
@@ -191,7 +184,7 @@ impl<B: ModelBackend> Runtime<B> {
         position: TokenPosition,
         state: &mut Qwen4State<B::Allocation>,
         measured: &mut TokenExecution,
-        (stop, greedy, keep): (Option<usize>, bool, bool),
+        (stop, pick, keep): (Option<usize>, Pick, bool),
         split: Option<&mut Qwen4Split<B::Allocation>>,
     ) -> Result<(Picked, Vec<B::Allocation>), RuntimeError> {
         self.check_qwen4_layers(state)?;
@@ -222,7 +215,7 @@ impl<B: ModelBackend> Runtime<B> {
             capacity: *capacity,
             split: split.map(|split| split.pieces.as_mut_slice()),
         }];
-        let result = self.qwen4_rows_picked(&mut rows, &mut lanes, scratch, measured, stop, greedy);
+        let result = self.qwen4_rows_picked(&mut rows, &mut lanes, scratch, measured, stop, pick);
         let mut kept = Vec::new();
         for mut row in rows {
             if let Some(streams) = row.kept.take() {
@@ -266,7 +259,7 @@ impl<B: ModelBackend> Runtime<B> {
     /// Runs every row through the trunk's operations before `stop` (all of
     /// them when `None`); rows read and write their own lane's state, in row
     /// order, and each row that reaches the language-model head returns its
-    /// logits; with `greedy`, several rows may leave them on the device and
+    /// logits; with `Pick::Greedy`, several rows may leave them on the device and
     /// return their greedy picks instead.
     pub(super) fn qwen4_rows_picked(
         &mut self,
@@ -275,20 +268,12 @@ impl<B: ModelBackend> Runtime<B> {
         scratch: &mut Scratch<B::Allocation>,
         measured: &mut TokenExecution,
         stop: Option<usize>,
-        greedy: bool,
+        pick: Pick,
     ) -> Result<Picked, RuntimeError> {
         let end = stop
             .unwrap_or(self.plan.trunk_len())
             .min(self.plan.trunk_len());
-        self.qwen4_rows_span(
-            rows,
-            lanes,
-            scratch,
-            measured,
-            0..end,
-            stop.is_some(),
-            greedy,
-        )
+        self.qwen4_rows_span(rows, lanes, scratch, measured, 0..end, stop.is_some(), pick)
     }
 
     /// Runs every row through the operations of `span`, indexed over the
@@ -303,7 +288,7 @@ impl<B: ModelBackend> Runtime<B> {
         measured: &mut TokenExecution,
         span: Range<usize>,
         stopped: bool,
-        greedy: bool,
+        pick: Pick,
     ) -> Result<Picked, RuntimeError> {
         // Router logits a stopped or failed walk left for its experts operation.
         if let Some((stale, _)) = scratch.routed.take() {
@@ -341,9 +326,10 @@ impl<B: ModelBackend> Runtime<B> {
         }
         for index in span {
             let operation = &operations[index];
-            let rows_head = rows.len() > 1 || (greedy && index >= self.plan.trunk_len());
+            let rows_head =
+                rows.len() > 1 || (pick == Pick::Greedy && index >= self.plan.trunk_len());
             if rows_head && matches!(operation.kind(), OperationKind::LanguageModelHead) {
-                return self.qwen4_rows_head(index, &shared, scratch, rows, measured, greedy);
+                return self.qwen4_rows_head(index, &shared, scratch, rows, measured, pick);
             }
             step!(self.qwen4_rows_op(index, &shared, lanes, scratch, rows, measured));
             step!(self.qwen4_rows_ngram(index, &shared, lanes, scratch, rows, measured));

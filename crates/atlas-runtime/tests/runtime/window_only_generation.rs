@@ -50,12 +50,15 @@ fn generate(
         capacity,
         ReferenceDeviceMemory::with_reported_capacity(1 << 28),
     ));
-    let outcome = ok(runtime.generate(GenerationRequest::new(
-        ExecutionTraceId::new(6290),
-        TokenId::new(INITIAL),
-        TokenPosition::new(0),
-        count,
-    )));
+    let outcome = ok(runtime.generate(
+        GenerationRequest::new(
+            ExecutionTraceId::new(6290),
+            TokenId::new(INITIAL),
+            TokenPosition::new(0),
+            count,
+        )
+        .with_logits_digests(true),
+    ));
     assert_eq!(runtime.kv_cache_store().resident_bytes(), 0);
     assert_eq!(runtime.kv_cache_store().reserved_bytes(), 0);
     assert_eq!(runtime.activation_store().resident_bytes(), 0);
@@ -98,7 +101,7 @@ fn compare_with_the_oracle(policy: Option<QuantizedInputPolicy>, numerics: Numer
         );
         assert_eq!(
             step.logits_digest(),
-            logits_digest(&position.logits),
+            Some(logits_digest(&position.logits)),
             "position {p} logits row (bit-exact digest)"
         );
         assert_eq!(step.kv_committed_rows(), p as u64 + 1);

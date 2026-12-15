@@ -73,3 +73,29 @@ fn parallel_sum_is_off_unless_asked_for() {
     };
     assert!(on.parallel_sum);
 }
+
+#[test]
+fn logits_digests_stay_on_unless_the_flag_skips_them() {
+    let base = [
+        "--checkpoint",
+        "/m",
+        "--backend",
+        "cpu",
+        "--output",
+        "/r.json",
+    ];
+    let default = match parse(&base) {
+        Ok(value) => value,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(!default.no_logits_digest);
+    assert!(super::super::run::settings(&default, 1).logits_digests);
+    let mut flagged = base.to_vec();
+    flagged.push("--no-logits-digest");
+    let skipped = match parse(&flagged) {
+        Ok(value) => value,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(skipped.no_logits_digest);
+    assert!(!super::super::run::settings(&skipped, 1).logits_digests);
+}

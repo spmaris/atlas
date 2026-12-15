@@ -39,11 +39,10 @@ fn runtime(t: &AdapterTiny) -> Runtime<RocmDeviceMemory> {
 
 fn generate(runtime: &mut Runtime<RocmDeviceMemory>, prompt: &[u64]) -> GenerationOutcome {
     let prompt = prompt.iter().copied().map(TokenId::new).collect();
-    ok(runtime.generate(GenerationRequest::from_prompt(
-        ExecutionTraceId::new(7201),
-        prompt,
-        COUNT,
-    )))
+    ok(runtime.generate(
+        GenerationRequest::from_prompt(ExecutionTraceId::new(7201), prompt, COUNT)
+            .with_logits_digests(true),
+    ))
 }
 
 fn fill(salt: u64, count: u64) -> Vec<u64> {

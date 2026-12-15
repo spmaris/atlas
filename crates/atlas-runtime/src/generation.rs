@@ -12,6 +12,7 @@ pub struct GenerationRequest {
     selection: TokenSelection,
     /// The draft policy's `tau` and `p_min` bits and its depth.
     draft: Option<(u32, u32, u32)>,
+    logits_digests: bool,
 }
 
 impl GenerationRequest {
@@ -30,6 +31,7 @@ impl GenerationRequest {
             stop_token: None,
             selection: TokenSelection::Greedy,
             draft: None,
+            logits_digests: false,
         }
     }
 
@@ -47,6 +49,7 @@ impl GenerationRequest {
             stop_token: None,
             selection: TokenSelection::Greedy,
             draft: None,
+            logits_digests: false,
         }
     }
 
@@ -54,6 +57,20 @@ impl GenerationRequest {
     pub const fn with_stop_token(mut self, token: TokenId) -> Self {
         self.stop_token = Some(token);
         self
+    }
+
+    /// Asks every step to carry the FNV digest of its full logits row, which
+    /// costs one digest of the full vocabulary per step.
+    #[must_use]
+    pub const fn with_logits_digests(mut self, on: bool) -> Self {
+        self.logits_digests = on;
+        self
+    }
+
+    /// Whether the steps carry logits digests; off unless asked for.
+    #[must_use]
+    pub const fn logits_digests(&self) -> bool {
+        self.logits_digests
     }
 
     #[must_use]
@@ -246,7 +263,7 @@ pub struct GenerationStep {
     pub(crate) position: TokenPosition,
     pub(crate) selected_token: TokenId,
     pub(crate) selected_logit: f32,
-    pub(crate) logits_digest: u64,
+    pub(crate) logits_digest: Option<u64>,
     pub(crate) summary: TokenSummary,
     pub(crate) latency_nanoseconds: u128,
     pub(crate) kv_committed_rows: u64,
@@ -274,8 +291,10 @@ impl GenerationStep {
         self.selected_logit
     }
 
+    /// The digest of the step's logits; `None` unless the request asked for
+    /// digests.
     #[must_use]
-    pub const fn logits_digest(&self) -> u64 {
+    pub const fn logits_digest(&self) -> Option<u64> {
         self.logits_digest
     }
 

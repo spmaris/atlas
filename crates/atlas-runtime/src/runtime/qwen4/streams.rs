@@ -5,7 +5,7 @@ use atlas_backend::GreedyPick;
 use atlas_backend::{DeviceAllocation, ModelBackend};
 use atlas_core::{ExecutionContext, ExecutionTraceId, KvCacheId, TokenId, TokenPosition};
 
-use super::gather::Picked;
+use super::gather::{Pick, Picked};
 use super::kernels::Site;
 use super::row::{Lane, Row};
 use super::state::{Qwen4State, Scratch};
@@ -199,7 +199,7 @@ impl<B: ModelBackend> Runtime<B> {
         streams: &mut Qwen4Streams<B::Allocation>,
         tokens: &[StreamToken],
     ) -> Result<Vec<Option<Vec<f32>>>, RuntimeError> {
-        match self.qwen4_streams_walk(streams, tokens, false)? {
+        match self.qwen4_streams_walk(streams, tokens, Pick::Logits)? {
             Picked::Logits(logits) if logits.is_empty() => Ok(vec![None; tokens.len()]),
             Picked::Logits(logits) => Ok(tokens
                 .iter()
@@ -227,7 +227,7 @@ impl<B: ModelBackend> Runtime<B> {
                 logits: true,
             })
             .collect();
-        picked_tokens(self.qwen4_streams_walk(streams, &rows, true)?)
+        picked_tokens(self.qwen4_streams_walk(streams, &rows, Pick::Greedy)?)
     }
 
     /// Several consecutive tokens of sequence `slot` in one step, at its next
@@ -248,7 +248,8 @@ impl<B: ModelBackend> Runtime<B> {
         let position = TokenPosition::new(state.position);
         let execution = ExecutionContext::new(ExecutionTraceId::new(0), first, position);
         let mut measured = TokenExecution::new(execution);
-        let picked = self.qwen4_walk_picked(tokens, position, state, &mut measured, None, true);
+        let picked =
+            self.qwen4_walk_picked(tokens, position, state, &mut measured, None, Pick::Greedy);
         std::mem::swap(&mut state.scratch, &mut streams.scratch);
         let picks = picked_tokens(picked?)?;
         if picks.len() != tokens.len() {
@@ -264,7 +265,7 @@ impl<B: ModelBackend> Runtime<B> {
         &mut self,
         streams: &mut Qwen4Streams<B::Allocation>,
         tokens: &[StreamToken],
-        greedy: bool,
+        pick: Pick,
     ) -> Result<Picked, RuntimeError> {
         let rising = tokens.windows(2).all(|pair| pair[0].slot < pair[1].slot);
         let Some(first_token) = tokens.first().filter(|_| rising).map(|first| first.token) else {
@@ -307,7 +308,7 @@ impl<B: ModelBackend> Runtime<B> {
         let execution = ExecutionContext::new(ExecutionTraceId::new(0), first_token, position);
         let mut measured = TokenExecution::new(execution);
         let result =
-            self.qwen4_rows_picked(&mut rows, &mut lanes, scratch, &mut measured, stop, greedy);
+            self.qwen4_rows_picked(&mut rows, &mut lanes, scratch, &mut measured, stop, pick);
         for row in rows {
             row.release_into(scratch);
         }

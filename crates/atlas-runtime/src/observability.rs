@@ -170,8 +170,11 @@ pub struct TokenSummary {
 #[must_use = "finish the token explicitly to emit its single summary"]
 pub struct TokenExecution {
     pub(crate) summary: TokenSummary,
-    pub(crate) logits: Option<(f32, u64)>,
+    /// The selected logit and, when `digest`, the FNV digest of the logits.
+    pub(crate) logits: Option<(f32, Option<u64>)>,
     pub(crate) choice: crate::TokenChoice,
+    /// Whether the host digests the logits it reads back.
+    pub(crate) digest: bool,
 }
 impl TokenExecution {
     pub fn new(execution: ExecutionContext) -> Self {
@@ -215,6 +218,7 @@ impl TokenExecution {
             },
             logits: None,
             choice: crate::TokenChoice::Greedy,
+            digest: true,
         }
     }
     #[must_use]

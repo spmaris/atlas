@@ -536,12 +536,15 @@ fn consecutive_deferred_tokens_over_a_kv_cache_match_per_stage() {
             backend,
         ))
         .with_stage_synchronization(policy);
-        let outcome = ok(r.generate(GenerationRequest::new(
-            ExecutionTraceId::new(7302),
-            TokenId::new(3),
-            TokenPosition::new(0),
-            4,
-        )));
+        let outcome = ok(r.generate(
+            GenerationRequest::new(
+                ExecutionTraceId::new(7302),
+                TokenId::new(3),
+                TokenPosition::new(0),
+                4,
+            )
+            .with_logits_digests(true),
+        ));
         assert_eq!(r.activation_store().retiring_bytes(), 0);
         assert_eq!(r.activation_store().resident_bytes(), 0);
         outcome

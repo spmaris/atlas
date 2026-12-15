@@ -71,6 +71,10 @@ pub struct BenchArgs {
     /// reaches this; the first row that does not ends the walk's drafts.
     #[arg(long, default_value_t = 0.0, requires = "mtp_draft")]
     pub mtp_p_min: f32,
+    /// Skip the per-step FNV digest of the full logits. Token digests are
+    /// unaffected.
+    #[arg(long)]
+    pub no_logits_digest: bool,
 }
 
 /// Diffs two reports; fails when their generated tokens differ.

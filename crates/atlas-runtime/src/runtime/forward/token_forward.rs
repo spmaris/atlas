@@ -7,7 +7,7 @@ pub struct ForwardOutcome {
     selected_token: TokenId,
     summary: TokenSummary,
     selected_logit: f32,
-    logits_digest: u64,
+    logits_digest: Option<u64>,
 }
 
 impl ForwardOutcome {
@@ -27,7 +27,7 @@ impl ForwardOutcome {
     }
 
     #[must_use]
-    pub const fn logits_digest(&self) -> u64 {
+    pub const fn logits_digest(&self) -> Option<u64> {
         self.logits_digest
     }
 
@@ -96,7 +96,7 @@ where
         &mut self,
         execution: ExecutionContext,
     ) -> Result<ForwardOutcome, RuntimeError> {
-        self.execute_forward(execution, None, crate::TokenChoice::Greedy)
+        self.execute_forward(execution, None, crate::TokenChoice::Greedy, true)
     }
 
     pub(super) fn execute_forward(
@@ -104,8 +104,9 @@ where
         execution: ExecutionContext,
         caches: Option<&[LayerCaches]>,
         choice: crate::TokenChoice,
+        digest: bool,
     ) -> Result<ForwardOutcome, RuntimeError> {
-        self.forward_token(execution, caches, choice)
+        self.forward_token(execution, caches, choice, digest)
     }
 
     fn forward_token(
@@ -113,9 +114,11 @@ where
         execution: ExecutionContext,
         caches: Option<&[LayerCaches]>,
         choice: crate::TokenChoice,
+        digest: bool,
     ) -> Result<ForwardOutcome, RuntimeError> {
         let mut token = TokenExecution::new(execution);
         token.choice = choice;
+        token.digest = digest;
         let before_activation_quarantine = self.activation_store.quarantined_bytes();
         let before_weight_quarantine = self.weights.device_store.quarantined_bytes();
         // Four fixed ownership slots. Single-stream plans use three: current,
@@ -455,7 +458,10 @@ where
             .and_then(|index| host_logits.get(index).copied());
         match selected_logit {
             Some(logit) => {
-                token.logits = Some((logit, crate::generation::logits_digest(&host_logits)));
+                let digest = token
+                    .digest
+                    .then(|| crate::generation::logits_digest(&host_logits));
+                token.logits = Some((logit, digest));
                 Ok(selected)
             }
             None => Err(RuntimeError::ForwardContract),

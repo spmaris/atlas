@@ -189,12 +189,15 @@ fn generate(
         ReferenceDeviceMemory::with_reported_capacity(1 << 28),
     ));
     runtime = runtime.with_weight_eviction(policy);
-    let outcome = ok(runtime.generate(GenerationRequest::new(
-        ExecutionTraceId::new(8801),
-        TokenId::new(3),
-        TokenPosition::new(0),
-        STEPS,
-    )));
+    let outcome = ok(runtime.generate(
+        GenerationRequest::new(
+            ExecutionTraceId::new(8801),
+            TokenId::new(3),
+            TokenPosition::new(0),
+            STEPS,
+        )
+        .with_logits_digests(true),
+    ));
     let (mut device_evictions, mut host_evictions) = (0, 0);
     for step in outcome.steps() {
         device_evictions += step.summary().device_evictions;

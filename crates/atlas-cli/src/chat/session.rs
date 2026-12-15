@@ -1,4 +1,7 @@
-use std::io::{BufRead, Write};
+use std::{
+    io::{BufRead, Write},
+    time::Instant,
+};
 
 use atlas_core::{ExecutionTraceId, TokenId};
 use atlas_runtime::{GenerationRequest, GenerationStopReason, TokenSelection, TokenSummary};
@@ -27,6 +30,9 @@ pub struct TurnStats {
     pub prompt_nanoseconds: u64,
     pub total_nanoseconds: u128,
     pub steps: Vec<StepRecord>,
+    /// When the first and the last generated token were reported to the
+    /// observer; `None` when none was.
+    pub generated_window: Option<(Instant, Instant)>,
 }
 
 impl TurnStats {
@@ -53,6 +59,9 @@ pub struct Settings {
     pub stop_token: u32,
     pub context_rows: u64,
     pub selection: TokenSelection,
+    /// Whether every step carries the digest of its logits, which costs one
+    /// digest of the full vocabulary per step; only the benchmarks compare them.
+    pub logits_digests: bool,
     pub render: ChatRenderOptions,
 }
 
@@ -62,6 +71,7 @@ pub struct Session<'a> {
     stop_token: u32,
     context_rows: u64,
     selection: TokenSelection,
+    logits_digests: bool,
     conversation: Conversation,
     turn: u64,
 }
@@ -74,6 +84,7 @@ impl<'a> Session<'a> {
             stop_token: settings.stop_token,
             context_rows: settings.context_rows,
             selection: settings.selection,
+            logits_digests: settings.logits_digests,
             conversation: Conversation::with_options(
                 settings.system.as_deref(),
                 settings.render.clone(),
@@ -133,7 +144,8 @@ impl<'a> Session<'a> {
             self.max_new_tokens,
         )
         .with_stop_token(TokenId::new(u64::from(self.stop_token)))
-        .with_selection(self.selection);
+        .with_selection(self.selection)
+        .with_logits_digests(self.logits_digests);
         let mut stream = TokenStream::new(self.tokenizer, self.stop_token, output);
         let outcome = generate(request, &mut stream);
         let reply = stream.finish();

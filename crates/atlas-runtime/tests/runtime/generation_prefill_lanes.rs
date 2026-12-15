@@ -26,7 +26,8 @@ fn legacy(count: u64) -> GenerationOutcome {
         TokenId::new(INITIAL),
         TokenPosition::new(0),
         count,
-    );
+    )
+    .with_logits_digests(true);
     ok(runtime.generate(request))
 }
 
@@ -40,6 +41,7 @@ fn fed_prompt(outcome: &GenerationOutcome) -> Vec<TokenId> {
 
 fn prompted(prompt: Vec<TokenId>) -> GenerationRequest {
     GenerationRequest::from_prompt(ExecutionTraceId::new(TRACE), prompt, AFTER + 1)
+        .with_logits_digests(true)
 }
 
 fn kv_bytes() -> u64 {

@@ -128,7 +128,8 @@ fn request(turn: Turn<'_>, policy: Option<DraftPolicy>) -> GenerationRequest {
         ExecutionTraceId::new(0),
         turn.prompt.iter().map(|id| TokenId::new(*id)).collect(),
         turn.new_tokens,
-    );
+    )
+    .with_logits_digests(true);
     if let Some(token) = turn.stop_token {
         request = request.with_stop_token(TokenId::new(token));
     }

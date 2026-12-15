@@ -11,7 +11,7 @@ use atlas_core::{
 };
 
 use super::draft_input::DraftNorms;
-use super::gather::Picked;
+use super::gather::{Pick, Picked};
 use super::kernels::{Kernels, Site};
 use super::lifecycle::need;
 use super::row::{Lane, Row};
@@ -225,7 +225,7 @@ impl<B: ModelBackend> Runtime<B> {
             position,
             state,
             &mut measured,
-            (stop, false, true),
+            (stop, Pick::Logits, true),
             None,
         )?;
         if kept.len() != tokens.len() {
@@ -254,7 +254,7 @@ impl<B: ModelBackend> Runtime<B> {
             position,
             state,
             &mut measured,
-            (None, true, true),
+            (None, Pick::Greedy, true),
             None,
         )?;
         let picks = picked_tokens(picked);
@@ -290,7 +290,7 @@ impl<B: ModelBackend> Runtime<B> {
             row.logits = false;
             walked.push(row);
         }
-        let result = self.qwen4_draft_walk(&mut walked, state, false);
+        let result = self.qwen4_draft_walk(&mut walked, state, Pick::Logits);
         for row in walked {
             row.release_into(&mut state.scratch);
         }
@@ -305,7 +305,7 @@ impl<B: ModelBackend> Runtime<B> {
         &mut self,
         rows: &mut [Row<B::Allocation>],
         state: &mut Qwen4State<B::Allocation>,
-        greedy: bool,
+        pick: Pick,
     ) -> Result<Picked, RuntimeError> {
         self.check_qwen4_layers(state)?;
         let at = state.draft_position.ok_or(RuntimeError::ForwardContract)?;
@@ -331,15 +331,8 @@ impl<B: ModelBackend> Runtime<B> {
             split: None,
         }];
         let span = self.plan.trunk_len()..self.plan.walk_operations().len();
-        let picked = self.qwen4_rows_span(
-            rows,
-            &mut lanes,
-            scratch,
-            &mut measured,
-            span,
-            false,
-            greedy,
-        )?;
+        let picked =
+            self.qwen4_rows_span(rows, &mut lanes, scratch, &mut measured, span, false, pick)?;
         state.draft_position = Some(at + count);
         Ok(picked)
     }

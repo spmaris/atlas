@@ -77,12 +77,13 @@ fn a_one_token_prompt_equals_the_legacy_request_on_the_window_only_model() {
     let legacy = run(
         &t,
         None,
-        GenerationRequest::new(trace, TokenId::new(3), TokenPosition::new(0), 8),
+        GenerationRequest::new(trace, TokenId::new(3), TokenPosition::new(0), 8)
+            .with_logits_digests(true),
     );
     let prompted = run(
         &t,
         None,
-        GenerationRequest::from_prompt(trace, prompt_of(&[3]), 8),
+        GenerationRequest::from_prompt(trace, prompt_of(&[3]), 8).with_logits_digests(true),
     );
     assert_eq!(legacy.tokens(), prompted.tokens());
     for (a, b) in legacy.steps().iter().zip(prompted.steps()) {
@@ -99,7 +100,8 @@ fn compare_prompt_with_the_oracle(policy: Option<QuantizedInputPolicy>, numerics
     let outcome = run(
         &t,
         policy,
-        GenerationRequest::from_prompt(ExecutionTraceId::new(6311), prompt_of(&PROMPT), GENERATED),
+        GenerationRequest::from_prompt(ExecutionTraceId::new(6311), prompt_of(&PROMPT), GENERATED)
+            .with_logits_digests(true),
     );
     assert_eq!(outcome.prompt_tokens(), PROMPT.len() as u64);
     assert_eq!(outcome.steps().len(), GENERATED as usize);
@@ -136,7 +138,7 @@ fn compare_prompt_with_the_oracle(policy: Option<QuantizedInputPolicy>, numerics
         );
         assert_eq!(
             step.logits_digest(),
-            logits_digest(&position.logits),
+            Some(logits_digest(&position.logits)),
             "step {i} logits row (bit-exact digest)"
         );
         assert_eq!(step.kv_committed_rows(), (first + i) as u64 + 1);
@@ -160,7 +162,7 @@ fn a_window_only_stop_token_evicts_every_cache() {
     let free = run(
         &t,
         None,
-        GenerationRequest::from_prompt(trace, prompt_of(&PROMPT), 8),
+        GenerationRequest::from_prompt(trace, prompt_of(&PROMPT), 8).with_logits_digests(true),
     );
     let index =
         (1..free.tokens().len()).find(|k| !free.tokens()[..*k].contains(&free.tokens()[*k]));
@@ -168,7 +170,9 @@ fn a_window_only_stop_token_evicts_every_cache() {
     let stop = free.tokens()[index];
     let mut runtime = runtime_for(&t, None);
     let outcome = ok(runtime.generate(
-        GenerationRequest::from_prompt(trace, prompt_of(&PROMPT), 8).with_stop_token(stop),
+        GenerationRequest::from_prompt(trace, prompt_of(&PROMPT), 8)
+            .with_logits_digests(true)
+            .with_stop_token(stop),
     ));
     assert_eq!(outcome.tokens(), &free.tokens()[..=index]);
     assert_eq!(outcome.stop_reason(), GenerationStopReason::StopToken);

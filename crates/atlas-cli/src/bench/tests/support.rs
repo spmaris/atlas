@@ -30,6 +30,7 @@ pub fn turn(steps: Vec<StepRecord>, prompt_nanoseconds: u64) -> TurnStats {
         prompt_nanoseconds,
         total_nanoseconds: 0,
         steps,
+        generated_window: None,
     }
 }
 
@@ -67,6 +68,7 @@ pub fn report(runs: Vec<Run>) -> Report {
         required_weight_load_ms: 12.5,
         resident_weight_load_ms: 0.0,
         resident_weight_bytes: 0,
+        logits_digests: true,
         runs,
         summary,
     }

@@ -42,7 +42,8 @@ fn generate(runtime: &mut Runtime<RocmDeviceMemory>, prompt: &[u64]) -> Generati
         ExecutionTraceId::new(0),
         prompt.iter().map(|id| TokenId::new(*id)).collect(),
         NEW_TOKENS,
-    );
+    )
+    .with_logits_digests(true);
     ok(runtime.generate(request))
 }
 

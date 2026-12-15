@@ -41,6 +41,7 @@ fn filler(seed: u64, count: u64) -> Vec<u64> {
 fn request(prompt: &[u64], count: u64) -> GenerationRequest {
     let prompt = prompt.iter().copied().map(TokenId::new).collect();
     GenerationRequest::from_prompt(ExecutionTraceId::new(7101), prompt, count)
+        .with_logits_digests(true)
 }
 
 fn next_prompt(next: Next, prompt: &[u64], tokens: &[TokenId], turn: u64) -> Vec<u64> {

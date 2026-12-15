@@ -18,6 +18,7 @@ pub fn settings(args: &BenchArgs, stop_token: u32) -> Settings {
         stop_token,
         context_rows: capacity::CONTEXT_ROWS,
         selection: TokenSelection::Greedy,
+        logits_digests: !args.no_logits_digest,
         render: ChatRenderOptions::default(),
     }
 }

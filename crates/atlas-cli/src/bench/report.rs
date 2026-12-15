@@ -20,8 +20,16 @@ pub struct Report {
     pub resident_weight_load_ms: f64,
     #[serde(default)]
     pub resident_weight_bytes: u64,
+    /// Whether every step carried the digest of its logits; reports written
+    /// before the switch existed always did.
+    #[serde(default = "digests_on")]
+    pub logits_digests: bool,
     pub runs: Vec<Run>,
     pub summary: Summary,
+}
+
+fn digests_on() -> bool {
+    true
 }
 
 fn sequential() -> String {
@@ -148,6 +156,13 @@ pub struct Run {
     pub warm_token_latency_ms: Option<LatencyStats>,
     pub tokens_per_second: Option<f64>,
     pub warm_tokens_per_second: Option<f64>,
+    /// Milliseconds from the first generated token being reported to the last
+    /// one, covering everything between (forward, pick, digest, observer, output).
+    #[serde(default)]
+    pub wall_decode_ms: Option<f64>,
+    /// `generated_tokens - 1` over `wall_decode_ms`; `None` below two tokens.
+    #[serde(default)]
+    pub wall_tok_s: Option<f64>,
     /// FNV-1a 64 over the generated token ids as little-endian u64, hex.
     pub token_digest: String,
     pub text: String,
@@ -157,6 +172,24 @@ pub struct Run {
     /// One entry per generated token, in step order (same indexing as token_latencies_ms).
     #[serde(default)]
     pub routing_series: Vec<Routing>,
+}
+
+/// Wall-clock decode window of a turn in milliseconds, when two or more
+/// tokens were reported.
+fn wall_window_ms(turn: &TurnStats) -> Option<f64> {
+    let (first, last) = turn.generated_window?;
+    if turn.generated_tokens < 2 {
+        return None;
+    }
+    Some(last.saturating_duration_since(first).as_secs_f64() * 1000.0)
+}
+
+/// Tokens after the first per second over a window; `None` for an empty window.
+pub fn wall_tokens_per_second(generated_tokens: u64, window_ms: f64) -> Option<f64> {
+    if generated_tokens < 2 || window_ms <= 0.0 {
+        return None;
+    }
+    Some((generated_tokens - 1) as f64 / (window_ms / 1000.0))
 }
 
 fn warm<T>(values: &[T], warmup: u64) -> &[T] {
@@ -181,6 +214,7 @@ impl Run {
             .collect();
         let prefill_ms = turn.prompt_nanoseconds as f64 / 1.0e6;
         let warm_latencies = warm(&token_latencies_ms, warmup_tokens);
+        let wall_decode_ms = wall_window_ms(turn);
         Self {
             prompt_index,
             repeat,
@@ -194,6 +228,9 @@ impl Run {
             warm_token_latency_ms: stats::latency_stats(warm_latencies),
             tokens_per_second: stats::tokens_per_second(&token_latencies_ms),
             warm_tokens_per_second: stats::tokens_per_second(warm_latencies),
+            wall_decode_ms,
+            wall_tok_s: wall_decode_ms
+                .and_then(|window| wall_tokens_per_second(turn.generated_tokens, window)),
             token_digest: stats::hex(stats::fnv1a(&token_ids)),
             text,
             token_ids,
@@ -213,6 +250,10 @@ pub struct Summary {
     pub warm_token_latency_ms: Option<LatencyStats>,
     pub tokens_per_second: Option<f64>,
     pub warm_tokens_per_second: Option<f64>,
+    /// Pooled over the runs: the sum of `generated_tokens - 1` over the sum of
+    /// their wall decode windows.
+    #[serde(default)]
+    pub wall_tok_s: Option<f64>,
     /// FNV-1a 64 over the run token digests in order, hex.
     pub digest: String,
 }
@@ -235,6 +276,15 @@ impl Summary {
             .iter()
             .map(|run| u64::from_str_radix(&run.token_digest, 16).unwrap_or(0))
             .collect();
+        let (wall_tokens, wall_ms) = runs
+            .iter()
+            .filter_map(|run| {
+                let window = run.wall_decode_ms?;
+                (window > 0.0).then_some((run.generated_tokens.saturating_sub(1), window))
+            })
+            .fold((0_u64, 0.0_f64), |(tokens, ms), (more, window)| {
+                (tokens + more, ms + window)
+            });
         Self {
             runs: runs.len(),
             total_prompt_tokens: runs.iter().map(|run| run.prompt_tokens).sum(),
@@ -247,6 +297,7 @@ impl Summary {
             warm_token_latency_ms: stats::latency_stats(&pooled_warm),
             tokens_per_second: stats::tokens_per_second(&all),
             warm_tokens_per_second: stats::tokens_per_second(&pooled_warm),
+            wall_tok_s: wall_tokens_per_second(wall_tokens.saturating_add(1), wall_ms),
             digest: stats::hex(stats::fnv1a(&digests)),
         }
     }
@@ -262,12 +313,12 @@ fn cell(value: Option<f64>) -> String {
 pub fn table(report: &Report) -> String {
     let mut text = format!("summation: {}\n", report.meta.summation);
     text.push_str(
-        "run  prompt  rep  prompt_tok  gen_tok  ttft_ms  warm_p50_ms  warm_p90_ms  tok/s  warm_tok/s  digest\n",
+        "run  prompt  rep  prompt_tok  gen_tok  ttft_ms  warm_p50_ms  warm_p90_ms  tok/s  warm_tok/s  wall_tok/s  digest\n",
     );
     for (index, run) in report.runs.iter().enumerate() {
         let warm = run.warm_token_latency_ms.as_ref();
         text.push_str(&format!(
-            "{index:<4} {:<7} {:<4} {:<11} {:<8} {:<8} {:<12} {:<12} {:<6} {:<11} {}\n",
+            "{index:<4} {:<7} {:<4} {:<11} {:<8} {:<8} {:<12} {:<12} {:<6} {:<11} {:<11} {}\n",
             run.prompt_index,
             run.repeat,
             run.prompt_tokens,
@@ -277,13 +328,14 @@ pub fn table(report: &Report) -> String {
             cell(warm.map(|stats| stats.p90)),
             cell(run.tokens_per_second),
             cell(run.warm_tokens_per_second),
+            cell(run.wall_tok_s),
             run.token_digest,
         ));
     }
     let summary = &report.summary;
     let warm = summary.warm_token_latency_ms.as_ref();
     text.push_str(&format!(
-        "all  runs={} prompt_tok={} gen_tok={} ttft_ms={} warm_p50_ms={} warm_p90_ms={} warm_p99_ms={} tok/s={} warm_tok/s={} digest={}",
+        "all  runs={} prompt_tok={} gen_tok={} ttft_ms={} warm_p50_ms={} warm_p90_ms={} warm_p99_ms={} tok/s={} wall_tok/s={} warm_tok/s={} logits_digests={} digest={}",
         summary.runs,
         summary.total_prompt_tokens,
         summary.total_generated_tokens,
@@ -292,7 +344,9 @@ pub fn table(report: &Report) -> String {
         cell(warm.map(|stats| stats.p90)),
         cell(warm.map(|stats| stats.p99)),
         cell(summary.tokens_per_second),
+        cell(summary.wall_tok_s),
         cell(summary.warm_tokens_per_second),
+        if report.logits_digests { "on" } else { "off" },
         summary.digest,
     ));
     text

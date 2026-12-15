@@ -4,7 +4,7 @@ use super::*;
 struct Emitted {
     input: TokenId,
     at: u64,
-    digest: u64,
+    digest: Option<u64>,
     selected: (TokenId, f32),
     summary: crate::TokenSummary,
     latency: u128,
@@ -21,6 +21,10 @@ fn overlapped<D: Send, H>(digest: impl FnOnce() -> D + Send, head: impl FnOnce()
             Err(panic) => std::panic::resume_unwind(panic),
         }
     })
+}
+
+fn some(all: Vec<u64>) -> Vec<Option<u64>> {
+    all.into_iter().map(Some).collect()
 }
 
 /// The logits digest of every row, each row after the first on its own thread.
@@ -180,15 +184,20 @@ impl<B: ModelBackend> Runtime<B> {
             .into_iter()
             .zip(picks.iter().map(|pick| pick.0))
             .collect();
-        let digest_rows = || digests(&logits[..planned]);
         let flags = turn.committed();
-        let (digests, head, mut rows) = match speculate {
-            true => {
+        let digest_rows = || digests(&logits[..planned]);
+        let (digests, head, mut rows) = match (speculate, turn.request.logits_digests()) {
+            (true, true) => {
                 let (digests, head) =
                     overlapped(digest_rows, || self.qwen4_draft_head(turn, rows, flags));
-                (digests, Some(head), None)
+                (some(digests), Some(head), None)
             }
-            false => (digest_rows(), None, Some(rows)),
+            (true, false) => {
+                let head = self.qwen4_draft_head(turn, rows, flags);
+                (vec![None; planned], Some(head), None)
+            }
+            (false, true) => (some(digest_rows()), None, Some(rows)),
+            (false, false) => (vec![None; planned], None, Some(rows)),
         };
         let (mut emitted, mut stop) = (0, None);
         for (offset, ((pick, digest), row_input)) in picks

@@ -198,7 +198,8 @@ fn run_generation<B: ForwardBackend>(
         ExecutionTraceId::new(GENERATION_TRACE_ID),
         PROMPT.iter().copied().map(TokenId::new).collect(),
         generated,
-    );
+    )
+    .with_logits_digests(true);
     match runtime.generate(request) {
         Ok(outcome) => {
             // Every confirmed upload past the device weight capacity forced a
@@ -287,7 +288,7 @@ fn assert_matches_oracle(
             );
             assert_eq!(
                 step.logits_digest(),
-                logits_digest(&expected.logits),
+                Some(logits_digest(&expected.logits)),
                 "{label} step {index} logits row"
             );
         } else {

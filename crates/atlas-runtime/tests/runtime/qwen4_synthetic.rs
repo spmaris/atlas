@@ -116,6 +116,7 @@ fn request(prompt: &[u64], new_tokens: u64) -> GenerationRequest {
         prompt.iter().map(|id| TokenId::new(*id)).collect(),
         new_tokens,
     )
+    .with_logits_digests(true)
 }
 
 /// Teacher-forced prompt then greedy continuation through `run_qwen4_token`:
@@ -153,7 +154,7 @@ fn generation_equals_the_token_loop_bit_for_bit() {
         let expected = &logits[PROMPT.len() - 1 + index];
         assert_eq!(
             step.logits_digest(),
-            logits_digest(expected),
+            Some(logits_digest(expected)),
             "step {index}"
         );
         assert_eq!(
@@ -203,7 +204,7 @@ fn int8_generation_equals_the_token_loop_bit_for_bit() {
         let expected = &logits[PROMPT.len() - 1 + index];
         assert_eq!(
             step.logits_digest(),
-            logits_digest(expected),
+            Some(logits_digest(expected)),
             "step {index}"
         );
     }

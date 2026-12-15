@@ -74,9 +74,10 @@ fn request(selection: TokenSelection) -> GenerationRequest {
         GENERATED,
     )
     .with_selection(selection)
+    .with_logits_digests(true)
 }
 
-type Observed = (u64, u32, u64);
+type Observed = (u64, u32, Option<u64>);
 
 fn complete_forward_run(runtime: &mut Rt, request: &GenerationRequest) -> Vec<Observed> {
     let rows = (PROMPT.len() as u64 - 1) + GENERATED;
@@ -87,16 +88,24 @@ fn complete_forward_run(runtime: &mut Rt, request: &GenerationRequest) -> Vec<Ob
     };
     let (last, earlier) = request.prompt().split_last().expect("non-empty prompt");
     for (position, token) in (0_u64..).zip(earlier) {
-        let outcome =
-            ok(runtime.execute_forward(at(*token, position), Some(&caches), TokenChoice::Greedy));
+        let outcome = ok(runtime.execute_forward(
+            at(*token, position),
+            Some(&caches),
+            TokenChoice::Greedy,
+            true,
+        ));
         ok(runtime.evict_activation(outcome.logits()));
     }
     let mut sampler = crate::TokenSampler::new(request.selection());
     let mut input = *last;
     let mut observed = Vec::new();
     for position in earlier.len() as u64..rows {
-        let outcome =
-            ok(runtime.execute_forward(at(input, position), Some(&caches), sampler.next_choice()));
+        let outcome = ok(runtime.execute_forward(
+            at(input, position),
+            Some(&caches),
+            sampler.next_choice(),
+            true,
+        ));
         ok(runtime.evict_activation(outcome.logits()));
         observed.push((
             outcome.selected_token().value(),

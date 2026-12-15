@@ -95,7 +95,7 @@ fn assert_steps_match(
         );
         assert_eq!(
             step.logits_digest(),
-            logits_digest(&position.logits),
+            Some(logits_digest(&position.logits)),
             "position {} logits row (bit-exact digest)",
             first + i
         );
@@ -115,7 +115,8 @@ fn compare_generation(policy: Option<QuantizedInputPolicy>, numerics: NumericsMo
             TokenId::new(INITIAL),
             TokenPosition::new(0),
             POSITIONS,
-        ),
+        )
+        .with_logits_digests(true),
     );
     assert_eq!(outcome.steps().len(), POSITIONS as usize);
     let mut fed = vec![INITIAL as u32];
@@ -133,7 +134,8 @@ fn compare_prompt(policy: Option<QuantizedInputPolicy>, numerics: NumericsMode) 
     let outcome = run(
         &t,
         policy,
-        GenerationRequest::from_prompt(ExecutionTraceId::new(6321), prompt, GENERATED),
+        GenerationRequest::from_prompt(ExecutionTraceId::new(6321), prompt, GENERATED)
+            .with_logits_digests(true),
     );
     assert_eq!(outcome.steps().len(), GENERATED as usize);
     // The prompt, then every generated token but the last: 17 positions, so
@@ -176,7 +178,8 @@ fn a_prompt_longer_than_a_group_prefills_the_boundary() {
     let outcome = run(
         &t,
         Some(qat_policy()),
-        GenerationRequest::from_prompt(ExecutionTraceId::new(6322), prompt, 3),
+        GenerationRequest::from_prompt(ExecutionTraceId::new(6322), prompt, 3)
+            .with_logits_digests(true),
     );
     let mut fed: Vec<u32> = tokens.iter().map(|token| *token as u32).collect();
     fed.extend(
