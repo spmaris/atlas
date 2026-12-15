@@ -151,8 +151,9 @@ fn rocm_int8_lane_rows_are_bit_identical_to_the_cpu_reference() {
     }
 }
 
-/// Int8 rows of 4096 columns past eight inputs take the split lane kernel (inputs 0..8 and 8..count in paired
-/// blocks); every input count from 9 to 16, with row counts that are not multiples of 32.
+/// Int8 rows of 4096 columns take the four-input lane kernel at four inputs and the split lane kernel past eight
+/// (inputs 0..8 and 8..count in paired blocks); every input count from 2 to 16, with row counts that are not
+/// multiples of 32.
 #[test]
 #[ignore = "requires an accessible ROCm device and /dev/kfd"]
 fn rocm_int8_split_rows_of_4096_columns_are_bit_identical_to_the_cpu_reference() {
@@ -160,7 +161,7 @@ fn rocm_int8_split_rows_of_4096_columns_are_bit_identical_to_the_cpu_reference()
     for summation in SUMMATIONS {
         let (mut gpu, mut cpu) = devices(summation);
         for rows in segments {
-            for count in 7..=16 {
+            for count in 2..=16 {
                 for precision in PRECISIONS {
                     let xg = inputs_with_zeros(&mut gpu, 4096, count);
                     let g = group_rows_of(&mut gpu, xg, 4096, rows, count, precision);
