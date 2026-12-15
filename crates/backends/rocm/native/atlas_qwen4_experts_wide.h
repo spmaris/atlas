@@ -104,6 +104,88 @@ __device__ inline void gate_up_wide_body(float* shared, const float* input, cons
     }
 }
 
+// Split form of the same gate-up rows for Bpt <= 16: sixteen threads own one matrix row, eight row pairs per
+// 256-thread block. Thread (h, c), h = bit 3 of the lane, owns the blocks c + 8 * (2j + h) and computes their
+// terms r(s_eff * p); the two halves swap terms with one shuffle, and both then add all of the row's terms of
+// lane c in the stock order (blocks c, c + 8, c + 16, ...) and run the same tree. Every operation and its order
+// is the one of the eight-thread form, so the bits are identical; the split halves the registers that hold codes
+// and the arithmetic chain per thread. The input is staged first and the weight loads are issued after it, so
+// the barrier waits only for the shared-memory stores and each term waits only for its own loads.
+template <uint32_t Bpt>
+constexpr bool kSplitGateUp = Bpt <= 16u;
+template <uint32_t Bpt, bool Split>
+constexpr uint32_t gate_up_pairs() {
+    return Split && kSplitGateUp<Bpt> ? kWideThreads / 32u : kWideThreads / 16u;
+}
+
+template <uint32_t Bpt, bool Tr>
+__device__ inline void gate_up_split_body(float* shared, const float* input, const unsigned char* gate_up_codes,
+                                          const unsigned char* gate_up_scales, const float* tensor_scale,
+                                          uint64_t hidden, uint64_t intermediate, uint32_t bf16,
+                                          uint32_t vector_input, float* activation) {
+    static_assert(kSplitGateUp<Bpt>, "the split gate-up form holds Bpt / 2 code words per thread");
+    constexpr uint32_t Half = Bpt / 2u;
+    const uint32_t tile = Tr ? blockIdx.y : blockIdx.x;
+    float* staged = shared;
+    float* s_eff = shared + WideShape<Bpt>::staged;
+    const uint32_t c = threadIdx.x & 7u;
+    const uint32_t h = (threadIdx.x >> 3) & 1u;
+    const uint32_t slot = threadIdx.x >> 4;  // row slot: even gate, odd up
+    const bool up = (slot & 1u) != 0u;
+    const uint64_t i = static_cast<uint64_t>(tile) * (kWideThreads / 32u) + (slot >> 1);
+    const bool row_ok = i < intermediate;
+    const uint64_t row = (row_ok ? i : 0u) + (up ? intermediate : 0u);
+    const unsigned char* codes = gate_up_codes + row * (hidden / 2u);
+    const unsigned char* scales = gate_up_scales + row * WideShape<Bpt>::blocks;
+    const float ts = tensor_scale[0];
+    stage_input(staged, input, static_cast<uint32_t>(hidden), threadIdx.x, kWideThreads, vector_input != 0u);
+    s_eff[threadIdx.x] = __fmul_rn(e4m3_value(threadIdx.x), ts);
+    // Keep the weight loads below the staging: issued above it they hold 2 x Bpt registers across the copy.
+    __builtin_amdgcn_sched_barrier(0);
+    uint2 code[Half];
+    uint32_t scale[Half];
+#pragma unroll
+    for (uint32_t j = 0; j < Half; ++j) code[j] = reinterpret_cast<const uint2*>(codes)[c + 8u * (2u * j + h)];
+#pragma unroll
+    for (uint32_t j = 0; j < Half; ++j) scale[j] = scales[c + 8u * (2u * j + h)];
+    // A barrier that waits for this thread's shared-memory stores only (lgkmcnt), not for the weight loads
+    // (vmcnt) still in flight; __syncthreads would wait for both.
+    asm volatile("s_waitcnt lgkmcnt(0)\n\ts_barrier" ::: "memory");
+    float mine[Half];
+#pragma unroll
+    for (uint32_t j = 0; j < Half; ++j) {
+        const float p = block_product_shared(code[j], staged + kStagedStride * (c + 8u * (2u * j + h)));
+        mine[j] = __fmul_rn(s_eff[scale[j]], p);
+    }
+    float acc = 0.0f;
+#pragma unroll
+    for (uint32_t j = 0; j < Half; ++j) {
+        const float other = __shfl_xor(mine[j], 8, 32);
+        acc = __fadd_rn(acc, h == 0u ? mine[j] : other);  // block c + 8 * 2j
+        acc = __fadd_rn(acc, h == 0u ? other : mine[j]);  // block c + 8 * (2j + 1)
+    }
+    const float value = atlas_q4_round(e2m1_row_sum(acc), bf16);
+    const float up_value = __shfl_down(value, 16, 32);
+    if (!up && h == 0u && c == 0u && row_ok) {
+        activation[i] = atlas_q4_round(__fmul_rn(atlas_q4_round(atlas_q4_silu(value), bf16), up_value), bf16);
+    }
+}
+
+// The eight-thread form for Bpt > 16, the split form otherwise.
+template <uint32_t Bpt, bool Tr = false>
+__device__ inline void gate_up_any_body(float* shared, const float* input, const unsigned char* gate_up_codes,
+                                        const unsigned char* gate_up_scales, const float* tensor_scale,
+                                        uint64_t hidden, uint64_t intermediate, uint32_t bf16, uint32_t scale_words,
+                                        uint32_t vector_input, float* activation) {
+    if constexpr (kSplitGateUp<Bpt>) {
+        gate_up_split_body<Bpt, Tr>(shared, input, gate_up_codes, gate_up_scales, tensor_scale, hidden,
+                                    intermediate, bf16, vector_input, activation);
+    } else {
+        gate_up_wide_body<Bpt, Tr>(shared, input, gate_up_codes, gate_up_scales, tensor_scale, hidden, intermediate,
+                                   bf16, scale_words, vector_input, activation);
+    }
+}
+
 // The down products of one wave's expert for the block's kWideRows * kWidePasses rows; lane 0 of a row
 // leaves r(r(c) * weight) in `contribution`. `staged` must already hold the expert's activation.
 template <uint32_t Bpt>

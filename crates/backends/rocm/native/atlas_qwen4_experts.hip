@@ -77,14 +77,15 @@ __global__ __launch_bounds__(kThreads) void packed_experts_down_accumulate(
     if (lane == 0u && row_ok) output[row] = accumulator;
 }
 
-// Launch 1 (wide): grid (ceil(intermediate / 16), experts), 256 threads = 16 (gate, up) row pairs.
+// Launch 1 (wide): grid (ceil(intermediate / pairs), experts), 256 threads = `gate_up_pairs` (gate, up) row
+// pairs.
 template <uint32_t Bpt>
 __global__ __launch_bounds__(kWideThreads) void packed_experts_gate_up_wide(
     const float* __restrict__ input, ExpertTable table, uint64_t hidden, uint64_t intermediate, uint32_t bf16,
     uint32_t scale_words, uint32_t vector_input, float* __restrict__ activation) {
     extern __shared__ __attribute__((aligned(16))) float shared[];
     const uint32_t expert = blockIdx.y;
-    gate_up_wide_body<Bpt>(shared, input, table.gate_up_codes[expert], table.gate_up_scales[expert],
+    gate_up_any_body<Bpt>(shared, input, table.gate_up_codes[expert], table.gate_up_scales[expert],
                            table.gate_up_tensor_scale[expert], hidden, intermediate, bf16, scale_words, vector_input,
                            activation + static_cast<uint64_t>(expert) * intermediate);
 }
@@ -124,7 +125,7 @@ int32_t launch_gate_up_wide(const float* input, const ExpertTable& table, uint32
         all_aligned(table, experts, 4u, [](const ExpertTable& t, uint32_t e) { return t.gate_up_scales[e]; }) ? 1u : 0u;
     const uint32_t vector_input = reinterpret_cast<uintptr_t>(input) % 16u == 0u ? 1u : 0u;
     return ATLAS_HIP_LAUNCH(packed_experts_gate_up_wide<Bpt>,
-                            dim3(static_cast<uint32_t>(atlas_ceil_div(intermediate, kWideThreads / 16u)), experts),
+                            dim3(static_cast<uint32_t>(atlas_ceil_div(intermediate, gate_up_pairs<Bpt, true>())), experts),
                             dim3(kWideThreads), shared, nullptr, input, table, hidden, intermediate, bf16,
                             scale_words, vector_input, activation);
 }

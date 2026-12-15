@@ -17,7 +17,7 @@ __device__ __forceinline__ void packed_experts_gate_up_routed_body(
     extern __shared__ __attribute__((aligned(16))) float shared[];
     const uint32_t slot = blockIdx.y;
     const ExpertPointers x = experts[ids[slot]];
-    gate_up_wide_body<Bpt>(shared, input, x.gate_up_codes, x.gate_up_scales, x.gate_up_tensor_scale, hidden,
+    gate_up_any_body<Bpt>(shared, input, x.gate_up_codes, x.gate_up_scales, x.gate_up_tensor_scale, hidden,
                            intermediate, bf16, scale_words, vector_input,
                            activation + static_cast<uint64_t>(slot) * intermediate);
 }
@@ -68,7 +68,7 @@ int32_t launch_gate_up_routed(const float* input, const float* logits, uint32_t 
         if (routed != 0) return routed;
     }
     return ATLAS_HIP_FLOW(packed_experts_gate_up_routed<Bpt>,
-                            dim3(static_cast<uint32_t>(atlas_ceil_div(intermediate, kWideThreads / 16u)), top_k),
+                            dim3(static_cast<uint32_t>(atlas_ceil_div(intermediate, gate_up_pairs<Bpt, true>())), top_k),
                             dim3(kWideThreads), gate_up_shared<Bpt>(), nullptr, input, ids, experts, hidden,
                             intermediate, bf16, scale_words, vector_input, activation);
 }

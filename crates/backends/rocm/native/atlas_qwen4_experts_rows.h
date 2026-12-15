@@ -14,6 +14,7 @@ constexpr uint32_t kSlotsMax = 128u;
 constexpr uint32_t kRowsMax = 16u;
 constexpr uint32_t kExpertsMax = 16u;
 constexpr uint32_t kDownRows = kWideRows * kWidePasses;
+constexpr uint32_t kSplitSlots = 32u;  // split gate-up form up to here: gains to four rows, flat at six and eight
 constexpr size_t kSharedLimit = 48u * 1024u;
 
 // The six device pointers of one expert, as `atlas_hip_qwen4_expert_table_v1` stores them.
@@ -56,7 +57,7 @@ __device__ inline ExpertPointers slot_expert(const SlotTable& table, uint32_t s)
 // Grid (slots, ceil(intermediate / 16)): `packed_experts_gate_up_wide` for the slot's expert and token. Slots run
 // along x so that the slots of one row tile are resident together and slots that share an expert read its rows from
 // the cache.
-template <uint32_t Bpt, bool Dev>
+template <uint32_t Bpt, bool Dev, bool Split>
 __global__ __launch_bounds__(kWideThreads) void rows_gate_up_wide(FlowGate gate, SlotTable table,
                                                                   uint64_t hidden, uint64_t intermediate,
                                                                   uint32_t bf16, uint32_t scale_words) {
@@ -65,9 +66,14 @@ __global__ __launch_bounds__(kWideThreads) void rows_gate_up_wide(FlowGate gate,
     const uint32_t s = blockIdx.x;
     const ExpertPointers x = slot_expert<Dev>(table, s);
     const float* input = table.input[table.row_of[s]];
-    gate_up_wide_body<Bpt, true>(shared, input, x.gate_up_codes, x.gate_up_scales, x.gate_up_tensor_scale, hidden,
-                           intermediate, bf16, scale_words, reinterpret_cast<uintptr_t>(input) % 16u == 0u ? 1u : 0u,
-                           table.activation[s]);
+    const uint32_t vector_input = reinterpret_cast<uintptr_t>(input) % 16u == 0u ? 1u : 0u;
+    if constexpr (Split) {
+        gate_up_any_body<Bpt, true>(shared, input, x.gate_up_codes, x.gate_up_scales, x.gate_up_tensor_scale,
+                                    hidden, intermediate, bf16, scale_words, vector_input, table.activation[s]);
+    } else {
+        gate_up_wide_body<Bpt, true>(shared, input, x.gate_up_codes, x.gate_up_scales, x.gate_up_tensor_scale,
+                                     hidden, intermediate, bf16, scale_words, vector_input, table.activation[s]);
+    }
     atlas_flow_done(gate);
 }
 
@@ -135,9 +141,16 @@ size_t wide_shared(uint64_t columns, bool down, uint32_t width) {
 template <uint32_t Bpt, bool Dev>
 int32_t launch_gate_up(const SlotTable& table, uint32_t slots, uint64_t hidden, uint64_t intermediate, uint32_t bf16,
                        uint32_t scale_words) {
+    // The split form up to kSplitSlots slots (four rows of eight experts); past that the eight-thread form,
+    // whose larger tiles keep more slots of one expert resident together.
+    if (slots <= kSplitSlots) {
+        const uint32_t tiles = static_cast<uint32_t>(atlas_ceil_div(intermediate, gate_up_pairs<Bpt, true>()));
+        return ATLAS_HIP_FLOW((rows_gate_up_wide<Bpt, Dev, true>), dim3(slots, tiles), dim3(kWideThreads),
+                              gate_up_shared<Bpt>(), nullptr, table, hidden, intermediate, bf16, scale_words);
+    }
     const uint32_t tiles = static_cast<uint32_t>(atlas_ceil_div(intermediate, kWideThreads / 16u));
-    return ATLAS_HIP_FLOW((rows_gate_up_wide<Bpt, Dev>), dim3(slots, tiles), dim3(kWideThreads), gate_up_shared<Bpt>(),
-                          nullptr, table, hidden, intermediate, bf16, scale_words);
+    return ATLAS_HIP_FLOW((rows_gate_up_wide<Bpt, Dev, false>), dim3(slots, tiles), dim3(kWideThreads),
+                          gate_up_shared<Bpt>(), nullptr, table, hidden, intermediate, bf16, scale_words);
 }
 
 template <uint32_t Bpt, bool Dev>
