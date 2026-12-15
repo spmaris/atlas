@@ -132,8 +132,24 @@ impl<B: ModelBackend> Runtime<B> {
         plan: &NgramEmbeddingPlan,
         layer: &LayerState<B::Allocation>,
     ) -> Result<PendingNgramRows, RuntimeError> {
+        let LayerState::Ngram { ids, .. } = layer else {
+            return Err(RuntimeError::ForwardContract);
+        };
+        let (jobs, tensors) = self.ngram_jobs(operation, plan, layer, ids)?;
+        let reads = self.payloads.reads.start(&mut self.payloads.readers, jobs);
+        Ok(PendingNgramRows { reads, tensors })
+    }
+
+    /// The reads of the rows `ids` select in one layer's tables, with the
+    /// table of each.
+    pub(super) fn ngram_jobs(
+        &self,
+        operation: usize,
+        plan: &NgramEmbeddingPlan,
+        layer: &LayerState<B::Allocation>,
+        ids: &[u32],
+    ) -> Result<(Vec<ReadJob>, Vec<TensorId>), RuntimeError> {
         let LayerState::Ngram {
-            ids,
             multipliers,
             head_sizes,
             head_offsets,
@@ -174,8 +190,7 @@ impl<B: ModelBackend> Runtime<B> {
             });
             tensors.push(tensor);
         }
-        let reads = Reads::start(&mut self.payloads.readers, jobs);
-        Ok(PendingNgramRows { reads, tensors })
+        Ok((jobs, tensors))
     }
 
     /// Rows as F32 little-endian bytes (widened from bf16), concatenated in head order.

@@ -227,6 +227,13 @@ impl<B: ModelBackend> Runtime<B> {
                 None => return Err((position, RuntimeError::ForwardContract)),
             };
             tokens.push(selected_token);
+            // The next step's checkpoint reads depend only on the token, so
+            // they run while the host digests and reports this one.
+            if request.stop_token() != Some(selected_token)
+                && position + 1 < first.saturating_add(request.max_generated_tokens())
+            {
+                self.prefetch_qwen4_token(&held.state, selected_token);
+            }
             steps.push(GenerationStep {
                 input_token,
                 position: at,

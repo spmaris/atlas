@@ -3,8 +3,8 @@ use atlas_core::{
     ActivationPrecision, LowRankHyperConnectionPlan, Operation, StoredDType, TokenId, WeightGroupId,
 };
 
+use super::embedding_read::PendingEmbedding;
 use super::experts_device::DeviceRoute;
-use super::forward::PendingEmbedding;
 use super::ngram::PendingNgramRows;
 use super::state::{LayerState, Scratch};
 

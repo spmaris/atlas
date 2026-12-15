@@ -5,6 +5,8 @@ pub(super) struct PayloadSource {
     pub(super) prefetch: payload_prefetch::PayloadPrefetch,
     pub(super) readers: payload_readers::PayloadReaders,
     pub(super) pool: payload_buffer_pool::PayloadBufferPool,
+    pub(super) reads: qwen4::ReadStore,
+    pub(super) embedding_rows: embedding_rows::EmbeddingRowCache,
 }
 
 impl PayloadSource {

@@ -7,6 +7,7 @@ mod attention_sequence;
 mod draft;
 mod draft_input;
 mod draft_step;
+mod embedding_read;
 mod experts_device;
 mod experts_draft;
 mod experts_rows;
@@ -23,6 +24,8 @@ mod moe;
 mod ngram;
 mod ngram_rows;
 mod packed;
+mod prefetch;
+mod read_store;
 mod reads;
 mod retained;
 mod row;
@@ -37,7 +40,11 @@ mod walk;
 
 pub use draft::{Qwen4Hidden, draft_top1};
 pub(crate) use draft_input::DraftNorms;
+pub(super) use read_store::ReadStore;
 pub(crate) use retained::{Held, RetainedSequence};
 pub use split::Qwen4Split;
 pub use state::Qwen4State;
 pub use streams::{Qwen4Streams, StreamToken};
+
+#[cfg(test)]
+mod read_store_tests;

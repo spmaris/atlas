@@ -4,6 +4,7 @@ use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use tempfile::TempDir;
 
 use super::*;
+use crate::runtime::embedding_rows::EmbeddingRowCache;
 use crate::runtime::payload_buffer_pool::PayloadBufferPool;
 use crate::runtime::payload_readers::PayloadReaders;
 
@@ -125,6 +126,8 @@ fn clearing_after_a_partial_take_returns_the_other_buffers_to_the_pool() {
         },
         readers: PayloadReaders::new(Arc::clone(&index)),
         pool: PayloadBufferPool::with_cap(10 * capacity),
+        reads: crate::runtime::qwen4::ReadStore::default(),
+        embedding_rows: EmbeddingRowCache::default(),
     };
     for position in 0..3 {
         require_ok(reply.send((position, read_of(&index))));
@@ -155,6 +158,8 @@ fn ending_retention_returns_every_held_batch_to_the_pool() {
         },
         readers: PayloadReaders::new(Arc::clone(&index)),
         pool: PayloadBufferPool::with_cap(10 * capacity),
+        reads: crate::runtime::qwen4::ReadStore::default(),
+        embedding_rows: EmbeddingRowCache::default(),
     };
     source.retain_prefetch(true);
     for position in 0..2 {

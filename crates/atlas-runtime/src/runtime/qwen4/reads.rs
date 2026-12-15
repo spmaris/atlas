@@ -6,9 +6,11 @@ use crate::RuntimeError;
 use crate::runtime::payload_readers::{PayloadRead, PayloadReaders, ReadJob};
 
 /// A batch of positioned reads either queued on the reader pool or kept to run on the calling thread.
-pub(super) enum Reads {
+pub(in crate::runtime) enum Reads {
     Queued(Receiver<(usize, PayloadRead)>),
     Serial(Vec<ReadJob>),
+    /// Bytes already in hand, with nothing left to read.
+    Ready(Vec<Vec<u8>>),
 }
 
 impl Reads {
@@ -29,6 +31,12 @@ impl Reads {
     ) -> Result<Vec<Vec<u8>>, RuntimeError> {
         let mut rows: Vec<Vec<u8>> = vec![Vec::new(); count];
         match self {
+            Self::Ready(ready) => {
+                if ready.len() != count {
+                    return Err(RuntimeError::ForwardContract);
+                }
+                return Ok(ready);
+            }
             Self::Queued(receiver) => {
                 let mut seen = vec![false; count];
                 for _ in 0..count {

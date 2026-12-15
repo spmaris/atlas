@@ -33,6 +33,7 @@ pub use routing_execution::RouterActionOutcome;
 mod capacity;
 mod embedding_source;
 pub use self::embedding_source::EmbeddingSource;
+mod embedding_rows;
 mod eviction;
 mod host_residency;
 mod host_staging;
@@ -231,6 +232,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 prefetch: payload_prefetch::PayloadPrefetch::default(),
                 readers: payload_readers,
                 pool: payload_buffer_pool::PayloadBufferPool::default(),
+                reads: qwen4::ReadStore::default(),
+                embedding_rows: embedding_rows::EmbeddingRowCache::default(),
             },
             embedding: embedding_source::EmbeddingState::new(),
             retained: qwen4::RetainedSequence::default(),
@@ -459,6 +462,9 @@ mod tests;
 
 #[cfg(test)]
 mod device_invariant_tests;
+
+#[cfg(test)]
+mod embedding_rows_tests;
 
 #[cfg(test)]
 mod payload_buffer_pool_tests;

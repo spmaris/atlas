@@ -4,34 +4,21 @@ use std::time::Instant;
 
 use atlas_backend::ModelBackend;
 use atlas_core::{
-    ExecutionContext, ExecutionTraceId, Operation, OperationKind, StoredDType, TensorId, TokenId,
-    TokenPosition, WeightGroupId,
+    ExecutionContext, ExecutionTraceId, OperationKind, TokenId, TokenPosition, WeightGroupId,
 };
 
 use super::gather::Picked;
 use super::kernels::step;
 use super::lifecycle::need;
-use super::reads::Reads;
 use super::row::{Lane, Row, Shared};
 use super::split::{Qwen4Split, snap_ngram};
 use super::state::{Qwen4State, Scratch};
 use crate::observability::add_elapsed;
-use crate::runtime::payload_readers::ReadJob;
 use crate::runtime::weight_eviction::Tier;
 use crate::{
     PreparationMeasurements, Qwen4StateMismatch, Runtime, RuntimeError, TokenExecution,
     WeightSource,
 };
-
-/// An embedding row read queued at the start of the step, with what the
-/// embedding operation needs from the table.
-pub(super) struct PendingEmbedding {
-    reads: Reads,
-    group: WeightGroupId,
-    tensor: TensorId,
-    hidden: u64,
-    dtype: StoredDType,
-}
 
 impl<B: ModelBackend> Runtime<B> {
     /// Makes `group` device resident and records the tier it came from and
@@ -89,101 +76,6 @@ impl<B: ModelBackend> Runtime<B> {
             return Ok(());
         }
         self.qwen4_ensure(*expert, operation, execution, measured)
-    }
-
-    /// The read of the embedding row of `token` and the table geometry.
-    fn embedding_job(
-        &self,
-        group: WeightGroupId,
-        token: TokenId,
-    ) -> Result<(ReadJob, TensorId, u64, StoredDType), RuntimeError> {
-        let expected = need(self.weights.expected_groups.get(&group))?;
-        let tensor = need(expected.tensors.first())?;
-        let (vocabulary, hidden) = match tensor.shape.as_slice() {
-            [vocabulary, hidden] => (*vocabulary, *hidden),
-            _ => return Err(RuntimeError::ForwardContract),
-        };
-        if token.value() >= vocabulary {
-            return Err(RuntimeError::EmbeddingTokenOutOfBounds { token, vocabulary });
-        }
-        let row_bytes = tensor.byte_len / vocabulary;
-        let job = ReadJob {
-            name: tensor.logical_name.clone(),
-            tensor_byte_len: tensor.tensor_byte_len,
-            byte_offset: tensor.byte_offset + token.value() * row_bytes,
-            byte_len: row_bytes,
-            shape: vec![1, hidden],
-            buffer: None,
-        };
-        Ok((job, tensor.id, hidden, tensor.stored_dtype))
-    }
-
-    /// The checkpoint bytes of the embedding row of `token` and the table
-    /// geometry `(row bytes, hidden, vocabulary, dtype)`.
-    pub(super) fn qwen4_embedding_row(
-        &self,
-        group: WeightGroupId,
-        token: TokenId,
-    ) -> Result<(Vec<u8>, u64, StoredDType), RuntimeError> {
-        let (job, tensor, hidden, dtype) = self.embedding_job(group, token)?;
-        match self.payloads.checkpoint.read_tensor_range_exact(
-            &job.name,
-            job.tensor_byte_len,
-            job.byte_offset,
-            job.byte_len,
-        ) {
-            Ok(row) => Ok((row, hidden, dtype)),
-            Err(source) => Err(RuntimeError::Checkpoint {
-                group,
-                tensor,
-                source,
-            }),
-        }
-    }
-
-    /// Queues the embedding row read of `token`; `None` when the row cannot be
-    /// described, which the synchronous read then reports.
-    fn start_embedding_read(
-        &mut self,
-        operations: &[Operation],
-        token: TokenId,
-    ) -> Option<PendingEmbedding> {
-        let group = operations
-            .iter()
-            .find(|operation| matches!(operation.kind(), OperationKind::Embedding))?
-            .required_weight_groups()
-            .next()?;
-        let (job, tensor, hidden, dtype) = self.embedding_job(group, token).ok()?;
-        let reads = Reads::start(&mut self.payloads.readers, vec![job]);
-        Some(PendingEmbedding {
-            reads,
-            group,
-            tensor,
-            hidden,
-            dtype,
-        })
-    }
-
-    /// The embedding row bytes, hidden size and dtype of a queued read.
-    pub(super) fn embedding_wait(
-        &self,
-        pending: PendingEmbedding,
-    ) -> Result<(Vec<u8>, u64, StoredDType), RuntimeError> {
-        let PendingEmbedding {
-            reads,
-            group,
-            tensor,
-            hidden,
-            dtype,
-        } = pending;
-        let mut rows = reads.wait(&self.payloads.checkpoint, 1, |_, source| {
-            RuntimeError::Checkpoint {
-                group,
-                tensor,
-                source,
-            }
-        })?;
-        Ok((need(rows.pop())?, hidden, dtype))
     }
 
     /// Runs one token through the plan on `state` and returns the next-token
