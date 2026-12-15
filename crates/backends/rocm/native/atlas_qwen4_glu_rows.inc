@@ -130,6 +130,41 @@ __global__ __launch_bounds__(kWaveBlock) void wave_linear_gated_add_rows(FlowGat
     atlas_flow_done(flow);
 }
 
+// `lane_rows_from` for int8 down rows of 512 columns against N (2 to 8) tokens: every block reads 32 rows once for
+// all tokens.
+template <uint32_t N>
+__global__ __launch_bounds__(kLaneBlock<32u>) void lane_linear_gated_add_rows(FlowGate flow, GluRowsTable table,
+                                                                            const unsigned char* weights,
+                                                                            const float* scales, uint64_t rows,
+                                                                            uint32_t bf16) {
+    atlas_flow_wait(flow);
+    lane_rows_from<3u, N, 32u, 2u, 1u>(
+        table.activation, table.used, 512u, rows, static_cast<uint64_t>(blockIdx.x) * 32ull,
+        static_cast<uint64_t>(gridDim.x) * 32ull, [&](uint64_t row) { return weights + row * 512u; },
+        [&](uint32_t n, uint64_t row, float sum) {
+            const float gate = atlas_q4_round(atlas_q4_sigmoid(table.logit[n][0]), bf16);
+            const float rounded = atlas_q4_round(atlas_q4_scaled<3u>(sum, scales, row), bf16);
+            table.output[n][row] = gated_add_value(table.base[n][row], gate, rounded, bf16);
+        });
+    atlas_flow_done(flow);
+}
+
+int32_t launch_lane_gated_add(uint32_t used, const GluRowsTable& table, const unsigned char* w, const float* scales,
+                              uint64_t rows, uint32_t bf16) {
+    const uint64_t blocks = (rows + 31u) / 32u;
+    const dim3 grid(static_cast<uint32_t>(blocks < atlas_max_grid ? blocks : atlas_max_grid));
+    if (used <= 2u) {
+        return ATLAS_HIP_FLOW((lane_linear_gated_add_rows<2u>), grid, dim3(kLaneBlock<32u>), 0, nullptr, table, w,
+                              scales, rows, bf16);
+    }
+    if (used <= 4u) {
+        return ATLAS_HIP_FLOW((lane_linear_gated_add_rows<4u>), grid, dim3(kLaneBlock<32u>), 0, nullptr, table, w,
+                              scales, rows, bf16);
+    }
+    return ATLAS_HIP_FLOW((lane_linear_gated_add_rows<8u>), grid, dim3(kLaneBlock<32u>), 0, nullptr, table, w, scales,
+                          rows, bf16);
+}
+
 // `parallel_linear_gated_add_few` for `used` (2 to kFewMax) tokens of int8 or BF16 rows.
 template <uint32_t Dtype>
 int32_t launch_gated_add_few(uint32_t used, const GluRowsTable& table, const unsigned char* w, const float* scales,
@@ -168,6 +203,9 @@ int32_t glu_rows_batch(const void* const* gates, const uint64_t* gate_offsets, c
     const int32_t glu = ATLAS_HIP_FLOW(rounded_glu_rows, dim3(atlas_q4_grid(columns, atlas_q4_threads), used),
                                          dim3(atlas_q4_threads), 0, nullptr, table, columns, bf16);
     if (glu != 0) return glu;
+    if (dtype == 3u && columns == 512u && used >= 2u && used <= 8u) {
+        return launch_lane_gated_add(used, table, w, scales, rows, bf16);
+    }
     if (used >= 2u && used <= kFewMax && (dtype == 2u || dtype == 3u)) {
         return dtype == 3u ? launch_gated_add_few<3u>(used, table, w, scales, columns, rows, bf16)
                            : launch_gated_add_few<2u>(used, table, w, nullptr, columns, rows, bf16);

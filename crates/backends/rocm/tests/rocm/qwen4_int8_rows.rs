@@ -151,6 +151,33 @@ fn rocm_int8_lane_rows_are_bit_identical_to_the_cpu_reference() {
     }
 }
 
+/// Int8 rows of 4096 columns past eight inputs take the split lane kernel (inputs 0..8 and 8..count in paired
+/// blocks); every input count from 9 to 16, with row counts that are not multiples of 32.
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_int8_split_rows_of_4096_columns_are_bit_identical_to_the_cpu_reference() {
+    let segments: [&[u64]; 2] = [&[2048, 31, 33], &[1, 100, 64]];
+    for summation in SUMMATIONS {
+        let (mut gpu, mut cpu) = devices(summation);
+        for rows in segments {
+            for count in 7..=16 {
+                for precision in PRECISIONS {
+                    let xg = inputs_with_zeros(&mut gpu, 4096, count);
+                    let g = group_rows_of(&mut gpu, xg, 4096, rows, count, precision);
+                    let xc = inputs_with_zeros(&mut cpu, 4096, count);
+                    let c = group_rows_of(&mut cpu, xc, 4096, rows, count, precision);
+                    for (k, (g, c)) in g.iter().zip(&c).enumerate() {
+                        let name = format!(
+                            "split_rows 4096 {rows:?} x{count} [{k}] {precision:?} {summation:?}"
+                        );
+                        exact(&name, g, c);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn joined<B: Dev + SequentialLinearGroupBackend>(
     b: &mut B,
     columns: u64,
@@ -276,6 +303,30 @@ fn rocm_int8_glu_linear_gated_add_rows_are_bit_identical_to_the_cpu_reference() 
                     for (k, (g, c)) in g.iter().zip(&c).enumerate() {
                         let name = format!(
                             "tail_rows {inter}x{hidden} {dtype:?} x{count} [{k}] {precision:?} {summation:?}"
+                        );
+                        exact(&name, g, c);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Int8 shared-expert down projections of 512 columns take the lane gated-add kernel from two to eight inputs;
+/// every input count from 1 to 9, with output row counts that are not multiples of 32.
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_int8_lane_gated_add_rows_are_bit_identical_to_the_cpu_reference() {
+    for summation in SUMMATIONS {
+        let (mut gpu, mut cpu) = devices(summation);
+        for hidden in [2048_u64, 300, 37, 33, 1] {
+            for count in 1..=9 {
+                for precision in PRECISIONS {
+                    let g = tail_rows(&mut gpu, 512, hidden, count, StoredDType::I8, precision);
+                    let c = tail_rows(&mut cpu, 512, hidden, count, StoredDType::I8, precision);
+                    for (k, (g, c)) in g.iter().zip(&c).enumerate() {
+                        let name = format!(
+                            "lane_gated_add 512x{hidden} x{count} [{k}] {precision:?} {summation:?}"
                         );
                         exact(&name, g, c);
                     }

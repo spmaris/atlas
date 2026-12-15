@@ -354,7 +354,10 @@ int32_t linear_group_rows_batch(const AtlasHipLinearSegmentV1* segments, uint32_
     // Three or more inputs of int8 rows of 2048 columns take the lane kernel, which loads each weight once for all
     // inputs and reads the inputs as scalars.
     const bool split = ATLAS_Q4_ROWS_WIDE && used > 8u;
-    const bool lane = wave && dtype == 3u && used >= 3u && (used <= 8u || split) && columns == 2048u;
+    // More than eight inputs of int8 rows of 4096 columns take the split lane kernel too: the wave kernel leaves
+    // the card short of blocks there.
+    const bool lane = wave && dtype == 3u && used >= 3u &&
+                      (((used <= 8u || split) && columns == 2048u) || (split && columns == 4096u));
     const bool pair = used >= 2u && used <= kFewMax && wave && !lane;
     const uint64_t rows_per_block =
         lane ? 32u : (pair ? kTeams : (wave ? kWaveBlockRows<kRowsMax> : (parallel != 0u ? kTeams : 16u)));
@@ -406,6 +409,11 @@ int32_t linear_group_rows_batch(const AtlasHipLinearSegmentV1* segments, uint32_
                                   table, columns, bf16_rounding);
         }
         const uint64_t pairs = blocks < atlas_max_grid / 2u ? blocks : atlas_max_grid / 2u;
+        if (columns == 4096u) {
+            return ATLAS_HIP_FLOW((lane_linear_group_rows_split<8u, 32u, 2u, 8u>),
+                                  dim3(static_cast<uint32_t>(2u * pairs)), dim3(kLaneBlock<32u>), 0, nullptr, table,
+                                  columns, bf16_rounding);
+        }
         return ATLAS_HIP_FLOW((lane_linear_group_rows_split<8u, 32u, 2u, 4u>), dim3(static_cast<uint32_t>(2u * pairs)),
                               dim3(kLaneBlock<32u>), 0, nullptr, table, columns, bf16_rounding);
     }
