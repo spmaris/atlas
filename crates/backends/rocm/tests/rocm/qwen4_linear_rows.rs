@@ -1,4 +1,4 @@
-//! The grouped linear over several inputs equals one grouped call per input, bit for bit.
+//! The grouped linear over several inputs equals one grouped call per input and the CPU reference, bit for bit.
 
 use super::qwen4_support::*;
 use atlas_backend::*;
@@ -90,6 +90,7 @@ fn both<B: Dev + SequentialLinearGroupBackend>(
 #[ignore = "requires an accessible ROCm device and /dev/kfd"]
 fn rocm_linear_group_rows_equal_one_group_per_input() {
     let mut gpu = open_gpu();
+    let mut cpu = open_cpu();
     let shapes: [(u64, &[u64]); 5] = [
         (2048, &[8192, 4096, 32, 32]),
         (2048, &[4096, 512, 512]),
@@ -99,16 +100,20 @@ fn rocm_linear_group_rows_equal_one_group_per_input() {
     ];
     for summation in [Summation::Sequential, Summation::Parallel] {
         gpu.set_summation(summation);
+        cpu.set_summation(summation);
         for (columns, rows) in shapes {
-            for inputs in [1, 2, 3, 5, 8, 9, 12, 16] {
+            for inputs in [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16] {
                 for dtype in [StoredDType::Bf16, StoredDType::F32] {
                     let precision = ActivationPrecision::Bf16;
                     let (got, want) = both(&mut gpu, columns, rows, inputs, dtype, precision);
-                    for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+                    let (reference, _) = both(&mut cpu, columns, rows, inputs, dtype, precision);
+                    for (k, ((g, w), c)) in got.iter().zip(&want).zip(&reference).enumerate() {
                         let name =
                             format!("{summation:?} {columns} {rows:?} x{inputs} {dtype:?} [{k}]");
                         let d = diff(&name, g, w);
                         assert_eq!(d.exact, d.total, "{name}");
+                        let d = diff(&format!("{name} cpu"), g, c);
+                        assert_eq!(d.exact, d.total, "{name} cpu");
                     }
                 }
             }

@@ -35,9 +35,13 @@ extern "C" int32_t atlas_hip_glu_linear_gated_add_rows_v1_wide(
 namespace {
 constexpr uint32_t kRowsMax = ATLAS_Q4_ROWS_WIDE ? 16u : 8u;
 constexpr uint32_t kRowSegments = 8u;
-// The most inputs the team kernels that read each weight once serve; more go to the wave kernels.
-constexpr uint32_t kFewMax = 3u;
-static_assert(kFewMax == 3u, "the few-input dispatch has kernels for 2 and 3 inputs only");
+// The most inputs the team kernels that read each weight once serve; more go to the wave kernels. BF16 rows take
+// them up to kFewMax inputs; int8 rows up to kFewInt8Max (out_proj measured slower on them than on the wave kernel
+// at eight inputs).
+constexpr uint32_t kFewMax = 8u;
+static_assert(kFewMax == 8u, "the few-input dispatch has kernels for 2 to 8 inputs");
+constexpr uint32_t kFewInt8Max = 6u;
+static_assert(kFewInt8Max <= kFewMax, "int8 rows take a subset of the few kernels");
 constexpr uint32_t kTeams = kParallelBlock / kSummationLanes;
 
 struct RowsSegment {
@@ -321,16 +325,39 @@ __global__ __launch_bounds__(R* H) void tiled_linear_group_rows(FlowGate gate, R
 #include "atlas_qwen4_glu_rows.inc"
 
 namespace {
-// `parallel_linear_group_few` for `used` (2 to kFewMax) inputs of int8 or BF16 rows.
+// `parallel_linear_group_few` for `used` inputs: 2 to kFewMax of BF16 rows, 2 to kFewInt8Max of int8 rows.
 template <uint32_t Dtype>
 int32_t launch_group_few(uint32_t used, dim3 grid, const RowsTable& table, uint64_t columns, uint32_t bf16) {
     switch (used) {
         case 2u:
             return ATLAS_HIP_FLOW((parallel_linear_group_few<Dtype, 2u>), grid, dim3(kParallelBlock), 0, nullptr, table,
                                   columns, bf16);
-        default:
+        case 3u:
             return ATLAS_HIP_FLOW((parallel_linear_group_few<Dtype, 3u>), grid, dim3(kParallelBlock), 0, nullptr, table,
                                   columns, bf16);
+        case 4u:
+            return ATLAS_HIP_FLOW((parallel_linear_group_few<Dtype, 4u>), grid, dim3(kParallelBlock), 0, nullptr, table,
+                                  columns, bf16);
+        case 5u:
+            return ATLAS_HIP_FLOW((parallel_linear_group_few<Dtype, 5u>), grid, dim3(kParallelBlock), 0, nullptr, table,
+                                  columns, bf16);
+        case 6u:
+            return ATLAS_HIP_FLOW((parallel_linear_group_few<Dtype, 6u>), grid, dim3(kParallelBlock), 0, nullptr, table,
+                                  columns, bf16);
+        default:
+            break;
+    }
+    // Int8 rows stop at kFewInt8Max inputs, so the seven- and eight-input forms exist for BF16 rows only.
+    if constexpr (Dtype == 3u) {
+        static_assert(kFewInt8Max == 6u, "int8 rows have team kernels for 2 to 6 inputs");
+        return atlas_q4_invalid();
+    } else {
+        if (used == 7u) {
+            return ATLAS_HIP_FLOW((parallel_linear_group_few<Dtype, 7u>), grid, dim3(kParallelBlock), 0, nullptr, table,
+                                  columns, bf16);
+        }
+        return ATLAS_HIP_FLOW((parallel_linear_group_few<Dtype, 8u>), grid, dim3(kParallelBlock), 0, nullptr, table,
+                              columns, bf16);
     }
 }
 
@@ -349,19 +376,17 @@ int32_t linear_group_rows_batch(const AtlasHipLinearSegmentV1* segments, uint32_
     table.used = used;
     uint64_t blocks = 0u;
     const bool wave = parallel != 0u && dtype != 1u;
-    // Two to kFewMax inputs of int8 or BF16 rows take the team kernel, which is cheaper than the wave one for so few
-    // inputs.
+    // Two to kFewMax inputs of BF16 rows and two to kFewInt8Max of int8 rows take the team kernel, which is cheaper
+    // than the wave one for so few inputs (at four to eight inputs the small BF16 router and gate matrices ran 1.6 to
+    // 2.6 times slower on the wave kernel, which leaves them one to eight blocks).
     // Three or more inputs of int8 rows of 2048 columns take the lane kernel, which loads each weight once for all
     // inputs and reads the inputs as scalars.
     const bool split = ATLAS_Q4_ROWS_WIDE && used > 8u;
     // More than eight inputs of int8 rows of 4096 columns take the split lane kernel too: the wave kernel leaves
     // the card short of blocks there.
-    // Four inputs over 4096 columns (out_proj at four streams) take the four-input lane kernel too; at two, three and
-    // eight inputs it measured slower than the few and wave kernels.
-    const bool lane4096 = used == 4u && columns == 4096u;
     const bool lane = wave && dtype == 3u && used >= 3u &&
-                      (((used <= 8u || split) && columns == 2048u) || (split && columns == 4096u) || lane4096);
-    const bool pair = used >= 2u && used <= kFewMax && wave && !lane;
+                      (((used <= 8u || split) && columns == 2048u) || (split && columns == 4096u));
+    const bool pair = used >= 2u && used <= (dtype == 3u ? kFewInt8Max : kFewMax) && wave && !lane;
     const uint64_t rows_per_block =
         lane ? 32u : (pair ? kTeams : (wave ? kWaveBlockRows<kRowsMax> : (parallel != 0u ? kTeams : 16u)));
     for (uint32_t n = 0; n < used && grouped; ++n) {
@@ -403,10 +428,6 @@ int32_t linear_group_rows_batch(const AtlasHipLinearSegmentV1* segments, uint32_
     }
     const dim3 grid(static_cast<uint32_t>(blocks < atlas_max_grid ? blocks : atlas_max_grid));
     if (lane) {
-        if (lane4096) {
-            return ATLAS_HIP_FLOW((lane_linear_group_rows<4u, 32u, 2u, 8u>), grid, dim3(kLaneBlock<32u>), 0, nullptr,
-                                  table, columns, bf16_rounding);
-        }
         if (used <= 4u) {
             return ATLAS_HIP_FLOW((lane_linear_group_rows<4u, 32u, 2u, 4u>), grid, dim3(kLaneBlock<32u>), 0, nullptr,
                                   table, columns, bf16_rounding);

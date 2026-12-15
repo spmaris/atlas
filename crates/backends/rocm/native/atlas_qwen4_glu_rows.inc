@@ -83,7 +83,10 @@ __global__ __launch_bounds__(kParallelBlock) void parallel_linear_gated_add_rows
     atlas_flow_done(flow);
 }
 
-// `parallel_linear_gated_add_rows` for int8 or BF16 vector rows against N (2 to kFewMax) tokens, in the single-row
+// The most tokens the gated-add team kernels serve; more go to the lane or wave kernels.
+constexpr uint32_t kGatedAddFewMax = 3u;
+
+// `parallel_linear_gated_add_rows` for int8 or BF16 vector rows against N (2 to kGatedAddFewMax) tokens, in the single-row
 // team kernel shape with the weights read once for all.
 template <uint32_t Dtype, uint32_t N>
 __global__ __launch_bounds__(kParallelBlock) void parallel_linear_gated_add_few(FlowGate flow, GluRowsTable table,
@@ -165,7 +168,7 @@ int32_t launch_lane_gated_add(uint32_t used, const GluRowsTable& table, const un
                           rows, bf16);
 }
 
-// `parallel_linear_gated_add_few` for `used` (2 to kFewMax) tokens of int8 or BF16 rows.
+// `parallel_linear_gated_add_few` for `used` (2 to kGatedAddFewMax) tokens of int8 or BF16 rows.
 template <uint32_t Dtype>
 int32_t launch_gated_add_few(uint32_t used, const GluRowsTable& table, const unsigned char* w, const float* scales,
                              uint64_t columns, uint64_t rows, uint32_t bf16) {
@@ -206,7 +209,7 @@ int32_t glu_rows_batch(const void* const* gates, const uint64_t* gate_offsets, c
     if (dtype == 3u && columns == 512u && used >= 2u && used <= 8u) {
         return launch_lane_gated_add(used, table, w, scales, rows, bf16);
     }
-    if (used >= 2u && used <= kFewMax && (dtype == 2u || dtype == 3u)) {
+    if (used >= 2u && used <= kGatedAddFewMax && (dtype == 2u || dtype == 3u)) {
         return dtype == 3u ? launch_gated_add_few<3u>(used, table, w, scales, columns, rows, bf16)
                            : launch_gated_add_few<2u>(used, table, w, nullptr, columns, rows, bf16);
     }

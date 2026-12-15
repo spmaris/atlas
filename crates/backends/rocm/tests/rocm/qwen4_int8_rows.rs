@@ -6,7 +6,7 @@ use atlas_backend::*;
 use atlas_core::{ActivationPrecision, StoredDType};
 use atlas_testkit::ok;
 
-const INPUTS: [usize; 8] = [1, 2, 3, 5, 8, 9, 12, 16];
+const INPUTS: [usize; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16];
 
 fn inputs<B: Dev>(b: &mut B, columns: u64, count: usize) -> Vec<B::Allocation> {
     (0..count)
@@ -151,7 +151,8 @@ fn rocm_int8_lane_rows_are_bit_identical_to_the_cpu_reference() {
     }
 }
 
-/// Int8 rows of 4096 columns take the four-input lane kernel at four inputs and the split lane kernel past eight
+/// Int8 rows of 4096 columns take the team kernel up to six inputs, the wave kernel at seven and eight, and the split
+/// lane kernel past eight
 /// (inputs 0..8 and 8..count in paired blocks); every input count from 2 to 16, with row counts that are not
 /// multiples of 32.
 #[test]
