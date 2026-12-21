@@ -165,8 +165,7 @@ extern "C" int32_t atlas_hip_linear_group_mixed_v1(
     const dim3 grid(static_cast<uint32_t>(plan_a.blocks + route_blocks + plan_b.blocks));
 #define ATLAS_MIXED_GROUP(A, B)                                                                                    \
     if (dtype_a == A && dtype_b == B) {                                                                            \
-        auto kernel = parallel_linear_group_mixed<A, B>;                                                           \
-        return ATLAS_HIP_FLOW(kernel, grid, dim3(kParallelBlock), 0, nullptr, in,         \
+        return ATLAS_HIP_FLOW((parallel_linear_group_mixed<A, B>), grid, dim3(kParallelBlock), 0, nullptr, in,         \
                             plan_a.table, static_cast<uint32_t>(plan_a.blocks), plan_b.table,                      \
                             static_cast<uint32_t>(plan_b.blocks), columns, bf16_rounding, l, candidates, top_k,   \
                             ids, weights);                                                                          \

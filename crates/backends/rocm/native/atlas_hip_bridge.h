@@ -217,9 +217,11 @@ int32_t atlas_hip_row_gather_v1(const void* source, uint64_t source_offset, uint
 int32_t atlas_hip_argmax_rows_v1(const void* logits, uint64_t logits_offset, uint64_t vocabulary,
     uint64_t rows, void* output, uint64_t output_offset);
 /* Per row of `vocabulary` F32 logits (at most 2^32 - 2), writes four u32 at `output`: the argmax words (flag,
- * index, bits) and the F32 bits of the top value's softmax probability, zero when flagged. */
-int32_t atlas_hip_top1_rows_v1(const void* logits, uint64_t logits_offset, uint64_t vocabulary,
-    uint64_t rows, void* output, uint64_t output_offset);
+ * index, bits) and the F32 bits of the top value's softmax probability, zero when flagged. `work` is a
+ * 16-byte aligned device workspace of `work_bytes` (at least rows * ceil(vocabulary / 2048) * 24), distinct
+ * from the logits and the output; at most 65535 rows. */
+int32_t atlas_hip_top1_rows_v2(const void* logits, uint64_t logits_offset, uint64_t vocabulary,
+    uint64_t rows, void* output, uint64_t output_offset, void* work, uint64_t work_bytes);
 int32_t atlas_hip_device_copy_v1(const void* source, uint64_t source_offset,
     void* destination, uint64_t destination_offset, uint64_t byte_len);
 int32_t atlas_hip_residual_v1(const void* left, uint64_t left_offset,

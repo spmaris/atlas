@@ -5,6 +5,7 @@
 #include <hip/hip_runtime.h>
 #include <stdint.h>
 
+#include <cstring>
 #include <mutex>
 
 #include "atlas_hip_flow.h"
@@ -57,6 +58,13 @@ struct FlowState {
     uint32_t* fault = nullptr;         // host view of the fault word
     uint32_t* fault_device = nullptr;  // device view of the same word
     uint32_t total = 0;
+    // `need` of the latest gated launch: every gated block before it has finished once the counter reaches it.
+    uint32_t previous_need = 0;
+    // Kernel name of the latest gated launch when it went out unordered and nothing else was enqueued after it,
+    // else null.
+    const char* previous_name = nullptr;
+    // Gated launches whose early wait was relaxed (read by tests to prove an early path ran).
+    uint64_t early_engaged = 0;
     bool barrier = true;
     bool tried = false;
     bool off = false;
@@ -98,30 +106,62 @@ auto atlas_flow_plain(F&& enqueue) {
     std::lock_guard<std::mutex> guard(s.lock);
     struct Reset {
         FlowState& state;
-        ~Reset() { state.barrier = true; }
+        ~Reset() {
+            state.barrier = true;
+            state.previous_name = nullptr;
+        }
     } reset{s};
     return enqueue();
+}
+
+// Whether the latest gated launch (unordered, with nothing enqueued after it) is a kernel whose name, past an opening
+// parenthesis, starts with `prefix`.
+inline bool atlas_flow_previous_is(const FlowState& s, const char* prefix) {
+    if (s.previous_name == nullptr) return false;
+    const char* name = s.previous_name[0] == '(' ? s.previous_name + 1 : s.previous_name;
+    return std::strncmp(name, prefix, std::strlen(prefix)) == 0;
+}
+
+// `gate.early` relaxed only when the immediately preceding gated launch is known not to write what the early part
+// reads: `after` (non-null) must name that predecessor's kernel prefix, `unless` (non-null) must not. Otherwise the
+// early wait is the full wait.
+inline FlowGate atlas_flow_early_gate(FlowState& s, FlowGate gate, const char* after, const char* unless) {
+    const bool ok = (after == nullptr || atlas_flow_previous_is(s, after)) &&
+                    (unless == nullptr || !atlas_flow_previous_is(s, unless));
+    if (!ok) {
+        gate.early = gate.need;
+    } else if (gate.early < gate.need) {
+        ++s.early_engaged;
+    }
+    return gate;
 }
 
 // Hands `launch(gate, barrier)` a gate that counts `grid`'s blocks; a launch error switches flow off for good,
 // because the counter and `total` would no longer agree.
 template <class Launch>
-inline void atlas_flow_launch(dim3 grid, Launch&& launch) {
+inline void atlas_flow_launch(dim3 grid, Launch&& launch, const char* name = nullptr) {
     FlowState& s = atlas_flow_state();
     std::lock_guard<std::mutex> guard(s.lock);
     atlas_flow_setup(s);
-    FlowGate gate{nullptr, s.fault_device, 0u};
+    FlowGate gate{nullptr, s.fault_device, 0u, 0u};
     int device = -1;
     if (s.done != nullptr && !s.off && hipGetDevice(&device) == hipSuccess && device == s.device) {
         gate.done = s.done;
         gate.need = s.total;
+        gate.early = s.previous_need;
+        s.previous_need = s.total;
         s.total += grid.x * grid.y * grid.z;
+        // A launch that went out ordered (after a plain enqueue) is not recorded: a later early gate then never
+        // relaxes on it, so "early gate passed" always implies everything enqueued before the predecessor finished.
+        const bool ordered = s.barrier;
         launch(gate, s.barrier);
         s.barrier = false;
+        s.previous_name = ordered ? nullptr : name;
         if (hipPeekAtLastError() != hipSuccess) s.off = true;
     } else {
         launch(gate, true);
         s.barrier = true;
+        s.previous_name = nullptr;
     }
 }
 
@@ -142,7 +182,23 @@ inline void atlas_flow_launch(dim3 grid, Launch&& launch) {
                 hipExtLaunchKernelGGL(kernel, flow_grid, block, shm, stream, nullptr, nullptr, hipExtAnyOrderLaunch, \
                                       flow_gate, __VA_ARGS__);                                                     \
             }                                                                                                      \
-        });                                                                                                        \
+        }, #kernel);                                                                                               \
+    })
+
+// ATLAS_HIP_FLOW for a kernel that calls `atlas_flow_wait_early`: its early wait is relaxed only as
+// `atlas_flow_early_gate(after, unless)` allows.
+#define ATLAS_HIP_FLOW_EARLY(after, unless, kernel, grid, block, shm, stream, ...)                                 \
+    atlas_hip_checked_launch(#kernel, [&]() {                                                                      \
+        const dim3 flow_grid = (grid);                                                                             \
+        atlas_flow_launch(flow_grid, [&](const FlowGate& flow_any, bool flow_barrier) {                            \
+            const FlowGate flow_gate = atlas_flow_early_gate(atlas_flow_state(), flow_any, after, unless);         \
+            if (flow_barrier) {                                                                                    \
+                hipLaunchKernelGGL(kernel, flow_grid, block, shm, stream, flow_gate, __VA_ARGS__);                 \
+            } else {                                                                                               \
+                hipExtLaunchKernelGGL(kernel, flow_grid, block, shm, stream, nullptr, nullptr, hipExtAnyOrderLaunch, \
+                                      flow_gate, __VA_ARGS__);                                                     \
+            }                                                                                                      \
+        }, #kernel);                                                                                               \
     })
 
 #endif

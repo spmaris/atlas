@@ -152,6 +152,13 @@ extern "C" int32_t atlas_hip_device_info_v1(uint32_t ordinal, AtlasHipDeviceInfo
     return static_cast<int32_t>(hipSuccess);
 }
 
+// Gated launches so far whose early wait was relaxed; tests read it to prove an early path ran.
+extern "C" uint64_t atlas_hip_flow_early_engaged_v1() {
+    FlowState& state = atlas_flow_state();
+    std::lock_guard<std::mutex> guard(state.lock);
+    return state.early_engaged;
+}
+
 extern "C" int32_t atlas_hip_set_device_v1(uint32_t ordinal) {
     if (!fits_device_ordinal(ordinal)) {
         return static_cast<int32_t>(hipErrorInvalidValue);

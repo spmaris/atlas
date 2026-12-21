@@ -21,6 +21,7 @@ mod quantization;
 mod qwen4_attention;
 mod qwen4_attention_seq;
 mod qwen4_gdn;
+mod qwen4_gdn_early;
 mod qwen4_gdn_rows;
 mod qwen4_gdn_snap;
 mod qwen4_hyper;

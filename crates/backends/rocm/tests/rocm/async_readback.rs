@@ -240,3 +240,112 @@ fn rocm_top1_rows_equal_the_host_pick_and_the_probability_is_close() {
     );
     assert_eq!(tops[4].1, 0.0);
 }
+
+/// One row of `n` logits of the given kind, with the special values placed relative to `n` and to the
+/// kernel's 2048-value segments; positions past the row are dropped.
+fn top1_row(kind: usize, n: usize, next: &mut impl FnMut() -> f32) -> Vec<f32> {
+    let mut row: Vec<f32> = (0..n).map(|_| next() * 16.0 - 8.0).collect();
+    fn set(row: &mut [f32], at: usize, value: f32) {
+        if at < row.len() {
+            row[at] = value;
+        }
+    }
+    let nan = f32::from_bits(0x7fc0_0001);
+    match kind {
+        // Equal maxima in different segments, and two inside one segment.
+        0 => {
+            for at in [n / 3, 2 * n / 3, n - 1, 5_000, 9_000, 5, 9] {
+                set(&mut row, at, 20.0);
+            }
+        }
+        // Equal maxima on both sides of segment borders.
+        1 => {
+            for at in [4_096, 4_095, 2_048, 2_047, n.saturating_sub(2)] {
+                set(&mut row, at, 20.0);
+            }
+        }
+        // -0.0 and +0.0 tie as the maximum; the lowest wins either way round.
+        2 => {
+            row.iter_mut().for_each(|v| *v = -1.0);
+            for (at, value) in [(n / 2, 0.0), (7, -0.0), (n / 4, 0.0), (n - 1, -0.0)] {
+                set(&mut row, at, value);
+            }
+        }
+        // Infinity below a NaN, in different segments, and a non-finite after the maximum.
+        3 => {
+            set(&mut row, n / 5, 30.0);
+            set(&mut row, 3 * n / 4, nan);
+            set(&mut row, n / 2, f32::INFINITY);
+            set(&mut row, n - 1, f32::NEG_INFINITY);
+        }
+        // A single NaN after the maximum.
+        4 => {
+            set(&mut row, 1, 30.0);
+            set(&mut row, n - 1, nan);
+        }
+        // Every value equal.
+        5 => row.iter_mut().for_each(|v| *v = 0.25),
+        // Equal maxima that are also the last values, with a negative-infinity at the front.
+        6 => {
+            set(&mut row, 0, f32::NEG_INFINITY);
+            set(&mut row, n - 1, 20.0);
+            set(&mut row, n.saturating_sub(2049), 20.0);
+        }
+        _ => {}
+    }
+    row
+}
+
+#[test]
+#[ignore = "requires accessible ROCm ordinal and /dev/kfd"]
+fn rocm_top1_rows_match_the_host_pick_exactly_over_sizes_ties_and_row_counts() {
+    let mut b = open();
+    let mut seed = 0x1357_9bdf_u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / (1_u32 << 24) as f32
+    };
+    let kinds = 7;
+    for (size_index, n) in [1_usize, 7, 4_095, 4_096, 4_097, 100_003, 248_320]
+        .into_iter()
+        .enumerate()
+    {
+        for count in [1_usize, 2, 3, 5] {
+            let rows: Vec<Vec<f32>> = (0..count)
+                .map(|r| top1_row((size_index + 3 * count + r) % kinds, n, &mut next))
+                .collect();
+            let flat: Vec<f32> = rows.concat();
+            let y = upload(&mut b, &bytes(&flat));
+            ok(b.wait());
+            let view = ok(DeviceAllocationView::new(&y, 0, flat.len() as u64 * 4));
+            let tops = ok(b.top1_rows(view, n, count));
+            assert_eq!(tops.len(), count);
+            for (row, got) in tops.iter().enumerate() {
+                let want = pick_top1(&rows[row]).unwrap();
+                let at = format!("n {n} rows {count} row {row}");
+                assert_eq!(got.0, want.0, "{at}: pick");
+                let exact = match got.0 {
+                    GreedyPick::Token(index) => {
+                        let top = rows[row][index as usize];
+                        1.0 / rows[row]
+                            .iter()
+                            .map(|v| f64::from((v - top).exp()))
+                            .sum::<f64>()
+                    }
+                    GreedyPick::NonFinite { .. } => 0.0,
+                };
+                if exact == 0.0 {
+                    assert_eq!(got.1, 0.0, "{at}: probability");
+                } else {
+                    let to_exact = (f64::from(got.1) - exact).abs() / exact;
+                    let to_host = (f64::from(got.1) - f64::from(want.1)).abs() / f64::from(want.1);
+                    assert!(to_exact < 1e-6, "{at}: probability {to_exact}");
+                    assert!(
+                        to_host < 5e-3,
+                        "{at}: probability against the host {to_host}"
+                    );
+                }
+            }
+        }
+    }
+}

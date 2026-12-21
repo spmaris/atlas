@@ -152,6 +152,44 @@ __device__ inline float team_partial_ahead(const uint2* w, uint64_t columns, Inp
     return acc;
 }
 
+// The BF16 counterpart of `team_codes_ahead`: the 16-byte chunks (one per group) `team_partial` would load for lane
+// `lane` of a BF16 vector row of at most L x kAheadGroups groups; `team_partial_chunks_ahead` adds them in that order.
+template <uint32_t L>
+__device__ inline void team_chunks_ahead(const unsigned char* row, uint64_t columns, uint32_t lane, Chunk* w) {
+    const Chunk* chunks = reinterpret_cast<const Chunk*>(row);
+    const uint64_t count = columns / 8u;
+#pragma unroll
+    for (uint32_t k = 0; k < kAheadGroups; ++k) {
+        const uint64_t chunk = lane + static_cast<uint64_t>(k) * L;
+        w[k] = chunks[chunk < count ? chunk : count - 1u];
+    }
+}
+
+template <uint32_t L, uint32_t U, class InputAt>
+__device__ inline float team_partial_chunks_ahead(const Chunk* w, uint64_t columns, InputAt input_at, uint32_t lane) {
+    const uint64_t count = columns / 8u;
+    float acc = 0.0f;
+#pragma unroll
+    for (uint32_t k = 0; k < kAheadGroups; k += U) {
+        float x[U][kSummationGroup];
+#pragma unroll
+        for (uint32_t u = 0; u < U; ++u) {
+            const uint64_t chunk = lane + static_cast<uint64_t>(k + u) * L;
+            const uint64_t cc = chunk < count ? chunk : count - 1u;
+#pragma unroll
+            for (uint32_t i = 0; i < kSummationGroup; ++i) {
+                const uint64_t col = cc * kSummationGroup + i;
+                x[u][i] = input_at(col < columns ? col : columns - 1u);
+            }
+        }
+#pragma unroll
+        for (uint32_t u = 0; u < U; ++u) {
+            if (lane + static_cast<uint64_t>(k + u) * L < count) acc = atlas_q4_chunk_dot<2u>(acc, as_uint4(w[k + u]), x[u]);
+        }
+    }
+    return acc;
+}
+
 // `team_partial` of a vector row against `N` inputs at once: the weights of each group are loaded once and every
 // input has its own accumulator, which sees the same groups in the same order as `team_partial` would give it.
 template <uint32_t Dtype, uint32_t L, uint32_t U, uint32_t N>

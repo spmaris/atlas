@@ -1041,13 +1041,15 @@ unsafe extern "C" {
         output: *mut c_void,
         output_offset: u64,
     ) -> i32;
-    pub(crate) fn atlas_hip_top1_rows_v1(
+    pub(crate) fn atlas_hip_top1_rows_v2(
         logits: *const c_void,
         logits_offset: u64,
         vocabulary: u64,
         rows: u64,
         output: *mut c_void,
         output_offset: u64,
+        work: *mut c_void,
+        work_bytes: u64,
     ) -> i32;
     pub(crate) fn atlas_hip_device_copy_v1(
         source: *const c_void,

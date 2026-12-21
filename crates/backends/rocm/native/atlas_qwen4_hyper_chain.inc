@@ -7,6 +7,7 @@
 
 constexpr uint32_t kChainBlock = 256u;
 constexpr uint32_t kChainTeams = kChainBlock / kSummationLanes;
+constexpr uint32_t kMixSleep = 8u;
 
 // Blocks finished per phase (norm, down, up, combine); the last up block zeroes them for the next launch.
 __device__ uint32_t mix_chain_done[4];
@@ -22,7 +23,7 @@ __device__ inline void mix_chain_publish(uint32_t phase) {
 }
 
 __device__ inline void mix_chain_wait(uint32_t phase, uint32_t blocks, uint32_t* fault) {
-    if (threadIdx.x == 0) atlas_flow_spin(&mix_chain_done[phase], blocks, fault, 2u);
+    if (threadIdx.x == 0) atlas_flow_spin<kMixSleep>(&mix_chain_done[phase], blocks, fault, 2u);
     __syncthreads();
     __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
 }
@@ -55,7 +56,9 @@ __device__ inline void mix_norm_block_plain(const float* __restrict__ x, const u
     }
 }
 
-// Counts a finished up or inject block; whichever brings the count to `total` zeroes every counter.
+// Counts a finished up or inject block; whichever brings the count to `total` zeroes every counter. Every block
+// that waits on a phase counter is counted (up and inject blocks here; norm and rank-row down blocks finish their
+// waits before the up phase can start), so no wait can see a counter zeroed under it.
 __device__ inline void mix_chain_finish(uint32_t total, uint32_t* fault) {
     __syncthreads();
     if (threadIdx.x == 0) {
@@ -84,7 +87,10 @@ __device__ __forceinline__ void mix_chain_body(
     const uint32_t inject_blocks = Plain && inject_weights != nullptr ? 1u : 0u;
     const uint32_t down_blocks =
         mix_chain_grid(rank + (!Plain && inject_weights != nullptr ? streams : 0u), kChainTeams);
+    // Down blocks holding at least one bottleneck row; the rest hold inject rows only.
+    const uint32_t rank_blocks = mix_chain_grid(rank, kChainTeams);
     const uint32_t up_blocks = mix_chain_grid(hidden, kUpBlock / 32u);
+    const uint32_t finish_blocks = up_blocks + inject_blocks + (down_blocks - rank_blocks);
     const bool combine = rows.combine_x != nullptr;
     const uint32_t combine_blocks = combine ? mix_chain_grid(width, kChainBlock) : 0u;
     if (blockIdx.x < combine_blocks) {
@@ -127,7 +133,7 @@ __device__ __forceinline__ void mix_chain_body(
                     inject_out[row] =
                         atlas_q4_round(__fmul_rn(2.0f, atlas_q4_round(atlas_q4_sigmoid(scaled), bf16)), bf16);
                 });
-            mix_chain_finish(up_blocks + inject_blocks, fault);
+            mix_chain_finish(finish_blocks, fault);
         }
     } else if (b < norm_blocks + inject_blocks + down_blocks) {
         const uint64_t row =
@@ -138,21 +144,49 @@ __device__ __forceinline__ void mix_chain_body(
         uint2 ahead[kAheadGroups];
         const bool early = W == 3u && down_vector != 0u && row < rank &&
                            (width / kSummationGroup + kSummationLanes - 1u) / kSummationLanes <= kAheadGroups;
-        if (early) team_codes_ahead<kSummationLanes>(down + row * width, width, lane, ahead);
+        if (early) {
+            team_codes_ahead<kSummationLanes>(down + row * width, width, lane, ahead);
+            // Pin the loads here: the values must be in registers before the phase wait, not issued after it.
+#pragma unroll
+            for (uint32_t k = 0; k < kAheadGroups; ++k) asm volatile("" ::"v"(ahead[k].x), "v"(ahead[k].y));
+        }
+        // Likewise a BF16 inject row's chunks (rows rank .. rank + streams, the last down block).
+        Chunk inject_ahead[kAheadGroups];
+        const bool inject_early = Dtype == 2u && !Plain && inject_weights != nullptr && inject_vector != 0u &&
+                                  row >= rank && row < rank + streams &&
+                                  (width / kSummationGroup + kSummationLanes - 1u) / kSummationLanes <= kAheadGroups;
+        if (inject_early) {
+            team_chunks_ahead<kSummationLanes>(inject_weights + (row - rank) * width * atlas_q4_element(Dtype), width,
+                                               lane, inject_ahead);
+#pragma unroll
+            for (uint32_t k = 0; k < kAheadGroups; ++k) {
+                const uint4 c = as_uint4(inject_ahead[k]);
+                asm volatile("" ::"v"(c.x), "v"(c.y), "v"(c.z), "v"(c.w));
+            }
+        }
         mix_chain_wait(0u, norm_blocks, fault);
         mix_down_row<Dtype, W, kChainBlock>(rows.hn[0], down, down_scales, Plain ? nullptr : inject_weights, streams,
                                             width, rank, bf16, down_vector, inject_vector, rows.bottleneck[0],
-                                            rows.inject[0], row, lane, early, ahead);
-        mix_chain_publish(1u);
+                                            rows.inject[0], row, lane, early, ahead, inject_early, inject_ahead);
+        // The up phase reads only the bottleneck rows, so it waits for the rank_blocks only; a block of inject rows
+        // alone (non-plain) is counted by the finish instead, and its BF16 dots run beside the up phase.
+        if (b - norm_blocks - inject_blocks < rank_blocks) {
+            mix_chain_publish(1u);
+        } else {
+            mix_chain_finish(finish_blocks, fault);
+        }
     } else {
-        // Likewise the up codes and scales of the wave's column, for at most kUpStreamsInFlight int8 streams.
+        // Likewise the up codes and scales of the wave's column, for at most kUpStreamsInFlight int8 streams, and
+        // (once the norm phase is done) its hn values, so neither load sits after the down phase.
         const uint32_t block = b - norm_blocks - inject_blocks - down_blocks;
         const uint64_t j = static_cast<uint64_t>(block) * (kUpBlock / 32u) + threadIdx.x / 32u;
         const uint32_t lane = threadIdx.x % 32u;
         atlas_flow_wait(gate);
         uint2 codes[kUpStreamsInFlight];
         float scales[kUpStreamsInFlight];
+        float hn_ahead[kUpStreamsInFlight];
         const bool early = W == 3u && streams <= kUpStreamsInFlight && j < hidden;
+        const bool hn_early = streams <= kUpStreamsInFlight;  // block-uniform: the wait below has a barrier
         if (early) {
             const uint32_t at = static_cast<uint64_t>(lane) * kSummationGroup < rank ? lane : 0u;
 #pragma unroll
@@ -161,11 +195,23 @@ __device__ __forceinline__ void mix_chain_body(
                 codes[u] = reinterpret_cast<const uint2*>(up + r * rank)[at];
                 scales[u] = up_scales[r];
             }
+            // Pin the loads here, before the phase waits.
+#pragma unroll
+            for (uint32_t u = 0; u < kUpStreamsInFlight; ++u) asm volatile("" ::"v"(codes[u].x), "v"(codes[u].y), "v"(scales[u]));
         }
-        mix_chain_wait(1u, down_blocks, fault);
+        if (hn_early) {
+            mix_chain_wait(0u, norm_blocks, fault);
+            const uint64_t jc = j < hidden ? j : hidden - 1u;
+#pragma unroll
+            for (uint32_t u = 0; u < kUpStreamsInFlight; ++u) {
+                hn_ahead[u] = rows.hn[0][(u < streams ? u : streams - 1u) * hidden + jc];
+                asm volatile("" ::"v"(hn_ahead[u]));
+            }
+        }
+        mix_chain_wait(1u, rank_blocks, fault);
         mix_up_short_block<W>(rows.hn[0], rows.bottleneck[0], up, up_scales, streams, hidden, rank, bf16,
-                              rows.mixed[0], block, early, codes, scales);
-        mix_chain_finish(up_blocks + inject_blocks, fault);
+                              rows.mixed[0], block, early, codes, scales, hn_early, hn_ahead);
+        mix_chain_finish(finish_blocks, fault);
     }
 }
 

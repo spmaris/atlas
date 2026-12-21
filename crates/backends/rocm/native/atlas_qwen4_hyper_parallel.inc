@@ -66,7 +66,8 @@ __device__ __forceinline__ void mix_down_row(const float* __restrict__ hn, const
                                     uint64_t width, uint64_t rank, uint32_t bf16, uint32_t down_vector,
                                     uint32_t inject_vector, float* __restrict__ bottleneck,
                                     float* __restrict__ inject_out, uint64_t row, uint32_t lane,
-                                    bool early = false, const uint2* ahead = nullptr) {
+                                    bool early = false, const uint2* ahead = nullptr,
+                                    bool inject_early = false, const Chunk* inject_ahead = nullptr) {
     const uint64_t down_bytes = width * atlas_q4_element(DownW);
     const uint64_t inject_bytes = width * atlas_q4_element(Dtype);
     const float count = static_cast<float>(streams);
@@ -75,6 +76,7 @@ __device__ __forceinline__ void mix_down_row(const float* __restrict__ hn, const
     // `early`: `ahead` holds the int8 down row's codes, loaded by the caller (`team_codes_ahead`), row below `rank`.
     const float partial =
         early ? team_partial_ahead<kSummationLanes, 4u>(ahead, width, PlainInput{hn}, lane)
+        : inject_early ? team_partial_chunks_ahead<kSummationLanes, 4u>(inject_ahead, width, PlainInput{hn}, lane)
         : load < rank ? team_partial<DownW, kSummationLanes, (DownW == 3u ? 4u : kMixDownWindow)>(
                           down + load * down_bytes, width, PlainInput{hn}, lane, down_vector != 0u)
                     : team_partial<Dtype, kSummationLanes, kMixDownWindow>(
@@ -226,8 +228,11 @@ __device__ __forceinline__ void mix_up_short_block(const float* __restrict__ hn,
                                           uint64_t streams, uint64_t hidden, uint64_t rank, uint32_t bf16,
                                           float* __restrict__ mixed, uint32_t block,
                                           bool early = false, const uint2* codes_ahead = nullptr,
-                                          const float* scales_ahead = nullptr) {
-    // `early`: the int8 codes and scales of the (at most kUpStreamsInFlight) streams are in the `*_ahead` arrays.
+                                          const float* scales_ahead = nullptr, bool hn_early = false,
+                                          const float* hn_ahead = nullptr) {
+    // `early`: the int8 codes and scales of the (at most kUpStreamsInFlight) streams are in the `*_ahead` arrays;
+    // `hn_early` (only when streams <= kUpStreamsInFlight): `hn_ahead` holds hn of those streams at this column.
+    // The caller passes its arrays unconditionally, so they stay in registers.
     constexpr uint32_t per = UpW == 2u ? 8u : 4u;
     constexpr uint32_t cpg = kSummationGroup / per;
     const uint64_t j = static_cast<uint64_t>(block) * (kUpBlock / 32u) + threadIdx.x / 32u;
@@ -281,7 +286,8 @@ __device__ __forceinline__ void mix_up_short_block(const float* __restrict__ hn,
         for (uint32_t u = 0; u < kUpStreamsInFlight; ++u) {
             const float gate = __shfl(gate_of_lane, static_cast<int>(u), 32);
             if (first + u >= streams) continue;
-            accumulator = __fadd_rn(accumulator, atlas_q4_round(__fmul_rn(gate, hn[(first + u) * hidden + j]), bf16));
+            const float h = hn_early ? hn_ahead[u] : hn[(first + u) * hidden + j];
+            accumulator = __fadd_rn(accumulator, atlas_q4_round(__fmul_rn(gate, h), bf16));
         }
     }
     if (lane == 0u) mixed[j] = atlas_q4_round(__fdiv_rn(accumulator, static_cast<float>(streams)), bf16);

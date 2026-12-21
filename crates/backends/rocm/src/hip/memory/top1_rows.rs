@@ -1,11 +1,15 @@
 use super::async_readback::status;
 use super::*;
-use crate::hip::ffi::atlas_hip_top1_rows_v1;
+use crate::hip::ffi::atlas_hip_top1_rows_v2;
 use atlas_backend::implementer::readback;
 use atlas_backend::{AsyncReadbackOperation, GreedyPick};
 
 /// Words written per row by the top-1 kernel: non-finite flag, index, bits, probability bits.
 const WORDS: usize = 4;
+/// Logits per segment of the kernel's reduction; mirrors `kSegment` in `atlas_top1_rows.hip`.
+const SEGMENT: usize = 2048;
+/// Workspace bytes per segment: a 16-byte record and a double.
+const SEGMENT_BYTES: usize = 24;
 
 impl RocmDeviceMemory {
     /// `top1_rows` reduced on the device; only `rows * 16` bytes come back.
@@ -37,14 +41,29 @@ impl RocmDeviceMemory {
             Err(e) => return Err(e),
         }
         let bytes = (rows * WORDS * 4) as u64;
-        let scratch = match self.scratch(bytes) {
+        let work_bytes = (rows * vocabulary.div_ceil(SEGMENT) * SEGMENT_BYTES) as u64;
+        // The output words come first, so the readback is unchanged; the workspace follows, and
+        // `bytes` is a multiple of 16 so it keeps the allocation's alignment.
+        let scratch = match self.scratch(bytes + work_bytes) {
             Ok((pointer, _)) => pointer,
             Err(e) => return Err(e),
         };
+        // SAFETY: `scratch` holds `bytes + work_bytes` device bytes, so the offset stays inside it.
+        let work = unsafe { scratch.cast::<u8>().add(bytes as usize) }.cast::<c_void>();
         // SAFETY: the checked live, aligned view holds `rows * vocabulary` F32 values from
-        // `offset`; `scratch` holds `bytes` device bytes and is distinct from the logits.
+        // `offset`; `scratch` holds `bytes` device bytes for the output and `work` holds
+        // `work_bytes` after it, both distinct from the logits.
         let launched = unsafe {
-            atlas_hip_top1_rows_v1(origin, offset, vocabulary as u64, rows as u64, scratch, 0)
+            atlas_hip_top1_rows_v2(
+                origin,
+                offset,
+                vocabulary as u64,
+                rows as u64,
+                scratch,
+                0,
+                work,
+                work_bytes,
+            )
         };
         match status(AsyncReadbackOperation::Argmax, launched) {
             Ok(()) => {}

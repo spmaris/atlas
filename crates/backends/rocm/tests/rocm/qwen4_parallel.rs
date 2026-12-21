@@ -261,6 +261,41 @@ fn rocm_parallel_low_rank_hyper_mix_is_bit_identical_to_the_cpu_reference() {
     }
 }
 
+fn fingerprint(values: &[f32]) -> u64 {
+    values.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, v| {
+        (hash ^ u64::from(v.to_bits())).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The one-row parallel mix (the chained kernel with its inject rows: one block of inject-only rows at the real
+/// shape) pins its output to fixed fingerprints.
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_qwen4_parallel_mix_bits_are_pinned() {
+    let (mut gpu, _) = devices();
+    let mut found = Vec::new();
+    for shape in [(4_u64, 2048_u64, 256_u64), (3, 1000, 70)] {
+        for dtype in DTYPES {
+            for precision in PRECISIONS {
+                let [mixed, inject] = mix(&mut gpu, shape, dtype, precision);
+                found.push((fingerprint(&mixed), fingerprint(&inject)));
+            }
+        }
+    }
+    assert_eq!(found, PINNED_PARALLEL_MIX.to_vec());
+}
+
+const PINNED_PARALLEL_MIX: [(u64, u64); 8] = [
+    (4195817509827494693, 15090180228246606837),
+    (5189531823821171733, 15520120609573045672),
+    (4195817509827494693, 15090180228246606837),
+    (5189531823821171733, 15520120609573045672),
+    (4855380680847828805, 11051110419588984759),
+    (4153112919500617681, 7353940242863216867),
+    (4855380680847828805, 11051110419588984759),
+    (4153112919500617681, 7353940242863216867),
+];
+
 /// The parallel order is a different order: on a long row the bits differ from the sequential ones.
 #[test]
 fn rocm_parallel_order_differs_from_the_sequential_order() {

@@ -18,8 +18,8 @@ use crate::{Runtime, RuntimeError, TokenExecution, WeightSource};
 impl<B: ModelBackend> Runtime<B> {
     /// The routed sum of every row of a sparse-experts operation, left in each
     /// row's `acc` for `qwen4_row_op` to finish with the shared expert. Rows
-    /// keep their own experts in ascending id order. Does nothing for one row,
-    /// for unpacked experts, or when routed experts may be evicted.
+    /// keep their own experts in ascending id order. Draft rows always run here;
+    /// trunk rows only when several, packed and resident.
     pub(super) fn qwen4_rows_experts(
         &mut self,
         index: usize,
@@ -41,7 +41,7 @@ impl<B: ModelBackend> Runtime<B> {
             .next()
             .is_some_and(|g| self.plan.is_draft_group(g));
         let Some(first) = rows.first().filter(|_| {
-            rows.len() > 1
+            (rows.len() > 1 || draft)
                 && (self.weights.routed_resident() || draft)
                 && matches!(operation.kind(), OperationKind::SparseExperts { .. })
         }) else {

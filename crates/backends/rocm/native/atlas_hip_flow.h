@@ -10,6 +10,7 @@ struct FlowGate {
     uint32_t* done;   // finished-block counter; null = no waiting/counting (plain launch)
     uint32_t* fault;  // host-mapped fault word; may be null
     uint32_t need;    // counter value at which every earlier gated block has finished
+    uint32_t early;   // counter value at which every gated block before the previous gated launch has finished
 };
 
 // Status the host bridge returns when a fault word was set; outside HIP's error range.
@@ -47,6 +48,17 @@ __device__ inline void atlas_flow_spin(const uint32_t* counter, uint32_t target,
 __device__ inline void atlas_flow_wait(const FlowGate& g) {
     if (g.done != nullptr) {
         if (threadIdx.x == 0) atlas_flow_spin<kFlowSleep>(g.done, g.need, g.fault, kFlowFaultWait);
+        __syncthreads();
+        __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
+        __builtin_amdgcn_s_dcache_inv();
+    }
+}
+
+// Waits until every gated launch before the previous one has finished (a launch's own state from an earlier step
+// can then be read while its immediate producer still runs); `atlas_flow_wait` must still follow.
+__device__ inline void atlas_flow_wait_early(const FlowGate& g) {
+    if (g.done != nullptr) {
+        if (threadIdx.x == 0) atlas_flow_spin<kFlowSleep>(g.done, g.early, g.fault, kFlowFaultWait);
         __syncthreads();
         __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
         __builtin_amdgcn_s_dcache_inv();
