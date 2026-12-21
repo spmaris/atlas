@@ -7,10 +7,10 @@ use super::qwen4_draft::cases::{PROMPT, draft_fixture};
 use super::qwen4_reuse::runtime;
 #[path = "../runtime/qwen4_draft_gen_cases.rs"]
 mod gen_cases;
-use atlas_runtime::DraftPolicy;
+use atlas_runtime::{DraftPolicy, DraftStats};
 use gen_cases::{
-    Turn, check, check_at, check_split_undo, conversation, conversation_at, deep, filler, mixed,
-    mixed_one, mixed_two, plain_picks, right, wrong,
+    Turn, check, check_adaptive, check_at, check_split_undo, conversation, conversation_at, deep,
+    filler, mixed, mixed_one, mixed_two, plain_picks, right, wrong,
 };
 
 #[test]
@@ -86,4 +86,34 @@ fn rocm_chained_drafting_equals_plain_generation() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "needs ROCm"]
+fn rocm_adaptive_drafting_equals_plain_generation_and_repeats_alike() {
+    for hidden in [8, 32] {
+        let f = draft_fixture(hidden);
+        let make = || runtime(&f.root, Summation::Sequential).with_prompt_chunk(3);
+        let long = filler(5, 11);
+        let turns = [Turn::new(&PROMPT, 14), Turn::new(&long, 13)];
+        for depth in 1..=3 {
+            let adaptive = total(&check_adaptive(&make, &turns, depth, None));
+            let fixed = total(&check_at(&make, &turns, false, deep(depth), None));
+            assert!(adaptive.trunk_walks > 0 && fixed.drafted > 0);
+            assert!(
+                adaptive.drafted < fixed.drafted,
+                "the head's low confidence must withhold drafts the fixed policy makes"
+            );
+            assert_ne!(adaptive.walks_by_drafts, fixed.walks_by_drafts);
+            let hooked = total(&check_adaptive(&make, &turns, depth, Some(mixed as _)));
+            assert!(hooked.drafted > 0 && hooked.accepted > 0);
+        }
+    }
+}
+
+fn total(stats: &[DraftStats]) -> DraftStats {
+    stats.iter().fold(DraftStats::default(), |mut sum, s| {
+        sum.add(s);
+        sum
+    })
 }

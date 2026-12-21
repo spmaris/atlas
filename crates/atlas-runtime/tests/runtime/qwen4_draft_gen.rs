@@ -5,7 +5,8 @@ use atlas_runtime::DraftStats;
 
 use super::qwen4_draft_cases::{PROMPT, draft_fixture};
 use super::qwen4_draft_gen_cases::{
-    Turn, check, check_split_undo, conversation, filler, mixed, plain_picks, right, wrong,
+    Turn, check, check_adaptive, check_at, check_split_undo, conversation, deep, filler, mixed,
+    plain_picks, right, wrong,
 };
 use super::qwen4_synthetic::{BIG, Rt, runtime};
 
@@ -93,5 +94,35 @@ fn split_walks_undo_to_any_kept_row() {
     let f = draft_fixture(8);
     for rows in [2, 3, 4] {
         check_split_undo(&make(&f.root, 1), rows);
+    }
+}
+
+#[test]
+fn adaptive_drafting_equals_plain_generation_and_repeats_alike() {
+    let f = draft_fixture(8);
+    let long = filler(4, 13);
+    let turns = [Turn::new(&PROMPT, 9), Turn::new(&long, 12)];
+    for depth in 1..=3 {
+        let adaptive = total(&check_adaptive(&make(&f.root, 3), &turns, depth, None));
+        let fixed = total(&check_at(
+            &make(&f.root, 3),
+            &turns,
+            false,
+            deep(depth),
+            None,
+        ));
+        assert!(adaptive.trunk_walks > 0 && fixed.drafted > 0);
+        assert!(
+            adaptive.drafted < fixed.drafted,
+            "the head's low confidence must withhold drafts the fixed policy makes"
+        );
+        assert_ne!(adaptive.walks_by_drafts, fixed.walks_by_drafts);
+        let stats = total(&check_adaptive(
+            &make(&f.root, 3),
+            &turns,
+            depth,
+            Some(mixed),
+        ));
+        assert!(stats.drafted > 0 && stats.accepted > 0 && stats.rollbacks > 0);
     }
 }

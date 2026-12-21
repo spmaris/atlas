@@ -12,6 +12,7 @@ use atlas_runtime::{
 use serde::Serialize;
 
 use super::{
+    args::DraftChoice,
     stats::{self, LatencyStats},
     streams::Inputs,
     streams_run::check_context,
@@ -161,7 +162,13 @@ pub fn run<B: ModelBackend>(
         for _ in 0..inputs.args.repeats {
             let (plain, gaps) = timed(runtime, request.clone())?;
             plain_ms.extend(gaps.into_iter().skip(warmup));
-            let (draft, gaps) = timed(runtime, request.clone().with_draft_policy(policy))?;
+            let (draft, gaps) = timed(
+                runtime,
+                request
+                    .clone()
+                    .with_draft_policy(policy)
+                    .with_draft_adaptive(inputs.args.draft_policy == DraftChoice::Adaptive),
+            )?;
             draft_ms.extend(gaps.into_iter().skip(warmup));
             run.add(&runtime.qwen4_draft_stats().unwrap_or_default());
             walk_ms.extend(

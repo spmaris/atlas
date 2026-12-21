@@ -1,8 +1,19 @@
 use std::path::PathBuf;
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 
 use crate::chat::args::{ChatBackend, ChatNumerics};
+
+/// How drafting chooses the number of rows per walk.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub enum DraftChoice {
+    /// The `--mtp-tau` and `--mtp-p-min` thresholds.
+    #[default]
+    Fixed,
+    /// Chosen per walk from the head's confidence and what the run has shown,
+    /// up to `--mtp-depth` rows; the thresholds do not apply.
+    Adaptive,
+}
 
 /// Greedy generation over a fixed prompt set, written to a JSON report.
 #[derive(Args, Debug)]
@@ -71,6 +82,9 @@ pub struct BenchArgs {
     /// reaches this; the first row that does not ends the walk's drafts.
     #[arg(long, default_value_t = 0.0, requires = "mtp_draft")]
     pub mtp_p_min: f32,
+    /// How the number of drafted rows per walk is chosen.
+    #[arg(long, value_enum, default_value_t = DraftChoice::Fixed, requires = "mtp_draft")]
+    pub draft_policy: DraftChoice,
     /// Skip the per-step FNV digest of the full logits. Token digests are
     /// unaffected.
     #[arg(long)]

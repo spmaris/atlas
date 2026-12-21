@@ -123,7 +123,7 @@ pub fn plain_picks<B: ModelBackend>(
         .collect()
 }
 
-fn request(turn: Turn<'_>, policy: Option<DraftPolicy>) -> GenerationRequest {
+fn request(turn: Turn<'_>, policy: Option<DraftPolicy>, adaptive: bool) -> GenerationRequest {
     let mut request = GenerationRequest::from_prompt(
         ExecutionTraceId::new(0),
         turn.prompt.iter().map(|id| TokenId::new(*id)).collect(),
@@ -134,7 +134,9 @@ fn request(turn: Turn<'_>, policy: Option<DraftPolicy>) -> GenerationRequest {
         request = request.with_stop_token(TokenId::new(token));
     }
     match policy {
-        Some(policy) => request.with_draft_policy(policy),
+        Some(policy) => request
+            .with_draft_policy(policy)
+            .with_draft_adaptive(adaptive),
         None => request,
     }
 }
@@ -144,7 +146,19 @@ fn generate<B: ModelBackend>(
     turn: Turn<'_>,
     policy: Option<DraftPolicy>,
 ) -> GenerationOutcome {
-    ok(runtime.generate_observed(request(turn, policy), &mut StopAfter(turn.stop_after)))
+    generate_with(runtime, turn, policy, false)
+}
+
+fn generate_with<B: ModelBackend>(
+    runtime: &mut Runtime<B>,
+    turn: Turn<'_>,
+    policy: Option<DraftPolicy>,
+    adaptive: bool,
+) -> GenerationOutcome {
+    ok(runtime.generate_observed(
+        request(turn, policy, adaptive),
+        &mut StopAfter(turn.stop_after),
+    ))
 }
 
 /// Every step field but the timings, and how the generation ended.
@@ -171,6 +185,55 @@ fn assert_same(label: &str, got: &GenerationOutcome, plain: &GenerationOutcome) 
         };
         assert_eq!(fields(a), fields(b), "{label}: step {index}");
     }
+}
+
+/// Generates `turns` plainly and by adaptive drafting up to `depth` rows, the
+/// drafting twice on fresh runtimes: every step of both must equal plain
+/// generation (tokens, selected logits and logits digests), and the two
+/// drafting runs must walk and draft alike turn by turn. Returns the stats of
+/// the first run's turns. With `hook` the drafted tokens are the hook's, so
+/// drafts are made and refused whatever the head's confidence.
+pub fn check_adaptive<B: ModelBackend>(
+    make: &dyn Fn() -> Runtime<B>,
+    turns: &[Turn<'_>],
+    depth: u32,
+    hook: Option<DraftHook>,
+) -> Vec<DraftStats> {
+    let policy = deep(depth);
+    let mut plain = make();
+    let mut wants = Vec::new();
+    let mut picks = Vec::new();
+    for turn in turns {
+        let want = generate(&mut plain, *turn, None);
+        picks.push(
+            want.steps()
+                .iter()
+                .map(|s| (s.position().value(), s.selected_token().value()))
+                .collect::<Vec<_>>(),
+        );
+        wants.push(want);
+    }
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let mut drafting = make();
+        ok(drafting.enable_qwen4_draft());
+        drafting.set_qwen4_draft_hook(hook);
+        let mut stats = Vec::new();
+        for (index, (turn, want)) in turns.iter().zip(&wants).enumerate() {
+            PICKS.with(|cell| cell.borrow_mut().clone_from(&picks[index]));
+            let got = generate_with(&mut drafting, *turn, Some(policy), true);
+            assert_same(&format!("adaptive turn {index}"), &got, want);
+            let mut seen = ok(drafting.qwen4_draft_stats().ok_or("no draft stats"));
+            seen.head_nanoseconds = 0;
+            stats.push(seen);
+        }
+        runs.push(stats);
+    }
+    assert_eq!(
+        runs[0], runs[1],
+        "adaptive drafting decides alike on a repeat"
+    );
+    runs.swap_remove(0)
 }
 
 /// `check_at` drafting one row per walk at `tau`.

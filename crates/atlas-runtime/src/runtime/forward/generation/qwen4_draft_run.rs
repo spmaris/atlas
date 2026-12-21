@@ -1,4 +1,5 @@
 use super::*;
+use crate::draft_adaptive::{Adaptive, Tables, Walk, bin_of};
 use crate::runtime::qwen4::{Held, Qwen4Hidden, Qwen4Split};
 use crate::{DraftHook, DraftPolicy, DraftStats, TokenSampler};
 
@@ -13,6 +14,9 @@ struct Turn<'a, A> {
     stats: DraftStats,
     policy: DraftPolicy,
     hook: Option<DraftHook>,
+    /// The adaptive policy, when the request asks for it, and the walk it
+    /// last planned.
+    adaptive: Option<(Adaptive, Walk)>,
     /// The last head call's kept streams with the head position after it.
     bundle: Option<(u64, Qwen4Hidden<A>)>,
 }
@@ -21,7 +25,10 @@ impl<A> Turn<'_, A> {
     /// The head flags of a call on committed rows: the top probability when
     /// a threshold gates the first draft, and the streams when drafts chain.
     fn committed(&self) -> (bool, bool) {
-        (self.policy.tau > 0.0, self.policy.depth > 1)
+        (
+            self.policy.tau > 0.0 || self.adaptive.is_some(),
+            self.policy.depth > 1,
+        )
     }
 }
 
@@ -104,6 +111,9 @@ impl<B: ModelBackend> Runtime<B> {
             stats: DraftStats::default(),
             policy,
             hook: self.draft_hook,
+            adaptive: request
+                .draft_adaptive()
+                .then(|| (Adaptive::new(Tables::PRIOR), Walk::default())),
             bundle: None,
         };
         let looped = self.qwen4_draft_turn(&mut turn, reused);
@@ -161,20 +171,37 @@ impl<B: ModelBackend> Runtime<B> {
         let (mut drafts, mut top) = (Vec::new(), top);
         let seat = turn.held.state.draft_position();
         let (mut chained, mut failed) = (false, None);
+        let mut planned = Walk::default();
         while drafts.len() < most {
             let floor = match drafts.is_empty() {
                 true => turn.policy.tau,
                 false => turn.policy.p_min,
             };
-            let proposed = match turn.hook {
-                Some(hook) => hook(at + drafts.len() as u64, top.map(|(token, _)| token)),
-                None => top
+            let bin = top.map(|(_, probability)| bin_of(probability));
+            let proposed = match (turn.hook, &turn.adaptive) {
+                (Some(hook), _) => hook(at + drafts.len() as u64, top.map(|(token, _)| token)),
+                (None, Some((adaptive, _))) => top
+                    .filter(|_| {
+                        bin.is_some_and(|bin| {
+                            adaptive.keeps(&planned.bins, bin, planned.calls, most)
+                        })
+                    })
+                    .map(|(token, _)| token),
+                (None, None) => top
                     .filter(|(_, probability)| *probability >= floor)
                     .map(|(token, _)| token),
             };
             let Some(token) = proposed else { break };
             drafts.push(token);
+            planned.bins.push(bin.unwrap_or(0));
             if drafts.len() == most {
+                break;
+            }
+            // A chained call is paid only for a proposal the policy would keep.
+            if let Some((adaptive, _)) = &turn.adaptive
+                && turn.hook.is_none()
+                && !adaptive.extends(&planned.bins, planned.calls, most)
+            {
                 break;
             }
             let streams = match turn.bundle.take() {
@@ -193,7 +220,11 @@ impl<B: ModelBackend> Runtime<B> {
                 break;
             }
             chained = true;
-            let flags = (turn.policy.p_min > 0.0, drafts.len() + 1 < most);
+            planned.calls += 1;
+            let flags = (
+                turn.policy.p_min > 0.0 || turn.adaptive.is_some(),
+                drafts.len() + 1 < most,
+            );
             match self.qwen4_draft_head(turn, vec![(streams, token)], flags) {
                 Ok(next) => top = next,
                 Err(error) => {
@@ -215,6 +246,9 @@ impl<B: ModelBackend> Runtime<B> {
                     failed = Some((state.position(), error));
                 }
             }
+        }
+        if let Some((_, walk)) = turn.adaptive.as_mut() {
+            *walk = planned;
         }
         match failed {
             Some(error) => Err(error),
@@ -289,7 +323,12 @@ impl<B: ModelBackend> Runtime<B> {
                     .min(usize::try_from(turn.policy.depth).unwrap_or(1)),
             };
             let drafts = self.qwen4_draft_chain(turn, draft, at, most)?;
+            let accepted_before = turn.stats.accepted;
             let next = self.qwen4_draft_step(turn, &mut sampler, input, &drafts, (first, end))?;
+            if let Some((adaptive, walk)) = turn.adaptive.as_mut() {
+                let accepted = turn.stats.accepted - accepted_before;
+                adaptive.observe(walk, usize::try_from(accepted).unwrap_or(usize::MAX));
+            }
             self.draft_walks.push(nanoseconds(walk_started.elapsed()));
             match next {
                 Next::Stop(reason) => return Ok((reason, prompt_nanoseconds)),

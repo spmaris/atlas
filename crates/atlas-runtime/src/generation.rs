@@ -12,6 +12,9 @@ pub struct GenerationRequest {
     selection: TokenSelection,
     /// The draft policy's `tau` and `p_min` bits and its depth.
     draft: Option<(u32, u32, u32)>,
+    /// Whether the number of drafted rows is chosen per walk (`tau` and
+    /// `p_min` then do not apply and `depth` is the most rows).
+    draft_adaptive: bool,
     logits_digests: bool,
 }
 
@@ -31,6 +34,7 @@ impl GenerationRequest {
             stop_token: None,
             selection: TokenSelection::Greedy,
             draft: None,
+            draft_adaptive: false,
             logits_digests: false,
         }
     }
@@ -49,6 +53,7 @@ impl GenerationRequest {
             stop_token: None,
             selection: TokenSelection::Greedy,
             draft: None,
+            draft_adaptive: false,
             logits_digests: false,
         }
     }
@@ -99,6 +104,21 @@ impl GenerationRequest {
         };
         self.draft = Some((policy.tau.to_bits(), policy.p_min.to_bits(), depth));
         self
+    }
+
+    /// Has a drafting generation choose, walk by walk, how many rows to
+    /// draft up to its policy's depth, from the head's confidence and what
+    /// earlier walks of the generation showed, in place of the policy's
+    /// `tau` and `p_min`. The steps stay those of plain greedy generation.
+    #[must_use]
+    pub const fn with_draft_adaptive(mut self, adaptive: bool) -> Self {
+        self.draft_adaptive = adaptive;
+        self
+    }
+
+    #[must_use]
+    pub const fn draft_adaptive(&self) -> bool {
+        self.draft_adaptive
     }
 
     #[must_use]

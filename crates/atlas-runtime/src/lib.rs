@@ -7,6 +7,7 @@ mod activation_store;
 #[cfg(test)]
 pub(crate) use atlas_testkit::deepseek_adapter_fixture as adapter_fixture;
 mod device_store;
+mod draft_adaptive;
 mod error;
 mod generation;
 #[cfg(test)]
