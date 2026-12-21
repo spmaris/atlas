@@ -6,7 +6,10 @@ use atlas_core::Summation;
 use super::qwen4_reuse::{checkpoint, runtime};
 #[path = "../runtime/qwen4_streams_cases.rs"]
 pub(super) mod cases;
-use cases::{check_prompt_rows, check_stream_refusal, check_stream_reset, check_streams};
+use cases::{
+    check_prompt_rows, check_stream_refusal, check_stream_reset, check_streams,
+    check_streams_greedy,
+};
 
 /// Batches of 1, 2, 3 and 8 sequences: prompts of different lengths, one
 /// past the indexer budget, one of a single token; some stop early.
@@ -29,6 +32,23 @@ fn rocm_batched_sequences_equal_each_alone() {
             let mut rt = runtime(directory.path(), *summation);
             for (lengths, steps) in CASES {
                 check_streams(&mut rt, lengths, steps);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs ROCm"]
+fn rocm_batched_greedy_tokens_equal_the_tokens_of_each_alone() {
+    for (packed, summations) in [
+        (false, &[Summation::Sequential][..]),
+        (true, &[Summation::Sequential, Summation::Parallel][..]),
+    ] {
+        let directory = checkpoint(packed);
+        for summation in summations {
+            let mut rt = runtime(directory.path(), *summation);
+            for (lengths, steps) in CASES {
+                check_streams_greedy(&mut rt, lengths, steps);
             }
         }
     }
