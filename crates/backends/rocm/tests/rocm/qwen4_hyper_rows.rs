@@ -159,3 +159,33 @@ fn rocm_hyper_mix_rows_equal_one_mix_per_bundle() {
         }
     }
 }
+
+/// Int8 down rows go two per block from four bundles on (even rank, aligned
+/// rows) and one per block below: every bundle count either side of that
+/// cutover, and through a second launch past sixteen, equals one mix per
+/// bundle; an odd rank and unaligned rows keep the one-row form.
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_int8_hyper_mix_rows_around_the_paired_down_rows_equal_one_mix_per_bundle() {
+    let mut gpu = open_gpu();
+    for summation in [Summation::Sequential, Summation::Parallel] {
+        gpu.set_summation(summation);
+        for shape in [(4, 2048, 256), (2, 64, 6), (4, 64, 5), (4, 70, 6)] {
+            for bundles in 1..=18 {
+                for inject in [true, false] {
+                    for dtype in [StoredDType::Bf16, StoredDType::F32] {
+                        let (got, want) = both(&mut gpu, shape, bundles, inject, dtype, true);
+                        assert_eq!(got.len(), want.len());
+                        for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+                            let name = format!(
+                                "{summation:?} {shape:?} x{bundles} inject {inject} {dtype:?} [{k}]"
+                            );
+                            let d = diff(&name, g, w);
+                            assert_eq!(d.exact, d.total, "{name}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

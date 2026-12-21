@@ -112,6 +112,76 @@ __global__ __launch_bounds__(kMixDownBlock) void mix_down_parallel(
     atlas_flow_done(gate);
 }
 
+// `R` int8 vector down rows `first`, `first + 1`, ... of one team: each row's lane accumulator takes exactly the
+// adds of `team_partial<3, L, 4>` in the same order; the input groups are loaded once for the `R` rows.
+template <uint32_t L, uint32_t R>
+__device__ inline void team_partial_i8_rows(const unsigned char* first, uint64_t row_bytes, uint64_t columns,
+                                            const float* __restrict__ input, uint32_t lane, float (&acc)[R]) {
+    constexpr uint32_t U = 4u;
+    const uint64_t groups = (columns + kSummationGroup - 1u) / kSummationGroup;
+#pragma unroll
+    for (uint32_t r = 0; r < R; ++r) acc[r] = 0.0f;
+    for (uint64_t g = lane; g < groups; g += static_cast<uint64_t>(L) * U) {
+        uint2 w[R][U];
+        float x[U][kSummationGroup];
+#pragma unroll
+        for (uint32_t u = 0; u < U; ++u) {
+            const uint64_t gi = g + static_cast<uint64_t>(u) * L;
+            const uint64_t gc = gi < groups ? gi : groups - 1u;
+#pragma unroll
+            for (uint32_t r = 0; r < R; ++r) w[r][u] = reinterpret_cast<const uint2*>(first + r * row_bytes)[gc];
+#pragma unroll
+            for (uint32_t i = 0; i < kSummationGroup; ++i) x[u][i] = input[gc * kSummationGroup + i];
+        }
+#pragma unroll
+        for (uint32_t u = 0; u < U; ++u) {
+            if (g + static_cast<uint64_t>(u) * L < groups) {
+#pragma unroll
+                for (uint32_t r = 0; r < R; ++r) acc[r] = atlas_q4_i8_dot8(acc[r], w[r][u], x[u]);
+            }
+        }
+    }
+}
+
+// Bundle counts from which int8 down rows go two per block (`mix_down_parallel_i8<Dtype, 2>`): below, one row per
+// block is as fast or faster.
+constexpr uint32_t kMixDownPairsFirst = 4u;
+
+// `mix_down_parallel` for int8 vector down rows with `rank % R == 0`: block `b < rank / R` takes down rows
+// `R * b` to `R * b + R - 1` (one pass over the input for all of them), later blocks one inject row each.
+template <uint32_t Dtype, uint32_t R>
+__global__ __launch_bounds__(kMixDownBlock) void mix_down_parallel_i8(
+    FlowGate gate, const unsigned char* __restrict__ down, const float* __restrict__ down_scales,
+    const unsigned char* __restrict__ inject_weights, uint64_t streams, uint64_t width, uint64_t rank, uint32_t bf16,
+    uint32_t inject_vector, const MixRows rows) {
+    atlas_flow_wait(gate);
+    const float* hn = rows.hn[blockIdx.y];
+    float* bottleneck = rows.bottleneck[blockIdx.y];
+    float* inject_out = rows.inject[blockIdx.y];
+    const uint32_t lane = threadIdx.x % kSummationLanes;
+    const uint64_t groups_of_rows = rank / R;
+    if (blockIdx.x < groups_of_rows) {
+        const uint64_t first = static_cast<uint64_t>(blockIdx.x) * R;
+        float acc[R];
+        team_partial_i8_rows<kSummationLanes, R>(down + first * width, width, width, hn, lane, acc);
+        const float count = static_cast<float>(streams);
+#pragma unroll
+        for (uint32_t r = 0; r < R; ++r) {
+            const float sum = team_sum<kSummationLanes, kMixDownBlock>(acc[r]);
+            if (lane == 0u) {
+                const float scaled = atlas_q4_round(
+                    __fdiv_rn(atlas_q4_round(atlas_q4_scaled<3u>(sum, down_scales, first + r), bf16), count), bf16);
+                bottleneck[first + r] = atlas_q4_round(atlas_q4_silu(scaled), bf16);
+            }
+        }
+    } else {
+        mix_down_row<Dtype, 3u, kMixDownBlock>(hn, down, down_scales, inject_weights, streams, width, rank, bf16, 1u,
+                                               inject_vector, bottleneck, inject_out,
+                                               rank + (blockIdx.x - groups_of_rows), lane);
+    }
+    atlas_flow_done(gate);
+}
+
 // `mix_up` in the parallel order, general shape: a team gates column `j` of every stream (one parallel sum per
 // stream row) and averages the gated products over the streams in stream order.
 template <uint32_t UpW>
@@ -419,6 +489,16 @@ int32_t launch_mix_tail_parallel(const MixRows& rows, uint32_t used, const unsig
     const uint32_t inject_vector =
         inject_weights == nullptr || atlas_q4_vector_rows(inject_weights, width, atlas_q4_element(Dtype));
     const uint64_t down_rows = rank + (inject_weights != nullptr ? streams : 0u);
+    if constexpr (W == 3u) {
+        if (down_vector != 0u && used >= kMixDownPairsFirst && rank % 2u == 0u) {
+            const int32_t status = ATLAS_HIP_FLOW((mix_down_parallel_i8<Dtype, 2u>),
+                                                  dim3(static_cast<uint32_t>(rank / 2u + (down_rows - rank)), used),
+                                                  dim3(kMixDownBlock), 0, nullptr, down, down_scales, inject_weights,
+                                                  streams, width, rank, bf16, inject_vector, rows);
+            if (status != 0) return status;
+            return launch_mix_up_parallel<W>(rows, used, up, up_scales, streams, hidden, rank, bf16);
+        }
+    }
     int32_t status = ATLAS_HIP_FLOW((mix_down_parallel<Dtype, W>), dim3(static_cast<uint32_t>(down_rows), used),
                                       dim3(kMixDownBlock), 0, nullptr, rows.hn[0], down, down_scales, inject_weights,
                                       streams, width, rank, bf16, down_vector, inject_vector, rows.bottleneck[0],
