@@ -40,6 +40,8 @@ pub struct Inputs<'a> {
     pub prompts: Vec<Vec<atlas_core::TokenId>>,
     pub stop_token: u32,
     pub context_rows: u64,
+    /// Total device memory, 0 when the backend has no card; picks the sensors.
+    pub device_memory_bytes: u64,
     /// Device memory in use now, when the backend reports it.
     pub used_memory: &'a dyn Fn() -> Option<u64>,
 }
@@ -263,6 +265,7 @@ pub fn run(
                 prompts,
                 stop_token,
                 context_rows,
+                device_memory_bytes: 0,
                 used_memory: &|| None,
             };
             drive(loaded, budget, memory, &inputs)
@@ -294,6 +297,7 @@ fn run_rocm(
         let devices = RocmBackend::new().enumerate_devices().ok()?;
         select(&devices, ROCM_BACKEND, ordinal).ok()?.used_memory()
     };
+    let device_memory_bytes = device.total_memory();
     let device_free = device
         .total_memory()
         .saturating_sub(device.used_memory().unwrap_or(0));
@@ -317,6 +321,7 @@ fn run_rocm(
         prompts,
         stop_token,
         context_rows,
+        device_memory_bytes,
         used_memory: &used_now,
     };
     drive(loaded, budget, memory, &inputs)

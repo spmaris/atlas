@@ -17,6 +17,8 @@ pub fn step(token: u64, latency_nanoseconds: u128, storage_hits: u64) -> StepRec
     StepRecord {
         token,
         latency_nanoseconds,
+        selected_logit_bits: 0,
+        logits_digest: None,
         summary,
     }
 }

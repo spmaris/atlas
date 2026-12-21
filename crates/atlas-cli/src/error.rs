@@ -154,6 +154,10 @@ pub enum CliError {
     DraftUnavailable(&'static str),
     #[error("drafting generation differs from plain generation in prompts {prompts:?}")]
     DraftDiverges { prompts: Vec<usize> },
+    #[error("--transient-check needs the logits digests, but --no-logits-digest is set")]
+    TransientCheckNeedsDigests,
+    #[error("--transient-check needs {0}")]
+    TransientCheckUnavailable(&'static str),
     #[error("failed to parse prompt file {path}")]
     PromptFileParse {
         path: PathBuf,

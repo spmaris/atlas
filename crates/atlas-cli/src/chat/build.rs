@@ -63,6 +63,8 @@ fn stats(outcome: &GenerationOutcome, generated_window: Option<(Instant, Instant
             .map(|step| StepRecord {
                 token: step.selected_token().value(),
                 latency_nanoseconds: step.latency_nanoseconds(),
+                selected_logit_bits: step.selected_logit().to_bits(),
+                logits_digest: step.logits_digest(),
                 summary: step.summary().clone(),
             })
             .collect(),

@@ -17,6 +17,10 @@ use crate::error::CliError;
 pub struct StepRecord {
     pub token: u64,
     pub latency_nanoseconds: u128,
+    /// The bits of the selected token's logit.
+    pub selected_logit_bits: u32,
+    /// The digest of the full logits, when the request asked for it.
+    pub logits_digest: Option<u64>,
     pub summary: TokenSummary,
 }
 

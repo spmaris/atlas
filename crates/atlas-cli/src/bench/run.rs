@@ -1,7 +1,11 @@
 use atlas_runtime::TokenSelection;
 use atlas_tokenizer::{ChatRenderOptions, Tokenizer};
 
-use super::{args::BenchArgs, report::Run};
+use super::{
+    args::BenchArgs,
+    report::Run,
+    transient::{StepFingerprint, TransientCheck},
+};
 use crate::{
     chat::{
         capacity,
@@ -34,6 +38,7 @@ pub fn run_prompts(
     prompts: &[String],
     repeats: u64,
     warmup_tokens: u64,
+    mut check: Option<&mut TransientCheck>,
 ) -> Result<Vec<Run>, CliError> {
     let mut runs = Vec::new();
     for repeat in 0..repeats {
@@ -44,6 +49,10 @@ pub fn run_prompts(
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
+            if let Some(check) = check.as_deref_mut() {
+                let steps = stats.steps.iter().map(StepFingerprint::of_record).collect();
+                check.check("plain", (index, repeat), steps);
+            }
             let text = String::from_utf8_lossy(&sink).into_owned();
             tracing::info!(
                 prompt_index = index,

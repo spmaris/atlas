@@ -89,6 +89,13 @@ pub struct BenchArgs {
     /// unaffected.
     #[arg(long)]
     pub no_logits_digest: bool,
+    /// Compare every repeat of a prompt step by step with its first repeat
+    /// (selected token, selected logit, logits digest) and print one line per
+    /// deviating generation with the card's sensors, plus a summary line. The
+    /// exit status does not depend on the result. Needs the logits digests and
+    /// one stream (plain generation or `--mtp-draft`).
+    #[arg(long)]
+    pub transient_check: bool,
 }
 
 /// Diffs two reports; fails when their generated tokens differ.

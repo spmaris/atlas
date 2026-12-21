@@ -5,12 +5,14 @@ mod pair;
 pub(crate) mod prompts;
 pub(crate) mod report;
 pub(crate) mod run;
+mod sensors;
 pub(crate) mod stats;
 pub(crate) mod streams;
 mod streams_alone;
 mod streams_run;
 #[cfg(test)]
 mod tests;
+mod transient;
 
 use std::{fs, io::Write, path::Path};
 
@@ -101,6 +103,14 @@ fn write_report(path: &Path, report: &Report) -> Result<(), CliError> {
 }
 
 pub fn run(args: &BenchArgs) -> Result<(), CliError> {
+    if let Err(error) = transient::validate(
+        args.transient_check,
+        args.no_logits_digest,
+        args.streams,
+        args.pair_rows,
+    ) {
+        return Err(error);
+    }
     let set = match prompts::load(args.prompts.as_deref()) {
         Ok(value) => value,
         Err(error) => return Err(error),
@@ -138,36 +148,41 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
         draft: None,
     };
     let mut finished: Option<Report> = None;
-    let driven =
-        build::run_target(
-            &target,
-            &mut |generate, device, preload, resident| match run::run_prompts(
-                &settings,
-                &tokenizer,
-                generate,
-                &set.prompts,
-                args.repeats,
-                args.warmup_tokens,
-            ) {
-                Ok(runs) => {
-                    let required_weight_load_ms =
-                        stats::nanoseconds_to_ms(preload.elapsed_nanoseconds);
-                    let resident_weight_load_ms =
-                        resident.map_or(0.0, |r| stats::nanoseconds_to_ms(r.elapsed_nanoseconds));
-                    let resident_weight_bytes = resident.map_or(0, |r| r.h2d_bytes);
-                    finished = Some(build_report(
-                        args,
-                        &set.source,
-                        device,
-                        [required_weight_load_ms, resident_weight_load_ms],
-                        resident_weight_bytes,
-                        runs,
-                    ));
-                    Ok(())
-                }
-                Err(error) => Err(error),
-            },
+    let driven = build::run_target(&target, &mut |generate, device, preload, resident| {
+        let mut check = args
+            .transient_check
+            .then(|| transient::TransientCheck::new(device.total_memory_bytes));
+        let outcome = run::run_prompts(
+            &settings,
+            &tokenizer,
+            generate,
+            &set.prompts,
+            args.repeats,
+            args.warmup_tokens,
+            check.as_mut(),
         );
+        if let Some(check) = &check {
+            check.print_summary();
+        }
+        match outcome {
+            Ok(runs) => {
+                let required_weight_load_ms = stats::nanoseconds_to_ms(preload.elapsed_nanoseconds);
+                let resident_weight_load_ms =
+                    resident.map_or(0.0, |r| stats::nanoseconds_to_ms(r.elapsed_nanoseconds));
+                let resident_weight_bytes = resident.map_or(0, |r| r.h2d_bytes);
+                finished = Some(build_report(
+                    args,
+                    &set.source,
+                    device,
+                    [required_weight_load_ms, resident_weight_load_ms],
+                    resident_weight_bytes,
+                    runs,
+                ));
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    });
     if let Err(error) = driven {
         return Err(error);
     }

@@ -4,6 +4,8 @@ mod mtp;
 mod prompts;
 mod report;
 mod run;
+mod sensors;
 mod stats;
 mod streams_alone;
 mod support;
+mod transient;

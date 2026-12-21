@@ -6,6 +6,7 @@ use crate::{
         args::BenchArgs,
         report::{Report, Run},
         run::{run_prompts, settings},
+        transient::TransientCheck,
     },
     chat::{
         args::{ChatBackend, ChatNumerics},
@@ -37,6 +38,7 @@ fn args() -> BenchArgs {
         mtp_p_min: 0.0,
         draft_policy: crate::bench::args::DraftChoice::Fixed,
         no_logits_digest: false,
+        transient_check: false,
     }
 }
 
@@ -71,6 +73,7 @@ fn bench_once() -> Vec<Run> {
         &prompts,
         2,
         1,
+        None,
     ))
 }
 
@@ -116,6 +119,28 @@ fn the_first_failing_run_ends_the_benchmark() {
         &["x".to_owned()],
         1,
         0,
+        None,
     );
     assert!(matches!(result, Err(CliError::MissingStopToken)));
+}
+
+#[test]
+fn a_transient_check_counts_every_repeat_after_the_first_of_each_prompt() {
+    let tokenizer = tokenizer();
+    let prompts = vec!["a first prompt".to_owned(), "b second".to_owned()];
+    let mut generate = fake;
+    let mut check = TransientCheck::new(0);
+    ok(run_prompts(
+        &settings(&args(), STOP),
+        &tokenizer,
+        &mut generate,
+        &prompts,
+        3,
+        1,
+        Some(&mut check),
+    ));
+    assert_eq!(
+        check.summary_line(),
+        "TRANSIENT_SUMMARY generations_checked=4 generations_differing=0"
+    );
 }

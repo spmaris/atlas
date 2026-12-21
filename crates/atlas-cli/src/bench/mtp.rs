@@ -16,6 +16,7 @@ use super::{
     stats::{self, LatencyStats},
     streams::Inputs,
     streams_run::check_context,
+    transient::{StepFingerprint, TransientCheck},
 };
 use crate::error::CliError;
 
@@ -122,6 +123,18 @@ fn fields(step: &GenerationStep) -> (u64, u64, u64, u32, Option<u64>, u64, u64) 
     )
 }
 
+fn fingerprints(outcome: &GenerationOutcome) -> Vec<StepFingerprint> {
+    outcome
+        .steps()
+        .iter()
+        .map(|step| StepFingerprint {
+            selected_token: step.selected_token().value(),
+            selected_logit_bits: step.selected_logit().to_bits(),
+            logits_digest: step.logits_digest(),
+        })
+        .collect()
+}
+
 fn first_difference(plain: &GenerationOutcome, draft: &GenerationOutcome) -> Option<usize> {
     let (a, b) = (plain.steps(), draft.steps());
     let index = a.iter().zip(b).position(|(a, b)| fields(a) != fields(b));
@@ -148,6 +161,10 @@ pub fn run<B: ModelBackend>(
     let mut generated = 0_u64;
     let mut runs = Vec::with_capacity(inputs.prompts.len());
     let mut diverged = Vec::new();
+    let mut check = inputs
+        .args
+        .transient_check
+        .then(|| TransientCheck::new(inputs.device_memory_bytes));
     for (number, prompt) in inputs.prompts.iter().enumerate() {
         let request = GenerationRequest::from_prompt(
             ExecutionTraceId::new(number as u64),
@@ -159,7 +176,7 @@ pub fn run<B: ModelBackend>(
         let mut run = DraftStats::default();
         let mut found = None;
         let mut tokens = Vec::new();
-        for _ in 0..inputs.args.repeats {
+        for repeat in 0..inputs.args.repeats {
             let (plain, gaps) = timed(runtime, request.clone())?;
             plain_ms.extend(gaps.into_iter().skip(warmup));
             let (draft, gaps) = timed(
@@ -178,6 +195,10 @@ pub fn run<B: ModelBackend>(
                     .map(|nanoseconds| stats::nanoseconds_to_ms(u128::from(*nanoseconds))),
             );
             generated += draft.tokens().len() as u64;
+            if let Some(check) = check.as_mut() {
+                check.check("plain", (number, repeat), fingerprints(&plain));
+                check.check("draft", (number, repeat), fingerprints(&draft));
+            }
             found = found.or(first_difference(&plain, &draft));
             tokens = plain.tokens().iter().map(|token| token.value()).collect();
         }
@@ -197,6 +218,9 @@ pub fn run<B: ModelBackend>(
             rollbacks: run.rollbacks,
             trunk_walks: run.trunk_walks,
         });
+    }
+    if let Some(check) = &check {
+        check.print_summary();
     }
     let digests: Vec<u64> = runs
         .iter()
