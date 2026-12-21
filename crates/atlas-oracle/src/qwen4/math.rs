@@ -94,6 +94,22 @@ pub fn parallel_sum(terms: &[f32]) -> f32 {
         let lane = (k / SUMMATION_GROUP) % SUMMATION_LANES;
         lanes[lane] += *t;
     }
+    combine_lanes(lanes)
+}
+
+/// `parallel_sum` of the products `code * x` where every lane takes each
+/// product with one fused multiply-add, `lane = code.mul_add(x, lane)`: the
+/// arithmetic of the int8 dense kernels, which do not round the product alone.
+pub fn parallel_dot_fused(codes: &[i8], x: &[f32]) -> f32 {
+    let mut lanes = [0.0_f32; SUMMATION_LANES];
+    for (k, (code, xv)) in codes.iter().zip(x).enumerate() {
+        let lane = &mut lanes[(k / SUMMATION_GROUP) % SUMMATION_LANES];
+        *lane = f32::from(*code).mul_add(*xv, *lane);
+    }
+    combine_lanes(lanes)
+}
+
+fn combine_lanes(mut lanes: [f32; SUMMATION_LANES]) -> f32 {
     let mut s = 1;
     while s < SUMMATION_LANES {
         for j in (0..SUMMATION_LANES).step_by(2 * s) {
@@ -185,7 +201,7 @@ impl Mat {
     /// Unrounded products `W[row0..row0+rows] @ x`, every output a plain
     /// left-to-right f32 chain over the columns (`Sequential`) or the
     /// `parallel_sum` of the column products (`Parallel`). An int8 matrix is
-    /// always `scale * parallel_sum(code * x)`, whatever `order` says.
+    /// always `scale * parallel_dot_fused(code, x)`, whatever `order` says.
     pub fn matvec_raw(&self, row0: usize, rows: usize, x: &[f32], order: Summation) -> Vec<f32> {
         assert_eq!(x.len(), self.cols, "mat-vec input length");
         assert!(row0 + rows <= self.rows, "mat-vec row range");
@@ -193,12 +209,8 @@ impl Mat {
             return (0..rows)
                 .map(|r| {
                     let n = row0 + r;
-                    let products: Vec<f32> = q.codes[n * self.cols..(n + 1) * self.cols]
-                        .iter()
-                        .zip(x)
-                        .map(|(c, xv)| f32::from(*c) * xv)
-                        .collect();
-                    q.scales[n] * parallel_sum(&products)
+                    q.scales[n]
+                        * parallel_dot_fused(&q.codes[n * self.cols..(n + 1) * self.cols], x)
                 })
                 .collect();
         }

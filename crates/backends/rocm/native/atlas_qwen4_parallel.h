@@ -55,7 +55,8 @@ __device__ inline float team_partial(const unsigned char* row, uint64_t columns,
         for (uint64_t g = lane; g < groups; g += L) {
             const uint64_t end = (g + 1u) * kSummationGroup < columns ? (g + 1u) * kSummationGroup : columns;
             for (uint64_t c = g * kSummationGroup; c < end; ++c) {
-                acc = __fadd_rn(acc, __fmul_rn(atlas_q4_weight(row, c, Dtype), input_at(c)));
+                if constexpr (Dtype == 3u) acc = __fmaf_rn(atlas_q4_weight(row, c, Dtype), input_at(c), acc);
+                else acc = __fadd_rn(acc, __fmul_rn(atlas_q4_weight(row, c, Dtype), input_at(c)));
             }
         }
         return acc;

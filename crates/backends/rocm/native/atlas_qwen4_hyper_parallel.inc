@@ -405,7 +405,10 @@ __device__ __forceinline__ void mix_up_rows_body(const unsigned char* __restrict
             for (uint32_t s = 0; s < S; ++s) {
                 float partial = 0.0f;
 #pragma unroll
-                for (uint32_t i = 0; i < kSummationGroup; ++i) partial = __fadd_rn(partial, __fmul_rn(w[s][i], x[i]));
+                for (uint32_t i = 0; i < kSummationGroup; ++i) {
+                    if constexpr (UpW == 3u) partial = __fmaf_rn(w[s][i], x[i], partial);
+                    else partial = __fadd_rn(partial, __fmul_rn(w[s][i], x[i]));
+                }
                 items[k * S + s] = active ? partial : 0.0f;
             }
         }

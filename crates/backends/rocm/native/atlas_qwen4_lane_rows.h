@@ -102,7 +102,10 @@ __device__ inline void lane_rows_from(const float* const* inputs, uint32_t used,
 #pragma unroll
                         for (uint32_t i = 0; i < 8u; ++i) x[i] = scalar_load(xp + i);
 #pragma unroll
-                        for (uint32_t i = 0; i < 8u; ++i) acc[a][n] = __fadd_rn(acc[a][n], __fmul_rn(wf[a][i], x[i]));
+                        for (uint32_t i = 0; i < 8u; ++i) {
+                            if constexpr (Dtype == 3u) acc[a][n] = __fmaf_rn(wf[a][i], x[i], acc[a][n]);
+                            else acc[a][n] = __fadd_rn(acc[a][n], __fmul_rn(wf[a][i], x[i]));
+                        }
                     }
                 }
             }

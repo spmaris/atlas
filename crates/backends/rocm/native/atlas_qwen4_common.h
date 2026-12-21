@@ -64,7 +64,8 @@ __device__ inline float atlas_q4_chunk_dot(float acc, uint4 chunk, const float* 
     return acc;
 }
 
-// Adds 8 int8 codes (one 8-byte group) times x[0..8) to `acc` in column order.
+// Adds 8 int8 codes (one 8-byte group) times x[0..8) to `acc` in column order, one fused multiply-add per code
+// (a single rounding of `acc + code * x`; the CPU references use `f32::mul_add` in the same order).
 __device__ inline float atlas_q4_i8_dot8(float acc, uint2 codes, const float* x) {
     const uint32_t words[2] = {codes.x, codes.y};
 #pragma unroll
@@ -72,7 +73,7 @@ __device__ inline float atlas_q4_i8_dot8(float acc, uint2 codes, const float* x)
 #pragma unroll
         for (uint32_t b = 0; b < 4u; ++b) {
             const float q = static_cast<float>(static_cast<int32_t>(words[i] << (24u - 8u * b)) >> 24);
-            acc = __fadd_rn(acc, __fmul_rn(q, x[4u * i + b]));
+            acc = __fmaf_rn(q, x[4u * i + b], acc);
         }
     }
     return acc;

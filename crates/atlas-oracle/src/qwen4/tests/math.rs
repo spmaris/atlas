@@ -1,4 +1,7 @@
-use super::super::math::{Mat, Precision, Summation, parallel_sum, sigmoid, silu, softplus};
+use super::super::math::{
+    Mat, Precision, SUMMATION_GROUP, SUMMATION_LANES, Summation, parallel_dot_fused, parallel_sum,
+    sigmoid, silu, softplus,
+};
 
 #[test]
 fn bf16_rounding_is_nearest_even() {
@@ -54,14 +57,24 @@ fn int8_case(rows: usize, cols: usize) -> (Mat, Vec<i8>, Vec<f32>, Vec<f32>) {
 }
 
 fn int8_reference(codes: &[i8], scales: &[f32], cols: usize, n: usize, x: &[f32]) -> f32 {
-    let products: Vec<f32> = (0..cols)
-        .map(|k| f32::from(codes[n * cols + k]) * x[k])
-        .collect();
-    scales[n] * parallel_sum(&products)
+    // Independent model: lane `(k / 8) % LANES` takes each term with one fused multiply-add.
+    let mut lanes = vec![0.0_f32; SUMMATION_LANES];
+    for k in 0..cols {
+        let lane = (k / SUMMATION_GROUP) % SUMMATION_LANES;
+        lanes[lane] = f32::from(codes[n * cols + k]).mul_add(x[k], lanes[lane]);
+    }
+    let mut width = SUMMATION_LANES;
+    while width > 1 {
+        width /= 2;
+        for j in 0..width {
+            lanes[j] = lanes[2 * j] + lanes[2 * j + 1];
+        }
+    }
+    scales[n] * lanes[0]
 }
 
 #[test]
-fn int8_matvec_is_scale_times_parallel_sum_of_code_products() {
+fn int8_matvec_is_scale_times_fused_parallel_sum_of_code_products() {
     for (rows, cols) in [(5, 8), (9, 13), (4, 37), (6, 600), (3, 1031)] {
         let (m, codes, scales, x) = int8_case(rows, cols);
         // The summation setting does not change an int8 product.
@@ -92,4 +105,58 @@ fn int8_linear_rounds_the_scaled_sum_in_both_modes() {
         }
         assert_eq!(part, full[3..7], "{mode:?} row range");
     }
+}
+
+/// Deterministic codes in `-127..=127` and inputs of mixed sign and magnitude.
+fn dot_case(n: usize, seed: u32) -> (Vec<i8>, Vec<f32>) {
+    let mut state = seed;
+    let mut next = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        state >> 8
+    };
+    let codes = (0..n)
+        .map(|_| (next() % 255) as i32 - 127)
+        .map(|c| c as i8)
+        .collect();
+    let x = (0..n)
+        .map(|_| (next() % 200_001) as f32 / 20_000.0 - 5.0)
+        .collect();
+    (codes, x)
+}
+
+fn multiply_then_add(codes: &[i8], x: &[f32]) -> f32 {
+    let products: Vec<f32> = codes
+        .iter()
+        .zip(x)
+        .map(|(c, v)| f32::from(*c) * v)
+        .collect();
+    parallel_sum(&products)
+}
+
+#[test]
+fn fused_lane_sum_equals_multiply_then_add_for_bf16_inputs() {
+    // A 7-bit code times a BF16 value has at most 16 significant bits, so the product is exact in f32.
+    for n in [1, 7, 8, 9, 63, 513, 2049, 4099] {
+        let (codes, x) = dot_case(n, 17 + n as u32);
+        let x: Vec<f32> = x.iter().map(|v| Precision::Bf16.r(*v)).collect();
+        assert_eq!(
+            parallel_dot_fused(&codes, &x).to_bits(),
+            multiply_then_add(&codes, &x).to_bits(),
+            "n={n}"
+        );
+    }
+}
+
+#[test]
+fn fused_lane_sum_differs_from_multiply_then_add_for_unrounded_f32_inputs() {
+    let differing = (0..32_u32)
+        .filter(|seed| {
+            let (codes, x) = dot_case(2049, 1000 + seed);
+            parallel_dot_fused(&codes, &x).to_bits() != multiply_then_add(&codes, &x).to_bits()
+        })
+        .count();
+    assert!(
+        differing > 0,
+        "no seeded F32 case separates fused from unfused"
+    );
 }

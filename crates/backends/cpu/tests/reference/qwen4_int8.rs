@@ -1,5 +1,5 @@
 //! I8 codes with per-row F32 scales on the CPU reference device against an
-//! independent model of `round(scale * parallel_sum(code * x))`.
+//! independent model of `round(scale * parallel_sum(code * x))` with fused multiply-adds.
 use crate::support::{allocation, assert_bits, bytes, data, floats};
 use atlas_backend::*;
 use atlas_backend_cpu::*;
@@ -7,10 +7,9 @@ use atlas_core::{ActivationPrecision, SUMMATION_GROUP, SUMMATION_LANES, StoredDT
 use atlas_oracle::qwen4::math::Precision;
 use atlas_testkit::ok;
 
-const MODES: [(Precision, ActivationPrecision); 2] = [
-    (Precision::Bf16, ActivationPrecision::Bf16),
-    (Precision::F32, ActivationPrecision::F32),
-];
+const BF16_MODE: (Precision, ActivationPrecision) = (Precision::Bf16, ActivationPrecision::Bf16);
+const MODES: [(Precision, ActivationPrecision); 2] =
+    [BF16_MODE, (Precision::F32, ActivationPrecision::F32)];
 
 fn device(order: Summation) -> ReferenceDeviceMemory {
     let mut b = ReferenceDeviceMemory::new();
@@ -81,10 +80,12 @@ fn dequantized(c: &[i8], s: &[f32], cols: usize) -> Vec<f32> {
         .collect()
 }
 
-fn lane_sum(terms: &[f32]) -> f32 {
+/// Lane `(k / SUMMATION_GROUP) % SUMMATION_LANES` takes code `k` times `x[k]` with one fused multiply-add.
+fn lane_sum(codes: &[i8], x: &[f32]) -> f32 {
     let mut lanes = [0.0_f32; SUMMATION_LANES];
-    for (k, t) in terms.iter().enumerate() {
-        lanes[(k / SUMMATION_GROUP) % SUMMATION_LANES] += t;
+    for (k, code) in codes.iter().enumerate() {
+        let lane = &mut lanes[(k / SUMMATION_GROUP) % SUMMATION_LANES];
+        *lane = f32::from(*code).mul_add(x[k], *lane);
     }
     let mut width = SUMMATION_LANES;
     while width > 1 {
@@ -99,12 +100,7 @@ fn lane_sum(terms: &[f32]) -> f32 {
 fn model(c: &[i8], s: &[f32], x: &[f32], cols: usize, mode: Precision) -> Vec<f32> {
     s.iter()
         .enumerate()
-        .map(|(n, scale)| {
-            let products: Vec<f32> = (0..cols)
-                .map(|k| f32::from(c[n * cols + k]) * x[k])
-                .collect();
-            mode.r(lane_sum(&products) * scale)
-        })
+        .map(|(n, scale)| mode.r(lane_sum(&c[n * cols..(n + 1) * cols], x) * scale))
         .collect()
 }
 
@@ -350,7 +346,9 @@ fn int8_hyper_mix_and_collapse_equal_dequantized_float_weights() {
     let (dc, ds) = (codes(rank, width, 2), pow2_scales(rank));
     let (uc, us) = (codes(width, rank, 3), pow2_scales(width));
     let (down_f, up_f) = (dequantized(&dc, &ds, width), dequantized(&uc, &us, rank));
-    for (mode, p) in MODES {
+    // BF16 activations only: the int8 kernel fuses each product into its lane and the dequantized float form
+    // rounds each product alone; the two agree where code * x is exact (7-bit codes, BF16 inputs).
+    for (mode, p) in [BF16_MODE] {
         let g = ok(LowRankHyperGeometry::new(
             streams as u64,
             hidden as u64,
@@ -462,7 +460,9 @@ fn int8_ngram_embedding_equals_dequantized_float_weights() {
     let (key_f, value_f) = (dequantized(&kc, &ks, embed), dequantized(&vc, &vs, embed));
     let norms: Vec<Vec<f32>> = (0..3).map(|i| data(30 + i, width)).collect();
     let conv = data(40, width * kernel);
-    for (mode, p) in MODES {
+    // BF16 activations only: the int8 kernel fuses each product into its lane and the dequantized float form
+    // rounds each product alone; the two agree where code * x is exact (7-bit codes, BF16 inputs).
+    for (mode, p) in [BF16_MODE] {
         let g = ok(NgramEmbeddingGeometry::new(
             streams as u64,
             hidden as u64,

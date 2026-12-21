@@ -121,7 +121,8 @@ __device__ inline void wave_rows_from(const float* const* inputs, uint32_t used,
                     for (uint32_t r = 0; r < R; ++r) {
 #pragma unroll
                         for (uint32_t i = 0; i < 8u; ++i) {
-                            acc[r][n][h] = __fadd_rn(acc[r][n][h], __fmul_rn(wf[r][8u * h + i], x[i]));
+                            if constexpr (Dtype == 3u) acc[r][n][h] = __fmaf_rn(wf[r][8u * h + i], x[i], acc[r][n][h]);
+                            else acc[r][n][h] = __fadd_rn(acc[r][n][h], __fmul_rn(wf[r][8u * h + i], x[i]));
                         }
                     }
                 }
