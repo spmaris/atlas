@@ -3,7 +3,7 @@
 // once for the whole launch. Row r owns `width + rank` floats of scratch from `r * (width + rank)`.
 constexpr uint32_t kMixChunkRows = 64u;
 // Fewer bundles than this take the kMixRowsMax launches.
-constexpr uint32_t kMixChunkMin = 4u;
+constexpr uint32_t kMixChunkMin = kMixRowsMax + 1u;
 constexpr uint32_t kMixDownTile = 4u;
 constexpr uint32_t kMixDownAhead = 2u;  // groups of a down row per lane in flight
 constexpr uint32_t kMixChunkStreams = 4u;
