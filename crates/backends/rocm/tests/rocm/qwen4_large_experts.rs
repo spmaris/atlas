@@ -2,7 +2,8 @@
 //! `execute_routed_experts_rows`) against the same call without it: every
 //! activation and output bit, at row counts around the switch-over and at the
 //! most rows, over routing that spreads, piles onto the same experts, leaves
-//! every group a single slot, and mixes all group sizes.
+//! every group a single slot, gives experts the slot counts around the group
+//! sizes, reaches the group bound, and mixes all group sizes.
 
 use super::qwen4_moe_rows::{Allocation, Stored, packed, packed_views};
 use super::qwen4_support::*;
@@ -13,6 +14,11 @@ use atlas_testkit::ok;
 
 const CANDIDATES: usize = 256;
 const INTER: u64 = 512;
+/// Slots per expert on both sides of the group sizes 8, 4, 2 and 1.
+const SLOT_COUNTS: [usize; 8] = [7, 8, 9, 15, 16, 17, 23, 31];
+/// 7 slots for every expert at top 16: the most groups for those slots, and as
+/// many as the group bound allows.
+const BOUND_ROWS: usize = 112;
 /// The narrowest width the wide kernels take, and the model's.
 const HIDDEN: [u64; 2] = [512, 2048];
 
@@ -33,8 +39,21 @@ fn routings(rows: usize, top_k: usize) -> Vec<(&'static str, Vec<f32>)> {
     vec![
         ("random", noise.clone()),
         ("same experts in every row", favoured(&|_, e| 17 * e + 3)),
-        // No expert repeats while rows * top_k <= CANDIDATES.
+        // No expert repeats while rows * top_k <= CANDIDATES; `BOUND_ROWS`
+        // rows of top 16 give every expert 7 slots.
         ("single-slot groups", favoured(&|r, e| r * top_k + e)),
+        // While rows >= 31, experts 0..top_k.min(8) get exactly `SLOT_COUNTS`
+        // slots; the others share the rest.
+        (
+            "slot counts around the group sizes",
+            favoured(&|r, e| {
+                if e < SLOT_COUNTS.len() && r < SLOT_COUNTS[e] {
+                    e
+                } else {
+                    100 + (r * top_k + e) % 150
+                }
+            }),
+        ),
         // Expert 0 takes every row, the others between one and a few.
         (
             "one hot expert",
@@ -157,7 +176,15 @@ fn compare(gpu: &mut RocmDeviceMemory, hidden: u64) {
     for top_k in [1, 8, 16] {
         let mut table =
             ok(ok(gpu.packed_expert_table(&views, hidden, INTER, top_k)).ok_or("no expert table"));
-        for rows in [1, 9, LARGE_ROUTED_ROWS - 1, LARGE_ROUTED_ROWS, 65, 512] {
+        for rows in [
+            1,
+            9,
+            LARGE_ROUTED_ROWS - 1,
+            LARGE_ROUTED_ROWS,
+            65,
+            BOUND_ROWS,
+            512,
+        ] {
             if rows == 512 && top_k == 1 {
                 continue;
             }

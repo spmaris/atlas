@@ -1,11 +1,12 @@
 #ifndef ATLAS_QWEN4_EXPERTS_LARGE_H
 #define ATLAS_QWEN4_EXPERTS_LARGE_H
 
+#include "atlas_qwen4_lane_rows.h"
 #include "atlas_qwen4_route.h"
 
 #pragma clang fp contract(off)
 
-// Routed experts of many tokens, grouped by expert on the device: one block runs one expert on up to four of its
+// Routed experts of many tokens, grouped by expert on the device: one block runs one expert on up to eight of its
 // (token, expert) slots and a tile of output rows, one lane per row, so an expert's weights are read once per
 // group instead of once per token. `down` leaves one contribution per slot and `large_reduce` adds each token's
 // in ascending expert id with the rounding of `rows_down_wide`, so every output is bit-equal to the rows kernels.
@@ -21,7 +22,7 @@ struct LargeArgs {
     const float* weights;     // [slot] router weight
     uint32_t* count;          // groups made by `large_group`
     uint32_t* order;          // slots sorted by expert, stably
-    uint2* groups;            // (expert | size << 16, first position in `order`), sizes 4, then 2, then 1
+    uint2* groups;            // (expert | size << 16, first position in `order`), sizes 8, then 4, 2, 1
     const float* const* inputs;  // the three pointer tables are one array, in this order
     float* const* activations;
     float* const* outputs;
@@ -40,11 +41,6 @@ typedef float LargeInput __attribute__((ext_vector_type(16)));
 // Scalar loads: every address is the same for the whole block.
 __device__ __forceinline__ LargeInput scalar_load16(const float* p) {
     typedef const __attribute__((address_space(4))) LargeInput __attribute__((aligned(4)))* C;
-    return *(C)(p);
-}
-template <class T>
-__device__ __forceinline__ T scalar_load(const T* p) {
-    typedef const __attribute__((address_space(4))) T* C;
     return *(C)(p);
 }
 
@@ -71,8 +67,8 @@ __global__ __launch_bounds__(256) void large_group(FlowGate gate, LargeArgs a) {
     atlas_flow_wait(gate);
     __shared__ __attribute__((aligned(16))) uint32_t key[kLargeSlots];
     __shared__ uint32_t first[kCandidatesMax + 1u];
-    __shared__ uint32_t before[3][kCandidatesMax];  // groups of 4, 2 and 1 of the lower experts
-    __shared__ uint32_t total[3];
+    __shared__ uint32_t before[4][kCandidatesMax];  // groups of 8, 4, 2 and 1 of the lower experts
+    __shared__ uint32_t total[3];                   // groups of 8, 4 and 2 of all experts
     const uint32_t t = threadIdx.x;
     const uint32_t quads = (a.slots + 3u) / 4u;
     for (uint32_t i = t; i < quads * 4u; i += 256u) {
@@ -92,23 +88,25 @@ __global__ __launch_bounds__(256) void large_group(FlowGate gate, LargeArgs a) {
     }
     __syncthreads();
     if (t == 0u) {
-        uint32_t start = 0u, fours = 0u, twos = 0u, ones = 0u;
+        uint32_t start = 0u, eights = 0u, fours = 0u, twos = 0u, ones = 0u;
         for (uint32_t e = 0; e < a.candidates; ++e) {
             const uint32_t n = first[e];
             first[e] = start;
-            before[0][e] = fours;
-            before[1][e] = twos;
-            before[2][e] = ones;
+            before[0][e] = eights;
+            before[1][e] = fours;
+            before[2][e] = twos;
+            before[3][e] = ones;
             start += n;
-            fours += n / 4u;
+            eights += n / 8u;
+            fours += (n >> 2) & 1u;
             twos += (n >> 1) & 1u;
             ones += n & 1u;
         }
         first[a.candidates] = start;
-        total[0] = fours;
-        total[1] = twos;
-        total[2] = ones;
-        a.count[0] = fours + twos + ones;
+        total[0] = eights;
+        total[1] = fours;
+        total[2] = twos;
+        a.count[0] = eights + fours + twos + ones;
     }
     __syncthreads();
     for (uint32_t e = t; e < a.candidates; e += 256u) {
@@ -123,9 +121,13 @@ __global__ __launch_bounds__(256) void large_group(FlowGate gate, LargeArgs a) {
             if (v.z == e) a.order[at++] = 4u * q + 2u;
             if (v.w == e) a.order[at++] = 4u * q + 3u;
         }
-        for (uint32_t g = 0; g < n / 4u; ++g) a.groups[before[0][e] + g] = make_uint2(e | (4u << 16), start + 4u * g);
-        if ((n & 2u) != 0u) a.groups[total[0] + before[1][e]] = make_uint2(e | (2u << 16), start + (n & ~3u));
-        if ((n & 1u) != 0u) a.groups[total[0] + total[1] + before[2][e]] = make_uint2(e | (1u << 16), start + n - 1u);
+        for (uint32_t g = 0; g < n / 8u; ++g) a.groups[before[0][e] + g] = make_uint2(e | (8u << 16), start + 8u * g);
+        uint32_t base = total[0];
+        if ((n & 4u) != 0u) a.groups[base + before[1][e]] = make_uint2(e | (4u << 16), start + (n & ~7u));
+        base += total[1];
+        if ((n & 2u) != 0u) a.groups[base + before[2][e]] = make_uint2(e | (2u << 16), start + (n & ~3u));
+        base += total[2];
+        if ((n & 1u) != 0u) a.groups[base + before[3][e]] = make_uint2(e | (1u << 16), start + n - 1u);
     }
     atlas_flow_done(gate);
 }
@@ -133,6 +135,7 @@ __global__ __launch_bounds__(256) void large_group(FlowGate gate, LargeArgs a) {
 // The rows blockIdx.y * 128 + lane of one expert's gate and up (`Up`) or down matrix for T slots: the inputs are
 // scalar loads and the eight lane accumulators of every slot stay in registers. Order per row and slot is the
 // wide kernels': p left to right in the block, acc[b % 8] += s_eff * p in increasing b, then the adjacent tree.
+// Past kLaneInputsAhead slots, a slot's input load waits for the dot product of the slot that many before it.
 template <uint32_t T, bool Up>
 __device__ __forceinline__ void large_body(const LargeArgs& a, uint32_t expert, uint32_t start) {
     const ExpertPointers* table = a.experts + expert;
@@ -141,6 +144,7 @@ __device__ __forceinline__ void large_body(const LargeArgs& a, uint32_t expert, 
     const float ts = scalar_load(scalar_load(Up ? &table->gate_up_tensor_scale : &table->down_tensor_scale));
     const uint64_t cols = Up ? a.hidden : a.intermediate;
     const uint64_t rows = Up ? a.intermediate : a.hidden;
+    static_assert(T <= kLaneInputsAhead || T % kLaneInputsAhead == 0u, "whole batches of input loads");
     const uint32_t chunks = static_cast<uint32_t>(cols / 128u);
     uint32_t slot[T];
     const float* x[T];
@@ -186,17 +190,24 @@ __device__ __forceinline__ void large_body(const LargeArgs& a, uint32_t expert, 
                 // The weights held opaque keep multiply and add plain two-source operations, which dual-issue.
 #pragma unroll
                 for (uint32_t k = 0; k < 16u; ++k) asm("" : "+v"(e[k]));
-                LargeInput v[T];
                 float p[T];
 #pragma unroll
-                for (uint32_t t = 0; t < T; ++t) {
-                    v[t] = scalar_load16(x[t] + (m * 8u + j) * kBlock);
-                    p[t] = 0.0f;
+                for (uint32_t first = 0; first < T; first += kLaneInputsAhead) {
+                    constexpr uint32_t N = T < kLaneInputsAhead ? T : kLaneInputsAhead;
+                    LargeInput v[N];
+#pragma unroll
+                    for (uint32_t n = 0; n < N; ++n) {
+                        const float* in = x[first + n];
+                        if (first != 0u) in = pointer_after(in, p[first + n - kLaneInputsAhead]);
+                        v[n] = scalar_load16(in + (m * 8u + j) * kBlock);
+                        p[first + n] = 0.0f;
+                    }
+#pragma unroll
+                    for (uint32_t k = 0; k < 16u; ++k)
+#pragma unroll
+                        for (uint32_t n = 0; n < N; ++n)
+                            p[first + n] = __fadd_rn(p[first + n], __fmul_rn(e[k], v[n][k]));
                 }
-#pragma unroll
-                for (uint32_t k = 0; k < 16u; ++k)
-#pragma unroll
-                    for (uint32_t t = 0; t < T; ++t) p[t] = __fadd_rn(p[t], __fmul_rn(e[k], v[t][k]));
 #pragma unroll
                 for (uint32_t t = 0; t < T; ++t) acc[t][j] = __fadd_rn(acc[t][j], __fmul_rn(s, p[t]));
                 __builtin_amdgcn_sched_barrier(0);
@@ -234,7 +245,9 @@ __global__ __launch_bounds__(kLargeThreads) void large_expert(FlowGate gate, Lar
         const uint32_t expert = (group.x & 0xFFFFu) < a.candidates ? group.x & 0xFFFFu : 0u;
         const uint32_t size = group.x >> 16;
         const uint32_t start = group.y < a.slots ? group.y : 0u;
-        if (size == 4u && start + 4u <= a.slots) {
+        if (size == 8u && start + 8u <= a.slots) {
+            large_body<8u, Up>(a, expert, start);
+        } else if (size == 4u && start + 4u <= a.slots) {
             large_body<4u, Up>(a, expert, start);
         } else if (size == 2u && start + 2u <= a.slots) {
             large_body<2u, Up>(a, expert, start);
@@ -263,10 +276,11 @@ bool large_applies(const AtlasHipRoutedRowsV1& x) {
     return x.rows <= kLargeRows && x.hidden % 128u == 0u && x.intermediate % 128u == 0u && (x.flags & 6u) == 6u;
 }
 
-// Every group holds at least one slot, and each expert makes at most (its slots + 5) / 4 groups.
+// Every group holds at least one slot. An expert of n = 8 q + r slots makes q + popcount(r) groups, which is
+// n / 8 + popcount(r) - r / 8, and the last two terms are largest at r = 7: at most (n + 17) / 8 groups.
 uint32_t large_group_bound(uint32_t slots, uint32_t candidates) {
     const uint32_t experts = candidates < slots ? candidates : slots;
-    const uint32_t bound = (slots + 5u * experts) / 4u;
+    const uint32_t bound = (slots + 17u * experts) / 8u;
     return bound < slots ? bound : slots;
 }
 
