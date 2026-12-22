@@ -11,9 +11,11 @@ use super::state::{LayerState, Scratch};
 use crate::{Runtime, RuntimeError, TokenExecution};
 
 impl<B: ModelBackend> Runtime<B> {
-    /// The n-gram embedding of operation `index` for one row of each of several
-    /// streams at once; `qwen4_row_op` then finds the rows' reads taken. Any
-    /// other step (one row, or rows of one stream) is left to `qwen4_row_op`.
+    /// The n-gram embedding of operation `index` for several rows at once, either
+    /// one of each of several streams or consecutive rows of one stream;
+    /// `qwen4_row_op` then finds the rows' reads taken. Any other step (one row,
+    /// or a split walk, which copies the history after every row) is left to
+    /// `qwen4_row_op`.
     pub(super) fn qwen4_rows_ngram(
         &mut self,
         index: usize,
@@ -30,8 +32,13 @@ impl<B: ModelBackend> Runtime<B> {
         else {
             return Ok(());
         };
+        let one_stream = rows.windows(2).all(|pair| pair[0].stream == pair[1].stream)
+            && rows
+                .first()
+                .and_then(|row| lanes.get(row.stream))
+                .is_some_and(|lane| lane.split.is_none());
         let ready = rows.len() > 1
-            && rows.windows(2).all(|pair| pair[0].stream < pair[1].stream)
+            && (one_stream || rows.windows(2).all(|pair| pair[0].stream < pair[1].stream))
             && rows.iter().all(|row| {
                 row.bundle.is_some() && matches!(row.ngram_reads.get(index), Some(Some(_)))
             });
@@ -48,70 +55,84 @@ impl<B: ModelBackend> Runtime<B> {
             step!(self.qwen4_ensure(required, index, execution, measured));
         }
         let group = need(operation.required_weight_groups().next())?;
-        let mut bytes = Vec::new();
-        let mut spans = Vec::with_capacity(rows.len());
-        for row in rows.iter_mut() {
-            let pending = need(row.ngram_reads.get_mut(index).and_then(Option::take))?;
-            let widened = step!(self.ngram_rows(group, pending));
-            spans.push((bytes.len() as u64, widened.len() as u64));
-            bytes.extend_from_slice(&widened);
-        }
-        let mut histories = Vec::with_capacity(rows.len());
-        let mut wanted = rows.iter().map(|row| row.stream).peekable();
-        for (stream, lane) in lanes.iter_mut().enumerate() {
-            if wanted.peek() != Some(&stream) {
-                continue;
-            }
-            wanted.next();
-            match lane.layers.get_mut(index) {
-                Some(LayerState::Ngram { history, .. }) => histories.push(history),
-                _ => break,
-            }
-        }
-        if histories.len() != rows.len() {
-            return Err(RuntimeError::ForwardContract);
-        }
-        let mut k = Kernels::<B> {
-            plan: &self.plan,
-            store: &self.weights.device_store,
-            memory: &mut self.device_memory,
-            pool: scratch,
-            op: index,
-            precision: shared_args.precision,
+        // A chunk of one stream goes a slice at a time, so that only a slice's
+        // embeddings are held at once.
+        let slice = if one_stream {
+            NGRAM_CHUNK_ROWS
+        } else {
+            rows.len()
         };
-        let uploaded = step!(k.upload(Site::Stream, &bytes));
-        let mut bundles = Vec::with_capacity(rows.len());
-        for row in rows.iter() {
-            match row.bundle.as_ref() {
-                Some(bundle) => bundles.push(bundle),
-                None => {
-                    k.put(uploaded);
-                    return Err(RuntimeError::ForwardContract);
+        for rows in rows.chunks_mut(slice) {
+            let mut bytes = Vec::new();
+            let mut spans = Vec::with_capacity(rows.len());
+            for row in rows.iter_mut() {
+                let pending = need(row.ngram_reads.get_mut(index).and_then(Option::take))?;
+                let widened = step!(self.ngram_rows(group, pending));
+                spans.push((bytes.len() as u64, widened.len() as u64));
+                bytes.extend_from_slice(&widened);
+            }
+            let mut histories = Vec::with_capacity(rows.len());
+            let mut wanted = rows.iter().map(|row| row.stream).peekable();
+            for (stream, lane) in lanes.iter_mut().enumerate() {
+                if wanted.peek() != Some(&stream) {
+                    continue;
+                }
+                while wanted.next_if_eq(&stream).is_some() {}
+                match lane.layers.get_mut(index) {
+                    Some(LayerState::Ngram { history, .. }) => histories.push(history),
+                    _ => break,
                 }
             }
-        }
-        let outs = k.ngram_streams(group, plan, &bundles, (&uploaded, &spans), &mut histories);
-        k.put(uploaded);
-        for (row, out) in rows.iter_mut().zip(step!(outs)) {
-            if let Some(spent) = row.bundle.replace(out) {
-                k.put(spent);
+            if histories.len() != if one_stream { 1 } else { rows.len() } {
+                return Err(RuntimeError::ForwardContract);
+            }
+            let mut k = Kernels::<B> {
+                plan: &self.plan,
+                store: &self.weights.device_store,
+                memory: &mut self.device_memory,
+                pool: scratch,
+                op: index,
+                precision: shared_args.precision,
+            };
+            let uploaded = step!(k.upload(Site::Stream, &bytes));
+            let mut bundles = Vec::with_capacity(rows.len());
+            for row in rows.iter() {
+                match row.bundle.as_ref() {
+                    Some(bundle) => bundles.push(bundle),
+                    None => {
+                        k.put(uploaded);
+                        return Err(RuntimeError::ForwardContract);
+                    }
+                }
+            }
+            let at = (&uploaded, spans.as_slice());
+            let outs = k.ngram_together(group, plan, &bundles, at, (one_stream, &mut histories));
+            k.put(uploaded);
+            for (row, out) in rows.iter_mut().zip(step!(outs)) {
+                if let Some(spent) = row.bundle.replace(out) {
+                    k.put(spent);
+                }
             }
         }
         Ok(())
     }
 }
 
+/// Rows of one stream the n-gram embedding takes in one backend call.
+const NGRAM_CHUNK_ROWS: usize = 64;
+
 impl<B: ModelBackend> Kernels<'_, B> {
-    /// `ngram` of one token of each of several streams in one backend call:
-    /// row `n` reads `streams[n]` and the `(offset, bytes)` span `n` of `rows`
-    /// and updates `histories[n]`. Returns each row's new bundle.
-    fn ngram_streams(
+    /// `ngram` of several tokens in one backend call: row `n` reads `streams[n]`
+    /// and the `(offset, bytes)` span `n` of `rows`. With `one_stream` the rows
+    /// are consecutive and update the one history in order, else row `n` updates
+    /// `histories[n]`. Returns each row's new bundle.
+    fn ngram_together(
         &mut self,
         group: WeightGroupId,
         plan: &NgramEmbeddingPlan,
         streams: &[&B::Allocation],
         (rows, spans): (&B::Allocation, &[(u64, u64)]),
-        histories: &mut [&mut B::Allocation],
+        (one_stream, histories): (bool, &mut [&mut B::Allocation]),
     ) -> Result<Vec<B::Allocation>, RuntimeError> {
         let (weights, geometry) = step!(self.ngram_weights(group, plan));
         let features = plan.stream_features();
@@ -141,18 +162,30 @@ impl<B: ModelBackend> Kernels<'_, B> {
             for embedding in &mut embeddings {
                 outs.push(view_mut(Site::Stream, self.op, embedding)?);
             }
-            bk!(
-                self,
-                Site::Stream,
-                self.memory.execute_ngram_embedding_rows(
-                    &sources,
-                    &inputs,
-                    &weights,
-                    geometry,
-                    &mut states,
-                    &mut outs,
-                )
-            );
+            match states.pop() {
+                Some(history) if one_stream => bk!(
+                    self,
+                    Site::Stream,
+                    self.memory.execute_ngram_embedding_chunk(
+                        &sources, &inputs, &weights, geometry, history, &mut outs,
+                    )
+                ),
+                last => {
+                    states.extend(last);
+                    bk!(
+                        self,
+                        Site::Stream,
+                        self.memory.execute_ngram_embedding_rows(
+                            &sources,
+                            &inputs,
+                            &weights,
+                            geometry,
+                            &mut states,
+                            &mut outs,
+                        )
+                    )
+                }
+            }
             Ok(())
         });
         if let Err(error) = run {

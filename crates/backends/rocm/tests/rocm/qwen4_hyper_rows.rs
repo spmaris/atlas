@@ -189,3 +189,88 @@ fn rocm_int8_hyper_mix_rows_around_the_paired_down_rows_equal_one_mix_per_bundle
         }
     }
 }
+
+/// Int8 parallel mixes of many four-stream bundles take launches of up to 64 bundles: counts on either side of
+/// their smallest and largest sizes equal one mix per bundle.
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_int8_hyper_mix_chunks_equal_one_mix_per_bundle() {
+    let mut gpu = open_gpu();
+    gpu.set_summation(Summation::Parallel);
+    for (shape, counts) in [
+        ((4, 2048, 256), &[1, 2, 3, 4, 16, 37, 64, 65, 512][..]),
+        ((4, 256, 24), &[5, 37, 67][..]),
+    ] {
+        for &bundles in counts {
+            for inject in [true, false] {
+                for dtype in [StoredDType::Bf16, StoredDType::F32] {
+                    let (got, want) = both(&mut gpu, shape, bundles, inject, dtype, true);
+                    assert_eq!(got.len(), want.len());
+                    for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+                        assert_eq!(
+                            g.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                            w.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                            "{shape:?} x{bundles} inject {inject} {dtype:?} [{k}]"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The combine of several bundles in one call, on either side of its launch size, equals one call per bundle.
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_hyper_combine_rows_equal_one_combine_per_bundle() {
+    let mut b = open_gpu();
+    let (streams, hidden) = (4_u64, 2048_u64);
+    let width = streams * hidden;
+    let g = ok(LowRankHyperGeometry::new(
+        streams,
+        hidden,
+        256,
+        1e-6,
+        ActivationPrecision::Bf16,
+        StoredDType::Bf16,
+    ));
+    for rows in [1, 2, 3, 16, 37, 64, 65, 512] {
+        let parts: Vec<_> = (0..rows)
+            .map(|n| {
+                [
+                    upload(&mut b, &f32_bytes(&lcg(10 + n, width as usize, 2.0))),
+                    upload(&mut b, &f32_bytes(&lcg(1000 + n, hidden as usize, 2.0))),
+                    upload(&mut b, &f32_bytes(&lcg(2000 + n, streams as usize, 1.0))),
+                ]
+            })
+            .collect();
+        let mut together: Vec<_> = (0..rows).map(|_| zeros(&mut b, width * 4)).collect();
+        {
+            let xs: Vec<_> = parts.iter().map(|p| view(&p[0], width * 4)).collect();
+            let blocks: Vec<_> = parts.iter().map(|p| view(&p[1], hidden * 4)).collect();
+            let injects: Vec<_> = parts.iter().map(|p| view(&p[2], streams * 4)).collect();
+            let mut outs: Vec<_> = together
+                .iter_mut()
+                .map(|out| view_mut(out, width * 4))
+                .collect();
+            ok(b.execute_low_rank_hyper_combine_rows(&xs, &blocks, &injects, g, &mut outs));
+        }
+        for (n, (part, out)) in parts.iter().zip(&together).enumerate() {
+            let mut one = zeros(&mut b, width * 4);
+            ok(b.execute_low_rank_hyper_combine(
+                view(&part[0], width * 4),
+                view(&part[1], hidden * 4),
+                view(&part[2], streams * 4),
+                g,
+                view_mut(&mut one, width * 4),
+            ));
+            let got = read_f32(&mut b, out, width as usize);
+            let want = read_f32(&mut b, &one, width as usize);
+            assert_eq!(
+                got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "combine x{rows} [{n}]"
+            );
+        }
+    }
+}

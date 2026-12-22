@@ -196,6 +196,45 @@ pub trait NgramEmbeddingExecutionBackend: DeviceMemoryBackend {
         }
         Ok(())
     }
+
+    /// `execute_ngram_embedding` of consecutive tokens of one sequence: token `n`
+    /// reads `streams[n]` and `rows[n]` and writes `outputs[n]`, and every token
+    /// updates the one `history` in order; the default makes one call per token.
+    fn execute_ngram_embedding_chunk(
+        &mut self,
+        streams: &[DeviceAllocationView<'_, Self::Allocation>],
+        rows: &[DeviceAllocationView<'_, Self::Allocation>],
+        weights: &NgramEmbeddingWeights<'_, Self::Allocation>,
+        geometry: NgramEmbeddingGeometry,
+        mut history: DeviceAllocationViewMut<'_, Self::Allocation>,
+        outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        let count = streams.len();
+        if count == 0 || rows.len() != count || outputs.len() != count {
+            return Err(invalid(PRIMITIVE, NumericalGeometryFailure::SegmentCount));
+        }
+        for ((bundle, row), output) in streams.iter().zip(rows).zip(outputs.iter_mut()) {
+            let one = NgramEmbeddingWeights {
+                key: weights.key.reborrow(),
+                key_scale: weights.key_scale.as_ref().map(|scale| scale.reborrow()),
+                value: weights.value.reborrow(),
+                value_scale: weights.value_scale.as_ref().map(|scale| scale.reborrow()),
+                norm_key: weights.norm_key.reborrow(),
+                norm_query: weights.norm_query.reborrow(),
+                norm_conv: weights.norm_conv.reborrow(),
+                conv: weights.conv.reborrow(),
+            };
+            self.execute_ngram_embedding(
+                bundle.reborrow(),
+                row.reborrow(),
+                one,
+                geometry,
+                history.reborrow(),
+                output.reborrow(),
+            )?;
+        }
+        Ok(())
+    }
 }
 
 pub fn validate_ngram_embedding<A: DeviceAllocation>(

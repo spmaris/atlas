@@ -1,7 +1,12 @@
-use atlas_backend::{DeviceAllocationView, ModelBackend, Qwen4IndexerGeometry, Qwen4IndexerKeys};
+use atlas_backend::{
+    DeviceAllocationView, DeviceAllocationViewMut, ModelBackend, Qwen4IndexerGeometry,
+    Qwen4IndexerKeys,
+};
 use atlas_core::{GroupedAttentionPlan, TensorRole, WeightGroupId};
 
+use super::attention_rows::StreamCache;
 use super::kernels::{Kernels, Site, bk, step, undo, undo_bk, view, view_mut};
+use super::lifecycle::need;
 use crate::RuntimeError;
 
 pub(super) struct Selected<A> {
@@ -9,6 +14,15 @@ pub(super) struct Selected<A> {
     pub(super) count: u64,
     pub(super) ratio: u64,
     pub(super) tail_start: u64,
+}
+
+/// The group lists of consecutive tokens of one sequence, one buffer: row `r`'s
+/// `(count, tail_start)` of `lists` starts `r * stride` groups in.
+pub(super) struct SelectedSequence<A> {
+    pub(super) groups: A,
+    pub(super) stride: u64,
+    pub(super) ratio: u64,
+    pub(super) lists: Vec<(u64, u64)>,
 }
 
 /// Top `count` groups, ties to the lower index (NaN compares equal), ascending: the oracle's rule.
@@ -24,6 +38,134 @@ fn select_groups(scores: &[f32], count: usize) -> Vec<usize> {
 }
 
 impl<B: ModelBackend> Kernels<'_, B> {
+    /// The group lists of tokens of one sequence at consecutive positions from
+    /// `cache.position`, all of whose keys are appended and whose indexer
+    /// projections (queries, then key) end their `pres`. The rows past the budget
+    /// are scored in one launch and read back once; the rows before them take every
+    /// complete group. A row only sees the groups complete at its own position.
+    pub(super) fn select_sequence(
+        &mut self,
+        group: WeightGroupId,
+        plan: GroupedAttentionPlan,
+        pres: &[Vec<B::Allocation>],
+        cache: &mut StreamCache<'_, B::Allocation>,
+        capacity: u64,
+    ) -> Result<SelectedSequence<B::Allocation>, RuntimeError> {
+        let ix = need(plan.indexer())?;
+        let ratio = u64::from(ix.ratio);
+        let budget = u64::from(ix.group_budget());
+        let first = cache.position;
+        let rows = pres.len() as u64;
+        let complete = |row: u64| (first + row + 1) / ratio;
+        // Positions rise, so the rows past the budget are the last ones.
+        let unlimited = (0..rows).take_while(|r| complete(*r) <= budget).count() as u64;
+        // The groups up to the last row's, one row of scores apart.
+        let (geometry, _) = self.indexer_state(group, plan, first + rows)?;
+        let stride = geometry.groups();
+        let [_, pooled, ..] = &mut *cache.index else {
+            return Err(RuntimeError::ForwardContract);
+        };
+        let mut host = step!(self.host_f32(((rows - unlimited) * stride) as usize));
+        // Sized by the capacity so that the pool sees one length per row count.
+        let mut scores = step!(self.take(Site::Attention, rows * ix.groups(capacity) * 4));
+        let scored = self.score_sequence(
+            group,
+            (geometry, first + unlimited),
+            &pres[unlimited as usize..],
+            pooled,
+            &mut scores,
+            &mut host,
+        );
+        self.put(scores);
+        scored?;
+        // Every list takes a whole budget, so the upload length is one per row count.
+        let mut bytes = vec![0_u8; (rows * budget * 4) as usize];
+        let mut lists = Vec::with_capacity(pres.len());
+        let mut scored = host.chunks(stride as usize);
+        for (row, list) in (0..rows).zip(bytes.chunks_mut((budget * 4) as usize)) {
+            let groups = complete(row) as usize;
+            let chosen = match row < unlimited {
+                true => (0..groups).collect(),
+                false => {
+                    let scores = need(scored.next().and_then(|s| s.get(..groups)))?;
+                    select_groups(scores, budget as usize)
+                }
+            };
+            for (slot, g) in list.chunks_mut(4).zip(&chosen) {
+                slot.copy_from_slice(&(*g as u32).to_le_bytes());
+            }
+            lists.push((chosen.len() as u64, complete(row) * ratio));
+        }
+        let groups = step!(self.upload(Site::Attention, &bytes));
+        Ok(SelectedSequence {
+            groups,
+            stride: budget,
+            ratio,
+            lists,
+        })
+    }
+
+    /// The group scores of the queries of `pres`, at positions from `first`, into
+    /// `scores` and `host`, after one device wait.
+    fn score_sequence(
+        &mut self,
+        group: WeightGroupId,
+        (geometry, first): (Qwen4IndexerGeometry, u64),
+        pres: &[Vec<B::Allocation>],
+        pooled: &mut B::Allocation,
+        scores: &mut B::Allocation,
+        host: &mut [f32],
+    ) -> Result<(), RuntimeError> {
+        let query_norm = self.weight(group, TensorRole::IndexerQueryNormalization)?;
+        let width = geometry.heads() * geometry.head_dim() * 4;
+        let mut queries = Vec::with_capacity(pres.len());
+        for pre in pres {
+            let [_, _, _, projected] = pre.as_slice() else {
+                return Err(RuntimeError::ForwardContract);
+            };
+            queries.push(bk!(
+                self,
+                Site::Attention,
+                DeviceAllocationView::new(projected, 0, width)
+            ));
+        }
+        let pooled = bk!(
+            self,
+            Site::Attention,
+            DeviceAllocationView::new(&*pooled, 0, geometry.groups() * geometry.head_dim() * 4)
+        );
+        let bytes = host.len() as u64 * 4;
+        let target = bk!(
+            self,
+            Site::Attention,
+            DeviceAllocationViewMut::new(&mut *scores, 0, bytes)
+        );
+        bk!(
+            self,
+            Site::Attention,
+            self.memory.execute_qwen4_indexer_score_sequence(
+                &queries,
+                &query_norm.view,
+                geometry,
+                first,
+                &pooled,
+                target
+            )
+        );
+        bk!(self, Site::Attention, self.memory.wait());
+        let read = bk!(
+            self,
+            Site::Attention,
+            DeviceAllocationView::new(&*scores, 0, bytes)
+        );
+        bk!(
+            self,
+            Site::Attention,
+            self.memory.read_f32_slice(read, host)
+        );
+        Ok(())
+    }
+
     pub(super) fn index_keys(
         &mut self,
         group: WeightGroupId,

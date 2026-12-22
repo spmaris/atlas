@@ -171,6 +171,7 @@ __global__ void mix_up(const float* __restrict__ hn, const float* __restrict__ b
 
 #include "atlas_qwen4_hyper_parallel.inc"
 #include "atlas_qwen4_hyper_plain.inc"
+#include "atlas_qwen4_hyper_chunk.inc"
 
 // `count` > 1 bundles share each launch through `rows` (grid row y serves bundle y); the vector path only.
 // Int8 down and up matrices (`down_scales` given) always take the parallel order; the norm and inject stay plain.
@@ -281,6 +282,37 @@ static int32_t mix_rows_impl(
     const float* up_scale_values = int8 ? atlas_input_at(up_scales, up_scales_offset) : nullptr;
     const bool seq_vector = (int8 || atlas_q4_vector_rows(down_bytes, width, element)) &&
                             (inject_bytes == nullptr || atlas_q4_vector_rows(inject_bytes, width, element));
+    if (parallel != 0u && int8 && combine == nullptr &&
+        mix_chunk_taken(used, streams, hidden, rank, down_bytes, up_bytes)) {
+        const uint32_t most = used < kMixChunkRows ? used : kMixChunkRows;
+        if (width + rank > scratch_bytes / 4u / most) return atlas_q4_invalid();
+        // Every bundle is checked before the first launch.
+        for (uint32_t n = 0; n < used; ++n) {
+            if (!atlas_q4_valid_span(streams_data[n], streams_offsets[n], width, 4u) ||
+                !atlas_q4_valid_span(mixed[n], mixed_offsets[n], hidden, 4u) ||
+                (inject_outputs != nullptr &&
+                 !atlas_q4_valid_span(inject_outputs[n], inject_output_offsets[n], streams, 4u))) {
+                return atlas_q4_invalid();
+            }
+        }
+        for (uint32_t start = 0; start < used; start += kMixChunkRows) {
+            const uint32_t count = used - start < kMixChunkRows ? used - start : kMixChunkRows;
+            MixChunk table = {};
+            for (uint32_t r = 0; r < count; ++r) {
+                const uint32_t n = start + r;
+                table.x[r] = atlas_input_at(streams_data[n], streams_offsets[n]);
+                table.inject[r] = inject_outputs != nullptr
+                                      ? atlas_output_at(inject_outputs[n], inject_output_offsets[n])
+                                      : nullptr;
+                table.mixed[r] = atlas_output_at(mixed[n], mixed_offsets[n]);
+            }
+            const int32_t status = launch_mix_chunk(table, count, norm_bytes, down_bytes, down_scale_values, up_bytes,
+                                                    up_scale_values, inject_bytes, hidden, rank, epsilon, dtype,
+                                                    bf16_rounding, static_cast<float*>(scratch));
+            if (status != 0) return status;
+        }
+        return 0;
+    }
     for (uint32_t start = 0; start < used; start += static_cast<uint32_t>(rows_at_once)) {
         const uint32_t count = used - start < rows_at_once ? used - start : static_cast<uint32_t>(rows_at_once);
         MixRows rows = {};
@@ -435,7 +467,7 @@ extern "C" int32_t atlas_hip_low_rank_hyper_combine_mix_v1(
 }
 
 namespace {
-constexpr uint32_t kCombineRowsMax = 32u;
+constexpr uint32_t kCombineRowsMax = 64u;
 
 struct CombineRows {
     const float* x[kCombineRowsMax];

@@ -11,6 +11,33 @@ use atlas_core::ActivationPrecision;
 /// Most experts one fused call accepts.
 pub const MAX_PACKED_ROUTED_EXPERTS: usize = 16;
 
+/// Rows from which `execute_routed_experts_rows` is worth giving its large
+/// scratch.
+pub const LARGE_ROUTED_ROWS: usize = 64;
+/// Most rows `execute_routed_experts_rows` takes that scratch with.
+pub const MAX_LARGE_ROUTED_ROWS: usize = 512;
+
+/// Bytes of the large scratch of `execute_routed_experts_rows` for `top_k`
+/// experts of width `hidden`, whatever the row count: per slot one output
+/// contribution and three words of grouping, per row three device pointers.
+#[must_use]
+pub const fn large_routed_scratch_bytes(top_k: usize, hidden: u64) -> Option<u64> {
+    let rows = MAX_LARGE_ROUTED_ROWS as u64;
+    let Some(slot) = hidden.checked_mul(4) else {
+        return None;
+    };
+    let Some(slot) = slot.checked_add(12) else {
+        return None;
+    };
+    let Some(slots) = rows.checked_mul(top_k as u64) else {
+        return None;
+    };
+    let Some(bytes) = slots.checked_mul(slot) else {
+        return None;
+    };
+    bytes.checked_add(rows * 24 + 64)
+}
+
 /// The three stored members of one packed `[rows, cols]` matrix: E2M1 codes
 /// (`rows * cols / 2` bytes), E4M3 block scales (`rows * cols / 16` bytes) and
 /// the F32 tensor scale (4 bytes), exactly as `BlockScaledE2m1LinearBackend`
@@ -138,7 +165,9 @@ pub trait PackedRoutedExpertsBackend: DeviceMemoryBackend {
     /// `execute_packed_routed_experts_rows` on those experts in ascending id
     /// order. `selection` is scratch for `inputs.len() * top_k` expert ids
     /// and as many weights; `activations[n]` takes `top_k * intermediate`
-    /// F32 values.
+    /// F32 values. With `scratch`, `large_routed_scratch_bytes` long and at
+    /// most `MAX_LARGE_ROUTED_ROWS` rows, the backend may run the experts
+    /// grouped by expert across the rows, with the same bits.
     #[allow(
         clippy::too_many_arguments,
         reason = "the operation is the explicit geometry plus its operand views"
@@ -155,6 +184,7 @@ pub trait PackedRoutedExpertsBackend: DeviceMemoryBackend {
         selection: DeviceAllocationViewMut<'_, Self::Allocation>,
         activations: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
         outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+        scratch: Option<DeviceAllocationViewMut<'_, Self::Allocation>>,
     ) -> Result<(), BackendError> {
         let _ = (
             logits,
@@ -167,6 +197,7 @@ pub trait PackedRoutedExpertsBackend: DeviceMemoryBackend {
             selection,
             activations,
             outputs,
+            scratch,
         );
         Err(BackendError::UnsupportedPrimitive {
             primitive: PRIMITIVE,

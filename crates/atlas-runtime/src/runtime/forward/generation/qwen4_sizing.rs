@@ -1,3 +1,4 @@
+use atlas_backend::{LARGE_ROUTED_ROWS, large_routed_scratch_bytes};
 use atlas_core::{AttentionPlan, ModelPlan, Operation};
 
 use super::{generation_kv_bytes, plan_is_qwen4_kind};
@@ -102,7 +103,7 @@ pub(super) fn qwen4_context_limit(plan: &ModelPlan) -> Option<u64> {
 }
 
 /// Prompt rows walked through the plan together unless the runtime is told otherwise.
-pub const PROMPT_CHUNK_ROWS: u64 = 16;
+pub const PROMPT_CHUNK_ROWS: u64 = 256;
 
 /// Device bytes `streams` Qwen4 sequences of `rows` rows hold together with
 /// prompt chunks of `chunk` rows: each its own state, and one pool for the rows
@@ -185,6 +186,23 @@ pub(super) fn qwen4_state_bytes_with(
         )
         .max()
         .unwrap_or(0);
+    // A chunk past the indexer budget also holds, per row, the whole indexer
+    // projection, the group scores and the group list.
+    let selection = plan
+        .operations()
+        .iter()
+        .filter_map(|operation| match operation.attention() {
+            Some(AttentionPlan::Grouped(attention)) => attention.indexer(),
+            _ => None,
+        })
+        .filter(|indexer| indexer.groups(rows) > u64::from(indexer.group_budget()))
+        .map(|indexer| {
+            (u64::from(indexer.heads) + 1) * u64::from(indexer.head_dim)
+                + indexer.groups(rows)
+                + u64::from(indexer.group_budget())
+        })
+        .max()
+        .unwrap_or(0);
     let mut total = match plan
         .operations()
         .iter()
@@ -195,11 +213,15 @@ pub(super) fn qwen4_state_bytes_with(
             .checked_mul(3)
             .and_then(|features| mix.hidden().checked_mul(8)?.checked_add(features))
             .and_then(|elements| elements.checked_add(mixer))
+            .and_then(|elements| elements.checked_add(selection))
             .and_then(|elements| elements.checked_mul(4))
             .and_then(|row| row.checked_mul(chunk.min(rows).saturating_sub(1)))
             .ok_or_else(overflow)?,
         None => 0,
     };
+    total = total
+        .checked_add(large_experts_bytes(plan, chunk)?)
+        .ok_or_else(overflow)?;
     for operation in covered(plan, draft) {
         let bytes = if let Some(mix) = operation.token_mix() {
             mix.conv_history_elements()
@@ -227,4 +249,28 @@ pub(super) fn qwen4_state_bytes_with(
         };
     }
     Ok(total)
+}
+
+/// Device bytes of the grouped routed experts' scratch, which the pool keeps
+/// once prompt chunks of `chunk` rows are large enough to use it.
+fn large_experts_bytes(plan: &ModelPlan, chunk: u64) -> Result<u64, GenerationError> {
+    let hidden = plan
+        .operations()
+        .iter()
+        .find_map(|operation| operation.low_rank_hyper_connection())
+        .map(|mix| mix.hidden());
+    let top_k = plan
+        .operations()
+        .iter()
+        .filter_map(|operation| operation.routed_weight_groups())
+        .map(|routed| routed.max_active())
+        .max();
+    match (hidden, top_k) {
+        (Some(hidden), Some(top_k)) if chunk >= LARGE_ROUTED_ROWS as u64 => {
+            large_routed_scratch_bytes(top_k, hidden).ok_or(GenerationError::AccountingOverflow {
+                quantity: "Qwen4 expert scratch bytes",
+            })
+        }
+        _ => Ok(0),
+    }
 }

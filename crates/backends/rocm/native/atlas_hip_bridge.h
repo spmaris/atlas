@@ -91,8 +91,10 @@ typedef struct AtlasHipPackedExpertV1 {
 int32_t atlas_hip_packed_routed_experts_v1(const void* input, uint64_t input_offset, const AtlasHipPackedExpertV1* experts, const float* weights, uint32_t expert_count, uint64_t hidden, uint64_t intermediate, uint32_t bf16_rounding, void* activation, uint64_t activation_offset, void* output, uint64_t output_offset);
 int32_t atlas_hip_packed_routed_experts_rows_v1(const void* const* inputs, const uint64_t* input_offsets, const AtlasHipPackedExpertV1* experts, const float* weights, const uint32_t* counts, uint32_t rows, uint64_t hidden, uint64_t intermediate, uint32_t bf16_rounding, void* const* activations, const uint64_t* activation_offsets, void* const* outputs, const uint64_t* output_offsets);
 int32_t atlas_hip_qwen4_expert_table_v1(const AtlasHipPackedExpertV1* experts, uint32_t count, uint64_t hidden, uint64_t intermediate, uint32_t top_k, void* table, uint64_t table_offset, uint64_t table_bytes, uint32_t* flags);
-int32_t atlas_hip_qwen4_routed_experts_rows_v1(const void* logits, uint64_t logits_offset, uint32_t candidates, uint32_t top_k, const void* table, uint64_t table_offset, uint32_t flags, void* selection, uint64_t selection_offset, const void* const* inputs, const uint64_t* input_offsets, uint32_t rows, uint64_t hidden, uint64_t intermediate, uint32_t bf16_rounding, void* const* activations, const uint64_t* activation_offsets, void* const* outputs, const uint64_t* output_offsets);
-/* The operands of `atlas_hip_qwen4_routed_experts_rows_v1`, field for argument. */
+/* Calls of the entry below that ran the large kernels. */
+uint64_t atlas_hip_qwen4_large_experts_engaged_v1(void);
+int32_t atlas_hip_qwen4_routed_experts_rows_v1(const void* logits, uint64_t logits_offset, uint32_t candidates, uint32_t top_k, const void* table, uint64_t table_offset, uint32_t flags, void* selection, uint64_t selection_offset, const void* const* inputs, const uint64_t* input_offsets, uint32_t rows, uint64_t hidden, uint64_t intermediate, uint32_t bf16_rounding, void* const* activations, const uint64_t* activation_offsets, void* const* outputs, const uint64_t* output_offsets, void* scratch, uint64_t scratch_offset);
+/* The operands of `atlas_hip_qwen4_routed_experts_rows_v1` but its large scratch, field for argument. */
 typedef struct AtlasHipRoutedRowsV1 {
     const void* logits;
     uint64_t logits_offset;

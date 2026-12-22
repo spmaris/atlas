@@ -26,6 +26,7 @@ mod packed_routed_experts;
 mod prefix_attention;
 mod quantization;
 mod qwen4;
+mod qwen4_chunk;
 mod qwen4_int8;
 mod qwen4_int8_oracle;
 mod qwen4_parallel;

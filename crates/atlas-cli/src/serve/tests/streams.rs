@@ -169,11 +169,24 @@ fn reading_slots_join_only_when_they_outnumber_the_decoding_ones() {
     use crate::serve::streams::{MEASURED_JOIN, joins};
     assert!(!joins(1, 0, MEASURED_JOIN));
     assert!(!joins(8, 0, MEASURED_JOIN));
-    assert!(joins(16, 0, MEASURED_JOIN));
+    assert!(!joins(16, 0, MEASURED_JOIN));
     assert!(!joins(12, 1, MEASURED_JOIN));
     assert!(joins(13, 1, MEASURED_JOIN));
     assert!(!joins(1, 0, (0, 0)));
+    assert!(!joins(2, 0, (0, 0)));
     assert!(joins(1, 1, (0, 0)));
+}
+
+#[test]
+fn a_read_beside_a_decoding_slot_takes_the_shared_chunk() {
+    use crate::serve::streams::{SHARED_PROMPT_CHUNK_ROWS, read_rows};
+    let shared = usize::try_from(SHARED_PROMPT_CHUNK_ROWS).unwrap_or(0);
+    assert_eq!(read_rows(false, 256), 256);
+    assert_eq!(read_rows(true, 256), shared);
+    assert_eq!(read_rows(false, 4), 4);
+    assert_eq!(read_rows(true, 4), 4);
+    assert_eq!(read_rows(false, 0), 1);
+    assert_eq!(read_rows(true, 0), 1);
 }
 
 #[test]

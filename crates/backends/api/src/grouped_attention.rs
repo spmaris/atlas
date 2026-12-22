@@ -356,6 +356,46 @@ pub trait GroupedAttentionExecutionBackend: DeviceMemoryBackend {
         Ok(())
     }
 
+    /// `execute_qwen4_indexer_score` of the queries of one sequence at positions
+    /// `first, first + 1, ...` against its one pooled keys: row `r` writes its complete
+    /// groups to the start of row `r` of `scores`, rows `geometry.groups()` apart.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the operation is the explicit geometry plus its operand views"
+    )]
+    fn execute_qwen4_indexer_score_sequence(
+        &mut self,
+        queries: &[DeviceAllocationView<'_, Self::Allocation>],
+        norm: &DeviceAllocationView<'_, Self::Allocation>,
+        geometry: crate::Qwen4IndexerGeometry,
+        first: u64,
+        pooled: &DeviceAllocationView<'_, Self::Allocation>,
+        scores: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        crate::qwen4_indexer::score_sequence(self, queries, norm, geometry, first, pooled, scores)
+    }
+
+    /// `execute_grouped_attention_selected` of the tokens of one sequence at positions
+    /// `first, first + 1, ...` against its one cache, row `r` with `selections[r]`, in
+    /// row order.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the operation is the explicit geometry plus its operand views"
+    )]
+    fn execute_grouped_attention_selected_sequence(
+        &mut self,
+        norms: &GroupedAttentionNorms<'_, Self::Allocation>,
+        geometry: GroupedAttentionGeometry,
+        first: u64,
+        rows: &mut [GroupedAttentionSequenceRow<'_, Self::Allocation>],
+        selections: &[crate::GroupedAttentionSelection<'_, Self::Allocation>],
+        cache: GroupedAttentionCache<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        crate::qwen4_indexer::attend_selected_sequence(
+            self, norms, geometry, first, rows, selections, cache,
+        )
+    }
+
     /// Pool: in-order F32 sum, `/ ratio`, rounded; `(1 + w)` RMS norm (sequential sum); RoPE.
     fn execute_qwen4_indexer_append(
         &mut self,

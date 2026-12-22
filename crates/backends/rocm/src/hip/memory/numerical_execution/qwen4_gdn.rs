@@ -1,6 +1,10 @@
 use super::*;
 use atlas_backend::implementer::qwen4::validate_gated_delta_net;
 
+/// As the kernels' `kGdnChunkMin` and `kGdnChunkRows`.
+const GDN_CHUNK_MIN: u32 = 4;
+const GDN_CHUNK_ROWS: u32 = 512;
+
 impl GatedDeltaNetExecutionBackend for RocmDeviceMemory {
     fn execute_gated_delta_net(
         &mut self,
@@ -309,54 +313,106 @@ impl RocmDeviceMemory {
         );
         bind_device(self.ordinal)?;
         let query_scale = (g.key_dim() as f64).powf(-0.5) as f32;
+        // Consecutive tokens without snapshots take stages that need their own scratch.
+        let chunk = if snapshots.is_empty() && used >= GDN_CHUNK_MIN {
+            let per_row = 2 * (g.key_width() + g.value_width() + g.value_heads()) * 4;
+            Some(self.scratch(per_row * u64::from(used.min(GDN_CHUNK_ROWS)))?)
+        } else {
+            None
+        };
         // SAFETY: every row is validated as the one-token call validates it, so each
         // activation, parameter, state, snapshot and output span is on the bound
         // device; the outputs, the state and the snapshots are unique exclusive
-        // borrows and the pointer and offset vectors outlive the call.
+        // borrows and the pointer and offset vectors outlive the call. The scratch
+        // is the backend's own allocation.
         let value = unsafe {
-            ffi::atlas_hip_gated_delta_net_rows_snap_v1(
-                reads[0].as_ptr(),
-                read_offsets[0].as_ptr(),
-                reads[1].as_ptr(),
-                read_offsets[1].as_ptr(),
-                reads[2].as_ptr(),
-                read_offsets[2].as_ptr(),
-                reads[3].as_ptr(),
-                read_offsets[3].as_ptr(),
-                parameters.0,
-                weights.conv.offset(),
-                parameters.1,
-                weights.a_log.offset(),
-                parameters.2,
-                weights.dt_bias.offset(),
-                parameters.3,
-                weights.norm.offset(),
-                g.key_heads(),
-                g.value_heads(),
-                g.key_dim(),
-                g.value_dim(),
-                g.conv_kernel(),
-                g.l2_epsilon(),
-                g.norm_epsilon(),
-                query_scale,
-                if g.weight_dtype() == StoredDType::F32 {
-                    1
-                } else {
-                    2
-                },
-                u32::from(numerical::rounds_to_bf16(g.precision())),
-                targets.0,
-                conv_offset,
-                targets.1,
-                recurrent_offset,
-                outs.as_ptr(),
-                out_offsets.as_ptr(),
-                pointers(&snaps[0]),
-                offsets(&snap_offsets[0]),
-                pointers(&snaps[1]),
-                offsets(&snap_offsets[1]),
-                used,
-            )
+            if let Some((scratch, scratch_bytes)) = chunk {
+                ffi::atlas_hip_gated_delta_net_chunk_v1(
+                    reads[0].as_ptr(),
+                    read_offsets[0].as_ptr(),
+                    reads[1].as_ptr(),
+                    read_offsets[1].as_ptr(),
+                    reads[2].as_ptr(),
+                    read_offsets[2].as_ptr(),
+                    reads[3].as_ptr(),
+                    read_offsets[3].as_ptr(),
+                    parameters.0,
+                    weights.conv.offset(),
+                    parameters.1,
+                    weights.a_log.offset(),
+                    parameters.2,
+                    weights.dt_bias.offset(),
+                    parameters.3,
+                    weights.norm.offset(),
+                    g.key_heads(),
+                    g.value_heads(),
+                    g.key_dim(),
+                    g.value_dim(),
+                    g.conv_kernel(),
+                    g.l2_epsilon(),
+                    g.norm_epsilon(),
+                    query_scale,
+                    if g.weight_dtype() == StoredDType::F32 {
+                        1
+                    } else {
+                        2
+                    },
+                    u32::from(numerical::rounds_to_bf16(g.precision())),
+                    targets.0,
+                    conv_offset,
+                    targets.1,
+                    recurrent_offset,
+                    outs.as_ptr(),
+                    out_offsets.as_ptr(),
+                    used,
+                    scratch,
+                    scratch_bytes,
+                )
+            } else {
+                ffi::atlas_hip_gated_delta_net_rows_snap_v1(
+                    reads[0].as_ptr(),
+                    read_offsets[0].as_ptr(),
+                    reads[1].as_ptr(),
+                    read_offsets[1].as_ptr(),
+                    reads[2].as_ptr(),
+                    read_offsets[2].as_ptr(),
+                    reads[3].as_ptr(),
+                    read_offsets[3].as_ptr(),
+                    parameters.0,
+                    weights.conv.offset(),
+                    parameters.1,
+                    weights.a_log.offset(),
+                    parameters.2,
+                    weights.dt_bias.offset(),
+                    parameters.3,
+                    weights.norm.offset(),
+                    g.key_heads(),
+                    g.value_heads(),
+                    g.key_dim(),
+                    g.value_dim(),
+                    g.conv_kernel(),
+                    g.l2_epsilon(),
+                    g.norm_epsilon(),
+                    query_scale,
+                    if g.weight_dtype() == StoredDType::F32 {
+                        1
+                    } else {
+                        2
+                    },
+                    u32::from(numerical::rounds_to_bf16(g.precision())),
+                    targets.0,
+                    conv_offset,
+                    targets.1,
+                    recurrent_offset,
+                    outs.as_ptr(),
+                    out_offsets.as_ptr(),
+                    pointers(&snaps[0]),
+                    offsets(&snap_offsets[0]),
+                    pointers(&snaps[1]),
+                    offsets(&snap_offsets[1]),
+                    used,
+                )
+            }
         };
         status(Primitive::GatedDeltaNet, Stage::Execute, value)
     }

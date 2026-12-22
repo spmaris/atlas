@@ -131,3 +131,20 @@ fn rocm_chunked_prompts_with_reuse_landing_mid_chunk_equal_token_by_token() {
         assert_eq!(check(&make, 30, 6, &turns), [0, 35, 39, 0]);
     }
 }
+
+#[test]
+#[ignore = "needs ROCm"]
+fn rocm_chunked_attention_past_the_budget_feeds_the_later_layers_as_token_by_token() {
+    // Attention before the recurrent layers, so a chunk row's result reaches the state.
+    let directory = ok(tempfile::tempdir());
+    let mut json = tiny_config_json();
+    json["text_config"]["layer_types"] = serde_json::json!([
+        "full_attention",
+        "linear_attention",
+        "linear_attention",
+        "full_attention"
+    ]);
+    ok(write_qwen4_checkpoint(directory.path(), &json));
+    let make = || runtime(directory.path(), Summation::Sequential);
+    check_chunks(&make, 40, 4, &[1, 2, 3, 8, 64]);
+}

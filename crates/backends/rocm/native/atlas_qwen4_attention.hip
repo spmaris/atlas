@@ -55,6 +55,8 @@ __device__ inline uint64_t key_row(const KeyMap& map, uint64_t i) {
 
 // Context lengths up to this keep every score in LDS, so each is computed once instead of three times.
 constexpr uint64_t kAttendCached = 4096u;
+// Cached value loads issued together; 8 and 16 measured slower, 64 no faster.
+constexpr uint32_t kValueBatch = 32u;
 
 // `head_norm`'s inverse RMS of `x`: the plain index-order sum of squares.
 __device__ inline float norm_inverse(const float* x, uint64_t head_dim, float epsilon) {
@@ -152,24 +154,41 @@ __device__ inline void attend_body(const float* gated_query, const float* key, c
         values[row * stride + kh * head_dim + t] = value[kh * head_dim + t];
     }
     const bool wide = head_dim % 4u == 0u && (reinterpret_cast<uintptr_t>(keys) & 15u) == 0u;
-    const auto score = [&](uint64_t i) {
-        const uint64_t r = key_row<kSelected>(map, i);
+    const auto score_row = [&](uint64_t r) {
         if (r == row) return wide ? score_row4(k, q, head_dim, scale, bf16) : score_at(k, 0u, 1u, 0u, head_dim, q, scale, bf16);
         return wide ? score_row4(keys + r * stride + kh * head_dim, q, head_dim, scale, bf16)
                     : score_at(keys, r, kv_heads, kh, head_dim, q, scale, bf16);
     };
-    const auto value_at = [&](uint64_t i) {
-        const uint64_t r = key_row<kSelected>(map, i);
+    const auto score = [&](uint64_t i) { return score_row(key_row<kSelected>(map, i)); };
+    const auto value_of = [&](uint64_t r) {
         return r == row ? value[kh * head_dim + t] : values[r * stride + kh * head_dim + t];
     };
+    const auto value_at = [&](uint64_t i) { return value_of(key_row<kSelected>(map, i)); };
     float accumulator = 0.0f;
     if (length <= kAttendCached) {
-        __shared__ float cached[kAttendCached];
-        for (uint64_t i = t; i < length; i += atlas_q4_threads) cached[i] = score(i);
+        // The selected map costs a division and a load of `groups`, so each position's row is resolved once.
+        __shared__ uint32_t resolved[kSelected ? kAttendCached : 1u];
+        if constexpr (kSelected) {
+            for (uint32_t i = t; i < length; i += atlas_q4_threads) {
+                resolved[i] = static_cast<uint32_t>(key_row<kSelected>(map, i));
+            }
+            __syncthreads();
+        }
+        const auto cached_row = [&](uint64_t i) -> uint64_t {
+            if constexpr (kSelected) return resolved[i];
+            return i;
+        };
+        __shared__ alignas(16) float cached[kAttendCached];
+        for (uint64_t i = t; i < length; i += atlas_q4_threads) cached[i] = score_row(cached_row(i));
+        __syncthreads();
+        // A maximum may be taken in any order: every thread reduces its own positions first.
+        float largest = -INFINITY;
+        for (uint64_t i = t; i < length; i += atlas_q4_threads) largest = fmaxf(largest, cached[i]);
+        chunk[t] = largest;
         __syncthreads();
         if (t == 0u) {
             float m = -INFINITY;
-            for (uint64_t i = 0; i < length; ++i) m = fmaxf(m, cached[i]);
+            for (uint32_t j = 0; j < atlas_q4_threads; ++j) m = fmaxf(m, chunk[j]);
             shared_max = m;
         }
         __syncthreads();
@@ -180,7 +199,17 @@ __device__ inline void attend_body(const float* gated_query, const float* key, c
         __syncthreads();
         if (t == 0u) {
             float sum = 0.0f;
-            for (uint64_t i = 0; i < length; ++i) sum = __fadd_rn(sum, cached[i]);
+            // Strictly index-order sum; vector loads keep many LDS reads in flight while the adds chain.
+            const float4* quads = reinterpret_cast<const float4*>(cached);
+#pragma unroll 8
+            for (uint64_t c = 0; c < length / 4u; ++c) {
+                const float4 v = quads[c];
+                sum = __fadd_rn(sum, v.x);
+                sum = __fadd_rn(sum, v.y);
+                sum = __fadd_rn(sum, v.z);
+                sum = __fadd_rn(sum, v.w);
+            }
+            for (uint64_t i = length / 4u * 4u; i < length; ++i) sum = __fadd_rn(sum, cached[i]);
             shared_total = sum;
         }
         __syncthreads();
@@ -190,7 +219,22 @@ __device__ inline void attend_body(const float* gated_query, const float* key, c
         }
         __syncthreads();
         if (t < head_dim) {
-            for (uint64_t i = 0; i < length; ++i) accumulator = __fadd_rn(accumulator, __fmul_rn(cached[i], value_at(i)));
+            // Value loads go out in batches so that several are in flight; the adds stay in position order.
+            // `attend_sequence` measured slower batched, so it keeps one load at a time.
+            constexpr uint32_t batch = kWrite ? kValueBatch : 1u;
+            uint64_t i = 0;
+            for (; i + batch <= length; i += batch) {
+                float loaded[batch];
+#pragma unroll
+                for (uint32_t j = 0; j < batch; ++j) loaded[j] = value_of(cached_row(i + j));
+#pragma unroll
+                for (uint32_t j = 0; j < batch; ++j) {
+                    accumulator = __fadd_rn(accumulator, __fmul_rn(cached[i + j], loaded[j]));
+                }
+            }
+            for (; i < length; ++i) {
+                accumulator = __fadd_rn(accumulator, __fmul_rn(cached[i], value_of(cached_row(i))));
+            }
         }
     } else {
         float maximum = -INFINITY;
@@ -526,6 +570,85 @@ extern "C" int32_t atlas_hip_grouped_attention_sequence_v1(
             ATLAS_HIP_FLOW(attend_sequence, dim3(static_cast<uint32_t>(heads), count), dim3(atlas_q4_threads), 0,
                              nullptr, table, nq, nk, heads, kv_heads, head_dim, rotary_dim, epsilon, rope_base, scale,
                              dtype, bf16_rounding);
+        if (attended != 0) return attended;
+    }
+    return 0;
+}
+
+// One row's group list for atlas_hip_grouped_attention_selected_sequence_v1; the pointer already offset.
+struct AtlasAttentionSelection {
+    const void* groups;
+    uint64_t count;
+    uint64_t tail_start;
+};
+
+namespace {
+// The key maps of `AttentionRows` tokens under the indexer limit.
+struct SelectedKeys {
+    const uint32_t* groups[kAttentionRowsMax];
+    uint64_t selected[kAttentionRowsMax];
+    uint64_t tail_start[kAttentionRowsMax];
+};
+
+// `attend_sequence` with each token attending its own selected groups and tail, as `attend<true>` does.
+__global__ void attend_sequence_selected(FlowGate gate, AttentionRows rows, SelectedKeys keys, uint64_t ratio,
+                                         const unsigned char* norm_query, const unsigned char* norm_key,
+                                         uint64_t heads, uint64_t kv_heads, uint64_t head_dim, uint64_t rotary,
+                                         float epsilon, float base, float scale, uint32_t dtype, uint32_t bf16) {
+    atlas_flow_wait(gate);
+    const uint32_t r = blockIdx.y;
+    const KeyMap map{keys.groups[r], keys.selected[r], ratio, keys.tail_start[r]};
+    const uint64_t length = map.selected + (rows.position[r] + 1u - map.tail_start);
+    attend_body<true, false>(rows.gated_query[r], rows.key[r], rows.value[r], norm_query, norm_key, rows.keys[r],
+                             rows.values[r], heads, kv_heads, head_dim, rotary, epsilon, base,
+                             static_cast<float>(rows.position[r]), rows.position[r], scale, length, dtype, bf16, map,
+                             rows.output[r], blockIdx.x);
+    atlas_flow_done(gate);
+}
+}  // namespace
+
+// `atlas_hip_grouped_attention_sequence_v1` under the indexer limit: token `n` attends `selections[n]`, whose groups
+// all lie at or before its own position, so the cache rows of later tokens written first are never read.
+extern "C" int32_t atlas_hip_grouped_attention_selected_sequence_v1(
+    const AtlasAttentionRow* rows, const AtlasAttentionSelection* selections, uint32_t used, uint64_t ratio,
+    const void* norm_query, uint64_t norm_query_offset, const void* norm_key, uint64_t norm_key_offset,
+    uint64_t heads, uint64_t kv_heads, uint64_t head_dim, uint64_t rotary_dim, float epsilon, float rope_base,
+    float scale, uint64_t max_context, uint32_t dtype, uint32_t bf16_rounding) {
+    if (!attention_rows_valid(rows, used, norm_query, norm_query_offset, norm_key, norm_key_offset, heads, kv_heads,
+                              head_dim, rotary_dim, epsilon, rope_base, scale, max_context, dtype, bf16_rounding) ||
+        selections == nullptr || ratio == 0u) {
+        return atlas_q4_invalid();
+    }
+    for (uint32_t n = 0; n < used; ++n) {
+        const AtlasAttentionSelection& s = selections[n];
+        if (rows[n].keys != rows[0].keys || rows[n].values != rows[0].values ||
+            rows[n].position != rows[0].position + n || s.groups == nullptr || s.count == 0u ||
+            s.count > UINT64_MAX / ratio || s.tail_start % ratio != 0u || s.count * ratio > s.tail_start ||
+            s.tail_start > rows[n].position + 1u) {
+            return atlas_q4_invalid();
+        }
+    }
+    const unsigned char* nq = atlas_bytes_at(norm_query, norm_query_offset);
+    const unsigned char* nk = atlas_bytes_at(norm_key, norm_key_offset);
+    for (uint32_t start = 0; start < used; start += kAttentionRowsMax) {
+        const uint32_t count = used - start < kAttentionRowsMax ? used - start : kAttentionRowsMax;
+        const AttentionRows table = attention_table(rows, start, count);
+        SelectedKeys lists = {};
+        for (uint32_t r = 0; r < count; ++r) {
+            const AtlasAttentionSelection& s = selections[start + r];
+            lists.groups[r] = static_cast<const uint32_t*>(s.groups);
+            lists.selected[r] = s.count * ratio;
+            lists.tail_start[r] = s.tail_start;
+        }
+        const int32_t written =
+            ATLAS_HIP_FLOW(write_sequence_keys, dim3(static_cast<uint32_t>(kv_heads), count), dim3(atlas_q4_threads),
+                           0, nullptr, table, nk, kv_heads, head_dim, rotary_dim, epsilon, rope_base, dtype,
+                           bf16_rounding);
+        if (written != 0) return written;
+        const int32_t attended = ATLAS_HIP_FLOW(
+            attend_sequence_selected, dim3(static_cast<uint32_t>(heads), count), dim3(atlas_q4_threads), 0, nullptr,
+            table, lists, ratio, nq, nk, heads, kv_heads, head_dim, rotary_dim, epsilon, rope_base, scale, dtype,
+            bf16_rounding);
         if (attended != 0) return attended;
     }
     return 0;

@@ -3,6 +3,7 @@
 
 use atlas_backend_cpu::ReferenceFaultPlan;
 use atlas_core::Summation;
+use atlas_runtime::PROMPT_CHUNK_ROWS;
 use atlas_testkit::ok;
 use atlas_testkit::qwen4_fixture::tiny_config_json;
 
@@ -48,6 +49,20 @@ fn chunked_prompts_with_reuse_landing_mid_chunk_equal_token_by_token() {
 fn a_chunk_s_scratch_stays_within_the_reserved_state() {
     let f = fixture(&tiny_config_json());
     let mut rt = make(&f, Summation::Sequential, 1)();
-    let ids: Vec<u64> = (0..16).map(|i| 1 + i % 13).collect();
-    check_chunk_scratch(&mut rt, &ids, CAPACITY);
+    let ids: Vec<u64> = (0..PROMPT_CHUNK_ROWS).map(|i| 1 + i % 13).collect();
+    check_chunk_scratch(&mut rt, &ids, CAPACITY.max(PROMPT_CHUNK_ROWS));
+}
+
+#[test]
+fn chunked_attention_past_the_budget_feeds_the_later_layers_as_token_by_token() {
+    // Attention before the recurrent layers, so a chunk row's result reaches the state.
+    let mut json = tiny_config_json();
+    json["text_config"]["layer_types"] = serde_json::json!([
+        "full_attention",
+        "linear_attention",
+        "linear_attention",
+        "full_attention"
+    ]);
+    let f = fixture(&json);
+    check_chunks(&make(&f, Summation::Sequential, 1), 40, 4, &CHUNKS);
 }

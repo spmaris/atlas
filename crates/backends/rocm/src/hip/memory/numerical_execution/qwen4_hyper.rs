@@ -181,7 +181,7 @@ impl RocmDeviceMemory {
         let down_scales = super::qwen4_linear::scales_source(weights.down_scale.as_ref())?;
         let up_scales = super::qwen4_linear::scales_source(weights.up_scale.as_ref())?;
         let width = g.streams().saturating_mul(g.hidden());
-        let rows_at_once = used.min(16) as u64;
+        let rows_at_once = used.min(64) as u64;
         let (scratch, scratch_bytes) = self.scratch(
             width
                 .saturating_add(g.rank())

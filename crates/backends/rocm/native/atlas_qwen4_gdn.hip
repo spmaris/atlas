@@ -520,12 +520,13 @@ __global__ __launch_bounds__(kGdnWideThreads) void gated_delta_net_early(
                                  gate);
     atlas_flow_done(gate);
 }
+
+#include "atlas_qwen4_gdn_chunk.inc"
 }  // namespace
 
-// `atlas_hip_gated_delta_net_rows_v1` that also stores the state after row n to `snap_convs[n]` and
-// `snap_recurrents[n]` where those are non-null; null arrays store nothing. Both arrays are null or neither, and
-// per row both entries are null or neither.
-extern "C" int32_t atlas_hip_gated_delta_net_rows_snap_v1(
+namespace {
+// The rows entry points. With `scratch`, tokens without snapshots run in the chunk stages where they apply.
+int32_t gdn_rows(
     const void* const* qkv, const uint64_t* qkv_offsets, const void* const* z, const uint64_t* z_offsets,
     const void* const* beta, const uint64_t* beta_offsets, const void* const* alpha, const uint64_t* alpha_offsets,
     const void* conv, uint64_t conv_offset, const void* a_log, uint64_t a_log_offset, const void* dt_bias,
@@ -534,7 +535,7 @@ extern "C" int32_t atlas_hip_gated_delta_net_rows_snap_v1(
     uint32_t dtype, uint32_t bf16_rounding, void* conv_state, uint64_t conv_state_offset, void* recurrent,
     uint64_t recurrent_offset, void* const* outputs, const uint64_t* output_offsets, void* const* snap_convs,
     const uint64_t* snap_conv_offsets, void* const* snap_recurrents, const uint64_t* snap_recurrent_offsets,
-    uint32_t used) {
+    uint32_t used, void* scratch, uint64_t scratch_bytes) {
     const uint64_t element = dtype == 2u ? 2u : 4u;
     if ((dtype != 1u && dtype != 2u) || bf16_rounding > 1u || key_heads == 0u || value_heads == 0u ||
         value_heads % key_heads != 0u || key_dim == 0u || key_dim > kMaxDim || value_dim == 0u ||
@@ -571,6 +572,26 @@ extern "C" int32_t atlas_hip_gated_delta_net_rows_snap_v1(
             !atlas_q4_valid_span(snap_recurrents[n], snap_recurrent_offsets[n], value_heads * key_dim * value_dim, 4u)) {
             return atlas_q4_invalid();
         }
+    }
+    if (scratch != nullptr && snap_convs == nullptr && used >= kGdnChunkMin && key_dim == kCachedDim &&
+        value_dim == kCachedDim && kernel == kGdnChunkKernel) {
+        const GdnShape shape = {key_heads, value_heads, key_width, value_width, channels};
+        const GdnChunk chunk = {atlas_bytes_at(conv, conv_offset),     atlas_bytes_at(a_log, a_log_offset),
+                                atlas_bytes_at(dt_bias, dt_bias_offset), atlas_bytes_at(norm, norm_offset),
+                                atlas_output_at(conv_state, conv_state_offset),
+                                atlas_output_at(recurrent, recurrent_offset), l2_epsilon, norm_epsilon, query_scale,
+                                dtype, bf16_rounding};
+        const uint64_t most = used < kGdnChunkRows ? used : kGdnChunkRows;
+        if (gdn_chunk_stride(shape) * most > scratch_bytes / 4u) return atlas_q4_invalid();
+        for (uint32_t base = 0; base < used; base += kGdnChunkRows) {
+            const uint32_t count = used - base < kGdnChunkRows ? used - base : kGdnChunkRows;
+            const GdnViews views = {qkv + base,    qkv_offsets + base, z + base,       z_offsets + base,
+                                    beta + base,   beta_offsets + base, alpha + base,  alpha_offsets + base,
+                                    outputs + base, output_offsets + base};
+            const int32_t status = launch_gdn_chunk(shape, chunk, views, static_cast<float*>(scratch), count);
+            if (status != 0) return status;
+        }
+        return 0;
     }
     const auto run = key_dim == kCachedDim ? gated_delta_net<true> : gated_delta_net<false>;
     const auto run_early = key_dim == kCachedDim ? gated_delta_net_early<true> : gated_delta_net_early<false>;
@@ -616,6 +637,46 @@ extern "C" int32_t atlas_hip_gated_delta_net_rows_snap_v1(
         if (status != 0) return status;
     }
     return 0;
+}
+}  // namespace
+
+// `atlas_hip_gated_delta_net_rows_v1` that also stores the state after row n to `snap_convs[n]` and
+// `snap_recurrents[n]` where those are non-null; null arrays store nothing. Both arrays are null or neither, and
+// per row both entries are null or neither.
+extern "C" int32_t atlas_hip_gated_delta_net_rows_snap_v1(
+    const void* const* qkv, const uint64_t* qkv_offsets, const void* const* z, const uint64_t* z_offsets,
+    const void* const* beta, const uint64_t* beta_offsets, const void* const* alpha, const uint64_t* alpha_offsets,
+    const void* conv, uint64_t conv_offset, const void* a_log, uint64_t a_log_offset, const void* dt_bias,
+    uint64_t dt_bias_offset, const void* norm, uint64_t norm_offset, uint64_t key_heads, uint64_t value_heads,
+    uint64_t key_dim, uint64_t value_dim, uint64_t kernel, float l2_epsilon, float norm_epsilon, float query_scale,
+    uint32_t dtype, uint32_t bf16_rounding, void* conv_state, uint64_t conv_state_offset, void* recurrent,
+    uint64_t recurrent_offset, void* const* outputs, const uint64_t* output_offsets, void* const* snap_convs,
+    const uint64_t* snap_conv_offsets, void* const* snap_recurrents, const uint64_t* snap_recurrent_offsets,
+    uint32_t used) {
+    return gdn_rows(qkv, qkv_offsets, z, z_offsets, beta, beta_offsets, alpha, alpha_offsets, conv, conv_offset,
+                    a_log, a_log_offset, dt_bias, dt_bias_offset, norm, norm_offset, key_heads, value_heads, key_dim,
+                    value_dim, kernel, l2_epsilon, norm_epsilon, query_scale, dtype, bf16_rounding, conv_state,
+                    conv_state_offset, recurrent, recurrent_offset, outputs, output_offsets, snap_convs,
+                    snap_conv_offsets, snap_recurrents, snap_recurrent_offsets, used, nullptr, 0u);
+}
+
+// `atlas_hip_gated_delta_net_rows_v1` with `scratch_bytes` of device scratch for the chunk stages: up to
+// kGdnChunkRows tokens of 2 * (key width + value width + value heads) floats each.
+extern "C" int32_t atlas_hip_gated_delta_net_chunk_v1(
+    const void* const* qkv, const uint64_t* qkv_offsets, const void* const* z, const uint64_t* z_offsets,
+    const void* const* beta, const uint64_t* beta_offsets, const void* const* alpha, const uint64_t* alpha_offsets,
+    const void* conv, uint64_t conv_offset, const void* a_log, uint64_t a_log_offset, const void* dt_bias,
+    uint64_t dt_bias_offset, const void* norm, uint64_t norm_offset, uint64_t key_heads, uint64_t value_heads,
+    uint64_t key_dim, uint64_t value_dim, uint64_t kernel, float l2_epsilon, float norm_epsilon, float query_scale,
+    uint32_t dtype, uint32_t bf16_rounding, void* conv_state, uint64_t conv_state_offset, void* recurrent,
+    uint64_t recurrent_offset, void* const* outputs, const uint64_t* output_offsets, uint32_t used, void* scratch,
+    uint64_t scratch_bytes) {
+    if (scratch == nullptr) return atlas_q4_invalid();
+    return gdn_rows(qkv, qkv_offsets, z, z_offsets, beta, beta_offsets, alpha, alpha_offsets, conv, conv_offset,
+                    a_log, a_log_offset, dt_bias, dt_bias_offset, norm, norm_offset, key_heads, value_heads, key_dim,
+                    value_dim, kernel, l2_epsilon, norm_epsilon, query_scale, dtype, bf16_rounding, conv_state,
+                    conv_state_offset, recurrent, recurrent_offset, outputs, output_offsets, nullptr, nullptr,
+                    nullptr, nullptr, used, scratch, scratch_bytes);
 }
 
 extern "C" int32_t atlas_hip_gated_delta_net_rows_v1(

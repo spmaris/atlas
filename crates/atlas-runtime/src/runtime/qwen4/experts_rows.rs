@@ -429,6 +429,7 @@ impl<B: ModelBackend> Kernels<'_, B> {
                 }
             }
         }
+        let mut large = step!(self.large_experts_scratch(xs.len(), top_k, hidden, &mut taken));
         let (op, precision) = (self.op, self.precision);
         let memory = &mut *self.memory;
         let result = (|| {
@@ -463,9 +464,16 @@ impl<B: ModelBackend> Kernels<'_, B> {
                     view_mut(Site::Expert, op, selection)?,
                     &mut activations,
                     &mut outputs,
+                    match large.as_mut() {
+                        Some(a) => Some(view_mut(Site::Expert, op, a)?),
+                        None => None,
+                    },
                 )
                 .map_err(|e| Site::Expert.err(op, e))
         })();
+        if let Some(a) = large {
+            self.put(a);
+        }
         let mut outs = Vec::with_capacity(xs.len());
         for (i, a) in taken.into_iter().enumerate() {
             // Outputs sit at 3, 5, 7, ... after the logits, selection and first activation.

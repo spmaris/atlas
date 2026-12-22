@@ -47,8 +47,8 @@ fn run<B: Dev + GatedDeltaNetExecutionBackend>(
     };
     let conv_bytes = channels * (kernel - 1) * 4;
     let state_bytes = vh * kd * vd * 4;
-    let mut conv_state = zeros(b, conv_bytes);
-    let mut recurrent = zeros(b, state_bytes);
+    let mut conv_state = upload(b, &f32_bytes(&lcg(5, (conv_bytes / 4) as usize, 1.0)));
+    let mut recurrent = upload(b, &f32_bytes(&lcg(6, (state_bytes / 4) as usize, 0.1)));
     let width = vh * vd;
     let mut acts = Vec::new();
     for t in 0..tokens {
@@ -104,7 +104,13 @@ fn rocm_gated_delta_net_rows_equal_one_call_per_token() {
     let mut gpu = open_gpu();
     for shape in [(2, 4, 8, 12, 4), (3, 3, 17, 29, 2), (16, 32, 128, 128, 4)] {
         for dtype in [StoredDType::Bf16, StoredDType::F32] {
-            for tokens in [1, 2, 7, 16, 19] {
+            // Both sides of the chunk stages' smallest and largest launches.
+            let long: &[u64] = if shape.2 == 128 {
+                &[37, 64, 512, 515]
+            } else {
+                &[]
+            };
+            for &tokens in [1, 2, 3, 4, 7, 16, 19].iter().chain(long) {
                 let got = run(&mut gpu, shape, dtype, tokens, true);
                 let want = run(&mut gpu, shape, dtype, tokens, false);
                 assert_eq!(got.len(), want.len());

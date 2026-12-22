@@ -5,9 +5,10 @@ use crate::numerical::{
 };
 use crate::{
     BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
-    GroupedAttentionCache, GroupedAttentionGeometry, GroupedAttentionInputs, GroupedAttentionNorms,
+    GroupedAttentionCache, GroupedAttentionExecutionBackend, GroupedAttentionGeometry,
+    GroupedAttentionInputs, GroupedAttentionNorms, GroupedAttentionSequenceRow,
     NumericalGeometryFailure, NumericalOperand, NumericalPrimitive,
-    grouped_attention::validate_grouped_attention,
+    grouped_attention::{sequence_position, validate_grouped_attention},
 };
 use atlas_core::{ActivationPrecision, StoredDType};
 
@@ -255,6 +256,120 @@ pub fn validate_indexer_score<A: DeviceAllocation>(
         Err(e) => return Err(e),
     }
     check_mut(device, scores, scores_bytes, NumericalOperand::Scores)
+}
+
+/// The part of `scores` that row `r` of a same-sequence score call writes, after
+/// checking that `scores` holds exactly `rows` rows of `g.groups()` scores.
+pub fn sequence_scores_row<'a, A: DeviceAllocation>(
+    scores: &'a mut DeviceAllocationViewMut<'_, A>,
+    r: usize,
+    rows: usize,
+    g: &Qwen4IndexerGeometry,
+) -> Result<DeviceAllocationViewMut<'a, A>, BackendError> {
+    let row = match g.scores_bytes() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    if rows == 0 || r >= rows {
+        return Err(invalid(PRIMITIVE, NumericalGeometryFailure::SegmentCount));
+    }
+    let expected = match span_bytes(&[rows as u64, g.groups], 4, PRIMITIVE) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    if scores.length() != expected {
+        return Err(BackendError::NumericalSpan {
+            operand: NumericalOperand::Scores,
+            expected,
+            actual: scores.length(),
+        });
+    }
+    let offset = scores.offset() + r as u64 * row;
+    DeviceAllocationViewMut::new(scores.allocation_mut(), offset, row)
+}
+
+pub(crate) fn score_sequence<B: GroupedAttentionExecutionBackend + ?Sized>(
+    backend: &mut B,
+    queries: &[DeviceAllocationView<'_, B::Allocation>],
+    norm: &DeviceAllocationView<'_, B::Allocation>,
+    g: Qwen4IndexerGeometry,
+    first: u64,
+    pooled: &DeviceAllocationView<'_, B::Allocation>,
+    mut scores: DeviceAllocationViewMut<'_, B::Allocation>,
+) -> Result<(), BackendError> {
+    if queries.is_empty() {
+        return Err(invalid(PRIMITIVE, NumericalGeometryFailure::SegmentCount));
+    }
+    for (r, query) in queries.iter().enumerate() {
+        let position = match sequence_position(first, r) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let row = match sequence_scores_row(&mut scores, r, queries.len(), &g) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        match backend.execute_qwen4_indexer_score(
+            query.reborrow(),
+            norm.reborrow(),
+            g,
+            position,
+            pooled.reborrow(),
+            row,
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn attend_selected_sequence<B: GroupedAttentionExecutionBackend + ?Sized>(
+    backend: &mut B,
+    norms: &GroupedAttentionNorms<'_, B::Allocation>,
+    g: GroupedAttentionGeometry,
+    first: u64,
+    rows: &mut [GroupedAttentionSequenceRow<'_, B::Allocation>],
+    selections: &[GroupedAttentionSelection<'_, B::Allocation>],
+    mut cache: GroupedAttentionCache<'_, B::Allocation>,
+) -> Result<(), BackendError> {
+    if rows.is_empty() || rows.len() != selections.len() {
+        return Err(invalid(PRIMITIVE, NumericalGeometryFailure::SegmentCount));
+    }
+    for (r, (row, s)) in rows.iter_mut().zip(selections).enumerate() {
+        let position = match sequence_position(first, r) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let inputs = GroupedAttentionInputs {
+            gated_query: row.inputs.gated_query.reborrow(),
+            key: row.inputs.key.reborrow(),
+            value: row.inputs.value.reborrow(),
+        };
+        let selection = GroupedAttentionSelection {
+            groups: s.groups.reborrow(),
+            count: s.count,
+            ratio: s.ratio,
+            tail_start: s.tail_start,
+        };
+        let cache = GroupedAttentionCache {
+            keys: cache.keys.reborrow(),
+            values: cache.values.reborrow(),
+        };
+        match backend.execute_grouped_attention_selected(
+            inputs,
+            norms.reborrow(),
+            g,
+            position,
+            selection,
+            cache,
+            row.output.reborrow(),
+        ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 #[allow(

@@ -1,8 +1,9 @@
 use super::*;
 use atlas_backend::implementer::qwen4::{
-    validate_grouped_attention, validate_grouped_attention_selected,
+    validate_grouped_attention, validate_grouped_attention_selected, validate_indexer_score,
 };
 
+mod chunk;
 mod indexer;
 mod rows;
 
@@ -119,6 +120,30 @@ impl GroupedAttentionExecutionBackend for RocmDeviceMemory {
         state: Qwen4IndexerKeys<'_, Self::Allocation>,
     ) -> Result<(), BackendError> {
         indexer::append(self, key, norm, g, position, state)
+    }
+
+    fn execute_qwen4_indexer_score_sequence(
+        &mut self,
+        queries: &[DeviceAllocationView<'_, Self::Allocation>],
+        norm: &DeviceAllocationView<'_, Self::Allocation>,
+        g: Qwen4IndexerGeometry,
+        first: u64,
+        pooled: &DeviceAllocationView<'_, Self::Allocation>,
+        scores: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        chunk::score_sequence(self, queries, norm, g, first, pooled, scores)
+    }
+
+    fn execute_grouped_attention_selected_sequence(
+        &mut self,
+        norms: &GroupedAttentionNorms<'_, Self::Allocation>,
+        g: GroupedAttentionGeometry,
+        first: u64,
+        rows: &mut [atlas_backend::GroupedAttentionSequenceRow<'_, Self::Allocation>],
+        selections: &[GroupedAttentionSelection<'_, Self::Allocation>],
+        cache: GroupedAttentionCache<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        chunk::selected_sequence(self, norms, g, first, rows, selections, cache)
     }
 
     fn execute_qwen4_indexer_score(

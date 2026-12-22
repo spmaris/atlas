@@ -2,8 +2,8 @@
 //! backend can run the parts that do not need each other at the same time.
 
 use atlas_backend::{
-    DeviceAllocationView, ModelBackend, PackedExpertTable, RoutedMoeRows, RoutedMoeRowsMut,
-    StoredMatrix,
+    DeviceAllocationView, LARGE_ROUTED_ROWS, MAX_LARGE_ROUTED_ROWS, ModelBackend,
+    PackedExpertTable, RoutedMoeRows, RoutedMoeRowsMut, StoredMatrix, large_routed_scratch_bytes,
 };
 use atlas_core::{Operation, StoredDType, TensorRole, WeightGroupId};
 
@@ -246,6 +246,30 @@ impl<B: ModelBackend> Kernels<'_, B> {
             }
         }
         result.map(|launched| launched.then_some(outs))
+    }
+
+    /// The scratch of the grouped experts for a call of `rows` rows, or `None`
+    /// when that call does not take it. A failed take returns `taken`.
+    pub(super) fn large_experts_scratch(
+        &mut self,
+        rows: usize,
+        top_k: usize,
+        hidden: u64,
+        taken: &mut Vec<B::Allocation>,
+    ) -> Result<Option<B::Allocation>, RuntimeError> {
+        if !(LARGE_ROUTED_ROWS..=MAX_LARGE_ROUTED_ROWS).contains(&rows) || hidden == 0 {
+            return Ok(None);
+        }
+        let Some(bytes) = large_routed_scratch_bytes(top_k, hidden) else {
+            return Ok(None);
+        };
+        match self.take(Site::Expert, bytes) {
+            Ok(a) => Ok(Some(a)),
+            Err(e) => {
+                self.recycle(taken);
+                Err(e)
+            }
+        }
     }
 
     /// (hidden, intermediate) of the experts a device table holds; (0, 0) when unknown.

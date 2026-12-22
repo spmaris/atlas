@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 
+use atlas_backend::LARGE_ROUTED_ROWS;
 use atlas_backend_rocm::RocmDeviceMemory;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{ExecutionTraceId, Summation, TokenId};
@@ -105,17 +106,32 @@ fn qwen4_rocm_chunked_prompt_equals_token_by_token() {
         (PROMPT - 1) as f64 / (outcome.prompt_nanoseconds() as f64 / 1.0e9)
     };
     println!("chunk 1: prompt {:.1} tok/s", rate(&single));
-    for chunk in chunks() {
-        ok(runtime.set_prompt_chunk(chunk));
-        let got = generate(&mut runtime, &prompt);
-        println!("chunk {chunk}: prompt {:.1} tok/s", rate(&got));
-        assert_eq!(got.tokens(), single.tokens(), "chunk {chunk}: tokens");
-        for (step, (a, b)) in got.steps().iter().zip(single.steps()).enumerate() {
-            assert_eq!(
-                a.logits_digest(),
-                b.logits_digest(),
-                "chunk {chunk}: step {step}"
+    // Twice: as required weights only, then with every routed expert resident,
+    // where the device selects experts and large chunks run them grouped.
+    let counter = ok(RocmDeviceMemory::open(self::device()));
+    for resident in [false, true] {
+        if resident {
+            ok(runtime.preload_routed_weights());
+        }
+        for chunk in chunks() {
+            ok(runtime.set_prompt_chunk(chunk));
+            let before = counter.large_experts_engaged();
+            let got = generate(&mut runtime, &prompt);
+            let large = counter.large_experts_engaged() - before;
+            println!(
+                "chunk {chunk} resident {resident}: prompt {:.1} tok/s, large {large}",
+                rate(&got)
             );
+            let expected = resident && chunk >= LARGE_ROUTED_ROWS as u64;
+            assert_eq!(large > 0, expected, "chunk {chunk}: large expert kernels");
+            assert_eq!(got.tokens(), single.tokens(), "chunk {chunk}: tokens");
+            for (step, (a, b)) in got.steps().iter().zip(single.steps()).enumerate() {
+                assert_eq!(
+                    a.logits_digest(),
+                    b.logits_digest(),
+                    "chunk {chunk}: step {step}"
+                );
+            }
         }
     }
     ok(runtime.drop_retained_sequence());

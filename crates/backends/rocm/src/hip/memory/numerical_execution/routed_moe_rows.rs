@@ -217,6 +217,13 @@ unsafe extern "C" {
 }
 
 impl RocmDeviceMemory {
+    /// Calls so far in the process that ran the large routed-expert kernels.
+    #[must_use]
+    pub fn large_experts_engaged(&self) -> u64 {
+        // SAFETY: a process-wide counter read without arguments.
+        unsafe { ffi::atlas_hip_qwen4_large_experts_engaged_v1() }
+    }
+
     /// Merged MoE steps launched in this process so far, for tests that must prove the path ran.
     #[doc(hidden)]
     #[must_use]

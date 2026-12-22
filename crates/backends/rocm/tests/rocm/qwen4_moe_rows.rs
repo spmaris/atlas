@@ -8,7 +8,7 @@ use atlas_backend_rocm::RocmDeviceMemory;
 use atlas_core::{ActivationPrecision, StoredDType};
 use atlas_testkit::ok;
 
-type Allocation = <RocmDeviceMemory as DeviceMemoryBackend>::Allocation;
+pub(crate) type Allocation = <RocmDeviceMemory as DeviceMemoryBackend>::Allocation;
 
 const CANDIDATES: usize = 12;
 const TOP_K: usize = 8;
@@ -17,18 +17,23 @@ const SHARED: u64 = 512;
 const STEPS: usize = 6;
 
 /// An allocation and the bytes of it that are used.
-type Stored = (Allocation, u64);
+pub(crate) type Stored = (Allocation, u64);
 
-fn store(gpu: &mut RocmDeviceMemory, bytes: &[u8]) -> Stored {
+pub(crate) fn store(gpu: &mut RocmDeviceMemory, bytes: &[u8]) -> Stored {
     (upload(gpu, bytes), bytes.len() as u64)
 }
 
-fn whole(stored: &Stored) -> DeviceAllocationView<'_, Allocation> {
+pub(crate) fn whole(stored: &Stored) -> DeviceAllocationView<'_, Allocation> {
     view(&stored.0, stored.1)
 }
 
 /// Codes, block scales and tensor scale of one packed matrix.
-fn packed(gpu: &mut RocmDeviceMemory, seed: u64, rows: u64, columns: u64) -> [Stored; 3] {
+pub(crate) fn packed(
+    gpu: &mut RocmDeviceMemory,
+    seed: u64,
+    rows: u64,
+    columns: u64,
+) -> [Stored; 3] {
     let codes: Vec<u8> = lcg(seed, (rows * columns / 2) as usize, 127.0)
         .iter()
         .map(|v| (v.round() as i8) as u8)
@@ -45,7 +50,7 @@ fn packed(gpu: &mut RocmDeviceMemory, seed: u64, rows: u64, columns: u64) -> [St
     ]
 }
 
-fn packed_views(m: &[Stored; 3]) -> PackedMatrixViews<'_, Allocation> {
+pub(crate) fn packed_views(m: &[Stored; 3]) -> PackedMatrixViews<'_, Allocation> {
     PackedMatrixViews {
         codes: whole(&m[0]),
         block_scales: whole(&m[1]),
@@ -257,6 +262,7 @@ fn separate(
         view_mut(&mut b.selection, inputs.len() as u64 * TOP_K as u64 * 8),
         &mut activations,
         &mut sums,
+        None,
     ));
     drop((activations, sums));
     let column = |i: usize, bytes: u64| -> Vec<_> {

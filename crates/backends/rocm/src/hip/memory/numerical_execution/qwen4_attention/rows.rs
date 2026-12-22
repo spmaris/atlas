@@ -6,14 +6,14 @@ use atlas_backend::{GroupedAttentionRow, GroupedAttentionSequenceRow, Qwen4Index
 
 /// One token of one sequence: device pointers already advanced by their view offsets.
 #[repr(C)]
-struct AttentionRowArgument {
-    gated_query: *const c_void,
-    key: *const c_void,
-    value: *const c_void,
-    keys: *mut c_void,
-    values: *mut c_void,
-    output: *mut c_void,
-    position: u64,
+pub(super) struct AttentionRowArgument {
+    pub(super) gated_query: *const c_void,
+    pub(super) key: *const c_void,
+    pub(super) value: *const c_void,
+    pub(super) keys: *mut c_void,
+    pub(super) values: *mut c_void,
+    pub(super) output: *mut c_void,
+    pub(super) position: u64,
 }
 
 /// One indexer key of one sequence: device pointers already advanced by their view offsets.
@@ -94,15 +94,15 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-fn at(base: *const c_void, offset: u64) -> *const c_void {
+pub(super) fn at(base: *const c_void, offset: u64) -> *const c_void {
     base.cast::<u8>().wrapping_add(offset as usize).cast()
 }
 
-fn at_mut(base: *mut c_void, offset: u64) -> *mut c_void {
+pub(super) fn at_mut(base: *mut c_void, offset: u64) -> *mut c_void {
     base.cast::<u8>().wrapping_add(offset as usize).cast()
 }
 
-fn count(used: usize, primitive: NumericalPrimitive) -> Result<u32, BackendError> {
+pub(super) fn count(used: usize, primitive: NumericalPrimitive) -> Result<u32, BackendError> {
     match u32::try_from(used) {
         Ok(used) if used > 0 => Ok(used),
         _ => Err(BackendError::NumericalGeometry {

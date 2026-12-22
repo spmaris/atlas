@@ -231,4 +231,114 @@ impl NgramEmbeddingExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::NgramEmbedding, Stage::Execute, value)
     }
+
+    fn execute_ngram_embedding_chunk(
+        &mut self,
+        streams: &[DeviceAllocationView<'_, Self::Allocation>],
+        rows: &[DeviceAllocationView<'_, Self::Allocation>],
+        weights: &NgramEmbeddingWeights<'_, Self::Allocation>,
+        g: NgramEmbeddingGeometry,
+        mut history: DeviceAllocationViewMut<'_, Self::Allocation>,
+        outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        let count = streams.len();
+        if count == 0
+            || rows.len() != count
+            || outputs.len() != count
+            || u32::try_from(count).is_err()
+        {
+            return Err(BackendError::NumericalGeometry {
+                primitive: NumericalPrimitive::NgramEmbedding,
+                reason: NumericalGeometryFailure::SegmentCount,
+            });
+        }
+        super::qwen4_linear::refuse_mixed_int8(
+            weights.key_scale.is_some(),
+            weights.value_scale.is_some(),
+        )?;
+        let mut inputs = [const { Vec::new() }; 2];
+        let mut offsets = [const { Vec::new() }; 3];
+        let mut targets = Vec::with_capacity(count);
+        for ((bundle, row), output) in streams.iter().zip(rows).zip(outputs.iter_mut()) {
+            validate_ngram_embedding(self.device.id(), bundle, row, weights, &g, &history, output)?;
+            for (i, view) in [bundle, row].into_iter().enumerate() {
+                inputs[i].push(source(view)?);
+                offsets[i].push(view.offset());
+            }
+            offsets[2].push(output.offset());
+            targets.push(destination(output)?);
+        }
+        let history_offset = history.offset();
+        let state = destination(&mut history)?;
+        let key = (source(&weights.key)?, source(&weights.value)?);
+        let scales = (
+            super::qwen4_linear::scales_source(weights.key_scale.as_ref())?,
+            super::qwen4_linear::scales_source(weights.value_scale.as_ref())?,
+        );
+        let vectors = (
+            source(&weights.norm_key)?,
+            source(&weights.norm_query)?,
+            source(&weights.norm_conv)?,
+            source(&weights.conv)?,
+        );
+        // One launch serves up to 64 tokens, each with its own key, value and norms.
+        let per_row = g
+            .width()
+            .saturating_add(g.hidden())
+            .saturating_add(g.streams())
+            .saturating_mul(4);
+        let (scratch, scratch_bytes) =
+            self.scratch(per_row.saturating_mul(count.min(64) as u64))?;
+        bind_device(self.ordinal)?;
+        let gate_scale = (g.hidden() as f64).sqrt() as f32;
+        // SAFETY: each token is validated as `execute_ngram_embedding` validates one, proving
+        // its spans on the bound device; the history and the outputs are distinct exclusive
+        // borrows and the pointer vectors outlive the call. The scratch is the backend's own
+        // allocation.
+        let value = unsafe {
+            ffi::atlas_hip_ngram_embedding_chunk_v1(
+                inputs[0].as_ptr(),
+                offsets[0].as_ptr(),
+                inputs[1].as_ptr(),
+                offsets[1].as_ptr(),
+                count as u32,
+                key.0,
+                weights.key.offset(),
+                key.1,
+                weights.value.offset(),
+                scales.0.0,
+                scales.0.1,
+                scales.1.0,
+                scales.1.1,
+                vectors.0,
+                weights.norm_key.offset(),
+                vectors.1,
+                weights.norm_query.offset(),
+                vectors.2,
+                weights.norm_conv.offset(),
+                vectors.3,
+                weights.conv.offset(),
+                g.streams(),
+                g.hidden(),
+                g.embed_dim(),
+                g.conv_kernel(),
+                g.dilation(),
+                g.epsilon(),
+                gate_scale,
+                if g.weight_dtype() == StoredDType::F32 {
+                    1
+                } else {
+                    2
+                },
+                u32::from(numerical::rounds_to_bf16(g.precision())),
+                state,
+                history_offset,
+                scratch,
+                scratch_bytes,
+                targets.as_ptr(),
+                offsets[2].as_ptr(),
+            )
+        };
+        status(Primitive::NgramEmbedding, Stage::Execute, value)
+    }
 }

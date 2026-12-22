@@ -5,7 +5,7 @@ use atlas_core::{
 };
 
 use super::attention_rows::{attends_together, attention_streams};
-use super::attention_sequence::attention_sequence;
+use super::attention_sequence::{attention_sequence, selects_together};
 use super::gather::{Pick, Picked};
 use super::kernels::{Kernels, Site, bk, step, view, view_mut};
 use super::lifecycle::need;
@@ -208,6 +208,8 @@ impl<B: ModelBackend> Runtime<B> {
                 let mut weights: Vec<_> = k.attention_weights(group, plan)?.into_iter().collect();
                 if plan.indexer().is_some() && attends_together(plan, rows) {
                     weights.push(k.indexer_key_weight(group, plan)?);
+                } else if selects_together(plan, rows) {
+                    weights.push(k.indexer_weight(group, plan)?);
                 }
                 (weights, plan.hidden_size())
             }

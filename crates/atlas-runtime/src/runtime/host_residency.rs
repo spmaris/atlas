@@ -33,7 +33,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                         });
                     }
                 }
-                tracing::info!(
+                tracing::debug!(
                     execution_trace_id = execution.execution_trace_id().value(),
                     token_position = execution.token_position().value(),
                     token_id = execution.token_id().value(),

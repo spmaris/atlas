@@ -268,6 +268,18 @@ impl<'a, B: ModelBackend> Kernels<'a, B> {
         Ok((key_weight, head_dim))
     }
 
+    /// The whole indexer projection (query rows, then the key's) as such a member.
+    pub(super) fn indexer_weight(
+        &self,
+        group: WeightGroupId,
+        plan: GroupedAttentionPlan,
+    ) -> Result<(Weight<'a, B::Allocation>, u64), RuntimeError> {
+        let ix = need(plan.indexer())?;
+        let rows = (u64::from(ix.heads) + 1) * u64::from(ix.head_dim);
+        let weight = self.weight(group, TensorRole::IndexerQueryKeyWeight)?;
+        Ok((weight, rows))
+    }
+
     /// The indexer geometry and the key norm.
     pub(super) fn indexer_state(
         &self,

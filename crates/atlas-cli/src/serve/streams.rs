@@ -68,9 +68,9 @@ struct Loop<'s, 't> {
     closed: bool,
 }
 
-/// Reading slots join the batched step, one prompt token each, once they
-/// outnumber `base + per_decoder * decoding`: a step row costs about 2 ms over
-/// a 10 ms step, a row of a lone prompt chunk about 3 ms.
+/// While a slot decodes, reading slots join the batched step, one prompt token
+/// each, once they outnumber `base + per_decoder * decoding`. Joining shortens
+/// the pause between decoded tokens but delays the first token of the prompts.
 pub(super) const MEASURED_JOIN: (usize, usize) = (11, 2);
 
 /// Tests join whenever two slots are active, so small fixtures take the path.
@@ -78,7 +78,20 @@ const JOIN: (usize, usize) = if cfg!(test) { (0, 0) } else { MEASURED_JOIN };
 
 /// Whether this iteration's reading slots join the batched step.
 pub(super) fn joins(readers: usize, decoding: usize, (base, per_decoder): (usize, usize)) -> bool {
-    readers + decoding >= 2 && readers >= base + per_decoder * decoding
+    decoding > 0 && readers + decoding >= 2 && readers >= base + per_decoder * decoding
+}
+
+/// Most prompt rows one read takes while a slot decodes: every decoding
+/// stream waits for the read.
+pub(super) const SHARED_PROMPT_CHUNK_ROWS: u64 = 16;
+
+/// Prompt rows one read takes, given the runtime's prompt `chunk`.
+pub(super) fn read_rows(decoding: bool, chunk: u64) -> usize {
+    let rows = match decoding {
+        true => SHARED_PROMPT_CHUNK_ROWS.min(chunk),
+        false => chunk,
+    };
+    usize::try_from(rows).unwrap_or(1).max(1)
 }
 
 /// Runs requests from `inbox` in the set's slots until the inbox closes and
@@ -207,8 +220,13 @@ impl<'t> Loop<'_, 't> {
     /// Reads at most one prompt chunk into each reading slot; a slot whose
     /// prompt is in moves to decoding and joins this iteration's step.
     fn read(&mut self) {
-        let chunk = usize::try_from(PROMPT_CHUNK_ROWS).unwrap_or(1).max(1);
         for slot in 0..self.slots.len() {
+            // Per slot: a prompt that finished earlier in this pass now decodes.
+            let decoding = self
+                .slots
+                .iter()
+                .any(|state| matches!(state, Slot::Decoding(_)));
+            let chunk = read_rows(decoding, PROMPT_CHUNK_ROWS);
             let Slot::Reading { admitted, read } = &mut self.slots[slot] else {
                 continue;
             };

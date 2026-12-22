@@ -5,13 +5,13 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use atlas_backend::DeviceMemoryOperation;
+use atlas_backend::{DeviceMemoryOperation, LARGE_ROUTED_ROWS, large_routed_scratch_bytes};
 use atlas_backend_cpu::{
     DeviceMemoryOutcome, ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceMemoryProbe,
     ReleaseKind,
 };
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
-use atlas_core::{ExecutionTraceId, TokenId, TokenPosition};
+use atlas_core::{ExecutionTraceId, ModelPlan, TokenId, TokenPosition};
 use atlas_models::{ModelAdapter, qwen4::Qwen4Adapter, qwen4::Qwen4Config};
 use atlas_oracle::qwen4::{Precision, Qwen4Model};
 use atlas_runtime::{
@@ -318,15 +318,38 @@ fn a_request_beyond_the_context_limit_is_refused() {
     ok(runtime.generate(request(&[1, 2, 3, 4, 5, 6], 2)));
 }
 
+/// What a reservation holds for the grouped experts, at any row count, once
+/// the default prompt chunk is large enough to use them.
+fn large_experts_bytes(plan: &ModelPlan) -> u64 {
+    if PROMPT_CHUNK_ROWS < LARGE_ROUTED_ROWS as u64 {
+        return 0;
+    }
+    let operations = plan.operations();
+    let hidden = operations
+        .iter()
+        .find_map(|operation| operation.low_rank_hyper_connection())
+        .map(|mix| mix.hidden());
+    let top_k = operations
+        .iter()
+        .filter_map(|operation| operation.routed_weight_groups())
+        .map(|routed| routed.max_active())
+        .max();
+    match (hidden, top_k) {
+        (Some(hidden), Some(top_k)) => large_routed_scratch_bytes(top_k, hidden).unwrap_or(0),
+        _ => 0,
+    }
+}
+
 #[test]
 fn reserved_state_bytes_equal_the_allocated_state() {
     let f = fixture(&tiny_config_json());
     let (mut runtime, _) = runtime(&f.root, BIG, ReferenceFaultPlan::new());
     let mut chunk_row = None;
+    let large = large_experts_bytes(runtime.plan());
     for rows in [1, 5, ROWS] {
         let state = ok(runtime.new_qwen4_state(rows));
         let reserved = ok(generation_state_bytes(runtime.plan(), rows));
-        let extra = reserved - state.state_bytes();
+        let extra = reserved - state.state_bytes() - large;
         let chunk_rows = rows.min(PROMPT_CHUNK_ROWS) - 1;
         let per_row = match chunk_rows {
             0 => 0,

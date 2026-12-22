@@ -277,6 +277,7 @@ impl PackedRoutedExpertsBackend for RocmDeviceMemory {
         mut selection: DeviceAllocationViewMut<'_, Self::Allocation>,
         activations: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
         outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+        scratch: Option<DeviceAllocationViewMut<'_, Self::Allocation>>,
     ) -> Result<(), BackendError> {
         use atlas_backend::implementer::numerical::{check_mut, check_read};
         let geometry = |reason| BackendError::NumericalGeometry {
@@ -354,13 +355,26 @@ impl PackedRoutedExpertsBackend for RocmDeviceMemory {
             y_offsets.push(output.offset());
             ys.push(destination(output)?);
         }
+        let (large, large_offset) = match scratch {
+            Some(mut scratch) => {
+                if rows > atlas_backend::MAX_LARGE_ROUTED_ROWS {
+                    return Err(geometry(NumericalGeometryFailure::SegmentCount));
+                }
+                let bytes = atlas_backend::large_routed_scratch_bytes(top_k, hidden)
+                    .ok_or_else(overflow)?;
+                check_mut(device, &scratch, bytes, NumericalOperand::State)?;
+                let offset = scratch.offset();
+                (destination(&mut scratch)?, offset)
+            }
+            None => (std::ptr::null_mut(), 0),
+        };
         let (scores, experts) = (source(&logits)?, source(&table_view)?);
         let selection_offset = selection.offset();
         let picked = destination(&mut selection)?;
         bind_device(self.ordinal)?;
-        // SAFETY: the logits, expert table, selection scratch, every input, activation scratch and
-        // output are validated on the bound device at their exact lengths; selection, activations
-        // and outputs are distinct exclusive borrows; the pointer and offset vectors outlive the
+        // SAFETY: the logits, expert table, selection and large scratch, every input, activation
+        // scratch and output are validated on the bound device at their exact lengths; the
+        // scratches, activations and outputs are distinct exclusive borrows; the pointer and offset vectors outlive the
         // call (the launches copy them into their arguments) and every owner survives the launches.
         let value = unsafe {
             ffi::atlas_hip_qwen4_routed_experts_rows_v1(
@@ -385,6 +399,8 @@ impl PackedRoutedExpertsBackend for RocmDeviceMemory {
                 act_offsets.as_ptr(),
                 ys.as_ptr(),
                 y_offsets.as_ptr(),
+                large,
+                large_offset,
             )
         };
         status(Primitive::PackedRoutedExperts, Stage::Execute, value)

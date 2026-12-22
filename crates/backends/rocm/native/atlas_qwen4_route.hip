@@ -1,5 +1,5 @@
 #define ATLAS_Q4_NT_WEIGHTS 1
-#include "atlas_qwen4_route.h"
+#include "atlas_qwen4_experts_large.h"
 
 #include <atomic>
 #include <mutex>
@@ -148,6 +148,7 @@ private:
 };
 
 std::atomic<uint64_t> moe_rows_engaged{0};
+std::atomic<uint64_t> large_experts_engaged{0};
 
 bool moe_rows_supported(const AtlasHipRoutedRowsV1& x, const AtlasHipMoeLinearsV1& l) {
     return x.rows >= 2u && x.rows <= 8u && x.rows <= rows_per_chunk(x.top_k) && l.shared_width == 512u &&
@@ -161,13 +162,27 @@ extern "C" int32_t atlas_hip_qwen4_routed_experts_rows_v1(
     uint64_t table_offset, uint32_t flags, void* selection, uint64_t selection_offset, const void* const* inputs,
     const uint64_t* input_offsets, uint32_t rows, uint64_t hidden, uint64_t intermediate, uint32_t bf16_rounding,
     void* const* activations, const uint64_t* activation_offsets, void* const* outputs,
-    const uint64_t* output_offsets) {
+    const uint64_t* output_offsets, void* scratch, uint64_t scratch_offset) {
     const AtlasHipRoutedRowsV1 x = {logits, logits_offset, table, table_offset, selection, selection_offset, inputs,
                                     input_offsets, activations, activation_offsets, outputs, output_offsets, hidden,
                                     intermediate, candidates, top_k, flags, rows, bf16_rounding};
     if (!valid_routed(x)) return atlas_q4_invalid();
+    const bool large = scratch != nullptr && large_applies(x);
+    LargeArgs args = {};
+    if (large) {
+        args.ids = selected_ids(x);
+        args.weights = selected_weights(x);
+        large_layout(x, reinterpret_cast<unsigned char*>(scratch) + scratch_offset, args);
+    }
     const int32_t routed = launch_route(x);
     if (routed != 0) return routed;
+    if (large) {
+        int32_t status = launch_large_pointers(x, args);
+        if (status != 0) return status;
+        status = launch_large(args, rows);
+        if (status == 0) large_experts_engaged.fetch_add(1u, std::memory_order_relaxed);
+        return status;
+    }
     const uint32_t per_chunk = rows_per_chunk(top_k);
     for (uint32_t row = 0; row < rows; row += per_chunk) {
         const uint32_t used = rows - row < per_chunk ? rows - row : per_chunk;
@@ -228,4 +243,8 @@ extern "C" int32_t atlas_hip_qwen4_moe_rows_v1(const AtlasHipRoutedRowsV1* route
 
 extern "C" uint64_t atlas_hip_qwen4_moe_rows_engaged_v1(void) {
     return moe_rows_engaged.load(std::memory_order_relaxed);
+}
+
+extern "C" uint64_t atlas_hip_qwen4_large_experts_engaged_v1(void) {
+    return large_experts_engaged.load(std::memory_order_relaxed);
 }

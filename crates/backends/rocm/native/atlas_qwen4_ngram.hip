@@ -51,6 +51,15 @@ __device__ inline float ordered_sum(const float* terms, uint64_t count) {
     return sum;
 }
 
+// The signed square-root gate of one stream from the sum of its key-query products.
+__device__ inline float ngram_gate(float sum, float gate_scale, uint32_t bf16) {
+    float g = atlas_q4_round(sum, bf16);
+    g = atlas_q4_round(__fdiv_rn(g, gate_scale), bf16);
+    const float magnitude = atlas_q4_round(sqrtf(atlas_q4_round(fmaxf(fabsf(g), 1e-6f), bf16)), bf16);
+    const float signed_gate = g == 0.0f ? 0.0f : copysignf(magnitude, g);
+    return atlas_q4_round(atlas_q4_sigmoid(signed_gate), bf16);
+}
+
 // Rows `[0, width)` are the key projection, written to `output` (scratch until the tail writes the
 // final contents); rows `[width, width + hidden)` the value projection, written to `value`.
 template <uint32_t Dtype>
@@ -140,11 +149,7 @@ __global__ __launch_bounds__(kTailThreads) void ngram_tail(
     }
     __syncthreads();
     if (threadIdx.x < streams) {
-        float g = atlas_q4_round(ordered_sum(lds + threadIdx.x * hidden, hidden), bf16);
-        g = atlas_q4_round(__fdiv_rn(g, gate_scale), bf16);
-        const float magnitude = atlas_q4_round(sqrtf(atlas_q4_round(fmaxf(fabsf(g), 1e-6f), bf16)), bf16);
-        const float signed_gate = g == 0.0f ? 0.0f : copysignf(magnitude, g);
-        gate[threadIdx.x] = atlas_q4_round(atlas_q4_sigmoid(signed_gate), bf16);
+        gate[threadIdx.x] = ngram_gate(ordered_sum(lds + threadIdx.x * hidden, hidden), gate_scale, bf16);
     }
     __syncthreads();
     for (uint64_t i = threadIdx.x; i < width; i += blockDim.x) {
@@ -296,6 +301,8 @@ int32_t launch_ngram(const NgramShared& w, const NgramRows& table, uint32_t used
     return ATLAS_HIP_FLOW(ngram_conv, dim3(atlas_q4_grid(width, atlas_q4_threads), used), dim3(atlas_q4_threads), 0,
                             nullptr, table, w.norm_conv, w.conv, width, w.hidden, w.kernel, w.dilation, w.dtype, w.bf16);
 }
+
+#include "atlas_qwen4_ngram_chunk.inc"
 }  // namespace
 
 extern "C" int32_t atlas_hip_ngram_embedding_v1(
@@ -359,6 +366,68 @@ extern "C" int32_t atlas_hip_ngram_embedding_rows_v1(
             }
         }
         const int32_t status = launch_ngram(w, table, used);
+        if (status != 0) return status;
+    }
+    return 0;
+}
+
+// `atlas_hip_ngram_embedding_v1` of `count` consecutive tokens of one sequence: token `n` reads
+// `streams_data[n]` and `rows[n]` and writes `outputs[n]`, and they update `history` in order.
+extern "C" int32_t atlas_hip_ngram_embedding_chunk_v1(
+    const void* const* streams_data, const uint64_t* streams_offsets, const void* const* rows,
+    const uint64_t* rows_offsets, uint32_t count, const void* key, uint64_t key_offset, const void* value,
+    uint64_t value_offset, const void* key_scales, uint64_t key_scales_offset, const void* value_scales,
+    uint64_t value_scales_offset, const void* norm_key, uint64_t norm_key_offset, const void* norm_query,
+    uint64_t norm_query_offset, const void* norm_conv, uint64_t norm_conv_offset, const void* conv,
+    uint64_t conv_offset, uint64_t streams, uint64_t hidden, uint64_t embed_dim, uint64_t kernel, uint64_t dilation,
+    float epsilon, float gate_scale, uint32_t dtype, uint32_t bf16_rounding, void* history, uint64_t history_offset,
+    void* scratch, uint64_t scratch_bytes, void* const* outputs, const uint64_t* output_offsets) {
+    if (streams_data == nullptr || streams_offsets == nullptr || rows == nullptr || rows_offsets == nullptr ||
+        outputs == nullptr || output_offsets == nullptr || count == 0u || scratch == nullptr) {
+        return atlas_q4_invalid();
+    }
+    NgramShared w = {};
+    const int32_t shared = ngram_shared(key, key_offset, value, value_offset, key_scales, key_scales_offset,
+                                        value_scales, value_scales_offset, norm_key, norm_key_offset, norm_query,
+                                        norm_query_offset, norm_conv, norm_conv_offset, conv, conv_offset, streams,
+                                        hidden, embed_dim, kernel, dilation, epsilon, gate_scale, dtype, bf16_rounding, w);
+    if (shared != 0) return shared;
+    float* work = static_cast<float*>(scratch);
+    // Only int8 projections of aligned rows have the chunk kernels; the rest go token by token.
+    const bool together = count >= kNgramChunkMin && w.key_scales != nullptr && w.vector != 0u &&
+                          hidden <= kNgramChunkHidden;
+    const uint64_t stride = together ? streams * hidden + hidden + streams : hidden + streams;
+    const uint32_t most = together ? (count < kNgramChunkRows ? count : kNgramChunkRows) : 1u;
+    if (stride * most > scratch_bytes / 4u) return atlas_q4_invalid();
+    // Every token is checked before the first launch.
+    for (uint32_t n = 0; n < count; ++n) {
+        NgramRows one = {};
+        if (!ngram_row(w, streams_data[n], streams_offsets[n], rows[n], rows_offsets[n], history, history_offset, work,
+                       outputs[n], output_offsets[n], one, 0u)) {
+            return atlas_q4_invalid();
+        }
+    }
+    float* state = atlas_output_at(history, history_offset);
+    const uint32_t group = together ? kNgramChunkRows : 1u;
+    for (uint32_t start = 0; start < count; start += group) {
+        const uint32_t used = count - start < group ? count - start : group;
+        int32_t status = 0;
+        if (together) {
+            NgramChunk table = {};
+            for (uint32_t u = 0; u < used; ++u) {
+                table.rows[u] = atlas_input_at(rows[start + u], rows_offsets[start + u]);
+                table.streams[u] = atlas_input_at(streams_data[start + u], streams_offsets[start + u]);
+                table.output[u] = atlas_output_at(outputs[start + u], output_offsets[start + u]);
+            }
+            status = launch_ngram_chunk(w, table, work, state, used);
+        } else {
+            NgramRows one = {};
+            if (!ngram_row(w, streams_data[start], streams_offsets[start], rows[start], rows_offsets[start], history,
+                           history_offset, work, outputs[start], output_offsets[start], one, 0u)) {
+                return atlas_q4_invalid();
+            }
+            status = launch_ngram(w, one, 1u);
+        }
         if (status != 0) return status;
     }
     return 0;
