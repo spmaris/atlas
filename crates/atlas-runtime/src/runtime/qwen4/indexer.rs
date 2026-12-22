@@ -27,6 +27,50 @@ pub(super) struct SelectedSequence<A> {
 
 /// Top `count` groups, ties to the lower index (NaN compares equal), ascending: the oracle's rule.
 fn select_groups(scores: &[f32], count: usize) -> Vec<usize> {
+    let mut chosen = Vec::new();
+    select_groups_into(scores, count, &mut Vec::new(), &mut chosen);
+    chosen
+}
+
+/// `select_groups` into `chosen`, with `keys` as scratch: a partial selection, linear in the scores.
+pub(super) fn select_groups_into(
+    scores: &[f32],
+    count: usize,
+    keys: &mut Vec<u64>,
+    chosen: &mut Vec<usize>,
+) {
+    chosen.clear();
+    if count >= scores.len() {
+        chosen.extend(0..scores.len());
+        return;
+    }
+    // NaN leaves no total order to select by; such a row keeps the full sort's result.
+    if scores.iter().any(|s| s.is_nan()) {
+        chosen.extend(sorted_groups(scores, count));
+        return;
+    }
+    let Some(last) = count.checked_sub(1) else {
+        return;
+    };
+    keys.clear();
+    keys.extend(scores.iter().enumerate().map(|(i, s)| rank(*s, i)));
+    let threshold = *keys.select_nth_unstable(last).1;
+    let ranked = scores.iter().enumerate().map(|(i, s)| (i, rank(*s, i)));
+    chosen.extend(ranked.filter(|(_, r)| *r <= threshold).map(|(i, _)| i));
+}
+
+/// A higher score, then a lower index, gives a smaller rank. Not defined for NaN.
+fn rank(score: f32, index: usize) -> u64 {
+    // Adding zero turns -0.0 into 0.0, so the two tie.
+    let bits = (score + 0.0).to_bits();
+    let ascending = match bits >> 31 {
+        0 => bits | 0x8000_0000,
+        _ => !bits,
+    };
+    (u64::from(!ascending) << 32) | index as u64
+}
+
+pub(super) fn sorted_groups(scores: &[f32], count: usize) -> Vec<usize> {
     let mut index: Vec<usize> = (0..scores.len()).collect();
     index.sort_by(|a, b| {
         let by_score = scores[*b].partial_cmp(&scores[*a]);
@@ -82,15 +126,19 @@ impl<B: ModelBackend> Kernels<'_, B> {
         let mut bytes = vec![0_u8; (rows * budget * 4) as usize];
         let mut lists = Vec::with_capacity(pres.len());
         let mut scored = host.chunks(stride as usize);
+        let (mut keys, mut chosen) = (Vec::new(), Vec::new());
         for (row, list) in (0..rows).zip(bytes.chunks_mut((budget * 4) as usize)) {
             let groups = complete(row) as usize;
-            let chosen = match row < unlimited {
-                true => (0..groups).collect(),
+            match row < unlimited {
+                true => {
+                    chosen.clear();
+                    chosen.extend(0..groups);
+                }
                 false => {
                     let scores = need(scored.next().and_then(|s| s.get(..groups)))?;
-                    select_groups(scores, budget as usize)
+                    select_groups_into(scores, budget as usize, &mut keys, &mut chosen);
                 }
-            };
+            }
             for (slot, g) in list.chunks_mut(4).zip(&chosen) {
                 slot.copy_from_slice(&(*g as u32).to_le_bytes());
             }

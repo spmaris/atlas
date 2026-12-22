@@ -15,6 +15,8 @@ mod experts_rows;
 mod forward;
 mod gather;
 mod indexer;
+#[cfg(test)]
+mod indexer_tests;
 mod kernels;
 mod lifecycle;
 mod linear_group;
