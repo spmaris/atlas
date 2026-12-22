@@ -16,6 +16,29 @@
 
 constexpr uint32_t atlas_q4_threads = 256u;
 
+// A weight load. In a translation unit that defines ATLAS_Q4_NT_WEIGHTS it is non-temporal (on gfx11 `slc`: stream
+// policy in the GPU caches), otherwise, or with `Stream` false, a plain load.
+#ifndef ATLAS_Q4_NT_WEIGHTS
+#define ATLAS_Q4_NT_WEIGHTS 0
+#endif
+namespace {
+template <bool Stream = true, class T>
+__device__ __forceinline__ T weight_load(const T* p) {
+#if ATLAS_Q4_NT_WEIGHTS
+    if constexpr (!Stream) {
+        return *p;
+    } else if constexpr (sizeof(T) == 1u) {
+        return __builtin_nontemporal_load(p);
+    } else {
+        typedef unsigned int Words __attribute__((ext_vector_type(sizeof(T) / 4u)));
+        return __builtin_bit_cast(T, __builtin_nontemporal_load(reinterpret_cast<const Words*>(p)));
+    }
+#else
+    return *p;
+#endif
+}
+}  // namespace
+
 // Activation rounding at a PyTorch bf16 tensor boundary, or the identity under F32 activations.
 __device__ inline float atlas_q4_round(float x, uint32_t bf16) { return bf16 != 0u ? atlas_bf16_round(x) : x; }
 

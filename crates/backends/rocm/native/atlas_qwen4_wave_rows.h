@@ -66,10 +66,10 @@ __device__ inline void wave_rows_from(const float* const* inputs, uint32_t used,
 #pragma unroll
             for (uint32_t r = 0; r < R; ++r) {
                 if constexpr (Dtype == 3u) {
-                    w[r][0] = row_base[r][first ? g0 / 2u : groups / 2u - 1u];
+                    w[r][0] = weight_load(row_base[r] + (first ? g0 / 2u : groups / 2u - 1u));
                 } else {
-                    w[r][0] = row_base[r][first ? g0 : groups - 1u];
-                    w[r][1] = row_base[r][second ? g0 + 1u : groups - 1u];
+                    w[r][0] = weight_load(row_base[r] + (first ? g0 : groups - 1u));
+                    w[r][1] = weight_load(row_base[r] + (second ? g0 + 1u : groups - 1u));
                 }
             }
             float staged[xper];

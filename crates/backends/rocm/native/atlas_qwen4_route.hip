@@ -1,3 +1,4 @@
+#define ATLAS_Q4_NT_WEIGHTS 1
 #include "atlas_qwen4_route.h"
 
 #include <vector>

@@ -21,7 +21,8 @@ __device__ inline T scalar_load(const T* p) {
     return *(Constant)(p);
 }
 
-template <uint32_t Dtype, uint32_t N, uint32_t S, uint32_t J, uint32_t CH, class RowPtr, class Epilogue>
+template <uint32_t Dtype, uint32_t N, uint32_t S, uint32_t J, uint32_t CH, bool Stream = true, class RowPtr,
+          class Epilogue>
 __device__ inline void lane_rows_from(const float* const* inputs, uint32_t used, uint64_t columns, uint64_t rows,
                                       uint64_t first_row, uint64_t row_step, RowPtr row_ptr, Epilogue epilogue) {
     static_assert(Dtype == 2u || Dtype == 3u, "int8 or BF16 rows");
@@ -59,14 +60,14 @@ __device__ inline void lane_rows_from(const float* const* inputs, uint32_t used,
                 const unsigned char* p = base + g0 * (8u * (Dtype == 3u ? 1u : 2u));
 #pragma unroll
                 for (uint32_t h = 0; h < J * W / 4u; ++h) {
-                    const uint4 v = reinterpret_cast<const uint4*>(p)[h];
+                    const uint4 v = weight_load<Stream>(reinterpret_cast<const uint4*>(p) + h);
                     raw[k][4u * h] = v.x;
                     raw[k][4u * h + 1u] = v.y;
                     raw[k][4u * h + 2u] = v.z;
                     raw[k][4u * h + 3u] = v.w;
                 }
                 if constexpr (J * W < 4u) {
-                    const uint2 v = reinterpret_cast<const uint2*>(p)[0];
+                    const uint2 v = weight_load<Stream>(reinterpret_cast<const uint2*>(p));
                     raw[k][0] = v.x;
                     raw[k][1] = v.y;
                 }

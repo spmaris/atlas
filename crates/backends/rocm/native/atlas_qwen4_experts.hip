@@ -1,3 +1,4 @@
+#define ATLAS_Q4_NT_WEIGHTS 1
 #include "atlas_hip_bridge.h"
 #include "atlas_qwen4_experts_wide.h"
 

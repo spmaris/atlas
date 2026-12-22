@@ -40,9 +40,9 @@ template <uint32_t Bpt>
 __device__ inline void load_lane_blocks(const unsigned char* codes, const unsigned char* scales, uint32_t c,
                                         uint2 (&code)[Bpt], uint32_t (&scale)[Bpt]) {
 #pragma unroll
-    for (uint32_t k = 0; k < Bpt; ++k) code[k] = reinterpret_cast<const uint2*>(codes)[c + 8u * k];
+    for (uint32_t k = 0; k < Bpt; ++k) code[k] = weight_load(reinterpret_cast<const uint2*>(codes) + (c + 8u * k));
 #pragma unroll
-    for (uint32_t k = 0; k < Bpt; ++k) scale[k] = scales[c + 8u * k];
+    for (uint32_t k = 0; k < Bpt; ++k) scale[k] = weight_load(scales + (c + 8u * k));
 }
 
 // Lane c's accumulator over its blocks, then the tree over the eight threads of the row. `s_eff_of(byte)`
@@ -145,9 +145,9 @@ __device__ inline void gate_up_split_body(float* shared, const float* input, con
     uint2 code[Half];
     uint32_t scale[Half];
 #pragma unroll
-    for (uint32_t j = 0; j < Half; ++j) code[j] = reinterpret_cast<const uint2*>(codes)[c + 8u * (2u * j + h)];
+    for (uint32_t j = 0; j < Half; ++j) code[j] = weight_load(reinterpret_cast<const uint2*>(codes) + (c + 8u * (2u * j + h)));
 #pragma unroll
-    for (uint32_t j = 0; j < Half; ++j) scale[j] = scales[c + 8u * (2u * j + h)];
+    for (uint32_t j = 0; j < Half; ++j) scale[j] = weight_load(scales + (c + 8u * (2u * j + h)));
     // A barrier that waits for this thread's shared-memory stores only (lgkmcnt), not for the weight loads
     // (vmcnt) still in flight; __syncthreads would wait for both.
     asm volatile("s_waitcnt lgkmcnt(0)\n\ts_barrier" ::: "memory");

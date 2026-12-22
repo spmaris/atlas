@@ -62,7 +62,7 @@ __device__ inline void tiled_rows_from(InputAt input_at, uint64_t columns, uint6
 #pragma unroll
             for (uint32_t i = 0; i < cpt; ++i) {
                 const uint64_t col = static_cast<uint64_t>(t) * cpr + (tid + i * threads) % cpr;
-                staged[i] = row_base[i][col < per_row ? col : per_row - 1u];
+                staged[i] = weight_load(row_base[i] + (col < per_row ? col : per_row - 1u));
             }
         };
         auto read_group = [](const unsigned char* row, const float* xt, uint32_t c, Chunk(&w)[kGroup],

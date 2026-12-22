@@ -71,7 +71,7 @@ __device__ inline float team_partial(const unsigned char* row, uint64_t columns,
             for (uint32_t u = 0; u < U; ++u) {
                 const uint64_t gi = g + static_cast<uint64_t>(u) * L;
                 const uint64_t gc = gi < groups ? gi : groups - 1u;
-                w[u] = codes[gc];
+                w[u] = weight_load(codes + gc);
 #pragma unroll
                 for (uint32_t i = 0; i < kSummationGroup; ++i) x[u][i] = input_at(gc * kSummationGroup + i);
             }
@@ -94,7 +94,7 @@ __device__ inline float team_partial(const unsigned char* row, uint64_t columns,
 #pragma unroll
             for (uint32_t q = 0; q < cpg; ++q) {
                 const uint64_t chunk = (g + static_cast<uint64_t>(u) * L) * cpg + q;
-                w[u][q] = chunks[chunk < count ? chunk : count - 1u];
+                w[u][q] = weight_load(chunks + (chunk < count ? chunk : count - 1u));
 #pragma unroll
                 for (uint32_t i = 0; i < per; ++i) {
                     const uint64_t col = chunk * per + i;
@@ -210,7 +210,7 @@ __device__ inline void team_partial_few(const unsigned char* row, uint64_t colum
             for (uint32_t u = 0; u < U; ++u) {
                 const uint64_t gi = g + static_cast<uint64_t>(u) * L;
                 const uint64_t gc = gi < groups ? gi : groups - 1u;
-                w[u] = codes[gc];
+                w[u] = weight_load(codes + gc);
 #pragma unroll
                 for (uint32_t n = 0; n < N; ++n) {
 #pragma unroll
@@ -237,7 +237,7 @@ __device__ inline void team_partial_few(const unsigned char* row, uint64_t colum
 #pragma unroll
             for (uint32_t q = 0; q < cpg; ++q) {
                 const uint64_t chunk = (g + static_cast<uint64_t>(u) * L) * cpg + q;
-                w[u][q] = chunks[chunk < count ? chunk : count - 1u];
+                w[u][q] = weight_load(chunks + (chunk < count ? chunk : count - 1u));
 #pragma unroll
                 for (uint32_t n = 0; n < N; ++n) {
 #pragma unroll

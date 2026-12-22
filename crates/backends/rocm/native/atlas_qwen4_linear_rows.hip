@@ -1,3 +1,4 @@
+#define ATLAS_Q4_NT_WEIGHTS 1
 #include "atlas_hip_bridge.h"
 #include "atlas_qwen4_common.h"
 #include "atlas_qwen4_parallel.h"
@@ -85,7 +86,7 @@ __device__ inline void team_partial_rows(const unsigned char* row, uint64_t colu
 #pragma unroll
             for (uint32_t q = 0; q < cpg; ++q) {
                 const uint64_t chunk = (g + static_cast<uint64_t>(u) * L) * cpg + q;
-                w[u][q] = chunks[chunk < count ? chunk : count - 1u];
+                w[u][q] = weight_load(chunks + (chunk < count ? chunk : count - 1u));
             }
         }
 #pragma unroll
@@ -208,6 +209,7 @@ __global__ __launch_bounds__(kLaneBlock<S>) void lane_linear_group_rows(FlowGate
 
 // `lane_linear_group_rows` for more than N inputs: block pairs 2b, 2b + 1 take the same 32 rows, the first for
 // inputs 0..N-1 and the second for inputs N..used-1, so the second reads the weights from the cache.
+// The weight loads are therefore plain ones: a non-temporal load asks the caches not to keep the line.
 template <uint32_t N, uint32_t S, uint32_t J, uint32_t CH>
 __global__ __launch_bounds__(kLaneBlock<S>) void lane_linear_group_rows_split(FlowGate gate, RowsTable table,
                                                                             uint64_t columns, uint32_t bf16) {
@@ -221,7 +223,7 @@ __global__ __launch_bounds__(kLaneBlock<S>) void lane_linear_group_rows_split(Fl
     const RowsSegment& segment = table.items[index];
     const uint32_t base = half * N;
     const uint32_t used = half != 0u ? table.used - N : N;
-    lane_rows_from<3u, N, S, J, CH>(
+    lane_rows_from<3u, N, S, J, CH, false>(
         table.inputs + base, used, columns, segment.rows, (block - segment.first_block) * 32ull,
         static_cast<uint64_t>(gridDim.x >> 1u) * 32ull, [&](uint64_t row) { return segment.weights + row * columns; },
         [&](uint32_t n, uint64_t row, float sum) {
@@ -272,7 +274,7 @@ __device__ inline void tiled_rows_multi(const unsigned char* weights, uint64_t r
 #pragma unroll
             for (uint32_t i = 0; i < cpt; ++i) {
                 const uint64_t col = static_cast<uint64_t>(t) * cpr + (tid + i * threads) % cpr;
-                staged[i] = row_base[i][col < per_row ? col : per_row - 1u];
+                staged[i] = weight_load(row_base[i] + (col < per_row ? col : per_row - 1u));
             }
         };
         float acc = 0.0f;
