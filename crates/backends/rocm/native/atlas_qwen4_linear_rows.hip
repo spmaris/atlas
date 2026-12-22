@@ -325,6 +325,9 @@ __global__ __launch_bounds__(R* H) void tiled_linear_group_rows(FlowGate gate, R
 }  // namespace
 
 #include "atlas_qwen4_glu_rows.inc"
+#if ATLAS_Q4_ROWS_WIDE
+#include "atlas_qwen4_linear_rows_chunk.inc"
+#endif
 
 namespace {
 // `parallel_linear_group_few` for `used` inputs: 2 to kFewMax of BF16 rows, 2 to kFewInt8Max of int8 rows.
@@ -478,8 +481,16 @@ extern "C" int32_t ATLAS_Q4_ROWS_ENTRY(atlas_hip_sequential_linear_group_rows_v1
                                                               dtype, bf16_rounding, parallel);
     }
 #endif
-    for (uint32_t start = 0; start < used; start += kRowsMax) {
-        const uint32_t batch = used - start < kRowsMax ? used - start : kRowsMax;
+    for (uint32_t start = 0, batch = 0; start < used; start += batch) {
+#if ATLAS_Q4_ROWS_WIDE
+        int32_t taken = 0;
+        batch = launch_linear_group_chunk(segments + static_cast<uint64_t>(start) * count, count, inputs + start,
+                                          input_offsets + start, used - start, columns, dtype, bf16_rounding, parallel,
+                                          taken);
+        if (taken != 0) return taken;
+        if (batch != 0u) continue;
+#endif
+        batch = used - start < kRowsMax ? used - start : kRowsMax;
         const int32_t status =
             linear_group_rows_batch(segments + static_cast<uint64_t>(start) * count, count, inputs + start,
                                     input_offsets + start, batch, columns, dtype, bf16_rounding, parallel);
