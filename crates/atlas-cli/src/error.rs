@@ -128,6 +128,19 @@ pub enum CliError {
         #[source]
         source: io::Error,
     },
+    #[error("failed to read draft vocabulary file {path}")]
+    DraftVocabularyRead {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("line {line} of draft vocabulary file {path} is not a token id")]
+    DraftVocabularyParse {
+        path: PathBuf,
+        line: usize,
+        #[source]
+        source: std::num::ParseIntError,
+    },
     #[error("the prompt set {source_name} holds no prompt")]
     EmptyPromptSet { source_name: String },
     #[error("reports use different schema versions: base {base}, new {new}")]

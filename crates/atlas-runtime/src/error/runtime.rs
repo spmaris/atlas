@@ -495,4 +495,6 @@ pub enum RuntimeError {
     Qwen4StateMismatch(Qwen4StateMismatch),
     #[error(transparent)]
     ParallelSummationRequiresPack(ParallelSummationRequiresPack),
+    #[error(transparent)]
+    DraftVocabulary(#[from] DraftVocabularyError),
 }

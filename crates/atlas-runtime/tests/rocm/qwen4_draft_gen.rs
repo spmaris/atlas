@@ -9,8 +9,8 @@ use super::qwen4_reuse::runtime;
 mod gen_cases;
 use atlas_runtime::{DraftPolicy, DraftStats};
 use gen_cases::{
-    Turn, check, check_adaptive, check_at, check_split_undo, conversation, conversation_at, deep,
-    filler, mixed, mixed_one, mixed_two, plain_picks, right, wrong,
+    Turn, check, check_adaptive, check_at, check_limited, check_split_undo, conversation,
+    conversation_at, deep, filler, mixed, mixed_one, mixed_two, plain_picks, right, wrong,
 };
 
 #[test]
@@ -107,6 +107,21 @@ fn rocm_adaptive_drafting_equals_plain_generation_and_repeats_alike() {
             assert_ne!(adaptive.walks_by_drafts, fixed.walks_by_drafts);
             let hooked = total(&check_adaptive(&make, &turns, depth, Some(mixed as _)));
             assert!(hooked.drafted > 0 && hooked.accepted > 0);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs ROCm"]
+fn rocm_drafting_with_a_limited_head_equals_plain_generation() {
+    let f = draft_fixture(8);
+    let make = || runtime(&f.root, Summation::Sequential).with_prompt_chunk(3);
+    let long = filler(4, 13);
+    let turns = [Turn::new(&PROMPT, 9), Turn::new(&long, 12)];
+    for subset in [vec![6], vec![14, 2, 9], (0..16).collect::<Vec<u64>>()] {
+        for depth in 1..=3 {
+            let stats = total(&check_limited(&make, &turns, &subset, deep(depth)));
+            assert!(stats.drafted > 0);
         }
     }
 }

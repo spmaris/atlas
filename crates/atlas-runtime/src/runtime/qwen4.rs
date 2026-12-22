@@ -7,6 +7,7 @@ mod attention_sequence;
 mod draft;
 mod draft_input;
 mod draft_step;
+mod draft_vocabulary;
 mod embedding_read;
 mod experts_device;
 mod experts_draft;
@@ -40,6 +41,7 @@ mod walk;
 
 pub use draft::{Qwen4Hidden, draft_top1};
 pub(crate) use draft_input::DraftNorms;
+pub(crate) use draft_vocabulary::DraftVocabulary;
 pub(super) use read_store::ReadStore;
 pub(crate) use retained::{Held, RetainedSequence};
 pub use split::Qwen4Split;

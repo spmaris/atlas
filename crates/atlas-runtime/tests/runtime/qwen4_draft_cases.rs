@@ -194,3 +194,49 @@ pub fn check_pick<B: ModelBackend>(make: &dyn Fn() -> Runtime<B>) {
     assert_eq!(tops[0], tops[2], "one row per call");
     assert_eq!(tops[1], tops[3], "two rows per call");
 }
+
+/// The head's pick over a subset equals the top of its full logits among the
+/// subset, one row and two rows per call; the list's order and repeats do not
+/// matter.
+pub fn check_limited_pick<B: ModelBackend>(make: &dyn Fn() -> Runtime<B>) {
+    let prompt: Vec<TokenId> = PROMPT.iter().map(|id| TokenId::new(*id)).collect();
+    for subset in [vec![6], vec![14, 2, 9, 2, 5], (0..16).collect::<Vec<u64>>()] {
+        let list: Vec<TokenId> = subset.iter().map(|id| TokenId::new(*id)).collect();
+        for size in [1, 2] {
+            let mut full = Vec::new();
+            for limited in [false, true] {
+                let mut rt = make();
+                ok(rt.enable_qwen4_draft());
+                if limited {
+                    assert!(ok(rt.limit_qwen4_draft_vocabulary(&list)) > 0);
+                }
+                let mut state = ok(rt.new_qwen4_state(CAPACITY));
+                let kept = ok(rt.run_qwen4_prompt_chunk_kept(&prompt, &mut state));
+                let mut rows: Vec<_> = kept.into_iter().zip(prompt[1..].iter().copied()).collect();
+                let mut found = Vec::new();
+                while !rows.is_empty() {
+                    let call: Vec<_> = rows.drain(..size.min(rows.len())).collect();
+                    found.push(if limited {
+                        ok(rt.run_qwen4_draft_pick(call, &mut state))
+                    } else {
+                        let mut logits = ok(rt.run_qwen4_draft_rows(call, &mut state));
+                        for (id, value) in (0..).zip(logits.iter_mut()) {
+                            if !subset.contains(&id) {
+                                *value = f32::MIN;
+                            }
+                        }
+                        draft_top1(&logits).map(|top| top.0)
+                    });
+                }
+                ok(rt.release_qwen4_state(state));
+                match limited {
+                    false => full = found,
+                    true => {
+                        assert!(!found.is_empty() && found.iter().all(Option::is_some));
+                        assert_eq!(found, full, "subset {subset:?}, {size} rows per call");
+                    }
+                }
+            }
+        }
+    }
+}

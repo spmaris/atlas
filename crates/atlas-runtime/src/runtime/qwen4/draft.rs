@@ -365,7 +365,10 @@ impl<B: ModelBackend> Runtime<B> {
         k.read_f32(&hidden.streams, count)
     }
 
-    fn qwen4_kernels<'a>(&'a mut self, pool: &'a mut Scratch<B::Allocation>) -> Kernels<'a, B> {
+    pub(super) fn qwen4_kernels<'a>(
+        &'a mut self,
+        pool: &'a mut Scratch<B::Allocation>,
+    ) -> Kernels<'a, B> {
         Kernels {
             plan: &self.plan,
             store: &self.weights.device_store,

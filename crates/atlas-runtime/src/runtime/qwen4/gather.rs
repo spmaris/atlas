@@ -117,7 +117,7 @@ impl<B: ModelBackend> Kernels<'_, B> {
 
     /// The pick and softmax probability of the first `count` floats of every
     /// buffer of `outs`, reduced on the device; the buffers go back to the pool.
-    fn top_rows_f32(
+    pub(super) fn top_rows_f32(
         &mut self,
         outs: Vec<B::Allocation>,
         count: usize,

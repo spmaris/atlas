@@ -36,6 +36,7 @@ fn args() -> BenchArgs {
         mtp_tau: 0.0,
         mtp_depth: 1,
         mtp_p_min: 0.0,
+        mtp_draft_vocab: None,
         draft_policy: crate::bench::args::DraftChoice::Fixed,
         no_logits_digest: false,
         transient_check: false,

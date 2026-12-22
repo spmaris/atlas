@@ -1,5 +1,6 @@
 mod args;
 mod compare;
+mod draft_vocab;
 mod mtp;
 mod prompts;
 mod report;

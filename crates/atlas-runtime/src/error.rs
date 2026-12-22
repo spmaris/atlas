@@ -6,6 +6,7 @@ use crate::{OperationInput, ResidencyState, ResidencyTier, ResidencyTransition, 
 mod activation_store;
 mod deferred_synchronize;
 mod device_store;
+mod draft_vocabulary;
 mod generation;
 mod invalid_group_member;
 mod kv_attention;
@@ -16,6 +17,7 @@ mod runtime;
 pub use self::activation_store::{ActivationRowsViewError, ActivationStoreError};
 pub use self::deferred_synchronize::DeferredSynchronizeFailure;
 pub use self::device_store::DeviceStoreError;
+pub use self::draft_vocabulary::DraftVocabularyError;
 pub use self::generation::GenerationError;
 pub use self::invalid_group_member::InvalidGroupMember;
 pub use self::kv_attention::KvAttentionError;

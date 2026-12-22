@@ -287,6 +287,29 @@ pub fn check_at<B: ModelBackend>(
     stats
 }
 
+/// Generates `turns` plainly and by drafting with the head limited to
+/// `subset`; every turn must match. Returns the drafting stats of each turn.
+pub fn check_limited<B: ModelBackend>(
+    make: &dyn Fn() -> Runtime<B>,
+    turns: &[Turn<'_>],
+    subset: &[u64],
+    policy: DraftPolicy,
+) -> Vec<DraftStats> {
+    let list: Vec<TokenId> = subset.iter().map(|id| TokenId::new(*id)).collect();
+    let mut plain = make();
+    let mut drafting = make();
+    ok(drafting.enable_qwen4_draft());
+    ok(drafting.limit_qwen4_draft_vocabulary(&list));
+    let mut stats = Vec::new();
+    for (index, turn) in turns.iter().enumerate() {
+        let want = generate(&mut plain, *turn, None);
+        let got = generate(&mut drafting, *turn, Some(policy));
+        assert_same(&format!("subset {subset:?}, turn {index}"), &got, &want);
+        stats.push(ok(drafting.qwen4_draft_stats().ok_or("no draft stats")));
+    }
+    stats
+}
+
 /// `conversation_at` drafting one row per walk.
 pub fn conversation<B: ModelBackend>(
     make: &dyn Fn() -> Runtime<B>,

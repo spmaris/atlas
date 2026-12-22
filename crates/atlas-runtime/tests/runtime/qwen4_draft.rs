@@ -3,10 +3,12 @@
 
 use atlas_backend_cpu::ReferenceFaultPlan;
 use atlas_core::{TokenId, TokenPosition};
-use atlas_runtime::{RuntimeError, select_next_token};
+use atlas_runtime::{DraftVocabularyError, RuntimeError, select_next_token};
 use atlas_testkit::ok;
 
-use super::qwen4_draft_cases::{CAPACITY, PROMPT, check_head, check_pick, draft_fixture, head_run};
+use super::qwen4_draft_cases::{
+    CAPACITY, PROMPT, check_head, check_limited_pick, check_pick, draft_fixture, head_run,
+};
 use super::qwen4_synthetic::{BIG, Rt, runtime};
 
 fn make(root: &std::path::Path) -> impl Fn() -> Rt + '_ {
@@ -110,4 +112,42 @@ fn the_device_pick_of_the_head_equals_its_top_logit() {
         let f = draft_fixture(hidden);
         check_pick(&make(&f.root));
     }
+}
+
+#[test]
+fn a_limited_head_picks_the_top_of_its_subset() {
+    for hidden in [8, 32] {
+        let f = draft_fixture(hidden);
+        check_limited_pick(&make(&f.root));
+    }
+}
+
+#[test]
+fn a_bad_draft_vocabulary_is_refused() {
+    let f = draft_fixture(8);
+    let mut rt = make(&f.root)();
+    let list = |ids: &[u64]| ids.iter().map(|id| TokenId::new(*id)).collect::<Vec<_>>();
+    let mut refused = |ids: &[u64]| match rt.limit_qwen4_draft_vocabulary(&list(ids)) {
+        Err(RuntimeError::DraftVocabulary(error)) => Some(error),
+        _ => None,
+    };
+    assert_eq!(
+        refused(&[1]),
+        Some(DraftVocabularyError::DraftingNotEnabled)
+    );
+    ok(rt.enable_qwen4_draft());
+    let mut refused = |ids: &[u64]| match rt.limit_qwen4_draft_vocabulary(&list(ids)) {
+        Err(RuntimeError::DraftVocabulary(error)) => Some(error),
+        _ => None,
+    };
+    assert_eq!(refused(&[]), Some(DraftVocabularyError::Empty));
+    assert_eq!(
+        refused(&[3, 16]),
+        Some(DraftVocabularyError::TokenOutOfRange {
+            token: 16,
+            vocabulary: 16
+        })
+    );
+    assert_eq!(refused(&[3, 4]), None);
+    assert_eq!(refused(&[3, 4]), Some(DraftVocabularyError::AlreadySet));
 }

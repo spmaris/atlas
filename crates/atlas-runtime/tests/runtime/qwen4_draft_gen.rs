@@ -5,8 +5,8 @@ use atlas_runtime::DraftStats;
 
 use super::qwen4_draft_cases::{PROMPT, draft_fixture};
 use super::qwen4_draft_gen_cases::{
-    Turn, check, check_adaptive, check_at, check_split_undo, conversation, deep, filler, mixed,
-    plain_picks, right, wrong,
+    Turn, check, check_adaptive, check_at, check_limited, check_split_undo, conversation, deep,
+    filler, mixed, plain_picks, right, wrong,
 };
 use super::qwen4_synthetic::{BIG, Rt, runtime};
 
@@ -124,5 +124,23 @@ fn adaptive_drafting_equals_plain_generation_and_repeats_alike() {
             Some(mixed),
         ));
         assert!(stats.drafted > 0 && stats.accepted > 0 && stats.rollbacks > 0);
+    }
+}
+
+#[test]
+fn drafting_with_a_limited_head_equals_plain_generation() {
+    let f = draft_fixture(8);
+    let long = filler(4, 13);
+    let turns = [Turn::new(&PROMPT, 9), Turn::new(&long, 12)];
+    for subset in [vec![6], vec![14, 2, 9], (0..16).collect::<Vec<u64>>()] {
+        for depth in 1..=3 {
+            let stats = total(&check_limited(
+                &make(&f.root, 3),
+                &turns,
+                &subset,
+                deep(depth),
+            ));
+            assert!(stats.drafted > 0);
+        }
     }
 }

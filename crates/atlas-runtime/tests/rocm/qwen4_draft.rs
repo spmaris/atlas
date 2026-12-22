@@ -11,7 +11,7 @@ use super::qwen4_reuse::runtime;
 use super::qwen4_streams_real::{DEVICE, root, runtime as real_runtime};
 #[path = "../runtime/qwen4_draft_cases.rs"]
 pub(super) mod cases;
-use cases::{check_head, check_pick, draft_fixture, head_run};
+use cases::{check_head, check_limited_pick, check_pick, draft_fixture, head_run};
 
 #[test]
 #[ignore = "needs ROCm"]
@@ -58,6 +58,15 @@ fn rocm_device_pick_of_the_head_equals_its_top_logit() {
     for hidden in [8, 32] {
         let f = draft_fixture(hidden);
         check_pick(&|| runtime(&f.root, Summation::Sequential));
+    }
+}
+
+#[test]
+#[ignore = "needs ROCm"]
+fn rocm_limited_head_picks_the_top_of_its_subset() {
+    for hidden in [8, 32] {
+        let f = draft_fixture(hidden);
+        check_limited_pick(&|| runtime(&f.root, Summation::Sequential));
     }
 }
 

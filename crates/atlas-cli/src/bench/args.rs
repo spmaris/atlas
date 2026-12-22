@@ -82,6 +82,10 @@ pub struct BenchArgs {
     /// reaches this; the first row that does not ends the walk's drafts.
     #[arg(long, default_value_t = 0.0, requires = "mtp_draft")]
     pub mtp_p_min: f32,
+    /// Let the draft head choose only among the token ids in this file, one per
+    /// line, `#` lines are comments. The generated tokens do not change.
+    #[arg(long, requires = "mtp_draft")]
+    pub mtp_draft_vocab: Option<PathBuf>,
     /// How the number of drafted rows per walk is chosen.
     #[arg(long, value_enum, default_value_t = DraftChoice::Fixed, requires = "mtp_draft")]
     pub draft_policy: DraftChoice,

@@ -146,6 +146,7 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     retained: qwen4::RetainedSequence<B::Allocation>,
     prompt_chunk: u64,
     draft: Option<qwen4::DraftNorms<B::Allocation>>,
+    draft_vocabulary: Option<qwen4::DraftVocabulary<B::Allocation>>,
     draft_hook: Option<crate::DraftHook>,
     draft_stats: Option<crate::DraftStats>,
     /// Wall nanoseconds of each decode-loop walk of the last drafting generation.
@@ -238,6 +239,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             embedding: embedding_source::EmbeddingState::new(),
             retained: qwen4::RetainedSequence::default(),
             draft: None,
+            draft_vocabulary: None,
             draft_hook: None,
             draft_stats: None,
             draft_walks: Vec::new(),

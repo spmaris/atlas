@@ -17,7 +17,9 @@ use atlas_runtime::{
 
 use atlas_tokenizer::Tokenizer;
 
-use super::{args::BenchArgs, emit, mtp, pair, prompts::PromptSet, streams_alone, streams_run};
+use super::{
+    args::BenchArgs, draft_vocab, emit, mtp, pair, prompts::PromptSet, streams_alone, streams_run,
+};
 use crate::{
     chat::{
         args::{ChatBackend, summation_of},
@@ -181,6 +183,13 @@ fn drive<B: ModelBackend + SummationOrderBackend>(
     if inputs.args.mtp_draft {
         capacity::check_draft(runtime.plan())?;
         runtime.enable_qwen4_draft().map_err(CliError::Runtime)?;
+        if let Some(path) = &inputs.args.mtp_draft_vocab {
+            let tokens = draft_vocab::load(path)?;
+            let bytes = runtime
+                .limit_qwen4_draft_vocabulary(&tokens)
+                .map_err(CliError::Runtime)?;
+            tracing::info!(tokens = tokens.len(), bytes, "draft vocabulary limited");
+        }
         let (report, diverged) = mtp::run(&mut runtime, inputs, draft_policy(inputs.args))?;
         mtp::write(&inputs.args.output, &report)?;
         emit(&mtp::table(&report))?;

@@ -54,7 +54,12 @@ impl<B: ModelBackend> Runtime<B> {
             [only] if pick == Pick::Logits || index < self.plan.trunk_len() => {
                 Picked::Logits(vec![k.lm_head(group, only, hidden)?])
             }
-            _ => k.lm_head_rows(group, &inputs, hidden, pick)?,
+            _ => match &self.draft_vocabulary {
+                Some(subset) if pick == Pick::Greedy && index >= self.plan.trunk_len() => {
+                    k.draft_vocabulary_rows(subset, &inputs, hidden)?
+                }
+                _ => k.lm_head_rows(group, &inputs, hidden, pick)?,
+            },
         };
         for row in rows.iter_mut() {
             if let Some(last) = row.mixed.take() {
