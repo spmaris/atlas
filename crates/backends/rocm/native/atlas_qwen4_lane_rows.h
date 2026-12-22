@@ -10,8 +10,11 @@
 // are combined in the same tree through LDS. Every column index is the same across the wave, so the inputs are read
 // as scalars and each weight load serves all N inputs.
 // J accumulators are worked on together (one load of 8 J codes). The chain of each accumulator is CH groups long:
-// `columns` must be 512 CH, which the caller checks.
+// a row must have 512 CH columns, which the caller checks.
 namespace {
+// Input loads in flight. One input's values fill 16 scalar registers, and the compiler spills when it issues more.
+constexpr uint32_t kLaneInputsAhead = 4u;
+
 template <uint32_t S>
 constexpr uint32_t kLaneBlock = 32u * S;
 
@@ -21,10 +24,19 @@ __device__ inline T scalar_load(const T* p) {
     return *(Constant)(p);
 }
 
+// Returns p, but not before `sum` is computed, so a load through the result cannot be scheduled earlier.
+// At -O0 the pointer arrives in vector registers, which the "s" constraint rejects.
+__device__ inline const float* pointer_after(const float* p, float sum) {
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__OPTIMIZE__)
+    __asm__("" : "+s"(p) : "v"(sum));
+#endif
+    return p;
+}
+
 template <uint32_t Dtype, uint32_t N, uint32_t S, uint32_t J, uint32_t CH, bool Stream = true, class RowPtr,
           class Epilogue>
-__device__ inline void lane_rows_from(const float* const* inputs, uint32_t used, uint64_t columns, uint64_t rows,
-                                      uint64_t first_row, uint64_t row_step, RowPtr row_ptr, Epilogue epilogue) {
+__device__ inline void lane_rows_from(const float* const* inputs, uint32_t used, uint64_t rows, uint64_t first_row,
+                                      uint64_t row_step, RowPtr row_ptr, Epilogue epilogue) {
     static_assert(Dtype == 2u || Dtype == 3u, "int8 or BF16 rows");
     constexpr uint32_t L = 64u / S;
     static_assert(L % J == 0u && (L & (L - 1u)) == 0u, "whole accumulator sets per wave");
@@ -32,11 +44,10 @@ __device__ inline void lane_rows_from(const float* const* inputs, uint32_t used,
     __shared__ float roots[S][N][32];
     const uint32_t lane = threadIdx.x % 32u;
     const uint32_t wave = __builtin_amdgcn_readfirstlane(threadIdx.x / 32u);
-    const uint64_t groups = columns / kSummationGroup;
     // Inputs past `used` read input 0 and are never stored.
     const float* in[N];
 #pragma unroll
-    for (uint32_t n = 0; n < N; ++n) in[n] = inputs[n < used ? n : 0u];
+    for (uint32_t n = 0; n < N; ++n) in[n] = inputs[n < used ? n : 0u] + wave * L * kSummationGroup;
     for (uint64_t row0 = first_row; row0 < rows; row0 += row_step) {
         const uint64_t row = row0 + lane;
         const unsigned char* base = row_ptr(row < rows ? row : rows - 1u);
@@ -55,8 +66,7 @@ __device__ inline void lane_rows_from(const float* const* inputs, uint32_t used,
             uint32_t raw[CH][J * W];
 #pragma unroll
             for (uint32_t k = 0; k < CH; ++k) {
-                uint64_t g0 = j0 + 64u * k;
-                g0 = g0 < groups ? g0 : j0;
+                const uint64_t g0 = j0 + 64u * k;
                 const unsigned char* p = base + g0 * (8u * (Dtype == 3u ? 1u : 2u));
 #pragma unroll
                 for (uint32_t h = 0; h < J * W / 4u; ++h) {
@@ -74,8 +84,6 @@ __device__ inline void lane_rows_from(const float* const* inputs, uint32_t used,
             }
 #pragma unroll
             for (uint32_t k = 0; k < CH; ++k) {
-                const uint64_t g0 = j0 + 64u * k;
-                if (g0 >= groups) break;
                 float wf[J][8];
 #pragma unroll
                 for (uint32_t a = 0; a < J; ++a) {
@@ -96,9 +104,14 @@ __device__ inline void lane_rows_from(const float* const* inputs, uint32_t used,
                 }
 #pragma unroll
                 for (uint32_t n = 0; n < N; ++n) {
+                    if (k * N + n >= kLaneInputsAhead) {
+                        const uint32_t before = (k * N + n - kLaneInputsAhead) % N;
+#pragma unroll
+                        for (uint32_t a = 0; a < J; ++a) in[n] = pointer_after(in[n], acc[a][before]);
+                    }
 #pragma unroll
                     for (uint32_t a = 0; a < J; ++a) {
-                        const float* xp = in[n] + (g0 + a) * kSummationGroup;
+                        const float* xp = in[n] + (t0 + 64u * k + a) * kSummationGroup;
                         float x[8];
 #pragma unroll
                         for (uint32_t i = 0; i < 8u; ++i) x[i] = scalar_load(xp + i);

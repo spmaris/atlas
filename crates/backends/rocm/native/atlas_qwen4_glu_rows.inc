@@ -142,7 +142,7 @@ __global__ __launch_bounds__(kLaneBlock<32u>) void lane_linear_gated_add_rows(Fl
                                                                             uint32_t bf16) {
     atlas_flow_wait(flow);
     lane_rows_from<3u, N, 32u, 2u, 1u>(
-        table.activation, table.used, 512u, rows, static_cast<uint64_t>(blockIdx.x) * 32ull,
+        table.activation, table.used, rows, static_cast<uint64_t>(blockIdx.x) * 32ull,
         static_cast<uint64_t>(gridDim.x) * 32ull, [&](uint64_t row) { return weights + row * 512u; },
         [&](uint32_t n, uint64_t row, float sum) {
             const float gate = atlas_q4_round(atlas_q4_sigmoid(table.logit[n][0]), bf16);
@@ -161,7 +161,7 @@ __global__ __launch_bounds__(kLaneBlock<32u>) void lane_linear_rounded_rows(Flow
                                                                           uint32_t bf16) {
     atlas_flow_wait(flow);
     lane_rows_from<3u, N, 32u, 2u, 1u>(
-        table.activation, table.used, 512u, rows, static_cast<uint64_t>(blockIdx.x) * 32ull,
+        table.activation, table.used, rows, static_cast<uint64_t>(blockIdx.x) * 32ull,
         static_cast<uint64_t>(gridDim.x) * 32ull, [&](uint64_t row) { return weights + row * 512u; },
         [&](uint32_t n, uint64_t row, float sum) {
             table.output[n][row] = atlas_q4_round(atlas_q4_scaled<3u>(sum, scales, row), bf16);

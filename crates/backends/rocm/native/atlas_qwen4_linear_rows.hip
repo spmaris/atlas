@@ -199,7 +199,7 @@ __global__ __launch_bounds__(kLaneBlock<S>) void lane_linear_group_rows(FlowJoin
     atlas_flow_wait(gate);
     const RowsSegment& segment = table.items[segment_of(table)];
     lane_rows_from<3u, N, S, J, CH>(
-        table.inputs, table.used, columns, segment.rows, (blockIdx.x - segment.first_block) * 32ull,
+        table.inputs, table.used, segment.rows, (blockIdx.x - segment.first_block) * 32ull,
         static_cast<uint64_t>(gridDim.x) * 32ull, [&](uint64_t row) { return segment.weights + row * columns; },
         [&](uint32_t n, uint64_t row, float sum) {
             segment.outputs[n][row] = atlas_q4_round(atlas_q4_scaled<3u>(sum, segment.scales, row), bf16);
@@ -224,7 +224,7 @@ __global__ __launch_bounds__(kLaneBlock<S>) void lane_linear_group_rows_split(Fl
     const uint32_t base = half * N;
     const uint32_t used = half != 0u ? table.used - N : N;
     lane_rows_from<3u, N, S, J, CH, false>(
-        table.inputs + base, used, columns, segment.rows, (block - segment.first_block) * 32ull,
+        table.inputs + base, used, segment.rows, (block - segment.first_block) * 32ull,
         static_cast<uint64_t>(gridDim.x >> 1u) * 32ull, [&](uint64_t row) { return segment.weights + row * columns; },
         [&](uint32_t n, uint64_t row, float sum) {
             segment.outputs[base + n][row] = atlas_q4_round(atlas_q4_scaled<3u>(sum, segment.scales, row), bf16);
