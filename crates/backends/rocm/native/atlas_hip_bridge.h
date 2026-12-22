@@ -133,10 +133,10 @@ typedef struct AtlasHipMoeLinearsV1 {
     uint32_t logit_dtype;
     uint32_t parallel;
 } AtlasHipMoeLinearsV1;
-/* The shared expert's GLU and rounded down products (without the gated add) into `outputs`, for 2 to 4 tokens, 512
+/* The shared expert's GLU and rounded down products (without the gated add) into `outputs`, for 2 to 8 tokens, 512
  * columns and 16-byte-aligned int8 rows; defined in atlas_qwen4_linear_rows.hip. */
 int32_t atlas_hip_qwen4_shared_down_rows_v1(const AtlasHipMoeLinearsV1* linears, uint32_t used, uint64_t rows, uint32_t bf16_rounding, void* const* outputs, const uint64_t* output_offsets);
-/* A whole sparse-MoE step for 2 to 4 tokens: router, routed experts, shared expert and its gated add into `outputs`,
+/* A whole sparse-MoE step for 2 to 8 tokens: router, routed experts, shared expert and its gated add into `outputs`,
  * bit-equal to the separate calls, with the shared expert overlapping the routing and the experts' gate-up. No
  * writable span may overlap any other span. Returns -1 without launching when the geometry has no such path;
  * defined in atlas_qwen4_route.hip. */

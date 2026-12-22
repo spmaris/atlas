@@ -311,7 +311,7 @@ extern "C" int32_t atlas_hip_qwen4_shared_down_rows_v1(const AtlasHipMoeLinearsV
                                                        uint32_t bf16_rounding, void* const* outputs,
                                                        const uint64_t* output_offsets) {
     if (linears == nullptr || linears->gate_up == nullptr || outputs == nullptr || output_offsets == nullptr ||
-        used < 2u || used > 4u || rows == 0u || rows > UINT64_MAX / 512u || bf16_rounding > 1u ||
+        used < 2u || used > 8u || rows == 0u || rows > UINT64_MAX / 512u || bf16_rounding > 1u ||
         linears->shared_width != 512u || linears->scratch == nullptr || linears->scratch_bytes / 4u < used * 512ull ||
         !atlas_q4_valid_scales(3u, linears->down_scales, linears->down_scales_offset, rows) ||
         !atlas_q4_valid_span(linears->down, linears->down_offset, rows * 512u, 1u)) {
@@ -345,7 +345,11 @@ extern "C" int32_t atlas_hip_qwen4_shared_down_rows_v1(const AtlasHipMoeLinearsV
         return ATLAS_HIP_FLOW((lane_linear_rounded_rows<2u>), grid, dim3(kLaneBlock<32u>), 0, nullptr, table, w, scales,
                               rows, bf16_rounding);
     }
-    return ATLAS_HIP_FLOW((lane_linear_rounded_rows<4u>), grid, dim3(kLaneBlock<32u>), 0, nullptr, table, w, scales,
+    if (used <= 4u) {
+        return ATLAS_HIP_FLOW((lane_linear_rounded_rows<4u>), grid, dim3(kLaneBlock<32u>), 0, nullptr, table, w, scales,
+                              rows, bf16_rounding);
+    }
+    return ATLAS_HIP_FLOW((lane_linear_rounded_rows<8u>), grid, dim3(kLaneBlock<32u>), 0, nullptr, table, w, scales,
                           rows, bf16_rounding);
 }
 #endif

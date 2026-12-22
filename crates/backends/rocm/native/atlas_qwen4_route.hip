@@ -150,7 +150,7 @@ private:
 std::atomic<uint64_t> moe_rows_engaged{0};
 
 bool moe_rows_supported(const AtlasHipRoutedRowsV1& x, const AtlasHipMoeLinearsV1& l) {
-    return x.rows >= 2u && x.rows <= 4u && x.rows <= rows_per_chunk(x.top_k) && l.shared_width == 512u &&
+    return x.rows >= 2u && x.rows <= 8u && x.rows <= rows_per_chunk(x.top_k) && l.shared_width == 512u &&
            l.scratch != nullptr && l.scratch_bytes / 4u >= x.rows * 512ull &&
            atlas_q4_vector_rows(atlas_bytes_at(l.down, l.down_offset), 512u, 1u);
 }

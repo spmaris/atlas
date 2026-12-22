@@ -15,7 +15,7 @@ constexpr uint32_t kSlotsMax = 128u;
 constexpr uint32_t kRowsMax = 16u;
 constexpr uint32_t kExpertsMax = 16u;
 constexpr uint32_t kDownRows = kWideRows * kWidePasses;
-constexpr uint32_t kSplitSlots = 32u;  // split gate-up form up to here: gains to four rows, flat at six and eight
+constexpr uint32_t kSplitSlots = 48u;  // split gate-up form up to here: gains to six rows, flat at seven and eight
 constexpr size_t kSharedLimit = 48u * 1024u;
 
 // The six device pointers of one expert, as `atlas_hip_qwen4_expert_table_v1` stores them.
@@ -175,7 +175,7 @@ size_t wide_shared(uint64_t columns, bool down, uint32_t width) {
 template <uint32_t Bpt, bool Dev>
 int32_t launch_gate_up(const SlotTable& table, uint32_t slots, uint64_t hidden, uint64_t intermediate, uint32_t bf16,
                        uint32_t scale_words) {
-    // The split form up to kSplitSlots slots (four rows of eight experts); past that the eight-thread form,
+    // The split form up to kSplitSlots slots (six rows of eight experts); past that the eight-thread form,
     // whose larger tiles keep more slots of one expert resident together.
     if (slots <= kSplitSlots) {
         const uint32_t tiles = static_cast<uint32_t>(atlas_ceil_div(intermediate, gate_up_pairs<Bpt, true>()));

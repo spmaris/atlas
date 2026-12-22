@@ -1,9 +1,8 @@
 use crate::{DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, PackedExpertTable};
 use atlas_core::{ActivationPrecision, StoredDType};
 
-/// Most rows `PackedRoutedExpertsBackend::execute_routed_moe_rows` is worth asking for; with more,
-/// the separate calls already fill the device.
-pub const MAX_ROUTED_MOE_ROWS: usize = 4;
+/// Most rows `PackedRoutedExpertsBackend::execute_routed_moe_rows` is worth asking for.
+pub const MAX_ROUTED_MOE_ROWS: usize = 8;
 
 /// A stored `[output, input]` matrix with the row scales an int8 one carries.
 pub struct StoredMatrix<'a, A: DeviceAllocation> {
