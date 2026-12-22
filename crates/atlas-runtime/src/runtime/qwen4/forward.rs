@@ -294,6 +294,7 @@ impl<B: ModelBackend> Runtime<B> {
         if let Some((stale, _)) = scratch.routed.take() {
             scratch.put(stale);
         }
+        scratch.deferred = false;
         let plan = Arc::clone(&self.plan);
         let operations = plan.walk_operations();
         let streams = need(

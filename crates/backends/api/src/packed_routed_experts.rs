@@ -4,7 +4,7 @@ use crate::numerical::{
 };
 use crate::{
     BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
-    DeviceMemoryBackend, E2M1_BLOCK, NumericalOperand,
+    DeviceMemoryBackend, E2M1_BLOCK, NumericalOperand, RoutedMoeRows, RoutedMoeRowsMut,
 };
 use atlas_core::ActivationPrecision;
 
@@ -213,6 +213,20 @@ pub trait PackedRoutedExpertsBackend: DeviceMemoryBackend {
             activation,
             output,
         );
+        Ok(false)
+    }
+
+    /// A whole sparse-MoE step of several rows: router, `execute_routed_experts_rows`, the shared
+    /// expert's linears and `execute_glu_linear_gated_add_rows`, bit-equal to those calls made one
+    /// after another. A backend that implements it may overlap the parts that do not depend on
+    /// each other. `Ok(false)` means it has no such path for this geometry; nothing was launched
+    /// and no operand was touched.
+    fn execute_routed_moe_rows(
+        &mut self,
+        operands: RoutedMoeRows<'_, Self::Allocation>,
+        targets: RoutedMoeRowsMut<'_, Self::Allocation>,
+    ) -> Result<bool, BackendError> {
+        let _ = (operands, targets);
         Ok(false)
     }
 }

@@ -245,3 +245,218 @@ fn rocm_indexer_append_sequence_matches_one_key_calls() {
         }
     }
 }
+
+/// How `chain` makes its calls.
+#[derive(Clone, Copy)]
+enum Calls {
+    /// One token at a time, each call finished before the next.
+    Single,
+    /// The batched calls back to back.
+    Batched,
+}
+
+/// Projections of `ROWS` tokens, the append of their indexer keys and their
+/// attention, of distinct streams or (`sequence`) of one stream; returns every
+/// output, indexer state and cache.
+fn chain(b: &mut RocmDeviceMemory, sequence: bool, calls: Calls) -> Vec<Vec<f32>> {
+    const ROWS: usize = 3;
+    const FIRST: u64 = 6;
+    const COLUMNS: u64 = 2048;
+    let (heads, kv, hd) = (4_u64, 2_u64, 128_u64);
+    let (ratio, groups, capacity) = (4_u64, 4_u64, 16_u64);
+    let (dtype, precision) = (StoredDType::Bf16, ActivationPrecision::Bf16);
+    let attention = ok(GroupedAttentionGeometry::new(
+        heads, kv, hd, 64, 1e-6, 1e7, capacity, precision, dtype,
+    ));
+    let indexer = ok(Qwen4IndexerGeometry::new(
+        4, hd, ratio, 64, 1e-6, 1e7, groups, precision, dtype,
+    ));
+    // Gated query, key, value and indexer key.
+    let widths = [heads * 2 * hd, kv * hd, kv * hd, hd];
+    let matrices: Vec<_> = (20_u64..)
+        .zip(widths)
+        .map(|(seed, rows)| {
+            let values = lcg(seed, (rows * COLUMNS) as usize, 0.1);
+            upload(b, &bf16_bytes(&values))
+        })
+        .collect();
+    let norm = upload(b, &bf16_bytes(&lcg(1, hd as usize, 0.5)));
+    let xs: Vec<_> = (0..ROWS as u64)
+        .map(|r| upload(b, &f32_bytes(&lcg(100 + r, COLUMNS as usize, 2.0))))
+        .collect();
+    let mut projected: Vec<Vec<_>> = (0..ROWS)
+        .map(|_| widths.iter().map(|w| zeros(b, w * 4)).collect())
+        .collect();
+    let mut outs: Vec<_> = (0..ROWS).map(|_| zeros(b, heads * hd * 4)).collect();
+    let cache_bytes = capacity * kv * hd * 4;
+    let state_bytes = [cache_bytes, cache_bytes, ratio * hd * 4, groups * hd * 4];
+    let streams = if sequence { 1 } else { ROWS };
+    let mut states: Vec<Vec<_>> = (0..streams as u64)
+        .map(|s| {
+            (50 + 10 * s..)
+                .zip(state_bytes)
+                .map(|(seed, bytes)| upload(b, &f32_bytes(&lcg(seed, bytes as usize / 4, 1.0))))
+                .collect()
+        })
+        .collect();
+    let inputs: Vec<_> = xs.iter().map(|x| view(x, COLUMNS * 4)).collect();
+    let mut segments: Vec<_> = projected
+        .iter_mut()
+        .flat_map(|row| row.iter_mut().zip(&matrices).zip(widths))
+        .map(|((out, w), rows)| SequentialLinearSegment {
+            weights: view(w, rows * COLUMNS * 2),
+            row_scales: None,
+            output_features: rows,
+            output: view_mut(out, rows * 4),
+        })
+        .collect();
+    ok(b.execute_sequential_linear_group_rows(&inputs, &mut segments, COLUMNS, dtype, precision));
+    drop(segments);
+    let norm_view = view(&norm, hd * 2);
+    let norms = GroupedAttentionNorms {
+        query: view(&norm, hd * 2),
+        key: view(&norm, hd * 2),
+    };
+    let inputs_at = |r: usize| GroupedAttentionInputs {
+        gated_query: view(&projected[r][0], widths[0] * 4),
+        key: view(&projected[r][1], widths[1] * 4),
+        value: view(&projected[r][2], widths[2] * 4),
+    };
+    let key_at = |r: usize| view(&projected[r][3], hd * 4);
+    match (calls, sequence) {
+        (Calls::Single, _) => {
+            ok(b.wait());
+            for (r, out) in outs.iter_mut().enumerate() {
+                let position = FIRST + if sequence { r as u64 } else { 0 };
+                let [keys, values, tail, pooled] =
+                    states[if sequence { 0 } else { r }].as_mut_slice()
+                else {
+                    unreachable!("four state buffers");
+                };
+                let state = Qwen4IndexerKeys {
+                    tail: view_mut(tail, state_bytes[2]),
+                    pooled: view_mut(pooled, state_bytes[3]),
+                };
+                ok(b.execute_qwen4_indexer_append(
+                    key_at(r),
+                    norm_view.reborrow(),
+                    indexer,
+                    position,
+                    state,
+                ));
+                ok(b.wait());
+                ok(b.execute_grouped_attention(
+                    inputs_at(r),
+                    norms.reborrow(),
+                    attention,
+                    position,
+                    GroupedAttentionCache {
+                        keys: view_mut(keys, cache_bytes),
+                        values: view_mut(values, cache_bytes),
+                    },
+                    view_mut(out, heads * hd * 4),
+                ));
+                ok(b.wait());
+            }
+        }
+        (Calls::Batched, true) => {
+            let [keys, values, tail, pooled] = states[0].as_mut_slice() else {
+                unreachable!("four state buffers");
+            };
+            let index_keys: Vec<_> = (0..ROWS).map(key_at).collect();
+            let mut rows: Vec<_> = outs
+                .iter_mut()
+                .enumerate()
+                .map(|(r, out)| GroupedAttentionSequenceRow {
+                    inputs: inputs_at(r),
+                    output: view_mut(out, heads * hd * 4),
+                })
+                .collect();
+            let state = Qwen4IndexerKeys {
+                tail: view_mut(tail, state_bytes[2]),
+                pooled: view_mut(pooled, state_bytes[3]),
+            };
+            let cache = GroupedAttentionCache {
+                keys: view_mut(keys, cache_bytes),
+                values: view_mut(values, cache_bytes),
+            };
+            ok(b.execute_qwen4_indexer_append_sequence(
+                &norm_view,
+                indexer,
+                FIRST,
+                &index_keys,
+                state,
+            ));
+            ok(b.execute_grouped_attention_sequence(&norms, attention, FIRST, &mut rows, cache));
+        }
+        (Calls::Batched, false) => {
+            let mut appends = Vec::new();
+            let mut rows = Vec::new();
+            for (r, (state, out)) in states.iter_mut().zip(outs.iter_mut()).enumerate() {
+                let [keys, values, tail, pooled] = state.as_mut_slice() else {
+                    unreachable!("four state buffers");
+                };
+                appends.push(Qwen4IndexerAppendRow {
+                    key: key_at(r),
+                    position: FIRST,
+                    state: Qwen4IndexerKeys {
+                        tail: view_mut(tail, state_bytes[2]),
+                        pooled: view_mut(pooled, state_bytes[3]),
+                    },
+                });
+                rows.push(GroupedAttentionRow {
+                    inputs: inputs_at(r),
+                    position: FIRST,
+                    cache: GroupedAttentionCache {
+                        keys: view_mut(keys, cache_bytes),
+                        values: view_mut(values, cache_bytes),
+                    },
+                    output: view_mut(out, heads * hd * 4),
+                });
+            }
+            ok(b.execute_qwen4_indexer_append_rows(&norm_view, indexer, &mut appends));
+            ok(b.execute_grouped_attention_rows(&norms, attention, &mut rows));
+        }
+    }
+    let mut result: Vec<_> = outs
+        .iter()
+        .map(|out| read_f32(b, out, (heads * hd) as usize))
+        .collect();
+    for state in &states {
+        for (a, bytes) in state.iter().zip(state_bytes) {
+            result.push(read_f32(b, a, bytes as usize / 4));
+        }
+    }
+    result
+}
+
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_attention_beside_the_indexer_append_matches_finished_calls() {
+    let _count = early_gate_count();
+    const ATTEMPTS: usize = 8;
+    let mut gpu = open_gpu();
+    for sequence in [false, true] {
+        let single = chain(&mut gpu, sequence, Calls::Single);
+        // Launches of other test threads can come between the two and restore the full wait, so only one attempt has
+        // to overlap them; every attempt must match.
+        let mut overlapped = false;
+        for attempt in 0..ATTEMPTS {
+            let before = gpu.flow_early_gates_engaged();
+            let batched = chain(&mut gpu, sequence, Calls::Batched);
+            overlapped |= gpu.flow_early_gates_engaged() > before;
+            assert_eq!(single.len(), batched.len());
+            for (index, (a, b)) in single.iter().zip(&batched).enumerate() {
+                same_bits(
+                    &format!("sequence {sequence} attempt {attempt} #{index}"),
+                    a,
+                    b,
+                );
+            }
+        }
+        assert!(
+            overlapped,
+            "sequence {sequence}: the attention never ran beside the append"
+        );
+    }
+}

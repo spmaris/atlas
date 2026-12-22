@@ -411,6 +411,14 @@ impl PackedRoutedExpertsBackend for RocmDeviceMemory {
             (selection, activation, output),
         )
     }
+
+    fn execute_routed_moe_rows(
+        &mut self,
+        operands: atlas_backend::RoutedMoeRows<'_, Self::Allocation>,
+        targets: atlas_backend::RoutedMoeRowsMut<'_, Self::Allocation>,
+    ) -> Result<bool, BackendError> {
+        super::routed_moe_rows::run(self, &operands, targets)
+    }
 }
 
 /// Bytes of one expert in a device expert table: six device pointers.

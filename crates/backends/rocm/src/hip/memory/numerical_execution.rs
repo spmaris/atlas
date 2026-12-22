@@ -17,6 +17,7 @@ mod qwen4_linear_mixed;
 mod qwen4_ngram;
 mod qwen4_rows;
 mod routed_device;
+mod routed_moe_rows;
 mod summation;
 mod tail_kernels;
 use super::*;

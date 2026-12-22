@@ -40,7 +40,7 @@ impl<'a, A: DeviceAllocation> DeviceAllocationView<'a, A> {
         self.length
     }
 
-    pub const fn allocation(&self) -> &A {
+    pub const fn allocation(&self) -> &'a A {
         self.allocation
     }
 

@@ -1,6 +1,8 @@
 #define ATLAS_Q4_NT_WEIGHTS 1
 #include "atlas_qwen4_route.h"
 
+#include <atomic>
+#include <mutex>
 #include <vector>
 
 #pragma clang fp contract(off)
@@ -64,61 +66,166 @@ extern "C" int32_t atlas_hip_qwen4_expert_table_v1(const AtlasHipPackedExpertV1*
     return 0;
 }
 
+namespace {
+bool valid_routed(const AtlasHipRoutedRowsV1& x) {
+    if (x.inputs == nullptr || x.input_offsets == nullptr || x.activations == nullptr ||
+        x.activation_offsets == nullptr || x.outputs == nullptr || x.output_offsets == nullptr || x.rows == 0u ||
+        x.bf16_rounding > 1u || (x.flags & 1u) == 0u || x.top_k == 0u || x.top_k > kExpertsMax ||
+        x.candidates < x.top_k || x.candidates > kCandidatesMax || !valid_rows_geometry(x.hidden, x.intermediate) ||
+        !atlas_q4_valid_span(x.logits, x.logits_offset, static_cast<uint64_t>(x.rows) * x.candidates, 4u) ||
+        !atlas_q4_valid_span(x.selection, x.selection_offset, 2u * static_cast<uint64_t>(x.rows) * x.top_k, 4u) ||
+        !atlas_q4_valid_span(x.table, x.table_offset, x.candidates, sizeof(ExpertPointers))) {
+        return false;
+    }
+    const size_t up_shared = wide_shared(x.hidden, false, x.top_k);
+    const size_t down_shared_bytes = wide_shared(x.intermediate, true, x.top_k);
+    if (up_shared == 0u || up_shared > kSharedLimit || down_shared_bytes == 0u || down_shared_bytes > kSharedLimit) {
+        return false;
+    }
+    for (uint32_t r = 0; r < x.rows; ++r) {
+        if (!atlas_q4_valid_span(x.inputs[r], x.input_offsets[r], x.hidden, 4u) ||
+            !atlas_q4_valid_span(x.activations[r], x.activation_offsets[r], x.intermediate * x.top_k, 4u) ||
+            !atlas_q4_valid_span(x.outputs[r], x.output_offsets[r], x.hidden, 4u)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+uint32_t* selected_ids(const AtlasHipRoutedRowsV1& x) {
+    return reinterpret_cast<uint32_t*>(atlas_output_at(x.selection, x.selection_offset));
+}
+
+float* selected_weights(const AtlasHipRoutedRowsV1& x) {
+    return atlas_output_at(x.selection, x.selection_offset) + static_cast<uint64_t>(x.rows) * x.top_k;
+}
+
+int32_t launch_route(const AtlasHipRoutedRowsV1& x) {
+    return ATLAS_HIP_FLOW(route_rows, dim3(x.rows), dim3(kRouteThreads), 0, nullptr,
+                          atlas_input_at(x.logits, x.logits_offset), x.candidates, x.top_k, selected_ids(x),
+                          selected_weights(x));
+}
+
+uint32_t rows_per_chunk(uint32_t top_k) { return kSlotsMax / top_k < kRowsMax ? kSlotsMax / top_k : kRowsMax; }
+
+// The slots of rows [row, row + used).
+SlotTable chunk_slots(const AtlasHipRoutedRowsV1& x, uint32_t row, uint32_t used) {
+    SlotTable slots = {};
+    slots.ids = selected_ids(x) + static_cast<uint64_t>(row) * x.top_k;
+    slots.weights = selected_weights(x) + static_cast<uint64_t>(row) * x.top_k;
+    slots.experts = reinterpret_cast<const ExpertPointers*>(atlas_bytes_at(x.table, x.table_offset));
+    slots.candidates = x.candidates;
+    for (uint32_t u = 0; u < used; ++u) {
+        const uint32_t q = row + u;
+        slots.input[u] = atlas_input_at(x.inputs[q], x.input_offsets[q]);
+        slots.output[u] = atlas_output_at(x.outputs[q], x.output_offsets[q]);
+        slots.first[u] = u * x.top_k;
+        slots.count[u] = x.top_k;
+        float* act = atlas_output_at(x.activations[q], x.activation_offsets[q]);
+        for (uint32_t e = 0; e < x.top_k; ++e) {
+            slots.activation[u * x.top_k + e] = act + static_cast<uint64_t>(e) * x.intermediate;
+            slots.row_of[u * x.top_k + e] = u;
+        }
+    }
+    return slots;
+}
+
+// Opens the calling thread's overlap region on construction and closes it on every way out.
+class OverlapScope {
+public:
+    OverlapScope() : region_(atlas_flow_region()) {
+        FlowState& s = atlas_flow_state();
+        std::lock_guard<std::mutex> guard(s.lock);
+        region_ = {true, kFlowMain, {s.total[kFlowMain], s.total[kFlowSide]}};
+    }
+    ~OverlapScope() { region_ = {}; }
+    OverlapScope(const OverlapScope&) = delete;
+    OverlapScope& operator=(const OverlapScope&) = delete;
+    void lane(uint32_t lane) { region_.lane = lane; }
+
+private:
+    FlowRegion& region_;
+};
+
+std::atomic<uint64_t> moe_rows_engaged{0};
+
+bool moe_rows_supported(const AtlasHipRoutedRowsV1& x, const AtlasHipMoeLinearsV1& l) {
+    return x.rows >= 2u && x.rows <= 4u && x.rows <= rows_per_chunk(x.top_k) && l.shared_width == 512u &&
+           l.scratch != nullptr && l.scratch_bytes / 4u >= x.rows * 512ull &&
+           atlas_q4_vector_rows(atlas_bytes_at(l.down, l.down_offset), 512u, 1u);
+}
+}  // namespace
+
 extern "C" int32_t atlas_hip_qwen4_routed_experts_rows_v1(
     const void* logits, uint64_t logits_offset, uint32_t candidates, uint32_t top_k, const void* table,
     uint64_t table_offset, uint32_t flags, void* selection, uint64_t selection_offset, const void* const* inputs,
     const uint64_t* input_offsets, uint32_t rows, uint64_t hidden, uint64_t intermediate, uint32_t bf16_rounding,
     void* const* activations, const uint64_t* activation_offsets, void* const* outputs,
     const uint64_t* output_offsets) {
-    if (inputs == nullptr || input_offsets == nullptr || activations == nullptr || activation_offsets == nullptr ||
-        outputs == nullptr || output_offsets == nullptr || rows == 0u || bf16_rounding > 1u || (flags & 1u) == 0u ||
-        top_k == 0u || top_k > kExpertsMax || candidates < top_k || candidates > kCandidatesMax ||
-        !valid_rows_geometry(hidden, intermediate) ||
-        !atlas_q4_valid_span(logits, logits_offset, static_cast<uint64_t>(rows) * candidates, 4u) ||
-        !atlas_q4_valid_span(selection, selection_offset, 2u * static_cast<uint64_t>(rows) * top_k, 4u) ||
-        !atlas_q4_valid_span(table, table_offset, candidates, sizeof(ExpertPointers))) {
-        return atlas_q4_invalid();
-    }
-    const size_t up_shared = wide_shared(hidden, false, top_k);
-    const size_t down_shared_bytes = wide_shared(intermediate, true, top_k);
-    if (up_shared == 0u || up_shared > kSharedLimit || down_shared_bytes == 0u || down_shared_bytes > kSharedLimit) {
-        return atlas_q4_invalid();
-    }
-    for (uint32_t r = 0; r < rows; ++r) {
-        if (!atlas_q4_valid_span(inputs[r], input_offsets[r], hidden, 4u) ||
-            !atlas_q4_valid_span(activations[r], activation_offsets[r], intermediate * top_k, 4u) ||
-            !atlas_q4_valid_span(outputs[r], output_offsets[r], hidden, 4u)) {
-            return atlas_q4_invalid();
-        }
-    }
-    uint32_t* ids = reinterpret_cast<uint32_t*>(atlas_output_at(selection, selection_offset));
-    float* weights = atlas_output_at(selection, selection_offset) + static_cast<uint64_t>(rows) * top_k;
-    const int32_t routed = ATLAS_HIP_FLOW(route_rows, dim3(rows), dim3(kRouteThreads), 0, nullptr,
-                                            atlas_input_at(logits, logits_offset), candidates, top_k, ids, weights);
+    const AtlasHipRoutedRowsV1 x = {logits, logits_offset, table, table_offset, selection, selection_offset, inputs,
+                                    input_offsets, activations, activation_offsets, outputs, output_offsets, hidden,
+                                    intermediate, candidates, top_k, flags, rows, bf16_rounding};
+    if (!valid_routed(x)) return atlas_q4_invalid();
+    const int32_t routed = launch_route(x);
     if (routed != 0) return routed;
-    const ExpertPointers* experts = reinterpret_cast<const ExpertPointers*>(atlas_bytes_at(table, table_offset));
-    const uint32_t per_chunk = kSlotsMax / top_k < kRowsMax ? kSlotsMax / top_k : kRowsMax;
+    const uint32_t per_chunk = rows_per_chunk(top_k);
     for (uint32_t row = 0; row < rows; row += per_chunk) {
         const uint32_t used = rows - row < per_chunk ? rows - row : per_chunk;
-        SlotTable slots = {};
-        slots.ids = ids + static_cast<uint64_t>(row) * top_k;
-        slots.weights = weights + static_cast<uint64_t>(row) * top_k;
-        slots.experts = experts;
-        for (uint32_t u = 0; u < used; ++u) {
-            const uint32_t q = row + u;
-            slots.input[u] = atlas_input_at(inputs[q], input_offsets[q]);
-            slots.output[u] = atlas_output_at(outputs[q], output_offsets[q]);
-            slots.first[u] = u * top_k;
-            slots.count[u] = top_k;
-            float* act = atlas_output_at(activations[q], activation_offsets[q]);
-            for (uint32_t e = 0; e < top_k; ++e) {
-                slots.activation[u * top_k + e] = act + static_cast<uint64_t>(e) * intermediate;
-                slots.row_of[u * top_k + e] = u;
-            }
-        }
-        const int32_t status = launch_chunk<true>(slots, used * top_k, used, top_k, hidden, intermediate,
-                                                  bf16_rounding, (flags >> 1) & 1u, (flags >> 2) & 1u);
+        const int32_t status = launch_chunk<true>(chunk_slots(x, row, used), used * top_k, used, top_k, hidden,
+                                                  intermediate, bf16_rounding, (flags >> 1) & 1u, (flags >> 2) & 1u);
         if (status != 0) return status;
     }
     return 0;
+}
+
+// Main lane: router, routing, experts' gate-up. Side lane: shared gate and up, gate logit, GLU, rounded down products.
+// The two share only read-only inputs. The experts' down launch, after the region, waits for both and adds the shared
+// expert. The queue order is also a valid serial order, so launches that go out ordered stay correct.
+extern "C" int32_t atlas_hip_qwen4_moe_rows_v1(const AtlasHipRoutedRowsV1* routed, const AtlasHipMoeLinearsV1* linears) {
+    if (routed == nullptr || linears == nullptr || !valid_routed(*routed) || linears->router == nullptr ||
+        linears->gate_up == nullptr || linears->logit == nullptr ||
+        !atlas_q4_valid_span(linears->down, linears->down_offset, routed->hidden, linears->shared_width)) {
+        return atlas_q4_invalid();
+    }
+    const AtlasHipRoutedRowsV1& x = *routed;
+    const AtlasHipMoeLinearsV1& l = *linears;
+    if (!moe_rows_supported(x, l)) return -1;
+    const SlotTable slots = chunk_slots(x, 0u, x.rows);
+    SharedAdd add = {};
+    for (uint32_t n = 0; n < x.rows; ++n) {
+        if (!atlas_q4_valid_span(l.logit[n].output, l.logit[n].output_offset, 1u, 4u)) return atlas_q4_invalid();
+        add.output[n] = slots.output[n];
+        add.logit[n] = atlas_input_at(l.logit[n].output, l.logit[n].output_offset);
+    }
+    const auto linear = [&](const AtlasHipLinearSegmentV1* segments, uint32_t count, uint32_t dtype) {
+        return atlas_hip_sequential_linear_group_rows_v1(segments, count, x.inputs, x.input_offsets, x.rows, x.hidden,
+                                                         dtype, x.bf16_rounding, l.parallel);
+    };
+    {
+        OverlapScope scope;
+        int32_t status = linear(l.router, 1u, l.router_dtype);
+        if (status != 0) return status;
+        status = launch_route(x);
+        if (status != 0) return status;
+        scope.lane(kFlowSide);
+        status = linear(l.gate_up, 2u, l.gate_up_dtype);
+        if (status != 0) return status;
+        status = linear(l.logit, 1u, l.logit_dtype);
+        if (status != 0) return status;
+        status = atlas_hip_qwen4_shared_down_rows_v1(linears, x.rows, x.hidden, x.bf16_rounding, x.outputs,
+                                                     x.output_offsets);
+        if (status != 0) return status;
+        scope.lane(kFlowMain);
+        status = launch_chunk_gate_up<true>(slots, x.rows * x.top_k, x.hidden, x.intermediate, x.bf16_rounding,
+                                            (x.flags >> 1) & 1u);
+        if (status != 0) return status;
+    }
+    const int32_t status =
+        launch_chunk_down_add<true>(slots, add, x.rows, x.top_k, x.hidden, x.intermediate, x.bf16_rounding);
+    if (status == 0) moe_rows_engaged.fetch_add(1u, std::memory_order_relaxed);
+    return status;
+}
+
+extern "C" uint64_t atlas_hip_qwen4_moe_rows_engaged_v1(void) {
+    return moe_rows_engaged.load(std::memory_order_relaxed);
 }

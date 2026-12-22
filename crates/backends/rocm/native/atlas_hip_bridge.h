@@ -92,6 +92,57 @@ int32_t atlas_hip_packed_routed_experts_v1(const void* input, uint64_t input_off
 int32_t atlas_hip_packed_routed_experts_rows_v1(const void* const* inputs, const uint64_t* input_offsets, const AtlasHipPackedExpertV1* experts, const float* weights, const uint32_t* counts, uint32_t rows, uint64_t hidden, uint64_t intermediate, uint32_t bf16_rounding, void* const* activations, const uint64_t* activation_offsets, void* const* outputs, const uint64_t* output_offsets);
 int32_t atlas_hip_qwen4_expert_table_v1(const AtlasHipPackedExpertV1* experts, uint32_t count, uint64_t hidden, uint64_t intermediate, uint32_t top_k, void* table, uint64_t table_offset, uint64_t table_bytes, uint32_t* flags);
 int32_t atlas_hip_qwen4_routed_experts_rows_v1(const void* logits, uint64_t logits_offset, uint32_t candidates, uint32_t top_k, const void* table, uint64_t table_offset, uint32_t flags, void* selection, uint64_t selection_offset, const void* const* inputs, const uint64_t* input_offsets, uint32_t rows, uint64_t hidden, uint64_t intermediate, uint32_t bf16_rounding, void* const* activations, const uint64_t* activation_offsets, void* const* outputs, const uint64_t* output_offsets);
+/* The operands of `atlas_hip_qwen4_routed_experts_rows_v1`, field for argument. */
+typedef struct AtlasHipRoutedRowsV1 {
+    const void* logits;
+    uint64_t logits_offset;
+    const void* table;
+    uint64_t table_offset;
+    void* selection;
+    uint64_t selection_offset;
+    const void* const* inputs;
+    const uint64_t* input_offsets;
+    void* const* activations;
+    const uint64_t* activation_offsets;
+    void* const* outputs;
+    const uint64_t* output_offsets;
+    uint64_t hidden;
+    uint64_t intermediate;
+    uint32_t candidates;
+    uint32_t top_k;
+    uint32_t flags;
+    uint32_t rows;
+    uint32_t bf16_rounding;
+} AtlasHipRoutedRowsV1;
+/* The linears around the routed experts of `rows` tokens. `router` has one segment per token, whose outputs are the
+ * consecutive logits rows; `gate_up` two per token (the shared expert's gate, then up, `shared_width` wide); `logit`
+ * one per token (one feature). `down` is the shared expert's int8 down matrix with its row scales. */
+typedef struct AtlasHipMoeLinearsV1 {
+    const AtlasHipLinearSegmentV1* router;
+    const AtlasHipLinearSegmentV1* gate_up;
+    const AtlasHipLinearSegmentV1* logit;
+    const void* down;
+    uint64_t down_offset;
+    const void* down_scales;
+    uint64_t down_scales_offset;
+    void* scratch;
+    uint64_t scratch_bytes;
+    uint64_t shared_width;
+    uint32_t router_dtype;
+    uint32_t gate_up_dtype;
+    uint32_t logit_dtype;
+    uint32_t parallel;
+} AtlasHipMoeLinearsV1;
+/* The shared expert's GLU and rounded down products (without the gated add) into `outputs`, for 2 to 4 tokens, 512
+ * columns and 16-byte-aligned int8 rows; defined in atlas_qwen4_linear_rows.hip. */
+int32_t atlas_hip_qwen4_shared_down_rows_v1(const AtlasHipMoeLinearsV1* linears, uint32_t used, uint64_t rows, uint32_t bf16_rounding, void* const* outputs, const uint64_t* output_offsets);
+/* A whole sparse-MoE step for 2 to 4 tokens: router, routed experts, shared expert and its gated add into `outputs`,
+ * bit-equal to the separate calls, with the shared expert overlapping the routing and the experts' gate-up. No
+ * writable span may overlap any other span. Returns -1 without launching when the geometry has no such path;
+ * defined in atlas_qwen4_route.hip. */
+int32_t atlas_hip_qwen4_moe_rows_v1(const AtlasHipRoutedRowsV1* routed, const AtlasHipMoeLinearsV1* linears);
+/* Merged MoE steps launched so far; read by tests to prove the path ran. */
+uint64_t atlas_hip_qwen4_moe_rows_engaged_v1(void);
 int32_t atlas_hip_packed_routed_experts_device_v1(const void* input, uint64_t input_offset, const void* logits, uint64_t logits_offset, uint32_t candidates, uint32_t top_k, const void* table, uint64_t table_offset, uint32_t flags, uint64_t hidden, uint64_t intermediate, uint32_t bf16_rounding, void* activation, uint64_t activation_offset, void* selection, uint64_t selection_offset, void* output, uint64_t output_offset, uint32_t selected);
 int32_t atlas_hip_low_rank_hyper_combine_rows_v1(const void* const* streams_data, const uint64_t* streams_offsets, const void* const* blocks, const uint64_t* block_offsets, const void* const* injects, const uint64_t* inject_offsets, uint32_t rows, uint64_t streams, uint64_t hidden, uint32_t bf16_rounding, void* const* outputs, const uint64_t* output_offsets);
 int32_t atlas_hip_glu_linear_gated_add_rows_v1(const void* const* gates, const uint64_t* gate_offsets, const void* const* ups, const uint64_t* up_offsets, const void* weights, uint64_t weight_offset, const void* scales, uint64_t scales_offset, uint64_t columns, uint64_t rows, uint32_t dtype, uint32_t bf16_rounding, const void* const* bases, const uint64_t* base_offsets, const void* const* logits, const uint64_t* logit_offsets, void* const* outputs, const uint64_t* output_offsets, uint32_t used, void* scratch, uint64_t scratch_bytes, uint32_t parallel);

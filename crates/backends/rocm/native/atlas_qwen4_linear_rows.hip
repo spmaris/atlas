@@ -192,10 +192,10 @@ __global__ __launch_bounds__(kWaveBlock) void wave_linear_group_rows(FlowGate ga
 }
 
 // `lane_rows_from` over the segment table for int8 rows of 512 CH columns: N inputs (the first `table.used` of them
-// are stored), S waves and 32 rows per block.
-template <uint32_t N, uint32_t S, uint32_t J, uint32_t CH>
-__global__ __launch_bounds__(kLaneBlock<S>) void lane_linear_group_rows(FlowGate gate, RowsTable table,
-                                                                      uint64_t columns, uint32_t bf16) {
+// are stored), S waves and 32 rows per block. `Gate` is `FlowJoin` where the launch can open an overlapping lane.
+template <uint32_t N, uint32_t S, uint32_t J, uint32_t CH, class Gate>
+__global__ __launch_bounds__(kLaneBlock<S>) void lane_linear_group_rows(Gate gate, RowsTable table, uint64_t columns,
+                                                                      uint32_t bf16) {
     atlas_flow_wait(gate);
     const RowsSegment& segment = table.items[segment_of(table)];
     lane_rows_from<3u, N, S, J, CH>(
@@ -431,12 +431,12 @@ int32_t linear_group_rows_batch(const AtlasHipLinearSegmentV1* segments, uint32_
     const dim3 grid(static_cast<uint32_t>(blocks < atlas_max_grid ? blocks : atlas_max_grid));
     if (lane) {
         if (used <= 4u) {
-            return ATLAS_HIP_FLOW((lane_linear_group_rows<4u, 32u, 2u, 4u>), grid, dim3(kLaneBlock<32u>), 0, nullptr,
-                                  table, columns, bf16_rounding);
+            return ATLAS_HIP_FLOW_JOIN((lane_linear_group_rows<4u, 32u, 2u, 4u, FlowJoin>), grid, dim3(kLaneBlock<32u>), 0,
+                                       nullptr, table, columns, bf16_rounding);
         }
         if (used <= 8u) {
-            return ATLAS_HIP_FLOW((lane_linear_group_rows<8u, 32u, 2u, 4u>), grid, dim3(kLaneBlock<32u>), 0, nullptr,
-                                  table, columns, bf16_rounding);
+            return ATLAS_HIP_FLOW((lane_linear_group_rows<8u, 32u, 2u, 4u, FlowGate>), grid, dim3(kLaneBlock<32u>), 0,
+                                  nullptr, table, columns, bf16_rounding);
         }
         const uint64_t pairs = blocks < atlas_max_grid / 2u ? blocks : atlas_max_grid / 2u;
         if (columns == 4096u) {

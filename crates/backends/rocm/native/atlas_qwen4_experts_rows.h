@@ -2,6 +2,7 @@
 #define ATLAS_QWEN4_EXPERTS_ROWS_H
 
 #include "atlas_hip_bridge.h"
+#include "atlas_qwen4_common.h"
 #include "atlas_qwen4_experts_wide.h"
 
 #pragma clang fp contract(off)
@@ -27,7 +28,8 @@ struct ExpertPointers {
     const float* down_tensor_scale;
 };
 
-// With Dev, slot s runs expert `ids[s]` of `experts` with weight `weights[s]`, all in device memory.
+// With Dev, slot s runs expert `ids[s]` of the `candidates` in `experts` with weight `weights[s]`, all in device
+// memory.
 struct SlotTable {
     const unsigned char* gate_up_codes[kSlotsMax];
     const unsigned char* gate_up_scales[kSlotsMax];
@@ -45,11 +47,17 @@ struct SlotTable {
     const uint32_t* ids;
     const float* weights;
     const ExpertPointers* experts;
+    uint32_t candidates;
 };
 
 template <bool Dev>
 __device__ inline ExpertPointers slot_expert(const SlotTable& table, uint32_t s) {
-    if constexpr (Dev) return table.experts[table.ids[s]];
+    if constexpr (Dev) {
+        // After a flow wait has hit its bound the ids may not be written yet. The step is reported as failed, but its
+        // blocks still run, so an id must never lead outside the table.
+        const uint32_t id = table.ids[s];
+        return table.experts[id < table.candidates ? id : 0u];
+    }
     return {table.gate_up_codes[s], table.gate_up_scales[s], table.gate_up_tensor_scale[s],
             table.down_codes[s],    table.down_scales[s],    table.down_tensor_scale[s]};
 }
@@ -80,13 +88,10 @@ __global__ __launch_bounds__(kWideThreads) void rows_gate_up_wide(FlowGate gate,
 // Grid (tokens, ceil(hidden / kDownRows)), one wave per expert of the widest token: `packed_experts_down_wide`
 // for token blockIdx.x (tokens along x for the same reason as the gate-up grid), whose waves past its own expert
 // count only keep the barriers.
-template <uint32_t Bpt, bool Dev>
-__global__ __launch_bounds__(512) void rows_down_wide(FlowGate gate, SlotTable table, uint32_t width,
+template <uint32_t Bpt, bool Dev, class Store>
+__device__ __forceinline__ void rows_down_wide_body(float* shared, const SlotTable& table, uint32_t width,
                                                       uint64_t hidden, uint64_t intermediate, uint32_t bf16,
-                                                      uint32_t scale_words) {
-    (void)scale_words;
-    atlas_flow_wait(gate);
-    extern __shared__ __attribute__((aligned(16))) float shared[];
+                                                      Store&& store) {
     const uint32_t r = blockIdx.x;
     const uint32_t tile = blockIdx.y;
     const uint32_t count = table.count[r];
@@ -121,8 +126,37 @@ __global__ __launch_bounds__(512) void rows_down_wide(FlowGate gate, SlotTable t
             accumulator = atlas_q4_round(__fadd_rn(accumulator, contribution[e * kDownRows + threadIdx.x]), bf16);
         }
         const uint64_t i = static_cast<uint64_t>(tile) * kDownRows + threadIdx.x;
-        if (i < hidden) table.output[r][i] = accumulator;
+        if (i < hidden) store(r, i, accumulator);
     }
+}
+
+template <uint32_t Bpt, bool Dev>
+__global__ __launch_bounds__(512) void rows_down_wide(FlowGate gate, SlotTable table, uint32_t width,
+                                                      uint64_t hidden, uint64_t intermediate, uint32_t bf16,
+                                                      uint32_t scale_words) {
+    (void)scale_words;
+    atlas_flow_wait(gate);
+    extern __shared__ __attribute__((aligned(16))) float shared[];
+    rows_down_wide_body<Bpt, Dev>(shared, table, width, hidden, intermediate, bf16,
+                                  [&](uint32_t r, uint64_t i, float sum) { table.output[r][i] = sum; });
+    atlas_flow_done(gate);
+}
+
+// The shared expert's gated add folded in: `output` holds its rounded down product and receives the row's result.
+struct SharedAdd {
+    float* output[kRowsMax];
+    const float* logit[kRowsMax];
+};
+template <uint32_t Bpt, bool Dev>
+__global__ __launch_bounds__(512) void rows_down_wide_add(FlowJoin gate, SlotTable table, SharedAdd add, uint32_t width,
+                                                          uint64_t hidden, uint64_t intermediate, uint32_t bf16) {
+    atlas_flow_wait(gate);
+    extern __shared__ __attribute__((aligned(16))) float shared[];
+    rows_down_wide_body<Bpt, Dev>(shared, table, width, hidden, intermediate, bf16,
+                                  [&](uint32_t r, uint64_t i, float sum) {
+                                      const float g = atlas_q4_round(atlas_q4_sigmoid(add.logit[r][0]), bf16);
+                                      add.output[r][i] = gated_add_value(sum, g, add.output[r][i], bf16);
+                                  });
     atlas_flow_done(gate);
 }
 
@@ -162,15 +196,40 @@ int32_t launch_down(const SlotTable& table, uint32_t rows, uint32_t width, uint6
 }
 
 template <bool Dev>
+int32_t launch_chunk_gate_up(const SlotTable& table, uint32_t slots, uint64_t hidden, uint64_t intermediate,
+                             uint32_t bf16, uint32_t scale_words) {
+    switch (hidden / 128u) {
+        case 4u: return launch_gate_up<4u, Dev>(table, slots, hidden, intermediate, bf16, scale_words);
+        case 8u: return launch_gate_up<8u, Dev>(table, slots, hidden, intermediate, bf16, scale_words);
+        case 16u: return launch_gate_up<16u, Dev>(table, slots, hidden, intermediate, bf16, scale_words);
+        default: return launch_gate_up<32u, Dev>(table, slots, hidden, intermediate, bf16, scale_words);
+    }
+}
+
+template <uint32_t Bpt, bool Dev>
+int32_t launch_down_add(const SlotTable& table, const SharedAdd& add, uint32_t rows, uint32_t width, uint64_t hidden,
+                        uint64_t intermediate, uint32_t bf16) {
+    const uint32_t tiles = static_cast<uint32_t>(atlas_ceil_div(hidden, kDownRows));
+    return ATLAS_HIP_FLOW_JOIN((rows_down_wide_add<Bpt, Dev>), dim3(rows, tiles), dim3(32u * width),
+                          down_shared<Bpt>(width), nullptr, table, add, width, hidden, intermediate, bf16);
+}
+
+// The down products of one chunk with the shared expert's gated add folded in.
+template <bool Dev>
+int32_t launch_chunk_down_add(const SlotTable& table, const SharedAdd& add, uint32_t rows, uint32_t width,
+                              uint64_t hidden, uint64_t intermediate, uint32_t bf16) {
+    switch (intermediate / 128u) {
+        case 4u: return launch_down_add<4u, Dev>(table, add, rows, width, hidden, intermediate, bf16);
+        case 8u: return launch_down_add<8u, Dev>(table, add, rows, width, hidden, intermediate, bf16);
+        case 16u: return launch_down_add<16u, Dev>(table, add, rows, width, hidden, intermediate, bf16);
+        default: return launch_down_add<32u, Dev>(table, add, rows, width, hidden, intermediate, bf16);
+    }
+}
+
+template <bool Dev>
 int32_t launch_chunk(const SlotTable& table, uint32_t slots, uint32_t rows, uint32_t width, uint64_t hidden,
                      uint64_t intermediate, uint32_t bf16, uint32_t gate_up_words, uint32_t down_words) {
-    int32_t status = 0;
-    switch (hidden / 128u) {
-        case 4u: status = launch_gate_up<4u, Dev>(table, slots, hidden, intermediate, bf16, gate_up_words); break;
-        case 8u: status = launch_gate_up<8u, Dev>(table, slots, hidden, intermediate, bf16, gate_up_words); break;
-        case 16u: status = launch_gate_up<16u, Dev>(table, slots, hidden, intermediate, bf16, gate_up_words); break;
-        default: status = launch_gate_up<32u, Dev>(table, slots, hidden, intermediate, bf16, gate_up_words); break;
-    }
+    const int32_t status = launch_chunk_gate_up<Dev>(table, slots, hidden, intermediate, bf16, gate_up_words);
     if (status != 0) return status;
     switch (intermediate / 128u) {
         case 4u: return launch_down<4u, Dev>(table, rows, width, hidden, intermediate, bf16, down_words);

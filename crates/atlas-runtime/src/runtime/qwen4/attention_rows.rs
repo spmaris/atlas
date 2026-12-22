@@ -8,6 +8,7 @@ use atlas_backend::{
 };
 use atlas_core::{GroupedAttentionPlan, StoredDType, TensorRole, WeightGroupId};
 
+use super::attention_sequence::consecutive;
 use super::kernels::{Kernels, Site, Weight, bk, view, view_mut};
 use super::lifecycle::need;
 use super::row::{Lane, Row};
@@ -22,9 +23,6 @@ pub(super) struct StreamCache<'s, A> {
     pub(super) position: u64,
 }
 
-/// The indexer geometry, the key norm and one projected indexer key per row.
-pub(super) type IndexerKeys<'a, A> = (Qwen4IndexerGeometry, DeviceAllocationView<'a, A>, Vec<A>);
-
 /// Whether the token at `position` attends to every earlier position, so no
 /// indexer selection is needed.
 pub(super) fn attends_all(plan: GroupedAttentionPlan, position: u64) -> bool {
@@ -35,6 +33,17 @@ pub(super) fn attends_all(plan: GroupedAttentionPlan, position: u64) -> bool {
     }
 }
 
+/// Whether `rows` are of distinct, rising streams.
+fn rising<A>(rows: &[Row<A>]) -> bool {
+    rows.len() > 1 && rows.windows(2).all(|pair| pair[0].stream < pair[1].stream)
+}
+
+/// Whether `attention_streams` or `attention_sequence` may take `rows`; their
+/// input projections then end with the indexer key.
+pub(super) fn attends_together<A>(plan: GroupedAttentionPlan, rows: &[Row<A>]) -> bool {
+    (rising(rows) || consecutive(rows)) && rows.iter().all(|row| attends_all(plan, row.current))
+}
+
 /// Attention of operation `index` for rows of distinct, rising streams that share a
 /// capacity and need no indexer selection: each row's pre-output-projection result goes
 /// to its `block`. Hands `outs` back untouched when the rows do not qualify.
@@ -43,10 +52,9 @@ pub(super) fn attention_streams<B: ModelBackend>(
     (group, plan, index): (WeightGroupId, GroupedAttentionPlan, usize),
     rows: &mut [Row<B::Allocation>],
     lanes: &mut [Lane<'_, B::Allocation>],
-    mut outs: Vec<Vec<B::Allocation>>,
+    outs: Vec<Vec<B::Allocation>>,
 ) -> Result<Option<Vec<Vec<B::Allocation>>>, RuntimeError> {
-    let rising = rows.len() > 1 && rows.windows(2).all(|pair| pair[0].stream < pair[1].stream);
-    if !rising {
+    if !rising(rows) {
         return Ok(Some(outs));
     }
     let mut caches = Vec::with_capacity(rows.len());
@@ -79,19 +87,7 @@ pub(super) fn attention_streams<B: ModelBackend>(
     let (Some(capacity), true) = (capacity, caches.len() == rows.len()) else {
         return Ok(Some(outs));
     };
-    let mut xs = Vec::with_capacity(rows.len());
-    for row in rows.iter() {
-        match row.mixed.as_ref() {
-            Some(x) => xs.push(x),
-            None => {
-                for pre in &mut outs {
-                    k.recycle(pre);
-                }
-                return Err(RuntimeError::ForwardContract);
-            }
-        }
-    }
-    let blocks = k.attention_streams(group, plan, &xs, outs, &mut caches, capacity)?;
+    let blocks = k.attention_streams(group, plan, outs, &mut caches, capacity)?;
     for (row, block) in rows.iter_mut().zip(blocks) {
         if let Some(spent) = row.block.replace(block) {
             k.put(spent);
@@ -101,22 +97,22 @@ pub(super) fn attention_streams<B: ModelBackend>(
 }
 
 impl<'a, B: ModelBackend> Kernels<'a, B> {
-    /// Indexer key append and attention of every stream's token from its input
-    /// `xs` and projections `pres` (gated query, key, value); returns each
-    /// stream's attention output before the output projection. `pres` goes back
-    /// to the pool on every path.
+    /// Indexer key append and attention of every stream's token from its
+    /// projections `pres` (gated query, key, value and, with an indexer, its key);
+    /// returns each stream's attention output before the output projection. The
+    /// attention may run beside the append, so `pres` goes back to the pool only
+    /// after both, on every path.
     fn attention_streams(
         &mut self,
         group: WeightGroupId,
         plan: GroupedAttentionPlan,
-        xs: &[&B::Allocation],
         mut pres: Vec<Vec<B::Allocation>>,
         caches: &mut [StreamCache<'_, B::Allocation>],
         capacity: u64,
     ) -> Result<Vec<B::Allocation>, RuntimeError> {
         let mut outs = Vec::with_capacity(pres.len());
         let mut result = match plan.indexer() {
-            Some(_) => self.index_keys_streams(group, plan, xs, caches, capacity),
+            Some(_) => self.index_keys_streams(group, plan, &pres, caches, capacity),
             None => Ok(()),
         };
         if result.is_ok() {
@@ -198,69 +194,52 @@ impl<'a, B: ModelBackend> Kernels<'a, B> {
         Ok(())
     }
 
-    /// Every stream's indexer key, projected for all of them at once and appended
-    /// to its own tail and pooled keys.
+    /// Every stream's indexer key, the last of its projections, appended to its
+    /// own tail and pooled keys.
     fn index_keys_streams(
         &mut self,
         group: WeightGroupId,
         plan: GroupedAttentionPlan,
-        xs: &[&B::Allocation],
+        pres: &[Vec<B::Allocation>],
         caches: &mut [StreamCache<'_, B::Allocation>],
         capacity: u64,
     ) -> Result<(), RuntimeError> {
-        let (geometry, key_norm, mut keys) = self.indexer_keys(group, plan, xs, capacity)?;
+        let (geometry, key_norm) = self.indexer_state(group, plan, capacity)?;
         let op = self.op;
-        let mut rows = Vec::with_capacity(keys.len());
-        let mut built = Ok(());
-        for (key, cache) in keys.iter().zip(caches.iter_mut()) {
-            let [tail, pooled, ..] = &mut *cache.index else {
-                built = Err(RuntimeError::ForwardContract);
-                break;
+        let mut rows = Vec::with_capacity(pres.len());
+        for (pre, cache) in pres.iter().zip(caches.iter_mut()) {
+            let ([_, _, _, key], [tail, pooled, ..]) = (pre.as_slice(), &mut *cache.index) else {
+                return Err(RuntimeError::ForwardContract);
             };
-            match (
-                view(Site::Attention, op, key),
-                view_mut(Site::Attention, op, tail),
-                view_mut(Site::Attention, op, pooled),
-            ) {
-                (Ok(key), Ok(tail), Ok(pooled)) => rows.push(Qwen4IndexerAppendRow {
-                    key,
-                    position: cache.position,
-                    state: Qwen4IndexerKeys { tail, pooled },
-                }),
-                (Err(e), ..) | (_, Err(e), _) | (_, _, Err(e)) => {
-                    built = Err(e);
-                    break;
-                }
-            }
+            rows.push(Qwen4IndexerAppendRow {
+                key: view(Site::Attention, op, key)?,
+                position: cache.position,
+                state: Qwen4IndexerKeys {
+                    tail: view_mut(Site::Attention, op, tail)?,
+                    pooled: view_mut(Site::Attention, op, pooled)?,
+                },
+            });
         }
-        let run = built.and_then(|()| {
+        bk!(
+            self,
+            Site::Attention,
             self.memory
                 .execute_qwen4_indexer_append_rows(&key_norm, geometry, &mut rows)
-                .map_err(|e| Site::Attention.err(op, e))
-        });
-        drop(rows);
-        self.recycle(&mut keys);
-        run
+        );
+        Ok(())
     }
 
-    /// The indexer geometry, the key norm and the indexer key of every row of
-    /// `xs`, one allocation per row, projected for all of them at once.
-    pub(super) fn indexer_keys(
-        &mut self,
+    /// The key rows of the indexer projection as a member of the attention's
+    /// input projections.
+    pub(super) fn indexer_key_weight(
+        &self,
         group: WeightGroupId,
         plan: GroupedAttentionPlan,
-        xs: &[&B::Allocation],
-        capacity: u64,
-    ) -> Result<IndexerKeys<'a, B::Allocation>, RuntimeError> {
+    ) -> Result<(Weight<'a, B::Allocation>, u64), RuntimeError> {
         let ix = need(plan.indexer())?;
-        let (heads, head_dim, ratio) = (
-            u64::from(ix.heads),
-            u64::from(ix.head_dim),
-            u64::from(ix.ratio),
-        );
+        let (heads, head_dim) = (u64::from(ix.heads), u64::from(ix.head_dim));
         let hidden = plan.hidden_size();
         let weight = self.weight(group, TensorRole::IndexerQueryKeyWeight)?;
-        let key_norm = self.weight(group, TensorRole::IndexerKeyNormalization)?;
         let element = match weight.dtype {
             StoredDType::Bf16 => 2_u64,
             StoredDType::F32 => 4_u64,
@@ -286,13 +265,31 @@ impl<'a, B: ModelBackend> Kernels<'a, B> {
                 weight.row_scales(heads * head_dim, head_dim)
             ),
         };
+        Ok((key_weight, head_dim))
+    }
+
+    /// The indexer geometry and the key norm.
+    pub(super) fn indexer_state(
+        &self,
+        group: WeightGroupId,
+        plan: GroupedAttentionPlan,
+        capacity: u64,
+    ) -> Result<
+        (
+            Qwen4IndexerGeometry,
+            DeviceAllocationView<'a, B::Allocation>,
+        ),
+        RuntimeError,
+    > {
+        let ix = need(plan.indexer())?;
+        let key_norm = self.weight(group, TensorRole::IndexerKeyNormalization)?;
         let geometry = bk!(
             self,
             Site::Attention,
             Qwen4IndexerGeometry::new(
-                heads,
-                head_dim,
-                ratio,
+                u64::from(ix.heads),
+                u64::from(ix.head_dim),
+                u64::from(ix.ratio),
                 u64::from(plan.rotary_dim()),
                 plan.epsilon(),
                 plan.rope_base(),
@@ -301,11 +298,6 @@ impl<'a, B: ModelBackend> Kernels<'a, B> {
                 key_norm.dtype,
             )
         );
-        let keys = self
-            .lin_group_rows(xs, &[(&key_weight, head_dim)], hidden)?
-            .into_iter()
-            .flatten()
-            .collect();
-        Ok((geometry, key_norm.view, keys))
+        Ok((geometry, key_norm.view))
     }
 }

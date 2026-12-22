@@ -32,6 +32,7 @@ mod qwen4_int8_rows;
 mod qwen4_linear;
 mod qwen4_linear_group;
 mod qwen4_linear_rows;
+mod qwen4_moe_rows;
 mod qwen4_ngram;
 mod qwen4_ngram_rows;
 mod qwen4_parallel;

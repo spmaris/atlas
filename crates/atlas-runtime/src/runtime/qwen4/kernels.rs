@@ -132,13 +132,13 @@ pub(super) struct Weight<'a, A: DeviceAllocation> {
     pub(super) scales: Option<DeviceAllocationView<'a, A>>,
 }
 
-impl<A: DeviceAllocation> Weight<'_, A> {
+impl<'a, A: DeviceAllocation> Weight<'a, A> {
     /// The scales of rows `row0..row0 + rows`, when the matrix is I8.
     pub(super) fn row_scales(
         &self,
         row0: u64,
         rows: u64,
-    ) -> Result<Option<DeviceAllocationView<'_, A>>, BackendError> {
+    ) -> Result<Option<DeviceAllocationView<'a, A>>, BackendError> {
         match &self.scales {
             Some(s) => {
                 DeviceAllocationView::new(s.allocation(), s.offset() + row0 * 4, rows * 4).map(Some)

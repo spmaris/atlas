@@ -11,6 +11,7 @@ use atlas_core::{
 use super::kernels::{Kernels, Site, step, view, view_mut};
 use super::lifecycle::need;
 use super::moe::select_experts;
+use super::moe_rows::expert_geometry;
 use super::row::{Row, Shared};
 use super::state::Scratch;
 use crate::{Runtime, RuntimeError, TokenExecution, WeightSource};
@@ -29,6 +30,12 @@ impl<B: ModelBackend> Runtime<B> {
         measured: &mut TokenExecution,
     ) -> Result<(), RuntimeError> {
         let operation = &shared_args.operations[index];
+        if matches!(operation.kind(), OperationKind::SparseExperts { .. })
+            && std::mem::take(&mut scratch.deferred)
+            && step!(self.qwen4_rows_moe(index, shared_args, scratch, rows, measured))
+        {
+            return Ok(());
+        }
         if matches!(operation.kind(), OperationKind::SparseExperts { .. })
             && let Some(routed) = scratch.routed.take()
             && step!(self.qwen4_rows_routed(index, shared_args, scratch, rows, measured, routed))
@@ -397,25 +404,6 @@ impl<B: ModelBackend> Kernels<'_, B> {
             .map_err(|e| Site::Expert.err(self.op, e))
     }
 
-    /// (hidden, intermediate) of the experts a device table holds; (0, 0) when unknown.
-    pub(super) fn routed_geometry(
-        &mut self,
-        table: &PackedExpertTable<B::Allocation>,
-    ) -> (u64, u64) {
-        let geometry = table
-            .candidates
-            .checked_sub(1)
-            .and_then(|_| self.plan.walk_operations().get(self.op))
-            .and_then(Operation::routed_weight_groups)
-            .and_then(|routed| routed.candidates().next())
-            .map(|group| self.packed_expert(group));
-        match geometry {
-            Some(Ok([gate_up, _])) => expert_geometry(gate_up.codes.shape),
-            _ => None,
-        }
-        .unwrap_or((0, 0))
-    }
-
     /// `packed_experts_rows` with each row's experts selected on the device
     /// from its `top_k` largest router logits; `logits` returns to the pool.
     fn routed_experts_rows(
@@ -488,13 +476,5 @@ impl<B: ModelBackend> Kernels<'_, B> {
             }
         }
         result.map(|()| outs)
-    }
-}
-
-/// (hidden, intermediate) of packed experts from a gate-up codes shape.
-const fn expert_geometry(gate_up_codes: &[u64]) -> Option<(u64, u64)> {
-    match gate_up_codes {
-        [rows, half] if *rows % 2 == 0 => Some((*half * 2, *rows / 2)),
-        _ => None,
     }
 }

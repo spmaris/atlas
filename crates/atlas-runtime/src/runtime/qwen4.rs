@@ -22,6 +22,7 @@ mod linear_mixed;
 mod mark;
 mod mixer;
 mod moe;
+mod moe_rows;
 mod ngram;
 mod ngram_rows;
 mod packed;

@@ -188,6 +188,7 @@ where
 #[test]
 #[ignore = "requires an accessible ROCm device and /dev/kfd"]
 fn rocm_qwen4_gdn_early_gate_is_bit_identical_to_the_full_wait() {
+    let _count = early_gate_count();
     let mut gpu = open_gpu();
     let mut cpu = open_cpu();
     // The cached key dimension (128) and an uncached one with a short conv.

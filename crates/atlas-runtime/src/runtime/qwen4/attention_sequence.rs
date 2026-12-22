@@ -2,9 +2,8 @@
 //! backend call per kernel for all of them.
 
 use atlas_backend::{
-    DeviceAllocationView, GroupedAttentionCache, GroupedAttentionGeometry, GroupedAttentionInputs,
-    GroupedAttentionNorms, GroupedAttentionSequenceRow, ModelBackend, Qwen4IndexerGeometry,
-    Qwen4IndexerKeys,
+    GroupedAttentionCache, GroupedAttentionGeometry, GroupedAttentionInputs, GroupedAttentionNorms,
+    GroupedAttentionSequenceRow, ModelBackend, Qwen4IndexerKeys,
 };
 use atlas_core::{GroupedAttentionPlan, TensorRole, WeightGroupId};
 
@@ -13,6 +12,15 @@ use super::kernels::{Kernels, Site, bk, view, view_mut};
 use super::row::{Lane, Row};
 use super::state::LayerState;
 use crate::RuntimeError;
+
+/// Whether `rows` are of one stream at consecutive rising positions.
+pub(super) fn consecutive<A>(rows: &[Row<A>]) -> bool {
+    rows.len() > 1
+        && rows.windows(2).all(|pair| {
+            pair[1].stream == pair[0].stream
+                && pair[0].current.checked_add(1) == Some(pair[1].current)
+        })
+}
 
 /// Attention of operation `index` for rows of one stream at consecutive rising
 /// positions that need no indexer selection: each row's pre-output-projection
@@ -23,17 +31,12 @@ pub(super) fn attention_sequence<B: ModelBackend>(
     (group, plan, index): (WeightGroupId, GroupedAttentionPlan, usize),
     rows: &mut [Row<B::Allocation>],
     lanes: &mut [Lane<'_, B::Allocation>],
-    mut outs: Vec<Vec<B::Allocation>>,
+    outs: Vec<Vec<B::Allocation>>,
 ) -> Result<Option<Vec<Vec<B::Allocation>>>, RuntimeError> {
     let Some((stream, first)) = rows.first().map(|row| (row.stream, row.current)) else {
         return Ok(Some(outs));
     };
-    let consecutive = rows.len() > 1
-        && rows.windows(2).all(|pair| {
-            pair[1].stream == stream && pair[0].current.checked_add(1) == Some(pair[1].current)
-        })
-        && rows.iter().all(|row| attends_all(plan, row.current));
-    if !consecutive {
+    if !consecutive(rows) || !rows.iter().all(|row| attends_all(plan, row.current)) {
         return Ok(Some(outs));
     }
     let Some(lane) = lanes.get_mut(stream) else {
@@ -53,19 +56,7 @@ pub(super) fn attention_sequence<B: ModelBackend>(
         },
         _ => return Ok(Some(outs)),
     };
-    let mut xs = Vec::with_capacity(rows.len());
-    for row in rows.iter() {
-        match row.mixed.as_ref() {
-            Some(x) => xs.push(x),
-            None => {
-                for pre in &mut outs {
-                    k.recycle(pre);
-                }
-                return Err(RuntimeError::ForwardContract);
-            }
-        }
-    }
-    let blocks = k.attention_sequence(group, plan, &xs, outs, &mut cache, capacity)?;
+    let blocks = k.attention_sequence(group, plan, outs, &mut cache, capacity)?;
     for (row, block) in rows.iter_mut().zip(blocks) {
         if let Some(spent) = row.block.replace(block) {
             k.put(spent);
@@ -75,23 +66,22 @@ pub(super) fn attention_sequence<B: ModelBackend>(
 }
 
 impl<B: ModelBackend> Kernels<'_, B> {
-    /// Indexer key append and attention of every row's token from its input `xs`
-    /// and projections `pres` (gated query, key, value) into the one stream's
-    /// `cache`, whose `position` is the first row's; returns each row's attention
-    /// output before the output projection. `pres` goes back to the pool on every
-    /// path.
+    /// Indexer key append and attention of every row's token from its projections
+    /// `pres` (gated query, key, value and, with an indexer, its key) into the one
+    /// stream's `cache`, whose `position` is the first row's; returns each row's
+    /// attention output before the output projection. The attention may run beside
+    /// the append, so `pres` goes back to the pool only after both, on every path.
     fn attention_sequence(
         &mut self,
         group: WeightGroupId,
         plan: GroupedAttentionPlan,
-        xs: &[&B::Allocation],
         mut pres: Vec<Vec<B::Allocation>>,
         cache: &mut StreamCache<'_, B::Allocation>,
         capacity: u64,
     ) -> Result<Vec<B::Allocation>, RuntimeError> {
         let mut outs = Vec::with_capacity(pres.len());
         let mut result = match plan.indexer() {
-            Some(_) => self.index_keys_sequence(group, plan, xs, cache, capacity),
+            Some(_) => self.index_keys_sequence(group, plan, &pres, cache, capacity),
             None => Ok(()),
         };
         if result.is_ok() {
@@ -177,36 +167,27 @@ impl<B: ModelBackend> Kernels<'_, B> {
         Ok(())
     }
 
-    /// Every row's indexer key, projected for all of them at once and appended
-    /// in row order to the stream's tail and pooled keys.
+    /// Every row's indexer key, the last of its projections, appended in row order
+    /// to the stream's tail and pooled keys.
     fn index_keys_sequence(
         &mut self,
         group: WeightGroupId,
         plan: GroupedAttentionPlan,
-        xs: &[&B::Allocation],
+        pres: &[Vec<B::Allocation>],
         cache: &mut StreamCache<'_, B::Allocation>,
         capacity: u64,
     ) -> Result<(), RuntimeError> {
-        let (geometry, key_norm, mut keys) = self.indexer_keys(group, plan, xs, capacity)?;
-        let run = self.append_sequence(&key_norm, geometry, &keys, cache);
-        self.recycle(&mut keys);
-        run
-    }
-
-    fn append_sequence(
-        &mut self,
-        key_norm: &DeviceAllocationView<'_, B::Allocation>,
-        geometry: Qwen4IndexerGeometry,
-        keys: &[B::Allocation],
-        cache: &mut StreamCache<'_, B::Allocation>,
-    ) -> Result<(), RuntimeError> {
+        let (geometry, key_norm) = self.indexer_state(group, plan, capacity)?;
         let op = self.op;
         let [tail, pooled, ..] = &mut *cache.index else {
             return Err(RuntimeError::ForwardContract);
         };
-        let mut views = Vec::with_capacity(keys.len());
-        for key in keys {
-            views.push(view(Site::Attention, op, key)?);
+        let mut keys = Vec::with_capacity(pres.len());
+        for pre in pres {
+            let [_, _, _, key] = pre.as_slice() else {
+                return Err(RuntimeError::ForwardContract);
+            };
+            keys.push(view(Site::Attention, op, key)?);
         }
         let state = Qwen4IndexerKeys {
             tail: view_mut(Site::Attention, op, tail)?,
@@ -216,10 +197,10 @@ impl<B: ModelBackend> Kernels<'_, B> {
             self,
             Site::Attention,
             self.memory.execute_qwen4_indexer_append_sequence(
-                key_norm,
+                &key_norm,
                 geometry,
                 cache.position,
-                &views,
+                &keys,
                 state
             )
         );

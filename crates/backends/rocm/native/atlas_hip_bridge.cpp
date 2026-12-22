@@ -13,6 +13,11 @@ FlowState& atlas_flow_state() {
     return state;
 }
 
+FlowRegion& atlas_flow_region() {
+    thread_local FlowRegion region;
+    return region;
+}
+
 namespace {
 // Reads and clears the fault word; true when a device wait or chain counter reported a fault.
 bool take_flow_fault() {

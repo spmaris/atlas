@@ -4,6 +4,12 @@
 #include <hip/hip_runtime.h>
 #include <stdint.h>
 
+// The two launch lanes. Every launch counts its finished blocks on one lane and waits for all earlier launches of that
+// lane, so a lane's count reaches a launch's total only once that launch and all before it on the lane have finished:
+// a (lane, count) pair names a launch even while the other lane overlaps it.
+constexpr uint32_t kFlowMain = 0u;
+constexpr uint32_t kFlowSide = 1u;
+
 // Ordering for kernels launched without the AQL barrier bit: each gated block waits, bounded, until the global
 // counter says every block of every earlier gated launch finished, and bumps it when done.
 struct FlowGate {
@@ -11,6 +17,14 @@ struct FlowGate {
     uint32_t* fault;  // host-mapped fault word; may be null
     uint32_t need;    // counter value at which every earlier gated block has finished
     uint32_t early;   // counter value at which every gated block before the previous gated launch has finished
+};
+
+// Gate of a kernel that can also wait for a launch on the other lane (`ATLAS_HIP_FLOW_JOIN`). Kept apart from
+// `FlowGate` so that all other kernels carry neither the larger record nor the second wait.
+struct FlowJoin {
+    FlowGate own;
+    const uint32_t* other;  // the other lane's counter; null = nothing to wait for there
+    uint32_t other_need;    // count the other lane must reach
 };
 
 // Status the host bridge returns when a fault word was set; outside HIP's error range.
@@ -54,6 +68,20 @@ __device__ inline void atlas_flow_wait(const FlowGate& g) {
     }
 }
 
+__device__ inline void atlas_flow_wait(const FlowJoin& g) {
+    if (g.own.done != nullptr) {
+        if (threadIdx.x == 0) {
+            atlas_flow_spin<kFlowSleep>(g.own.done, g.own.need, g.own.fault, kFlowFaultWait);
+            if (g.other != nullptr) {
+                atlas_flow_spin<kFlowSleep>(g.other, g.other_need, g.own.fault, kFlowFaultWait);
+            }
+        }
+        __syncthreads();
+        __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
+        __builtin_amdgcn_s_dcache_inv();
+    }
+}
+
 // Waits until every gated launch before the previous one has finished (a launch's own state from an earlier step
 // can then be read while its immediate producer still runs); `atlas_flow_wait` must still follow.
 __device__ inline void atlas_flow_wait_early(const FlowGate& g) {
@@ -75,5 +103,7 @@ __device__ inline void atlas_flow_done(const FlowGate& g) {
         }
     }
 }
+
+__device__ inline void atlas_flow_done(const FlowJoin& g) { atlas_flow_done(g.own); }
 
 #endif

@@ -32,6 +32,15 @@ pub fn open_gpu() -> RocmDeviceMemory {
     ok(RocmDeviceMemory::open(device))
 }
 
+/// Held by a test that reads `flow_early_gates_engaged`: the count is per process, so another such test would add to it.
+pub fn early_gate_count() -> std::sync::MutexGuard<'static, ()> {
+    static COUNT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    match COUNT.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
 pub fn open_cpu() -> ReferenceDeviceMemory {
     ReferenceDeviceMemory::with_reported_capacity(1 << 30)
 }

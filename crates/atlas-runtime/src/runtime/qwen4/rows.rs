@@ -1,10 +1,10 @@
-use atlas_backend::{LowRankHyperWeights, ModelBackend};
+use atlas_backend::{LowRankHyperWeights, MAX_ROUTED_MOE_ROWS, ModelBackend};
 use atlas_core::{
     AttentionPlan, ExecutionContext, ExecutionTraceId, LowRankHyperConnectionPlan, OperationKind,
     RoutingPlan, ScoredRoutingPlan, TensorRole, TokenMixPlan, TokenPosition, WeightGroupId,
 };
 
-use super::attention_rows::attention_streams;
+use super::attention_rows::{attends_together, attention_streams};
 use super::attention_sequence::attention_sequence;
 use super::gather::{Pick, Picked};
 use super::kernels::{Kernels, Site, bk, step, view, view_mut};
@@ -169,12 +169,11 @@ impl<B: ModelBackend> Runtime<B> {
                 _ => false,
             };
             if device {
-                let (joined, count) = k.router_rows_joined(group, &inputs)?;
-                k.pool.routed = Some((joined, count));
-                if let Some(shared) = shared {
-                    let (weights, hidden) = k.shared_weights(shared)?;
-                    let outs = k.lin_group_rows(&inputs, &members(&weights), hidden)?;
-                    for (row, out) in rows.iter_mut().zip(outs) {
+                if shared.is_some() && inputs.len() <= MAX_ROUTED_MOE_ROWS {
+                    k.pool.deferred = true;
+                } else {
+                    let linears = k.route_shared_rows(group, shared, &inputs)?;
+                    for (row, out) in rows.iter_mut().zip(linears) {
                         row.shared = out;
                     }
                 }
@@ -205,10 +204,13 @@ impl<B: ModelBackend> Runtime<B> {
                 k.token_mix_weights(group, plan)?.into_iter().collect(),
                 plan.hidden_size(),
             ),
-            (None, Some(AttentionPlan::Grouped(plan)), None) => (
-                k.attention_weights(group, plan)?.into_iter().collect(),
-                plan.hidden_size(),
-            ),
+            (None, Some(AttentionPlan::Grouped(plan)), None) => {
+                let mut weights: Vec<_> = k.attention_weights(group, plan)?.into_iter().collect();
+                if plan.indexer().is_some() && attends_together(plan, rows) {
+                    weights.push(k.indexer_key_weight(group, plan)?);
+                }
+                (weights, plan.hidden_size())
+            }
             _ => return Err(RuntimeError::ForwardContract),
         };
         let recurrence = match (operation.token_mix(), shared) {

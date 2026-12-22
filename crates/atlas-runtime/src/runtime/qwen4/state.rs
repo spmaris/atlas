@@ -12,6 +12,9 @@ pub(super) struct Scratch<A> {
     /// Every row's router logits, left on the device by the routing
     /// operation for `qwen4_rows_experts`: (buffer, logits per row).
     pub(super) routed: Option<(A, usize)>,
+    /// The routing operation launched nothing and left the whole step, router
+    /// and shared expert included, to `qwen4_rows_experts`.
+    pub(super) deferred: bool,
 }
 
 impl<A> Default for Scratch<A> {
@@ -20,6 +23,7 @@ impl<A> Default for Scratch<A> {
             free: BTreeMap::new(),
             tables: BTreeMap::new(),
             routed: None,
+            deferred: false,
         }
     }
 }

@@ -484,10 +484,11 @@ extern "C" int32_t atlas_hip_grouped_attention_rows_v1(
     for (uint32_t start = 0; start < used; start += kAttentionRowsMax) {
         const uint32_t count = used - start < kAttentionRowsMax ? used - start : kAttentionRowsMax;
         const AttentionRows table = attention_table(rows, start, count);
+        // The indexer append writes only the indexer's state and reads keys the caller keeps until this launch.
         const int32_t attended =
-            ATLAS_HIP_FLOW(attend_rows, dim3(static_cast<uint32_t>(heads), count), dim3(atlas_q4_threads), 0,
-                             nullptr, table, nq, nk, heads, kv_heads, head_dim, rotary_dim, epsilon, rope_base, scale,
-                             dtype, bf16_rounding);
+            ATLAS_HIP_FLOW_BESIDE("append_keys", attend_rows, dim3(static_cast<uint32_t>(heads), count),
+                                  dim3(atlas_q4_threads), 0, nullptr, table, nq, nk, heads, kv_heads, head_dim,
+                                  rotary_dim, epsilon, rope_base, scale, dtype, bf16_rounding);
         if (attended != 0) return attended;
     }
     return 0;
@@ -515,10 +516,11 @@ extern "C" int32_t atlas_hip_grouped_attention_sequence_v1(
     for (uint32_t start = 0; start < used; start += kAttentionRowsMax) {
         const uint32_t count = used - start < kAttentionRowsMax ? used - start : kAttentionRowsMax;
         const AttentionRows table = attention_table(rows, start, count);
+        // Beside the indexer append for the same reason as `attend_rows`.
         const int32_t written =
-            ATLAS_HIP_FLOW(write_sequence_keys, dim3(static_cast<uint32_t>(kv_heads), count),
-                             dim3(atlas_q4_threads), 0, nullptr, table, nk, kv_heads, head_dim, rotary_dim, epsilon,
-                             rope_base, dtype, bf16_rounding);
+            ATLAS_HIP_FLOW_BESIDE("append_sequence", write_sequence_keys, dim3(static_cast<uint32_t>(kv_heads), count),
+                                  dim3(atlas_q4_threads), 0, nullptr, table, nk, kv_heads, head_dim, rotary_dim,
+                                  epsilon, rope_base, dtype, bf16_rounding);
         if (written != 0) return written;
         const int32_t attended =
             ATLAS_HIP_FLOW(attend_sequence, dim3(static_cast<uint32_t>(heads), count), dim3(atlas_q4_threads), 0,

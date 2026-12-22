@@ -152,6 +152,24 @@ __global__ __launch_bounds__(kLaneBlock<32u>) void lane_linear_gated_add_rows(Fl
     atlas_flow_done(flow);
 }
 
+#if !ATLAS_Q4_ROWS_WIDE
+// The rounded down product alone, left in `output` for `rows_down_wide_add`.
+template <uint32_t N>
+__global__ __launch_bounds__(kLaneBlock<32u>) void lane_linear_rounded_rows(FlowGate flow, GluRowsTable table,
+                                                                          const unsigned char* weights,
+                                                                          const float* scales, uint64_t rows,
+                                                                          uint32_t bf16) {
+    atlas_flow_wait(flow);
+    lane_rows_from<3u, N, 32u, 2u, 1u>(
+        table.activation, table.used, 512u, rows, static_cast<uint64_t>(blockIdx.x) * 32ull,
+        static_cast<uint64_t>(gridDim.x) * 32ull, [&](uint64_t row) { return weights + row * 512u; },
+        [&](uint32_t n, uint64_t row, float sum) {
+            table.output[n][row] = atlas_q4_round(atlas_q4_scaled<3u>(sum, scales, row), bf16);
+        });
+    atlas_flow_done(flow);
+}
+#endif
+
 int32_t launch_lane_gated_add(uint32_t used, const GluRowsTable& table, const unsigned char* w, const float* scales,
                               uint64_t rows, uint32_t bf16) {
     const uint64_t blocks = (rows + 31u) / 32u;
@@ -287,3 +305,47 @@ extern "C" int32_t ATLAS_Q4_ROWS_ENTRY(atlas_hip_glu_linear_gated_add_rows_v1)(
     }
     return 0;
 }
+
+#if !ATLAS_Q4_ROWS_WIDE
+extern "C" int32_t atlas_hip_qwen4_shared_down_rows_v1(const AtlasHipMoeLinearsV1* linears, uint32_t used, uint64_t rows,
+                                                       uint32_t bf16_rounding, void* const* outputs,
+                                                       const uint64_t* output_offsets) {
+    if (linears == nullptr || linears->gate_up == nullptr || outputs == nullptr || output_offsets == nullptr ||
+        used < 2u || used > 4u || rows == 0u || rows > UINT64_MAX / 512u || bf16_rounding > 1u ||
+        linears->shared_width != 512u || linears->scratch == nullptr || linears->scratch_bytes / 4u < used * 512ull ||
+        !atlas_q4_valid_scales(3u, linears->down_scales, linears->down_scales_offset, rows) ||
+        !atlas_q4_valid_span(linears->down, linears->down_offset, rows * 512u, 1u)) {
+        return atlas_q4_invalid();
+    }
+    const unsigned char* w = atlas_bytes_at(linears->down, linears->down_offset);
+    if (!atlas_q4_vector_rows(w, 512u, 1u)) return atlas_q4_invalid();
+    GluRowsTable table = {};
+    table.used = used;
+    for (uint32_t n = 0; n < used; ++n) {
+        const AtlasHipLinearSegmentV1& gate = linears->gate_up[2u * n];
+        const AtlasHipLinearSegmentV1& up = linears->gate_up[2u * n + 1u];
+        if (!atlas_q4_valid_span(gate.output, gate.output_offset, 512u, 4u) ||
+            !atlas_q4_valid_span(up.output, up.output_offset, 512u, 4u) ||
+            !atlas_q4_valid_span(outputs[n], output_offsets[n], rows, 4u)) {
+            return atlas_q4_invalid();
+        }
+        table.gate[n] = atlas_input_at(gate.output, gate.output_offset);
+        table.up[n] = atlas_input_at(up.output, up.output_offset);
+        table.activation[n] = static_cast<float*>(linears->scratch) + n * 512ull;
+        table.output[n] = atlas_output_at(outputs[n], output_offsets[n]);
+    }
+    const float* scales = atlas_input_at(linears->down_scales, linears->down_scales_offset);
+    const uint64_t columns = 512u;
+    const int32_t glu = ATLAS_HIP_FLOW(rounded_glu_rows, dim3(atlas_q4_grid(columns, atlas_q4_threads), used),
+                                       dim3(atlas_q4_threads), 0, nullptr, table, columns, bf16_rounding);
+    if (glu != 0) return glu;
+    const uint64_t blocks = (rows + 31u) / 32u;
+    const dim3 grid(static_cast<uint32_t>(blocks < atlas_max_grid ? blocks : atlas_max_grid));
+    if (used == 2u) {
+        return ATLAS_HIP_FLOW((lane_linear_rounded_rows<2u>), grid, dim3(kLaneBlock<32u>), 0, nullptr, table, w, scales,
+                              rows, bf16_rounding);
+    }
+    return ATLAS_HIP_FLOW((lane_linear_rounded_rows<4u>), grid, dim3(kLaneBlock<32u>), 0, nullptr, table, w, scales,
+                          rows, bf16_rounding);
+}
+#endif

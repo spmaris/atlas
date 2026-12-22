@@ -35,6 +35,47 @@ pub(crate) struct LinearSegmentV1 {
 }
 
 #[repr(C)]
+pub(crate) struct RoutedRowsV1 {
+    pub(crate) logits: *const c_void,
+    pub(crate) logits_offset: u64,
+    pub(crate) table: *const c_void,
+    pub(crate) table_offset: u64,
+    pub(crate) selection: *mut c_void,
+    pub(crate) selection_offset: u64,
+    pub(crate) inputs: *const *const c_void,
+    pub(crate) input_offsets: *const u64,
+    pub(crate) activations: *const *mut c_void,
+    pub(crate) activation_offsets: *const u64,
+    pub(crate) outputs: *const *mut c_void,
+    pub(crate) output_offsets: *const u64,
+    pub(crate) hidden: u64,
+    pub(crate) intermediate: u64,
+    pub(crate) candidates: u32,
+    pub(crate) top_k: u32,
+    pub(crate) flags: u32,
+    pub(crate) rows: u32,
+    pub(crate) bf16_rounding: u32,
+}
+
+#[repr(C)]
+pub(crate) struct MoeLinearsV1 {
+    pub(crate) router: *const LinearSegmentV1,
+    pub(crate) gate_up: *const LinearSegmentV1,
+    pub(crate) logit: *const LinearSegmentV1,
+    pub(crate) down: *const c_void,
+    pub(crate) down_offset: u64,
+    pub(crate) down_scales: *const c_void,
+    pub(crate) down_scales_offset: u64,
+    pub(crate) scratch: *mut c_void,
+    pub(crate) scratch_bytes: u64,
+    pub(crate) shared_width: u64,
+    pub(crate) router_dtype: u32,
+    pub(crate) gate_up_dtype: u32,
+    pub(crate) logit_dtype: u32,
+    pub(crate) parallel: u32,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct RawRocmDeviceV1 {
     pub(crate) abi_version: u32,
@@ -210,6 +251,10 @@ unsafe extern "C" {
         activation_offsets: *const u64,
         outputs: *const *mut c_void,
         output_offsets: *const u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_qwen4_moe_rows_v1(
+        routed: *const RoutedRowsV1,
+        linears: *const MoeLinearsV1,
     ) -> i32;
     pub(crate) fn atlas_hip_packed_routed_experts_device_v1(
         input: *const c_void,
