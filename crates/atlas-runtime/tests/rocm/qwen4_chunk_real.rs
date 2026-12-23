@@ -1,4 +1,4 @@
-//! A real Qwen4 prompt of 320 tokens on ROCm walked in chunks equals the same
+//! A real Qwen4 prompt of 1,100 tokens on ROCm walked in chunks equals the same
 //! prompt token by token, bit for bit, and prints prompt tokens per second for
 //! each chunk size (`ATLAS_QWEN4_CHUNKS`, comma separated). Ignored: needs
 //! ROCm and `ATLAS_QWEN4_Q4_ROOT` (the pack by default, or the BF16
@@ -22,7 +22,7 @@ use atlas_testkit::ok;
 use super::qwen4_profile::{cli_sizing, device};
 use super::qwen4_reuse::cases::check_chunk_scratch;
 
-const PROMPT: usize = 320;
+const PROMPT: usize = 1100;
 const NEW_TOKENS: u64 = 8;
 const SEED: [u64; 5] = [760, 6511, 314, 9338, 369];
 
@@ -58,7 +58,7 @@ fn chunks() -> Vec<u64> {
                 .filter_map(|n| n.trim().parse().ok())
                 .collect()
         })
-        .unwrap_or_else(|| vec![2, 8, 16, 32, 64])
+        .unwrap_or_else(|| vec![2, 8, 16, 32, 64, 256, 512])
 }
 
 #[test]

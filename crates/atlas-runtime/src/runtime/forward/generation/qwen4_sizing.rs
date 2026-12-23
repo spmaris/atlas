@@ -103,7 +103,7 @@ pub(super) fn qwen4_context_limit(plan: &ModelPlan) -> Option<u64> {
 }
 
 /// Prompt rows walked through the plan together unless the runtime is told otherwise.
-pub const PROMPT_CHUNK_ROWS: u64 = 256;
+pub const PROMPT_CHUNK_ROWS: u64 = 512;
 
 /// Device bytes `streams` Qwen4 sequences of `rows` rows hold together with
 /// prompt chunks of `chunk` rows: each its own state, and one pool for the rows
