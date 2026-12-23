@@ -749,6 +749,14 @@ unsafe extern "C" {
         scores: *mut c_void,
         scores_offset: u64,
     ) -> i32;
+    pub(crate) fn atlas_hip_qwen4_indexer_select_v1(
+        scores: *const c_void,
+        scores_offset: u64,
+        groups: u64,
+        count: u64,
+        chosen: *mut c_void,
+        chosen_offset: u64,
+    ) -> i32;
     pub(crate) fn atlas_hip_ngram_embedding_v1(
         streams_data: *const c_void,
         streams_data_offset: u64,

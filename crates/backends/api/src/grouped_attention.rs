@@ -420,6 +420,16 @@ pub trait GroupedAttentionExecutionBackend: DeviceMemoryBackend {
         pooled: DeviceAllocationView<'_, Self::Allocation>,
         scores: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
+
+    /// The indices of the `count` highest of the F32 `scores`, ties to the lower
+    /// index (-0.0 ties 0.0), into `groups` as ascending U32. A NaN score is an
+    /// error, at the call or at a later device-to-host completion.
+    fn execute_qwen4_indexer_select(
+        &mut self,
+        scores: DeviceAllocationView<'_, Self::Allocation>,
+        count: u64,
+        groups: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError>;
 }
 
 /// Position of row `r` of a same-sequence call starting at `first`.

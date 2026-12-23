@@ -42,7 +42,7 @@ pub mod qwen4 {
     pub use crate::packed_routed_experts::{rows_consistent, validate_packed_routed_experts};
     pub use crate::qwen4_indexer::{
         sequence_scores_row, validate_grouped_attention_selected, validate_indexer_append,
-        validate_indexer_score,
+        validate_indexer_score, validate_indexer_select,
     };
     pub use crate::qwen4_rows::{rows_match, rows_per_output};
     pub use crate::rounded_elementwise::{

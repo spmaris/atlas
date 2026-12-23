@@ -28,6 +28,7 @@ mod qwen4_gdn;
 mod qwen4_gdn_early;
 mod qwen4_gdn_rows;
 mod qwen4_gdn_snap;
+mod qwen4_group_select;
 mod qwen4_hyper;
 mod qwen4_hyper_rows;
 mod qwen4_int8;

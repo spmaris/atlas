@@ -81,6 +81,15 @@ impl GroupedAttentionExecutionBackend for ReferenceDeviceMemory {
     ) -> Result<(), BackendError> {
         indexer::score(self, query, norm, g, position, pooled, scores)
     }
+
+    fn execute_qwen4_indexer_select(
+        &mut self,
+        scores: DeviceAllocationView<'_, Self::Allocation>,
+        count: u64,
+        groups: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        indexer::select(self, scores, count, groups)
+    }
 }
 
 impl ReferenceDeviceMemory {

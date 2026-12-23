@@ -25,14 +25,8 @@ pub(super) struct SelectedSequence<A> {
     pub(super) lists: Vec<(u64, u64)>,
 }
 
-/// Top `count` groups, ties to the lower index (NaN compares equal), ascending: the oracle's rule.
-fn select_groups(scores: &[f32], count: usize) -> Vec<usize> {
-    let mut chosen = Vec::new();
-    select_groups_into(scores, count, &mut Vec::new(), &mut chosen);
-    chosen
-}
-
-/// `select_groups` into `chosen`, with `keys` as scratch: a partial selection, linear in the scores.
+/// Top `count` groups into `chosen`, ties to the lower index (NaN compares equal), ascending:
+/// the oracle's rule. A partial selection with `keys` as scratch, linear in the scores.
 pub(super) fn select_groups_into(
     scores: &[f32],
     count: usize,
@@ -307,28 +301,27 @@ impl<B: ModelBackend> Kernels<'_, B> {
             )
         );
         self.recycle(&mut held);
-        let count = complete as usize;
-        let mut host = step!(self.host_f32(count));
-        bk!(self, Site::Attention, self.memory.wait());
-        let read = bk!(
+        // Selected on the device: the decode step neither waits nor reads back.
+        let count = u64::from(ix.group_budget());
+        let mut groups = step!(self.take(Site::Attention, count * 4));
+        let scored = undo_bk!(
             self,
+            held + groups,
             Site::Attention,
             DeviceAllocationView::new(&*scores, 0, complete * 4)
         );
-        bk!(
-            self,
-            Site::Attention,
-            self.memory.read_f32_slice(read, &mut host)
-        );
-        let chosen = select_groups(&host, ix.group_budget() as usize);
-        let bytes: Vec<u8> = chosen
-            .iter()
-            .flat_map(|g| (*g as u32).to_le_bytes())
-            .collect();
-        let groups = step!(self.upload(Site::Attention, &bytes));
+        let selected = view_mut(Site::Attention, self.op, &mut groups).and_then(|target| {
+            self.memory
+                .execute_qwen4_indexer_select(scored, count, target)
+                .map_err(|e| Site::Attention.err(self.op, e))
+        });
+        if let Err(e) = selected {
+            self.put(groups);
+            return Err(e);
+        }
         Ok(Some(Selected {
             groups,
-            count: chosen.len() as u64,
+            count,
             ratio,
             tail_start: complete * ratio,
         }))
@@ -337,7 +330,13 @@ impl<B: ModelBackend> Kernels<'_, B> {
 
 #[cfg(test)]
 mod tests {
-    use super::select_groups;
+    use super::select_groups_into;
+
+    fn select_groups(scores: &[f32], count: usize) -> Vec<usize> {
+        let mut chosen = Vec::new();
+        select_groups_into(scores, count, &mut Vec::new(), &mut chosen);
+        chosen
+    }
 
     #[test]
     fn selection_prefers_high_scores_then_low_indices_and_returns_them_ascending() {

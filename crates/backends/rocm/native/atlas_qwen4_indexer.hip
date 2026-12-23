@@ -126,6 +126,79 @@ __global__ void score_group_rows(ScoreRows rows, const unsigned char* norm, uint
                scale, pooled, (position + 1u) / ratio, scores + r * stride);
 }
 
+// Larger for a higher score; -0.0 and 0.0 alike, matched by bits so that no compiler folds it away.
+__device__ inline uint32_t score_order(float score) {
+    uint32_t bits = __builtin_bit_cast(uint32_t, score);
+    if (bits == 0x80000000u) bits = 0u;
+    return (bits & 0x80000000u) != 0u ? ~bits : bits | 0x80000000u;
+}
+
+constexpr uint32_t kSelectFaultNan = 5u;
+
+// The indices of the `count` highest of `groups` scores, ties to the lower index, ascending, from one workgroup: a
+// radix search over `score_order` for the count-th highest, then each thread writes the chosen of its own slice.
+// A NaN score has no rank and raises the fault word; the list still holds `count` indices in range.
+__global__ void select_groups(FlowGate gate, const float* scores, uint32_t groups, uint32_t count, uint32_t* chosen) {
+    atlas_flow_wait(gate);
+    __shared__ uint32_t tally[atlas_q4_threads];
+    __shared__ uint32_t threshold;
+    __shared__ uint32_t ties;  // how many scores at the threshold are chosen
+    const uint32_t t = threadIdx.x;
+    if (t == 0u) {
+        threshold = 0u;
+        ties = count;
+    }
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        tally[t] = 0u;
+        __syncthreads();
+        for (uint32_t i = t; i < groups; i += atlas_q4_threads) {
+            const uint32_t order = score_order(scores[i]);
+            // Only the scores whose bytes above `shift` are the threshold's.
+            if ((static_cast<uint64_t>(order ^ threshold) >> (shift + 8)) == 0u) {
+                atomicAdd(&tally[(order >> shift) & 255u], 1u);
+            }
+        }
+        __syncthreads();
+        if (t == 0u) {
+            uint32_t byte = 255u;
+            while (byte != 0u && ties > tally[byte]) ties -= tally[byte--];
+            threshold |= byte << shift;
+        }
+        __syncthreads();
+    }
+    const uint32_t width = (groups + atlas_q4_threads - 1u) / atlas_q4_threads;
+    const uint32_t begin = t * width < groups ? t * width : groups;
+    const uint32_t end = begin + width < groups ? begin + width : groups;
+    uint32_t equal = 0u;
+    uint32_t above = 0u;
+    for (uint32_t i = begin; i < end; ++i) {
+        if (isnan(scores[i])) atlas_flow_raise(gate.fault, kSelectFaultNan);
+        const uint32_t order = score_order(scores[i]);
+        equal += order == threshold ? 1u : 0u;
+        above += order > threshold ? 1u : 0u;
+    }
+    tally[t] = equal;
+    __syncthreads();
+    uint32_t before = 0u;
+    for (uint32_t s = 0; s < t; ++s) before += tally[s];
+    uint32_t take = before < ties ? (ties - before < equal ? ties - before : equal) : 0u;
+    __syncthreads();
+    tally[t] = above + take;
+    __syncthreads();
+    uint32_t at = 0u;
+    for (uint32_t s = 0; s < t; ++s) at += tally[s];
+    for (uint32_t i = begin; i < end; ++i) {
+        const uint32_t order = score_order(scores[i]);
+        if (order > threshold) {
+            chosen[at++] = i;
+        } else if (order == threshold && take != 0u) {
+            chosen[at++] = i;
+            --take;
+        }
+    }
+    atlas_flow_done(gate);
+}
+
 bool indexer_shape(uint64_t heads, uint64_t head_dim, uint64_t ratio, uint64_t rotary, float epsilon,
                    float base, uint64_t groups, uint64_t position, uint32_t dtype) {
     return heads != 0u && head_dim != 0u && head_dim <= kMaxIndexerDim && heads <= kMaxIndexerQuery / head_dim &&
@@ -183,6 +256,19 @@ extern "C" int32_t atlas_hip_qwen4_indexer_score_v1(const void* query, uint64_t 
                             atlas_input_at(query, query_offset), atlas_bytes_at(norm, norm_offset), heads, head_dim,
                             rotary_dim, epsilon, rope_base, static_cast<float>(position), dtype, bf16_rounding, scale,
                             atlas_input_at(pooled, pooled_offset), complete, atlas_output_at(scores, scores_offset));
+}
+
+extern "C" int32_t atlas_hip_qwen4_indexer_select_v1(const void* scores, uint64_t scores_offset, uint64_t groups,
+                                                     uint64_t count, void* chosen, uint64_t chosen_offset) {
+    if (count == 0u || count > groups || groups >= (1ull << 24) ||
+        !atlas_q4_valid_span(scores, scores_offset, groups, 4u) ||
+        !atlas_q4_valid_span(chosen, chosen_offset, count, 4u)) {
+        return atlas_q4_invalid();
+    }
+    return ATLAS_HIP_FLOW(select_groups, dim3(1u), dim3(atlas_q4_threads), 0, nullptr,
+                          atlas_input_at(scores, scores_offset), static_cast<uint32_t>(groups),
+                          static_cast<uint32_t>(count),
+                          reinterpret_cast<uint32_t*>(atlas_output_at(chosen, chosen_offset)));
 }
 
 // `atlas_hip_qwen4_indexer_score_v1` of the queries (pointers already offset) of one sequence at positions

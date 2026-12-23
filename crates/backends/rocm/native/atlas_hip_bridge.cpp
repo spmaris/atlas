@@ -326,7 +326,8 @@ extern "C" int32_t atlas_hip_error_details_v1(int32_t status, char* name,
     if (status == kAtlasFlowFaultStatus) {
         copy_text(name, name_capacity, "AtlasFlowFault");
         copy_text(message, message_capacity,
-                  "a device ordering wait exceeded its bound or an in-kernel chain counter overran");
+                  "a device ordering wait exceeded its bound, an in-kernel chain counter overran or "
+                  "a group selection met a NaN score");
         return static_cast<int32_t>(hipSuccess);
     }
     const hipError_t error = static_cast<hipError_t>(status);

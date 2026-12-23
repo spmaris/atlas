@@ -156,3 +156,45 @@ pub(super) fn score(
     }
     m.numerical_finish(primitive, Stage::Execute, Some(serial), offset, bytes)
 }
+
+/// The oracle's rule: by score, ties (-0.0 and 0.0 among them) to the lower index.
+pub(super) fn select(
+    m: &mut ReferenceDeviceMemory,
+    scores: DeviceAllocationView<'_, ReferenceAllocation>,
+    count: u64,
+    mut groups: DeviceAllocationViewMut<'_, ReferenceAllocation>,
+) -> Result<(), BackendError> {
+    match qwen4::validate_indexer_select(m.device.id(), &scores, count, &groups) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let (scores, count) = match (read_f32(&scores), usize_of(count)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => return Err(e),
+    };
+    if scores.iter().any(|s| s.is_nan()) {
+        return Err(BackendError::NanGroupScore);
+    }
+    let serial = groups.allocation_mut().serial;
+    let (offset, bytes) = (groups.offset(), groups.length());
+    let primitive = Primitive::GroupedAttention;
+    match m.numerical_begin(primitive, Stage::Execute, Some(serial), offset, bytes) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut chosen: Vec<u32> = (0..scores.len()).map(|i| i as u32).collect();
+    chosen.sort_by(|a, b| {
+        let by_score = scores[*b as usize].partial_cmp(&scores[*a as usize]);
+        by_score.unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(b))
+    });
+    chosen.truncate(count);
+    chosen.sort_unstable();
+    let target = match destination(&mut groups) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    for (slot, group) in target.as_chunks_mut::<4>().0.iter_mut().zip(chosen) {
+        *slot = group.to_le_bytes();
+    }
+    m.numerical_finish(primitive, Stage::Execute, Some(serial), offset, bytes)
+}

@@ -1,5 +1,7 @@
 use super::*;
-use atlas_backend::implementer::qwen4::{validate_indexer_append, validate_indexer_score};
+use atlas_backend::implementer::qwen4::{
+    validate_indexer_append, validate_indexer_score, validate_indexer_select,
+};
 
 fn dtype_code(g: &Qwen4IndexerGeometry) -> u32 {
     if g.weight_dtype() == StoredDType::F32 {
@@ -114,6 +116,43 @@ pub(super) fn score(
             pooled.offset(),
             target,
             scores_offset,
+        )
+    };
+    status(Primitive::GroupedAttention, Stage::Execute, value)
+}
+
+pub(super) fn select(
+    memory: &mut RocmDeviceMemory,
+    scores: DeviceAllocationView<'_, RocmAllocation>,
+    count: u64,
+    mut groups: DeviceAllocationViewMut<'_, RocmAllocation>,
+) -> Result<(), BackendError> {
+    match validate_indexer_select(memory.device.id(), &scores, count, &groups) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let input = match source(&scores) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let groups_offset = groups.offset();
+    let target = match destination(&mut groups) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match bind_device(memory.ordinal) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    // SAFETY: validation proves the spans on the bound device; groups is an exclusive borrow.
+    let value = unsafe {
+        ffi::atlas_hip_qwen4_indexer_select_v1(
+            input,
+            scores.offset(),
+            scores.length() / 4,
+            count,
+            target,
+            groups_offset,
         )
     };
     status(Primitive::GroupedAttention, Stage::Execute, value)

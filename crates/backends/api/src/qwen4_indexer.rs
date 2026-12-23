@@ -258,6 +258,27 @@ pub fn validate_indexer_score<A: DeviceAllocation>(
     check_mut(device, scores, scores_bytes, NumericalOperand::Scores)
 }
 
+/// `scores` holds one F32 per group; `groups` exactly `count` of them, at most all.
+pub fn validate_indexer_select<A: DeviceAllocation>(
+    device: DeviceId,
+    scores: &DeviceAllocationView<'_, A>,
+    count: u64,
+    groups: &DeviceAllocationViewMut<'_, A>,
+) -> Result<(), BackendError> {
+    let total = scores.length() / 4;
+    if count == 0 || count > total {
+        return Err(invalid(PRIMITIVE, NumericalGeometryFailure::KeyCount));
+    }
+    if total >= 1 << 24 {
+        return Err(invalid(PRIMITIVE, NumericalGeometryFailure::RowLimit));
+    }
+    match check_reads(device, &[(scores, total * 4, 4, NumericalOperand::Scores)]) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    check_mut(device, groups, count * 4, NumericalOperand::Output)
+}
+
 /// The part of `scores` that row `r` of a same-sequence score call writes, after
 /// checking that `scores` holds exactly `rows` rows of `g.groups()` scores.
 pub fn sequence_scores_row<'a, A: DeviceAllocation>(

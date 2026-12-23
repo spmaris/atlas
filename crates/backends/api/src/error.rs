@@ -86,6 +86,8 @@ pub enum BackendError {
         operation: crate::NumericalExecutionOperation,
         call: u64,
     },
+    #[error("group selection met a NaN score")]
+    NanGroupScore,
     #[error("reference numerical call counter overflowed")]
     NumericalCallCounterOverflow,
     #[error("HIP linear operation {operation:?} failed with {name} ({status}): {message}")]
