@@ -2,7 +2,11 @@ use clap::Parser;
 
 use crate::{
     bench::args::BenchArgs,
-    chat::args::{ChatBackend, ChatNumerics},
+    chat::{
+        args::{ChatBackend, ChatNumerics},
+        tests::support::DRAFTING_CASES,
+    },
+    error::CliError,
 };
 
 #[derive(Parser)]
@@ -122,4 +126,35 @@ fn logits_digests_stay_on_unless_the_flag_skips_them() {
     };
     assert!(skipped.no_logits_digest);
     assert!(!super::super::run::settings(&skipped, 1).logits_digests);
+}
+
+#[test]
+fn every_combination_of_drafting_options_selects_its_policy_and_depth() {
+    for (flags, expected) in DRAFTING_CASES {
+        let mut full = vec![
+            "--checkpoint",
+            "/m",
+            "--backend",
+            "cpu",
+            "--output",
+            "/r.json",
+            "--mtp-draft",
+        ];
+        full.extend(flags.split_whitespace());
+        let drafting = match parse(&full) {
+            Ok(args) => args.drafting(),
+            Err(error) => panic!("{flags}: {error}"),
+        };
+        match (drafting, expected) {
+            (Ok(Some(drafting)), Some(expected)) => {
+                assert_eq!(
+                    (drafting.choice, drafting.policy.depth),
+                    *expected,
+                    "{flags}"
+                );
+            }
+            (Err(CliError::DraftThresholdsWithAdaptive), None) => {}
+            (other, _) => panic!("{flags}: {other:?}"),
+        }
+    }
 }

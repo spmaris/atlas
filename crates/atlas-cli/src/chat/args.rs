@@ -1,7 +1,9 @@
 use std::{num::NonZeroUsize, path::PathBuf};
 
 use atlas_core::{LinearArithmetic, Summation};
-use atlas_runtime::{DraftPolicy, SamplingConfig, TokenSelection};
+use atlas_runtime::{
+    DraftPolicy, GenerationRequest, MAX_DRAFT_DEPTH, SamplingConfig, TokenSelection,
+};
 use clap::{Args, ValueEnum};
 
 use crate::error::CliError;
@@ -21,6 +23,27 @@ pub enum ChatNumerics {
     F32,
     /// The upstream quantization-aware numerics (FP8 activations, BF16 outputs).
     Qat,
+}
+
+/// How drafting chooses the number of rows per walk.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum DraftChoice {
+    /// The `--mtp-tau` and `--mtp-p-min` thresholds, up to `--mtp-depth` rows
+    /// (default 1).
+    Fixed,
+    /// Chosen per walk from the head's confidence and what the run has shown,
+    /// up to `--mtp-depth` rows (default 3); the thresholds do not apply.
+    Adaptive,
+}
+
+impl DraftChoice {
+    /// The name the option and the reports use.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed",
+            Self::Adaptive => "adaptive",
+        }
+    }
 }
 
 #[derive(Args, Debug)]
@@ -74,36 +97,81 @@ pub struct ChatArgs {
     /// Needs --temperature, --top-k or --top-p.
     #[arg(long)]
     pub seed: Option<u64>,
-    /// Draft one token ahead with the checkpoint's multi-token-prediction
-    /// head and check it in the same step (Qwen4, greedy only).
+    /// Draft tokens ahead with the checkpoint's multi-token-prediction head
+    /// and check them in the same step (Qwen4, greedy only).
     #[arg(long)]
     pub mtp_draft: bool,
-    /// Draft only when the head's top probability reaches this.
-    #[arg(long, default_value_t = 0.0, requires = "mtp_draft")]
-    pub mtp_tau: f32,
+    /// Draft only when the head's top probability reaches this (default 0).
+    /// Selects the fixed policy unless `--draft-policy` says otherwise.
+    #[arg(long, requires = "mtp_draft")]
+    pub mtp_tau: Option<f32>,
     /// Draft up to this many rows per walk, each further one from the head's
-    /// own streams for the row before it.
-    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=3), requires = "mtp_draft")]
-    pub mtp_depth: u32,
+    /// own streams for the row before it (default 3 under the adaptive
+    /// policy, 1 under the fixed one).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=3), requires = "mtp_draft")]
+    pub mtp_depth: Option<u32>,
     /// Draft a second or later row only when the head's top probability
-    /// reaches this; the first row that does not ends the walk's drafts.
-    #[arg(long, default_value_t = 0.0, requires = "mtp_draft")]
-    pub mtp_p_min: f32,
+    /// reaches this (default 0); the first row that does not ends the walk's
+    /// drafts. Selects the fixed policy unless `--draft-policy` says otherwise.
+    #[arg(long, requires = "mtp_draft")]
+    pub mtp_p_min: Option<f32>,
+    /// How the number of drafted rows per walk is chosen: adaptive, or fixed
+    /// when `--mtp-tau` or `--mtp-p-min` is given.
+    #[arg(long, value_enum, requires = "mtp_draft")]
+    pub draft_policy: Option<DraftChoice>,
 }
 
-/// The draft policy `--mtp-draft`, `--mtp-tau`, `--mtp-depth` and
-/// `--mtp-p-min` select.
-pub(crate) const fn draft_of(
-    mtp_draft: bool,
-    tau: f32,
-    depth: u32,
-    p_min: f32,
-) -> Option<DraftPolicy> {
-    if mtp_draft {
-        Some(DraftPolicy { tau, p_min, depth })
-    } else {
-        None
+/// How a `--mtp-draft` run drafts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Drafting {
+    pub policy: DraftPolicy,
+    pub choice: DraftChoice,
+}
+
+impl Drafting {
+    /// `request`, drafting this way.
+    pub(crate) const fn apply(self, request: GenerationRequest) -> GenerationRequest {
+        request
+            .with_draft_policy(self.policy)
+            .with_draft_adaptive(matches!(self.choice, DraftChoice::Adaptive))
     }
+}
+
+/// The drafting `--mtp-draft`, `--draft-policy`, `--mtp-tau`, `--mtp-depth`
+/// and `--mtp-p-min` select, `None` for an option not given. The policy is
+/// adaptive unless it is named or a threshold, which only the fixed one reads,
+/// is given.
+pub(crate) fn draft_of(
+    mtp_draft: bool,
+    choice: Option<DraftChoice>,
+    tau: Option<f32>,
+    depth: Option<u32>,
+    p_min: Option<f32>,
+) -> Result<Option<Drafting>, CliError> {
+    if !mtp_draft {
+        return Ok(None);
+    }
+    let thresholds = tau.is_some() || p_min.is_some();
+    let choice = match choice {
+        Some(DraftChoice::Adaptive) if thresholds => {
+            return Err(CliError::DraftThresholdsWithAdaptive);
+        }
+        Some(choice) => choice,
+        None if thresholds => DraftChoice::Fixed,
+        None => DraftChoice::Adaptive,
+    };
+    let depth = depth.unwrap_or(match choice {
+        DraftChoice::Fixed => 1,
+        DraftChoice::Adaptive => MAX_DRAFT_DEPTH,
+    });
+    Ok(Some(Drafting {
+        policy: DraftPolicy {
+            tau: tau.unwrap_or(0.0),
+            p_min: p_min.unwrap_or(0.0),
+            depth,
+        },
+        choice,
+    }))
 }
 
 /// The summation order a `--parallel-sum` flag selects.
@@ -138,6 +206,16 @@ pub(crate) fn resolved_summation(
 }
 
 impl ChatArgs {
+    pub(crate) fn drafting(&self) -> Result<Option<Drafting>, CliError> {
+        draft_of(
+            self.mtp_draft,
+            self.draft_policy,
+            self.mtp_tau,
+            self.mtp_depth,
+            self.mtp_p_min,
+        )
+    }
+
     /// Greedy unless `--temperature`, `--top-k` or `--top-p` is given.
     pub fn selection(&self) -> Result<TokenSelection, CliError> {
         if self.temperature.is_none() && self.top_k.is_none() && self.top_p.is_none() {

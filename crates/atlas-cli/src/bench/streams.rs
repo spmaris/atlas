@@ -10,7 +10,7 @@ use atlas_backend_rocm::{ROCM_BACKEND, RocmBackend, RocmDeviceMemory};
 use atlas_checkpoint::CheckpointIndex;
 use atlas_core::ModelPlan;
 use atlas_runtime::{
-    ActivationStoreCapacity, DeviceStoreCapacity, DraftPolicy, EmbeddingSource, HostStoreCapacity,
+    ActivationStoreCapacity, DeviceStoreCapacity, EmbeddingSource, HostStoreCapacity,
     KvCacheStoreCapacity, Runtime, RuntimeDeviceCapacity, RuntimeError, StageSynchronization,
     WeightEvictionPolicy, generation_state_bytes, qwen4_streams_bytes,
 };
@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     chat::{
-        args::{ChatBackend, arithmetic_of, resolved_summation, summation_of},
+        args::{ChatBackend, Drafting, arithmetic_of, resolved_summation, summation_of},
         capacity::{self, Budget},
         conversation::Conversation,
     },
@@ -39,6 +39,8 @@ const SYNCHRONIZATION: StageSynchronization = StageSynchronization::Deferred {
 /// What one batch run needs besides the runtime.
 pub struct Inputs<'a> {
     pub args: &'a BenchArgs,
+    /// How `--mtp-draft` drafts; `None` without it.
+    pub draft: Option<Drafting>,
     pub prompts: Vec<Vec<atlas_core::TokenId>>,
     pub stop_token: u32,
     pub context_rows: u64,
@@ -187,7 +189,7 @@ fn drive<B: ModelBackend + SummationOrderBackend>(
             Err(source) => return Err(CliError::Runtime(source)),
         }
     }
-    if inputs.args.mtp_draft {
+    if let Some(drafting) = inputs.draft {
         capacity::check_draft(runtime.plan())?;
         runtime.enable_qwen4_draft().map_err(CliError::Runtime)?;
         if let Some(path) = &inputs.args.mtp_draft_vocab {
@@ -197,7 +199,7 @@ fn drive<B: ModelBackend + SummationOrderBackend>(
                 .map_err(CliError::Runtime)?;
             tracing::info!(tokens = tokens.len(), bytes, "draft vocabulary limited");
         }
-        let (report, diverged) = mtp::run(&mut runtime, inputs, draft_policy(inputs.args))?;
+        let (report, diverged) = mtp::run(&mut runtime, inputs, drafting)?;
         mtp::write(&inputs.args.output, &report)?;
         emit(&mtp::table(&report))?;
         return if diverged.is_empty() {
@@ -245,6 +247,7 @@ pub fn run(
     if args.mtp_draft && args.streams > 1 {
         return Err(CliError::DraftUnavailable("--streams 1"));
     }
+    let draft = args.drafting()?;
     let count = if args.pair_rows || args.mtp_draft {
         set.prompts.len()
     } else {
@@ -271,13 +274,14 @@ pub fn run(
                 &loaded.1,
                 context_rows,
                 budget,
-                args.mtp_draft.then_some(args.mtp_depth),
+                draft.map(|d| d.policy.depth),
             )?;
             let memory = ReferenceDeviceMemory::with_reported_capacity(
                 budget.device_weight_bytes + budget.activation_bytes + budget.kv_cache_bytes,
             );
             let inputs = Inputs {
                 args,
+                draft,
                 prompts,
                 stop_token,
                 context_rows,
@@ -287,7 +291,7 @@ pub fn run(
             drive(loaded, budget, memory, &inputs)
         }
         ChatBackend::Rocm => run_rocm(
-            args,
+            (args, draft),
             loaded,
             host_available,
             prompts,
@@ -298,7 +302,7 @@ pub fn run(
 
 #[cfg(feature = "rocm")]
 fn run_rocm(
-    args: &BenchArgs,
+    (args, draft): (&BenchArgs, Option<Drafting>),
     loaded: (CheckpointIndex, ModelPlan),
     host_available: u64,
     prompts: Vec<Vec<atlas_core::TokenId>>,
@@ -329,11 +333,12 @@ fn run_rocm(
         &loaded.1,
         context_rows,
         budget,
-        args.mtp_draft.then_some(args.mtp_depth),
+        draft.map(|d| d.policy.depth),
     )?;
     let memory = RocmDeviceMemory::open(device).map_err(CliError::Backend)?;
     let inputs = Inputs {
         args,
+        draft,
         prompts,
         stop_token,
         context_rows,
@@ -345,20 +350,11 @@ fn run_rocm(
 
 #[cfg(not(feature = "rocm"))]
 fn run_rocm(
-    _args: &BenchArgs,
+    _args: (&BenchArgs, Option<Drafting>),
     _loaded: (CheckpointIndex, ModelPlan),
     _host_available: u64,
     _prompts: Vec<Vec<atlas_core::TokenId>>,
     _stop: (u32, u64),
 ) -> Result<(), CliError> {
     Err(CliError::RocmFeatureDisabled)
-}
-
-/// The draft policy the `--mtp-*` arguments select.
-const fn draft_policy(args: &BenchArgs) -> DraftPolicy {
-    DraftPolicy {
-        tau: args.mtp_tau,
-        p_min: args.mtp_p_min,
-        depth: args.mtp_depth,
-    }
 }

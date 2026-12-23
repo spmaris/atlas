@@ -163,6 +163,10 @@ pub enum CliError {
     ServeThread(#[source] io::Error),
     #[error("the model thread stopped unexpectedly")]
     ServeWorkerStopped,
+    #[error(
+        "--mtp-tau and --mtp-p-min are thresholds of the fixed draft policy; drop them or use --draft-policy fixed instead of adaptive"
+    )]
+    DraftThresholdsWithAdaptive,
     #[error("--mtp-draft needs {0}")]
     DraftUnavailable(&'static str),
     #[error("drafting generation differs from plain generation in prompts {prompts:?}")]

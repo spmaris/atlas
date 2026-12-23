@@ -6,19 +6,18 @@ use std::{fs, path::Path, time::Instant};
 use atlas_backend::ModelBackend;
 use atlas_core::{ExecutionTraceId, TokenId};
 use atlas_runtime::{
-    DraftPolicy, DraftStats, GenerationControl, GenerationObserver, GenerationOutcome,
-    GenerationRequest, GenerationStep, Runtime,
+    DraftStats, GenerationControl, GenerationObserver, GenerationOutcome, GenerationRequest,
+    GenerationStep, Runtime,
 };
 use serde::Serialize;
 
 use super::{
-    args::DraftChoice,
     stats::{self, LatencyStats},
     streams::Inputs,
     streams_run::check_context,
     transient::{StepFingerprint, TransientCheck},
 };
-use crate::error::CliError;
+use crate::{chat::args::Drafting, error::CliError};
 
 #[derive(Debug, Serialize)]
 pub struct DraftRun {
@@ -36,6 +35,9 @@ pub struct DraftRun {
 
 #[derive(Debug, Serialize)]
 pub struct DraftTotals {
+    /// The draft policy that ran, `fixed` or `adaptive`.
+    pub policy: &'static str,
+    /// The thresholds of the fixed policy, 0 under the adaptive one.
     pub tau: f32,
     /// The most rows drafted per trunk walk.
     pub depth: u32,
@@ -146,12 +148,12 @@ fn ratio(numerator: f64, denominator: f64) -> Option<f64> {
     (denominator > 0.0).then(|| numerator / denominator)
 }
 
-/// Generates every prompt plainly and drafting by `policy`; returns the
+/// Generates every prompt plainly and drafting by `drafting`; returns the
 /// report and the prompts whose steps differ.
 pub fn run<B: ModelBackend>(
     runtime: &mut Runtime<B>,
     inputs: &Inputs<'_>,
-    policy: DraftPolicy,
+    drafting: Drafting,
 ) -> Result<(DraftReport, Vec<usize>), CliError> {
     check_context(inputs)?;
     let warmup = usize::try_from(inputs.args.warmup_tokens).unwrap_or(usize::MAX);
@@ -179,13 +181,7 @@ pub fn run<B: ModelBackend>(
         for repeat in 0..inputs.args.repeats {
             let (plain, gaps) = timed(runtime, request.clone())?;
             plain_ms.extend(gaps.into_iter().skip(warmup));
-            let (draft, gaps) = timed(
-                runtime,
-                request
-                    .clone()
-                    .with_draft_policy(policy)
-                    .with_draft_adaptive(inputs.args.draft_policy == DraftChoice::Adaptive),
-            )?;
+            let (draft, gaps) = timed(runtime, drafting.apply(request.clone()))?;
             draft_ms.extend(gaps.into_iter().skip(warmup));
             run.add(&runtime.qwen4_draft_stats().unwrap_or_default());
             walk_ms.extend(
@@ -229,9 +225,10 @@ pub fn run<B: ModelBackend>(
     let rate = |ms: &[f64]| ratio(ms.len() as f64 * 1000.0, ms.iter().sum());
     let walk = stats::latency_stats(&walk_ms);
     let totals = DraftTotals {
-        tau: policy.tau,
-        depth: policy.depth,
-        p_min: policy.p_min,
+        policy: drafting.choice.name(),
+        tau: drafting.policy.tau,
+        depth: drafting.policy.depth,
+        p_min: drafting.policy.p_min,
         plain_tokens_per_second: rate(&plain_ms),
         draft_tokens_per_second: rate(&draft_ms),
         plain_step_ms: stats::latency_stats(&plain_ms),
@@ -297,7 +294,8 @@ pub fn table(report: &DraftReport) -> String {
     }
     let t = &report.totals;
     text.push_str(&format!(
-        "mtp_draft tau={} plain_tok/s={:.1} draft_tok/s={:.1} plain_p50_ms={:.2} draft_p50_ms={:.2} walk_mean_ms={:.2} walk_p50_ms={:.2} draft_rate={:.3} acceptance={:.3} tok/walk={:.3} head_ms={:.2} rollbacks={} all_equal={} logits_digests={} digest={} depth={} p_min={} walks_by_drafts={:?} drafted_by_depth={:?} accepted_by_depth={:?} walks_by_emitted={:?}",
+        "mtp_draft policy={} tau={} plain_tok/s={:.1} draft_tok/s={:.1} plain_p50_ms={:.2} draft_p50_ms={:.2} walk_mean_ms={:.2} walk_p50_ms={:.2} draft_rate={:.3} acceptance={:.3} tok/walk={:.3} head_ms={:.2} rollbacks={} all_equal={} logits_digests={} digest={} depth={} p_min={} walks_by_drafts={:?} drafted_by_depth={:?} accepted_by_depth={:?} walks_by_emitted={:?}",
+        t.policy,
         t.tau,
         value(t.plain_tokens_per_second),
         value(t.draft_tokens_per_second),

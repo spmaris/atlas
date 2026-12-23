@@ -4,6 +4,8 @@ use std::fmt::Debug;
 use atlas_tokenizer::{END_OF_SENTENCE_TOKEN, Tokenizer};
 use serde_json::json;
 
+use crate::chat::args::DraftChoice;
+
 pub const STOP: u32 = 256;
 
 pub fn ok<T, E: Debug>(result: Result<T, E>) -> T {
@@ -57,3 +59,56 @@ pub fn tokenizer() -> Tokenizer {
         definition.to_string().as_bytes(),
     ))
 }
+
+/// Drafting options after `--mtp-draft`, each with the policy and depth they
+/// select; `None` is an argument error.
+pub(crate) const DRAFTING_CASES: &[(&str, Option<(DraftChoice, u32)>)] = {
+    use DraftChoice::{Adaptive, Fixed};
+    &[
+        ("", Some((Adaptive, 3))),
+        ("--mtp-depth 2", Some((Adaptive, 2))),
+        ("--mtp-p-min 0.5", Some((Fixed, 1))),
+        ("--mtp-p-min 0.5 --mtp-depth 2", Some((Fixed, 2))),
+        ("--mtp-tau 0", Some((Fixed, 1))),
+        ("--mtp-tau 0 --mtp-depth 2", Some((Fixed, 2))),
+        ("--mtp-tau 0 --mtp-p-min 0.5", Some((Fixed, 1))),
+        (
+            "--mtp-tau 0 --mtp-p-min 0.5 --mtp-depth 2",
+            Some((Fixed, 2)),
+        ),
+        ("--draft-policy fixed", Some((Fixed, 1))),
+        ("--draft-policy fixed --mtp-depth 2", Some((Fixed, 2))),
+        ("--draft-policy fixed --mtp-p-min 0.5", Some((Fixed, 1))),
+        (
+            "--draft-policy fixed --mtp-p-min 0.5 --mtp-depth 2",
+            Some((Fixed, 2)),
+        ),
+        ("--draft-policy fixed --mtp-tau 0", Some((Fixed, 1))),
+        (
+            "--draft-policy fixed --mtp-tau 0 --mtp-depth 2",
+            Some((Fixed, 2)),
+        ),
+        (
+            "--draft-policy fixed --mtp-tau 0 --mtp-p-min 0.5",
+            Some((Fixed, 1)),
+        ),
+        (
+            "--draft-policy fixed --mtp-tau 0 --mtp-p-min 0.5 --mtp-depth 2",
+            Some((Fixed, 2)),
+        ),
+        ("--draft-policy adaptive", Some((Adaptive, 3))),
+        ("--draft-policy adaptive --mtp-depth 2", Some((Adaptive, 2))),
+        ("--draft-policy adaptive --mtp-p-min 0.5", None),
+        (
+            "--draft-policy adaptive --mtp-p-min 0.5 --mtp-depth 2",
+            None,
+        ),
+        ("--draft-policy adaptive --mtp-tau 0", None),
+        ("--draft-policy adaptive --mtp-tau 0 --mtp-depth 2", None),
+        ("--draft-policy adaptive --mtp-tau 0 --mtp-p-min 0.5", None),
+        (
+            "--draft-policy adaptive --mtp-tau 0 --mtp-p-min 0.5 --mtp-depth 2",
+            None,
+        ),
+    ]
+};

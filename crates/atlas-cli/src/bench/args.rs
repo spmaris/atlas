@@ -1,19 +1,11 @@
 use std::path::PathBuf;
 
-use clap::{Args, ValueEnum};
+use clap::Args;
 
-use crate::chat::args::{ChatBackend, ChatNumerics};
-
-/// How drafting chooses the number of rows per walk.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
-pub enum DraftChoice {
-    /// The `--mtp-tau` and `--mtp-p-min` thresholds.
-    #[default]
-    Fixed,
-    /// Chosen per walk from the head's confidence and what the run has shown,
-    /// up to `--mtp-depth` rows; the thresholds do not apply.
-    Adaptive,
-}
+use crate::{
+    chat::args::{ChatBackend, ChatNumerics, DraftChoice, Drafting, draft_of},
+    error::CliError,
+};
 
 /// Greedy generation over a fixed prompt set, written to a JSON report.
 #[derive(Args, Debug)]
@@ -71,29 +63,33 @@ pub struct BenchArgs {
     /// next; reports both step latencies and fails when the tokens differ (Qwen4).
     #[arg(long)]
     pub pair_rows: bool,
-    /// Draft one token ahead with the checkpoint's multi-token-prediction
-    /// head and check it in the same step (Qwen4); also generates each prompt
+    /// Draft tokens ahead with the checkpoint's multi-token-prediction head
+    /// and check them in the same step (Qwen4); also generates each prompt
     /// plainly and fails when any step differs.
     #[arg(long, conflicts_with = "pair_rows")]
     pub mtp_draft: bool,
-    /// Draft only when the head's top probability reaches this.
-    #[arg(long, default_value_t = 0.0, requires = "mtp_draft")]
-    pub mtp_tau: f32,
+    /// Draft only when the head's top probability reaches this (default 0).
+    /// Selects the fixed policy unless `--draft-policy` says otherwise.
+    #[arg(long, requires = "mtp_draft")]
+    pub mtp_tau: Option<f32>,
     /// Draft up to this many rows per walk, each further one from the head's
-    /// own streams for the row before it.
-    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=3), requires = "mtp_draft")]
-    pub mtp_depth: u32,
+    /// own streams for the row before it (default 3 under the adaptive
+    /// policy, 1 under the fixed one).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=3), requires = "mtp_draft")]
+    pub mtp_depth: Option<u32>,
     /// Draft a second or later row only when the head's top probability
-    /// reaches this; the first row that does not ends the walk's drafts.
-    #[arg(long, default_value_t = 0.0, requires = "mtp_draft")]
-    pub mtp_p_min: f32,
+    /// reaches this (default 0); the first row that does not ends the walk's
+    /// drafts. Selects the fixed policy unless `--draft-policy` says otherwise.
+    #[arg(long, requires = "mtp_draft")]
+    pub mtp_p_min: Option<f32>,
     /// Let the draft head choose only among the token ids in this file, one per
     /// line, `#` lines are comments. The generated tokens do not change.
     #[arg(long, requires = "mtp_draft")]
     pub mtp_draft_vocab: Option<PathBuf>,
-    /// How the number of drafted rows per walk is chosen.
-    #[arg(long, value_enum, default_value_t = DraftChoice::Fixed, requires = "mtp_draft")]
-    pub draft_policy: DraftChoice,
+    /// How the number of drafted rows per walk is chosen: adaptive, or fixed
+    /// when `--mtp-tau` or `--mtp-p-min` is given.
+    #[arg(long, value_enum, requires = "mtp_draft")]
+    pub draft_policy: Option<DraftChoice>,
     /// Skip the per-step FNV digest of the full logits. Token digests are
     /// unaffected.
     #[arg(long)]
@@ -105,6 +101,18 @@ pub struct BenchArgs {
     /// one stream (plain generation or `--mtp-draft`).
     #[arg(long)]
     pub transient_check: bool,
+}
+
+impl BenchArgs {
+    pub(crate) fn drafting(&self) -> Result<Option<Drafting>, CliError> {
+        draft_of(
+            self.mtp_draft,
+            self.draft_policy,
+            self.mtp_tau,
+            self.mtp_depth,
+            self.mtp_p_min,
+        )
+    }
 }
 
 /// Diffs two reports; fails when their generated tokens differ.

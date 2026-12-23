@@ -10,7 +10,8 @@ atlas-cli bench --checkpoint <dir> --backend cpu|rocm --output report.json \
   [--select N] [--numerics f32|qat] [--max-new-tokens 96] \
   [--prompts file.txt] [--repeats 1] [--warmup-tokens 40] \
   [--precise] [--parallel-sum] [--context ROWS] \
-  [--streams N [--skip-alone-check]] [--pair-rows] [--mtp-draft [--mtp-tau P]]
+  [--streams N [--skip-alone-check]] [--pair-rows] \
+  [--mtp-draft [--draft-policy fixed|adaptive] [--mtp-depth N] [--mtp-tau P] [--mtp-p-min P]]
 ```
 
 - The runtime is built once; every prompt then runs as a fresh single-turn
@@ -47,9 +48,17 @@ atlas-cli bench --checkpoint <dir> --backend cpu|rocm --output report.json \
 - `--mtp-draft` (Qwen4, greedy, one stream, needs the `mtp.*` tensors) drafts a
   token with the checkpoint's multi-token-prediction head and checks it in the
   next step. It also generates each prompt plainly and fails when any step
-  differs. `--mtp-tau P` drafts only when the head's top probability reaches P
-  (default 0, always). `--mtp-draft` conflicts with `--pair-rows` and cannot be
-  combined with `--streams` above 1.
+  differs. `--mtp-draft` conflicts with `--pair-rows` and cannot be combined
+  with `--streams` above 1.
+- `--draft-policy` chooses how many rows each walk drafts. `adaptive` picks the
+  number per walk from the head's confidence and the run's earlier walks, up to
+  `--mtp-depth` rows (1 to 3, default 3). `fixed` drafts up to `--mtp-depth`
+  rows (default 1): the first when the head's top probability reaches
+  `--mtp-tau P`, each further one when it reaches `--mtp-p-min P` (both default
+  0, always). Without `--draft-policy` the policy is adaptive, or fixed when
+  `--mtp-tau` or `--mtp-p-min` is given; either of the two with
+  `--draft-policy adaptive` is an error. The output is the same under every
+  choice. `chat` takes the same four options with `--mtp-draft`.
 - `--streams` above 1, `--pair-rows` and `--mtp-draft` each write their own
   report, described under "Report fields", not the standard one.
 - A table is printed and the report is written to `--output`. The first failing run
@@ -103,7 +112,8 @@ warmup), `all_equal`, `digest`.
 
 `prompts[]`: `prompt_tokens`, `generated_tokens`, `digest`, `equal`,
 `first_difference`, `drafted`, `accepted`, `rollbacks`, `trunk_walks`.
-`totals`: `tau`, `plain_step_ms`, `draft_step_ms`, `plain_tokens_per_second`,
+`totals`: `policy` (`fixed` or `adaptive`), `tau`, `p_min` (both 0 under
+`adaptive`), `depth` (the most rows per walk), `plain_step_ms`, `draft_step_ms`, `plain_tokens_per_second`,
 `draft_tokens_per_second`, `draft_rate` (trunk walks that carried a draft over
 all trunk walks), `acceptance` (accepted over drafted), `tokens_per_walk`,
 `head_ms`, `drafted`, `accepted`, `rollbacks`, `trunk_walks`, `all_equal`,

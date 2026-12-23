@@ -2,6 +2,7 @@ use crate::bench::mtp::{DraftReport, DraftTotals, table};
 
 fn totals(logits_digests: bool) -> DraftTotals {
     DraftTotals {
+        policy: "adaptive",
         tau: 0.0,
         depth: 1,
         p_min: 0.0,
@@ -37,6 +38,7 @@ fn the_draft_line_and_json_state_the_digest_setting() {
             totals: totals(on),
         };
         let line = table(&report);
+        assert!(line.contains("mtp_draft policy=adaptive "), "{line}");
         assert!(
             line.contains(&format!("all_equal=true logits_digests={word} digest=00")),
             "{line}"
@@ -46,5 +48,6 @@ fn the_draft_line_and_json_state_the_digest_setting() {
             Err(error) => panic!("{error}"),
         };
         assert_eq!(value["totals"]["logits_digests"], serde_json::json!(on));
+        assert_eq!(value["totals"]["policy"], serde_json::json!("adaptive"));
     }
 }

@@ -5,6 +5,7 @@ use clap::Parser;
 
 use crate::{
     chat::args::{ChatBackend, ChatNumerics, arithmetic_of, resolved_summation},
+    chat::tests::support::DRAFTING_CASES,
     cli::Cli,
     error::CliError,
 };
@@ -210,4 +211,55 @@ fn fast_arithmetic_takes_the_parallel_order_only_for_packed_experts() {
     }
     assert_eq!(arithmetic_of(false), LinearArithmetic::Fast);
     assert_eq!(arithmetic_of(true), LinearArithmetic::Precise);
+}
+
+#[test]
+fn every_combination_of_drafting_options_selects_its_policy_and_depth() {
+    for (flags, expected) in DRAFTING_CASES {
+        let mut full = vec!["--checkpoint", "/m", "--backend", "cpu", "--mtp-draft"];
+        full.extend(flags.split_whitespace());
+        let drafting = match parse(&full) {
+            Ok(cli) => cli.chat_args().drafting(),
+            Err(error) => panic!("{flags}: {error}"),
+        };
+        match (drafting, expected) {
+            (Ok(Some(drafting)), Some(expected)) => {
+                assert_eq!(
+                    (drafting.choice, drafting.policy.depth),
+                    *expected,
+                    "{flags}"
+                );
+            }
+            (Err(CliError::DraftThresholdsWithAdaptive), None) => {}
+            (other, _) => panic!("{flags}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn drafting_options_need_mtp_draft_and_thresholds_reach_the_policy() {
+    let base = ["--checkpoint", "/m", "--backend", "cpu"];
+    for flags in [
+        "--draft-policy fixed",
+        "--mtp-tau 0",
+        "--mtp-depth 2",
+        "--mtp-p-min 0.5",
+    ] {
+        let mut full = base.to_vec();
+        full.extend(flags.split_whitespace());
+        assert!(parse(&full).is_err(), "{flags}");
+    }
+    let drafting = |flags: &str| {
+        let mut full = base.to_vec();
+        full.extend(flags.split_whitespace());
+        match parse(&full) {
+            Ok(cli) => cli.chat_args().drafting().ok(),
+            Err(error) => panic!("{flags}: {error}"),
+        }
+    };
+    assert_eq!(drafting(""), Some(None));
+    let policy = drafting("--mtp-draft --mtp-tau 0.25 --mtp-p-min 0.5")
+        .flatten()
+        .map(|d| (d.policy.tau.to_bits(), d.policy.p_min.to_bits()));
+    assert_eq!(policy, Some((0.25_f32.to_bits(), 0.5_f32.to_bits())));
 }

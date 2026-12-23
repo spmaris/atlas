@@ -60,10 +60,15 @@ accuracy figures and the details of the BF16 row.
   token of each per step. Each stream's tokens equal what it produces alone.
   With the int8-dense pack and `--parallel-sum`, 16 streams give 425.5 tokens
   per second in total against 106.8 for one.
-* `--mtp-draft` (on `chat` and `bench`, with `--mtp-tau <p>`) drafts the token
-  after next with the checkpoint's multi-token-prediction head and keeps the
-  draft only when the model's own pick equals it, so the output is identical to
-  plain greedy decoding. On the same pack it takes one stream from 105.8 to
+* `--mtp-draft` (on `chat` and `bench`) drafts the tokens after next with the
+  checkpoint's multi-token-prediction head and keeps a draft only when the
+  model's own pick equals it, so the output is identical to plain greedy
+  decoding. By default the policy is adaptive: each step drafts up to 3 tokens,
+  as many as the head's confidence and the run so far justify
+  (`--mtp-depth` lowers the limit). `--draft-policy fixed`, or giving
+  `--mtp-tau <p>` or `--mtp-p-min <p>`, uses fixed thresholds instead, at one
+  drafted token per step unless `--mtp-depth` says more. Measured with the
+  fixed policy at depth 1, on the same pack it takes one stream from 105.8 to
   127.0 tokens per second (+20%), with 86% of drafts accepted. It needs a
   checkpoint or pack that contains the `mtp.*` tensors.
 

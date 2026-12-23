@@ -18,7 +18,7 @@ use atlas_runtime::{
 
 use super::{
     args::{
-        ChatArgs, ChatBackend, ChatNumerics, arithmetic_of, draft_of, resolved_summation,
+        ChatArgs, ChatBackend, ChatNumerics, Drafting, arithmetic_of, resolved_summation,
         summation_of,
     },
     capacity::{self, Budget},
@@ -87,8 +87,8 @@ pub struct Target<'a> {
     pub context_rows: u64,
     /// Keep the sequence state between generations (chat) or not (bench).
     pub reuse: bool,
-    /// Draft with the multi-token-prediction head by this policy.
-    pub draft: Option<atlas_runtime::DraftPolicy>,
+    /// Draft with the multi-token-prediction head this way.
+    pub draft: Option<Drafting>,
 }
 
 pub struct DeviceReport {
@@ -180,7 +180,7 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
     device_capacity: RuntimeDeviceCapacity,
     memory: B,
     (arithmetic, asked): (LinearArithmetic, Summation),
-    (reuse, rows, draft): (Option<u64>, u64, Option<atlas_runtime::DraftPolicy>),
+    (reuse, rows, draft): (Option<u64>, u64, Option<Drafting>),
     mut device: DeviceReport,
     mode: Mode<'_, '_>,
 ) -> Result<(), CliError> {
@@ -247,7 +247,7 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
         let mut observer = SinkObserver { sink, window: None };
         match runtime.generate_observed(
             match draft {
-                Some(policy) => request.with_draft_policy(policy),
+                Some(drafting) => drafting.apply(request),
                 None => request,
             },
             &mut observer,
@@ -261,6 +261,10 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
 
 pub fn run(args: &ChatArgs) -> Result<(), CliError> {
     let selection = match args.selection() {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let draft = match args.drafting() {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
@@ -306,7 +310,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         arithmetic: arithmetic_of(args.precise),
         context_rows,
         reuse: true,
-        draft: draft_of(args.mtp_draft, args.mtp_tau, args.mtp_depth, args.mtp_p_min),
+        draft,
     };
     run_target(&target, &mut |generate, device, _preload, _resident| {
         super::drive(&settings, &tokenizer, generate, device.backend)
@@ -368,7 +372,7 @@ fn run_mode(target: &Target<'_>, mode: Mode<'_, '_>) -> Result<(), CliError> {
                 &plan,
                 target.context_rows,
                 budget,
-                target.draft.map(|d| d.depth),
+                target.draft.map(|d| d.policy.depth),
             )?;
             let capacity = match device_capacity(budget) {
                 Ok(value) => value,
@@ -446,7 +450,7 @@ fn run_rocm(
         &plan,
         target.context_rows,
         budget,
-        target.draft.map(|d| d.depth),
+        target.draft.map(|d| d.policy.depth),
     )?;
     let capacity = match device_capacity(budget) {
         Ok(value) => value,
