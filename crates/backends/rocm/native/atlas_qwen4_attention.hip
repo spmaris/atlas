@@ -22,7 +22,7 @@ __device__ inline float score_row4(const float* key_row, const float* q, uint64_
     const float4* row = reinterpret_cast<const float4*>(key_row);
     const float4* q4 = reinterpret_cast<const float4*>(q);
     float dot = 0.0f;
-#pragma unroll 4
+#pragma unroll 32
     for (uint64_t i = 0; i < head_dim / 4u; ++i) {
         const float4 k = row[i];
         const float4 x = q4[i];
@@ -55,27 +55,14 @@ __device__ inline uint64_t key_row(const KeyMap& map, uint64_t i) {
 
 // Context lengths up to this keep every score in LDS, so each is computed once instead of three times.
 constexpr uint64_t kAttendCached = 4096u;
-// Cached value loads issued together; 8 and 16 measured slower, 64 no faster.
-constexpr uint32_t kValueBatch = 32u;
+// Cached value loads issued together; 8 and 16 measured slower, 128 no faster than 64.
+constexpr uint32_t kValueBatch = 64u;
 
 // `head_norm`'s inverse RMS of `x`: the plain index-order sum of squares.
 __device__ inline float norm_inverse(const float* x, uint64_t head_dim, float epsilon) {
     float sum = 0.0f;
     for (uint64_t i = 0; i < head_dim; ++i) sum = __fadd_rn(sum, __fmul_rn(x[i], x[i]));
     return __fdiv_rn(1.0f, sqrtf(__fadd_rn(__fdiv_rn(sum, static_cast<float>(head_dim)), epsilon)));
-}
-
-// `rotate`'s rounded cosine and sine of element `i`.
-__device__ inline void rope_angle(uint64_t i, uint64_t rotary, float base, float position, uint32_t bf16,
-                                  float& cosine, float& sine) {
-    const uint64_t half = rotary / 2u;
-    const uint64_t pair = i < half ? i : i - half;
-    const float exponent = __fdiv_rn(static_cast<float>(2u * pair), static_cast<float>(rotary));
-    const float frequency =
-        __fdiv_rn(1.0f, static_cast<float>(pow(static_cast<double>(base), static_cast<double>(exponent))));
-    const float angle = __fmul_rn(position, frequency);
-    cosine = atlas_q4_round(atlas_cos_rounded(angle), bf16);
-    sine = atlas_q4_round(atlas_sin_rounded(angle), bf16);
 }
 
 // `rotate`'s value of element `i` of `x` from its cosine and sine.

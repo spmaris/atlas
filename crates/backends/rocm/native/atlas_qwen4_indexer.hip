@@ -76,36 +76,84 @@ __global__ void append_sequence(FlowGate gate, AppendRows rows, uint32_t count, 
     atlas_flow_done(gate);
 }
 
+// Every query head is normed and rotated exactly as `head_norm` and `rotate` do one, side by side: one thread sums
+// each head and one set of angles serves them all. Threads then take one group each; a dot product adds in element
+// order, with 16-byte loads of the key that all start before their adds.
 __device__ inline void score_body(const float* query, const unsigned char* norm, uint64_t heads, uint64_t head_dim,
                                   uint64_t rotary, float epsilon, float base, float position, uint32_t dtype,
                                   uint32_t bf16, float scale, const float* pooled, uint64_t groups, float* scores) {
-    __shared__ float x[kMaxIndexerDim];
-    __shared__ float q[kMaxIndexerQuery];
-    __shared__ float inverse;
-    for (uint64_t h = 0; h < heads; ++h) {
-        if (threadIdx.x < head_dim) x[threadIdx.x] = query[h * head_dim + threadIdx.x];
-        head_norm(x, &inverse, norm, head_dim, epsilon, dtype, bf16);
-        rotate(x, rotary, base, position, bf16);
-        if (threadIdx.x < head_dim) q[h * head_dim + threadIdx.x] = x[threadIdx.x];
+    __shared__ float x[kMaxIndexerQuery];
+    __shared__ alignas(16) float q[kMaxIndexerQuery];
+    __shared__ float inverse[kMaxIndexerQuery];
+    __shared__ float cosine[kMaxIndexerDim];
+    __shared__ float sine[kMaxIndexerDim];
+    const uint32_t t = threadIdx.x;
+    const uint64_t length = heads * head_dim;
+    for (uint64_t e = t; e < length; e += atlas_q4_threads) x[e] = query[e];
+    __syncthreads();
+    for (uint64_t h = t; h < heads; h += atlas_q4_threads) {
+        float sum = 0.0f;
+        for (uint64_t i = 0; i < head_dim; ++i) {
+            const float v = x[h * head_dim + i];
+            sum = __fadd_rn(sum, __fmul_rn(v, v));
+        }
+        inverse[h] = __fdiv_rn(1.0f, sqrtf(__fadd_rn(__fdiv_rn(sum, static_cast<float>(head_dim)), epsilon)));
+    }
+    if (t < rotary) rope_angle(t, rotary, base, position, bf16, cosine[t], sine[t]);
+    __syncthreads();
+    for (uint64_t e = t; e < length; e += atlas_q4_threads) {
+        x[e] = atlas_q4_round(__fmul_rn(__fmul_rn(x[e], inverse[e / head_dim]),
+                                        __fadd_rn(1.0f, atlas_q4_weight(norm, e % head_dim, dtype))),
+                              bf16);
     }
     __syncthreads();
-    const uint64_t g = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const uint64_t half = rotary / 2u;
+    for (uint64_t e = t; e < length; e += atlas_q4_threads) {
+        const uint64_t i = e % head_dim;
+        float value = x[e];
+        if (i < rotary) {
+            const float rotated = i < half ? -x[e + half] : x[e - half];
+            value = atlas_q4_round(__fadd_rn(atlas_q4_round(__fmul_rn(value, cosine[i]), bf16),
+                                             atlas_q4_round(__fmul_rn(rotated, sine[i]), bf16)),
+                                   bf16);
+        }
+        q[e] = value;
+    }
+    __syncthreads();
+    const uint64_t g = static_cast<uint64_t>(blockIdx.x) * blockDim.x + t;
     if (g >= groups) return;
     const float* key = pooled + g * head_dim;
+    const bool wide = head_dim % 4u == 0u && (reinterpret_cast<uintptr_t>(pooled) & 15u) == 0u;
     float total = 0.0f;
     for (uint64_t h = 0; h < heads; ++h) {
         float dot = 0.0f;
-        for (uint64_t j = 0; j < head_dim; ++j) dot = __fadd_rn(dot, __fmul_rn(q[h * head_dim + j], key[j]));
+        if (wide) {
+            const float4* q4 = reinterpret_cast<const float4*>(q + h * head_dim);
+            const float4* k4 = reinterpret_cast<const float4*>(key);
+#pragma unroll 32
+            for (uint64_t j = 0; j < head_dim / 4u; ++j) {
+                const float4 a = q4[j];
+                const float4 b = k4[j];
+                dot = __fadd_rn(dot, __fmul_rn(a.x, b.x));
+                dot = __fadd_rn(dot, __fmul_rn(a.y, b.y));
+                dot = __fadd_rn(dot, __fmul_rn(a.z, b.z));
+                dot = __fadd_rn(dot, __fmul_rn(a.w, b.w));
+            }
+        } else {
+            for (uint64_t j = 0; j < head_dim; ++j) dot = __fadd_rn(dot, __fmul_rn(q[h * head_dim + j], key[j]));
+        }
         total = __fadd_rn(total, dot > 0.0f ? dot : 0.0f);
     }
     scores[g] = __fdiv_rn(total, scale);
 }
 
-__global__ void score_groups(const float* query, const unsigned char* norm, uint64_t heads, uint64_t head_dim,
+__global__ void score_groups(FlowGate gate, const float* query, const unsigned char* norm, uint64_t heads, uint64_t head_dim,
                              uint64_t rotary, float epsilon, float base, float position, uint32_t dtype, uint32_t bf16,
                              float scale, const float* pooled, uint64_t groups, float* scores) {
+    atlas_flow_wait(gate);
     score_body(query, norm, heads, head_dim, rotary, epsilon, base, position, dtype, bf16, scale, pooled, groups,
                scores);
+    atlas_flow_done(gate);
 }
 
 constexpr uint32_t kScoreRowsMax = 16u;
@@ -135,6 +183,18 @@ __device__ inline uint32_t score_order(float score) {
 
 constexpr uint32_t kSelectFaultNan = 5u;
 
+// Replaces each thread's entry of `tally` with the sum of the entries up to and including it; every thread calls it.
+__device__ inline void scan(uint32_t* tally) {
+    const uint32_t t = threadIdx.x;
+    __syncthreads();
+    for (uint32_t step = 1u; step < atlas_q4_threads; step *= 2u) {
+        const uint32_t add = t >= step ? tally[t - step] : 0u;
+        __syncthreads();
+        tally[t] += add;
+        __syncthreads();
+    }
+}
+
 // The indices of the `count` highest of `groups` scores, ties to the lower index, ascending, from one workgroup: a
 // radix search over `score_order` for the count-th highest, then each thread writes the chosen of its own slice.
 // A NaN score has no rank and raises the fault word; the list still holds `count` indices in range.
@@ -158,11 +218,22 @@ __global__ void select_groups(FlowGate gate, const float* scores, uint32_t group
                 atomicAdd(&tally[(order >> shift) & 255u], 1u);
             }
         }
+        // Scanned from the top byte down, entry `255 - b` holds the scores at byte `b` or above.
         __syncthreads();
+        const uint32_t own = tally[255u - t];
+        __syncthreads();
+        tally[t] = own;
+        scan(tally);
         if (t == 0u) {
-            uint32_t byte = 255u;
-            while (byte != 0u && ties > tally[byte]) ties -= tally[byte--];
-            threshold |= byte << shift;
+            // The first entry holding `ties` scores, the last one (byte 0) if none does.
+            uint32_t low = 0u;
+            uint32_t high = 255u;
+            while (low < high) {
+                const uint32_t middle = (low + high) / 2u;
+                if (tally[middle] >= ties) high = middle; else low = middle + 1u;
+            }
+            if (low != 0u) ties -= tally[low - 1u];
+            threshold |= (255u - low) << shift;
         }
         __syncthreads();
     }
@@ -178,15 +249,14 @@ __global__ void select_groups(FlowGate gate, const float* scores, uint32_t group
         above += order > threshold ? 1u : 0u;
     }
     tally[t] = equal;
-    __syncthreads();
-    uint32_t before = 0u;
-    for (uint32_t s = 0; s < t; ++s) before += tally[s];
+    scan(tally);
+    const uint32_t before = tally[t] - equal;
     uint32_t take = before < ties ? (ties - before < equal ? ties - before : equal) : 0u;
     __syncthreads();
     tally[t] = above + take;
-    __syncthreads();
-    uint32_t at = 0u;
-    for (uint32_t s = 0; s < t; ++s) at += tally[s];
+    const uint32_t chosen_here = above + take;
+    scan(tally);
+    uint32_t at = tally[t] - chosen_here;
     for (uint32_t i = begin; i < end; ++i) {
         const uint32_t order = score_order(scores[i]);
         if (order > threshold) {
@@ -252,7 +322,7 @@ extern "C" int32_t atlas_hip_qwen4_indexer_score_v1(const void* query, uint64_t 
     }
     const float scale = static_cast<float>(sqrt(static_cast<double>(head_dim)));
     const uint64_t blocks = (complete + atlas_q4_threads - 1u) / atlas_q4_threads;
-    return ATLAS_HIP_LAUNCH(score_groups, dim3(static_cast<uint32_t>(blocks)), dim3(atlas_q4_threads), 0, nullptr,
+    return ATLAS_HIP_FLOW(score_groups, dim3(static_cast<uint32_t>(blocks)), dim3(atlas_q4_threads), 0, nullptr,
                             atlas_input_at(query, query_offset), atlas_bytes_at(norm, norm_offset), heads, head_dim,
                             rotary_dim, epsilon, rope_base, static_cast<float>(position), dtype, bf16_rounding, scale,
                             atlas_input_at(pooled, pooled_offset), complete, atlas_output_at(scores, scores_offset));

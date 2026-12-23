@@ -92,7 +92,17 @@ fn rocm_selected_grouped_attention_matches_the_cpu_reference() {
         (16, 2, 256, 64, 512, 4, 3400, 3412),
         (6, 3, 40, 10, 512, 4, 2056, 2058),
         (4, 2, 8, 4, 513, 4, 2400, 2402),
-        // Past the 4,096 rows kept in LDS.
+        // One under, at and over one and two value batches of 64: 60 or 124 selected keys and a tail.
+        (4, 2, 8, 4, 15, 4, 400, 402),
+        (4, 2, 8, 4, 15, 4, 400, 403),
+        (4, 2, 8, 4, 15, 4, 400, 404),
+        (16, 2, 256, 64, 31, 4, 400, 402),
+        (16, 2, 256, 64, 31, 4, 400, 403),
+        (16, 2, 256, 64, 31, 4, 400, 404),
+        // One under, at and over the LDS limit of 4,096 rows.
+        (4, 2, 8, 4, 1000, 4, 4400, 4494),
+        (4, 2, 8, 4, 1000, 4, 4400, 4495),
+        (4, 2, 8, 4, 1000, 4, 4400, 4496),
         (4, 2, 8, 4, 1100, 4, 4600, 4606),
     ] {
         let case = Case {

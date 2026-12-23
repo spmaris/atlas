@@ -77,6 +77,88 @@ fn rocm_group_selection_matches_the_reference_rule() {
     }
 }
 
+/// Every score against the reference, bit for bit: more heads than one, head
+/// dimensions taken with 16-byte loads and element by element, pooled rows off
+/// the 16-byte boundary, and group counts around one workgroup with a partial
+/// last group of keys behind them.
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_indexer_scores_match_the_reference_bits() {
+    let mut gpu = open_gpu();
+    let mut cpu = open_cpu();
+    // (heads, head_dim, rotary, groups)
+    for (heads, hd, rotary, groups) in [
+        (4_u64, 128_u64, 64_u64, 1_u64),
+        (4, 128, 64, 255),
+        (4, 128, 64, 256),
+        (4, 128, 64, 257),
+        (4, 128, 64, 1050),
+        (1, 256, 2, 300),
+        (16, 64, 64, 300),
+        (3, 6, 4, 300),
+        (5, 12, 12, 300),
+    ] {
+        for (dtype, precision) in [
+            (StoredDType::F32, ActivationPrecision::F32),
+            (StoredDType::Bf16, ActivationPrecision::Bf16),
+        ] {
+            for (offset, extra) in [(0_u64, 0_u64), (4, 3)] {
+                let g = ok(Qwen4IndexerGeometry::new(
+                    heads,
+                    hd,
+                    4,
+                    rotary,
+                    1e-6,
+                    1e7,
+                    groups + 1,
+                    precision,
+                    dtype,
+                ));
+                let element = if dtype == StoredDType::Bf16 { 2 } else { 4 };
+                let norm: Vec<u8> = match dtype {
+                    StoredDType::Bf16 => lcg(1, hd as usize, 0.5)
+                        .iter()
+                        .flat_map(|v| ((v.to_bits() >> 16) as u16).to_le_bytes())
+                        .collect(),
+                    _ => f32_bytes(&lcg(1, hd as usize, 0.5)),
+                };
+                let query = f32_bytes(&lcg(2, (heads * hd) as usize, 3.0));
+                let pooled = f32_bytes(&lcg(3, (offset / 4 + (groups + 1) * hd) as usize, 1.0));
+                let position = groups * 4 - 1 + extra;
+                macro_rules! score {
+                    ($b:ident) => {{
+                        let norm = upload(&mut $b, &norm);
+                        let query = upload(&mut $b, &query);
+                        let pooled = upload(&mut $b, &pooled);
+                        let mut scores = zeros(&mut $b, (groups + 1) * 4);
+                        ok($b.execute_qwen4_indexer_score(
+                            view(&query, heads * hd * 4),
+                            view(&norm, hd * element),
+                            g,
+                            position,
+                            ok(DeviceAllocationView::new(
+                                &pooled,
+                                offset,
+                                (groups + 1) * hd * 4,
+                            )),
+                            view_mut(&mut scores, (groups + 1) * 4),
+                        ));
+                        read_f32(&mut $b, &scores, groups as usize)
+                            .into_iter()
+                            .map(f32::to_bits)
+                            .collect::<Vec<_>>()
+                    }};
+                }
+                assert_eq!(
+                    score!(gpu),
+                    score!(cpu),
+                    "{heads}x{hd} r{rotary} {groups} groups {dtype:?} offset {offset}"
+                );
+            }
+        }
+    }
+}
+
 /// The list of a selection over scores still being computed: no wait between.
 #[test]
 #[ignore = "requires an accessible ROCm device and /dev/kfd"]

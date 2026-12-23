@@ -27,18 +27,28 @@ __device__ inline void head_norm(float* x, float* inverse_slot, const unsigned c
     __syncthreads();
 }
 
+// `rotate`'s rounded cosine and sine of element `i`.
+__device__ inline void rope_angle(uint64_t i, uint64_t rotary, float base, float position, uint32_t bf16,
+                                  float& cosine, float& sine) {
+    const uint64_t half = rotary / 2u;
+    const uint64_t pair = i < half ? i : i - half;
+    const float exponent = __fdiv_rn(static_cast<float>(2u * pair), static_cast<float>(rotary));
+    const float frequency =
+        __fdiv_rn(1.0f, static_cast<float>(pow(static_cast<double>(base), static_cast<double>(exponent))));
+    const float angle = __fmul_rn(position, frequency);
+    cosine = atlas_q4_round(atlas_cos_rounded(angle), bf16);
+    sine = atlas_q4_round(atlas_sin_rounded(angle), bf16);
+}
+
 __device__ inline void rotate(float* x, uint64_t rotary, float base, float position, uint32_t bf16) {
     const uint64_t half = rotary / 2u;
     float result = 0.0f;
     const bool active = threadIdx.x < rotary;
     if (active) {
         const uint64_t i = threadIdx.x;
-        const uint64_t pair = i < half ? i : i - half;
-        const float exponent = __fdiv_rn(static_cast<float>(2u * pair), static_cast<float>(rotary));
-        const float frequency = __fdiv_rn(1.0f, static_cast<float>(pow(static_cast<double>(base), static_cast<double>(exponent))));
-        const float angle = __fmul_rn(position, frequency);
-        const float cosine = atlas_q4_round(atlas_cos_rounded(angle), bf16);
-        const float sine = atlas_q4_round(atlas_sin_rounded(angle), bf16);
+        float cosine = 0.0f;
+        float sine = 0.0f;
+        rope_angle(i, rotary, base, position, bf16, cosine, sine);
         const float rotated = i < half ? -x[i + half] : x[i - half];
         result = atlas_q4_round(__fadd_rn(atlas_q4_round(__fmul_rn(x[i], cosine), bf16),
                                           atlas_q4_round(__fmul_rn(rotated, sine), bf16)),
