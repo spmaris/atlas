@@ -30,16 +30,15 @@ NVMe:
 
 | | |
 | --- | --- |
-| Steady-state generation | about 6.3 tokens per second (5.5 to 7.8 by prompt) |
-| Per-token latency after warm-up | 156 ms median, 206 ms 90th percentile |
-| Time to first token | 5 to 10 seconds for prompts of 17 to 55 tokens |
+| Steady-state generation | about 6.2 tokens per second (5.2 to 7.7 by prompt) |
+| Per-token latency after warm-up | about 159 ms median, 209 ms 90th percentile |
+| Time to first token | 2.5 to 5.5 seconds for prompts of 17 to 55 tokens |
 
-Known limits: the prompt is processed one token at a time, which is why the
-first token is slow; the figures above are for DeepSeek-V4-Flash; ROCm is the
-only GPU backend; a run holds about 54 GiB of host memory; the upstream
-Qwen4-35B-A3B `config.json` is not opened as shipped (it needs the
-`norm_topk_prob` and `seed` fields added, which the upstream file lacks); token
-drafting is greedy and single-stream only.
+Known limits: the figures above are for DeepSeek-V4-Flash; ROCm is the only GPU
+backend; a run holds about 54 GiB of host memory; the upstream Qwen4-35B-A3B
+`config.json` is not opened as shipped (it needs the `norm_topk_prob` and `seed`
+fields added, which the upstream file lacks); token drafting is greedy and
+single-stream only.
 
 ### Qwen4-35B-A3B
 

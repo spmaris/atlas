@@ -14,7 +14,7 @@ These numbers come from `atlas-cli bench`. How to run it is in the
 | Backend | ROCm |
 | Decoding | greedy |
 | Workload | the six prompts in `benchmarks/prompts.txt`, up to 96 new tokens each |
-| Measured | 12 December 2026 |
+| Measured | Qwen4 12 December 2026, DeepSeek 16 December 2026 |
 
 The models are DeepSeek-V4-Flash, the weights as shipped (FP4 experts, FP8
 elsewhere, about 149 GiB), and Qwen4-35B-A3B in the formats named in its
@@ -30,25 +30,25 @@ Two full runs, generated token ids identical between them:
 
 | | Run A | Run B |
 | --- | --- | --- |
-| Warm tokens per second | 6.29 | 6.32 |
-| Warm token latency, median | 156.2 ms | 156.2 ms |
-| Warm token latency, p90 | 206.6 ms | 205.9 ms |
-| Warm token latency, p99 | 265.2 ms | 263.7 ms |
-| Time to first token, mean | 7.40 s | 7.35 s |
+| Warm tokens per second | 6.16 | 6.21 |
+| Warm token latency, median | 160.7 ms | 157.4 ms |
+| Warm token latency, p90 | 211.5 ms | 205.8 ms |
+| Warm token latency, p99 | 271.7 ms | 266.5 ms |
+| Time to first token, mean | 3.91 s | 3.84 s |
 
 The weights every token needs are loaded once before the first prompt. That
-takes about 1.3 s and is not part of time to first token.
+takes about 1.2 s and is not part of time to first token.
 
 Per prompt, run B:
 
 | Prompt tokens | Time to first token | Warm tokens per second |
 | --- | --- | --- |
-| 17 | 6.6 s | 5.46 |
-| 24 | 5.8 s | 5.69 |
-| 36 | 8.7 s | 5.91 |
-| 21 | 4.6 s | 6.84 |
-| 55 | 10.5 s | 6.61 |
-| 36 | 8.0 s | 7.80 |
+| 17 | 3.6 s | 5.23 |
+| 24 | 3.0 s | 5.63 |
+| 36 | 4.6 s | 5.80 |
+| 21 | 2.5 s | 6.73 |
+| 55 | 5.5 s | 6.49 |
+| 36 | 3.9 s | 7.73 |
 
 ### Reading the DeepSeek numbers
 
@@ -56,8 +56,9 @@ Per prompt, run B:
   with nothing loaded and reads the most from NVMe.
 * The slow tail (p99) is tokens whose experts were neither on the GPU nor in
   host memory and had to be read from NVMe. A token needs 258 experts.
-* Time to first token is the weak spot. The prompt is processed one token at a
-  time, and the first tokens of a session load the most weights.
+* The prompt's tokens go through each layer together, so a layer's experts are
+  read once for the whole prompt. Time to first token still grows with prompt
+  length, because a longer prompt selects more experts.
 
 ## Qwen4-35B-A3B, one stream
 
@@ -148,10 +149,10 @@ weights as shipped.
 
 | | Warm tokens per second | Time to first token |
 | --- | --- | --- |
-| Atlas | 6.3 | 7.4 s |
+| Atlas | 6.2 | 3.9 s |
 | llama.cpp | 4.02 | 5.6 s |
 
-Atlas decodes 57% faster; llama.cpp reaches the first token about 1.8 s sooner.
+Atlas decodes 54% faster and reaches the first token about 1.7 s sooner.
 The first ten generated tokens matched on all six prompts.
 
 ## Other published numbers
@@ -162,7 +163,7 @@ context and not a ranking.
 
 | System | Hardware | Weights | Tokens per second |
 | --- | --- | --- | --- |
-| Atlas | RX 7900 XTX 24 GB, 64 GB RAM | as shipped, 149 GiB, streamed from NVMe | 6.3 |
+| Atlas | RX 7900 XTX 24 GB, 64 GB RAM | as shipped, 149 GiB, streamed from NVMe | 6.2 |
 | SGLang SSD Expert Pack [1] | RTX 5090 32 GB, 32 GB RAM | MXFP4 GGUF, 155 GB, streamed from NVMe | 1.85–1.99 |
 | Ollama 0.33.1 [1] | same machine | same file | 0.28–0.29 |
 | llama.cpp, `--n-cpu-moe` [2] | RTX 3090 24 GB, 128 GB RAM | IQ4_XS GGUF, 138 GB, held in RAM | 9.9 |

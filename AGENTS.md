@@ -668,6 +668,21 @@ Optimize hot paths after identifying them.
 
 ---
 
+# Experiment Records
+
+Every optimisation attempt is recorded in `../gemini-atlas/experiments/`, outside
+this repository. Its `README.md` lists the topic files and the entry format.
+
+* Before trying an optimisation, read the topic file for that area and search
+  the folder for the idea. Do not repeat a recorded attempt unless something it
+  depended on has changed.
+* After every attempt, kept or not, add an entry with the measured result the
+  same day.
+* Take current figures from `STATUS.md` there, and update it when a best figure
+  changes.
+
+---
+
 # Allocations and Copies
 
 Avoid unnecessary large allocations and tensor copies.

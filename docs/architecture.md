@@ -204,8 +204,8 @@ Every token emits a `token routing summary` tracing event with:
 * Two model families: DeepSeek-V4-Flash, which this document describes, and
   Qwen4-35B-A3B.
 * One GPU backend: ROCm. There is no CUDA or Metal backend.
-* The prompt is processed one token at a time, so time to first token grows
-  with prompt length.
+* DeepSeek-V4-Flash reads the experts its prompt selects from NVMe, so time to
+  first token grows with prompt length.
 * DeepSeek-V4-Flash runs one request at a time. Qwen4 decodes several streams
   per step, and `atlas-cli serve` exposes an HTTP chat API with no
   authentication.
