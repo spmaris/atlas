@@ -369,6 +369,8 @@ fn with_two_streams_and_a_queue_of_one_the_fourth_request_gets_429() {
     let (launch, release, steps) = gated_launch();
     let server = TestServer::start(move || fake_service(1, launch));
     let first = open_stream_read(server.address, &chat("one", 1000, true));
+    // A reply's first bytes can arrive while its request is still queued; a step means it left the queue.
+    ok(steps.recv_timeout(WAIT));
     let second = open_stream_read(server.address, &chat("two", 1000, true));
     while ok(steps.recv_timeout(WAIT)) < 2 {}
     let (replies, arrived) = mpsc::channel();
