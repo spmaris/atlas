@@ -8,8 +8,12 @@ use atlas_core::LinearArithmetic;
 /// (`SequentialLinearGroupBackend`) and the down and up matrices of int8
 /// hyper-connection mixes (`LowRankHyperConnectionExecutionBackend`) with
 /// per-block int8 activations. Bits then differ from `Precise`, and those of a
-/// grouped linear depend on how many inputs share a call. A backend without a fast kernel
-/// accepts the setting and computes precisely.
+/// grouped linear depend on how many inputs share a call. `Fast` may also
+/// compute large calls of the routed experts (`execute_routed_experts_rows`
+/// with [`LARGE_ROUTED_ROWS`](crate::LARGE_ROUTED_ROWS) rows or more) with F16
+/// activations in a different summation order. Smaller calls stay exact, so a
+/// token's expert bits can depend on how many rows share its call. A backend
+/// without a fast kernel accepts the setting and computes precisely.
 pub trait LinearArithmeticBackend: DeviceMemoryBackend {
     fn set_linear_arithmetic(&mut self, arithmetic: LinearArithmetic);
 

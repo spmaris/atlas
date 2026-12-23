@@ -128,6 +128,8 @@ pub struct RocmDeviceMemory {
     fast_scratch: Option<RocmAllocation>,
     /// The fast hyper-connection mix's scratch, likewise within that reserve.
     fast_mix_scratch: Option<RocmAllocation>,
+    /// The fast routed experts' scratch, likewise within that reserve.
+    fast_experts_scratch: Option<RocmAllocation>,
     async_readback: async_readback::AsyncReadbackState,
 }
 
@@ -150,6 +152,7 @@ impl RocmDeviceMemory {
             linear_arithmetic: atlas_core::LinearArithmetic::Precise,
             fast_scratch: None,
             fast_mix_scratch: None,
+            fast_experts_scratch: None,
             async_readback: async_readback::AsyncReadbackState::new(ordinal),
         })
     }

@@ -25,8 +25,10 @@ atlas-cli bench --checkpoint <dir> --backend cpu|rocm --output report.json \
 - Logging defaults to `warn`, as for chat; `--log-level info` shows per-run lines.
 - By default linear arithmetic is fast and not bit-exact: int8 grouped linears
   over 17 or more inputs of a prompt chunk round activations to int8 per 32
-  columns, and a 4-bit pack runs in the parallel order. Decode steps always use
-  the exact kernels. `--precise` keeps the exact kernels and the summation order asked for. The
+  columns, and a 4-bit pack runs in the parallel order. Prompt chunks of 64 or
+  more rows run the 4-bit routed experts in F16 matrix instructions, and smaller
+  chunks run them exactly. Decode steps always use the exact kernels. `--precise`
+  keeps the exact kernels and the summation order asked for. The
   report records it in `meta.arithmetic` (`fast` or `precise`); `chat` and
   `serve` take the same flag. `bench --streams` reads each prompt by itself in
   the same chunks as its solo run, so its alone check holds under both. `serve`

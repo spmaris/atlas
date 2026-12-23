@@ -265,8 +265,11 @@ unsafe extern "C" {
         output_offsets: *const u64,
         scratch: *mut c_void,
         scratch_offset: u64,
+        fast_scratch: *mut c_void,
+        fast_scratch_bytes: u64,
     ) -> i32;
     pub(crate) fn atlas_hip_qwen4_large_experts_engaged_v1() -> u64;
+    pub(crate) fn atlas_hip_qwen4_wmma_experts_engaged_v1() -> u64;
     pub(crate) fn atlas_hip_qwen4_moe_rows_v1(
         routed: *const RoutedRowsV1,
         linears: *const MoeLinearsV1,
