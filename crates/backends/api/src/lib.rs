@@ -25,6 +25,7 @@ mod hyper_connection;
 mod indexer_score;
 mod latent_attention;
 mod linear;
+mod linear_arithmetic;
 mod low_rank_hyper_connection;
 mod model_backend;
 mod ngram_embedding;
@@ -95,6 +96,7 @@ pub use latent_attention::{
     UnweightedRmsNormalizationExecutionBackend, YarnParameters,
 };
 pub use linear::{LinearExecutionBackend, LinearExecutionOperation, LinearGeometry, LinearSpan};
+pub use linear_arithmetic::LinearArithmeticBackend;
 pub use low_rank_hyper_connection::{
     HyperInject, LowRankHyperConnectionExecutionBackend, LowRankHyperGeometry, LowRankHyperWeights,
 };

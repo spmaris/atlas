@@ -7,6 +7,7 @@ mod elementwise;
 mod gated_delta_net;
 mod hyper;
 mod linear;
+mod linear_arithmetic;
 mod ngram;
 mod packed_routed_experts;
 mod summation;

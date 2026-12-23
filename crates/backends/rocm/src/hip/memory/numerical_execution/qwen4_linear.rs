@@ -41,6 +41,27 @@ pub(super) fn scales_source(
     }
 }
 
+pub(super) fn raw_segments(
+    segments: &mut [SequentialLinearSegment<'_, RocmAllocation>],
+) -> Result<Vec<ffi::LinearSegmentV1>, BackendError> {
+    let mut raw = Vec::with_capacity(segments.len());
+    for segment in segments.iter_mut() {
+        let weights = source(&segment.weights)?;
+        let (scales, scales_offset) = scales_source(segment.row_scales.as_ref())?;
+        let output_offset = segment.output.offset();
+        raw.push(ffi::LinearSegmentV1 {
+            weights,
+            weights_offset: segment.weights.offset(),
+            rows: segment.output_features,
+            output: destination(&mut segment.output)?,
+            output_offset,
+            scales,
+            scales_offset,
+        });
+    }
+    Ok(raw)
+}
+
 impl SequentialLinearExecutionBackend for RocmDeviceMemory {
     fn execute_sequential_linear(
         &mut self,

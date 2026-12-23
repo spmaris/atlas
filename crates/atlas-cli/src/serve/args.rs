@@ -20,6 +20,11 @@ pub struct ServeArgs {
     /// Parallel (pairwise) summation instead of sequential.
     #[arg(long)]
     pub parallel_sum: bool,
+    /// Bit-exact kernels and the summation order asked for. The default reads
+    /// prompts with faster, inexact int8 kernels, decodes with exact ones (and
+    /// takes `--parallel-sum` on a 4-bit pack).
+    #[arg(long)]
+    pub precise: bool,
     /// KV rows one sequence holds (prompt plus reply), per stream; defaults as in chat.
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
     pub context: Option<u64>,

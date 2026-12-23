@@ -14,6 +14,15 @@ pub enum OutputRounding {
     Bf16,
 }
 
+/// Whether linear kernels may trade exact bits for speed. `Precise` is bit-equal
+/// to the CPU reference; `Fast` may round activations per block to int8.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LinearArithmetic {
+    #[default]
+    Precise,
+    Fast,
+}
+
 /// Precision every intermediate activation is rounded to between operations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ActivationPrecision {

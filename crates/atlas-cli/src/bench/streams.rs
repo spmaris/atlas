@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     chat::{
-        args::{ChatBackend, summation_of},
+        args::{ChatBackend, arithmetic_of, resolved_summation, summation_of},
         capacity::{self, Budget},
         conversation::Conversation,
     },
@@ -159,9 +159,16 @@ fn drive<B: ModelBackend + SummationOrderBackend>(
         .with_weight_eviction(WeightEvictionPolicy::DecayedFrequency)
         .with_embedding_source(EmbeddingSource::CheckpointRow)
         .with_stage_synchronization(SYNCHRONIZATION);
+    let arithmetic = arithmetic_of(inputs.args.precise);
+    let summation = resolved_summation(
+        arithmetic,
+        summation_of(inputs.args.parallel_sum),
+        runtime.plan().holds_packed_experts(),
+    );
     let mut runtime = runtime
-        .with_summation(summation_of(inputs.args.parallel_sum))
-        .map_err(CliError::Runtime)?;
+        .with_summation(summation)
+        .map_err(CliError::Runtime)?
+        .with_linear_arithmetic(arithmetic);
     runtime
         .preload_required_weights()
         .map_err(CliError::Runtime)?;

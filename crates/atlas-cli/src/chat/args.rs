@@ -1,6 +1,6 @@
 use std::{num::NonZeroUsize, path::PathBuf};
 
-use atlas_core::Summation;
+use atlas_core::{LinearArithmetic, Summation};
 use atlas_runtime::{DraftPolicy, SamplingConfig, TokenSelection};
 use clap::{Args, ValueEnum};
 
@@ -54,6 +54,11 @@ pub struct ChatArgs {
     /// left-to-right chain (4-bit pack only; changes logits).
     #[arg(long)]
     pub parallel_sum: bool,
+    /// Bit-exact kernels and the summation order asked for. The default reads
+    /// prompts with faster, inexact int8 kernels, decodes with exact ones (and
+    /// takes `--parallel-sum` on a 4-bit pack).
+    #[arg(long)]
+    pub precise: bool,
     /// Sample the next token with this temperature (default 1.0 once any
     /// sampling flag is given). Without a sampling flag the chat is greedy.
     #[arg(long)]
@@ -107,6 +112,28 @@ pub(crate) const fn summation_of(parallel_sum: bool) -> Summation {
         Summation::Parallel
     } else {
         Summation::Sequential
+    }
+}
+
+/// The arithmetic a `--precise` flag selects: fast unless asked.
+pub(crate) const fn arithmetic_of(precise: bool) -> LinearArithmetic {
+    if precise {
+        LinearArithmetic::Precise
+    } else {
+        LinearArithmetic::Fast
+    }
+}
+
+/// The summation order a run uses: fast arithmetic takes the parallel order
+/// wherever the plan allows it (packed experts), else the order asked for.
+pub(crate) fn resolved_summation(
+    arithmetic: LinearArithmetic,
+    asked: Summation,
+    holds_packed_experts: bool,
+) -> Summation {
+    match arithmetic {
+        LinearArithmetic::Fast if holds_packed_experts => Summation::Parallel,
+        LinearArithmetic::Fast | LinearArithmetic::Precise => asked,
     }
 }
 

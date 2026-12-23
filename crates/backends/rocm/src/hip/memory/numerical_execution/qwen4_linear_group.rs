@@ -1,27 +1,7 @@
-use super::qwen4_linear::{bf16, dtype_code, scales_source};
+use super::fast_linear::FAST_LINEAR_MIN_INPUTS;
+use super::qwen4_linear::{bf16, dtype_code, raw_segments, scales_source};
 use super::*;
 use atlas_backend::{GroupRoute, LinearGroupPart, MixedRoute};
-
-pub(super) fn raw_segments(
-    segments: &mut [SequentialLinearSegment<'_, RocmAllocation>],
-) -> Result<Vec<ffi::LinearSegmentV1>, BackendError> {
-    let mut raw = Vec::with_capacity(segments.len());
-    for segment in segments.iter_mut() {
-        let weights = source(&segment.weights)?;
-        let (scales, scales_offset) = scales_source(segment.row_scales.as_ref())?;
-        let output_offset = segment.output.offset();
-        raw.push(ffi::LinearSegmentV1 {
-            weights,
-            weights_offset: segment.weights.offset(),
-            rows: segment.output_features,
-            output: destination(&mut segment.output)?,
-            output_offset,
-            scales,
-            scales_offset,
-        });
-    }
-    Ok(raw)
-}
 
 impl SequentialLinearGroupBackend for RocmDeviceMemory {
     fn execute_sequential_linear_group(
@@ -194,6 +174,21 @@ impl SequentialLinearGroupBackend for RocmDeviceMemory {
         }
         let raw = raw_segments(segments)?;
         bind_device(self.ordinal)?;
+        if self.linear_arithmetic == atlas_core::LinearArithmetic::Fast
+            && stored_weight_dtype == StoredDType::I8
+            && inputs.len() >= FAST_LINEAR_MIN_INPUTS
+            && self.try_fast_linear_group_rows(
+                &raw,
+                count as u32,
+                &pointers,
+                &offsets,
+                input_features,
+                dtype,
+                bf16(precision),
+            )?
+        {
+            return Ok(());
+        }
         // SAFETY: each input's group is validated as `execute_sequential_linear_group`
         // validates one, so every input, weight and output span is on the bound device;
         // each output is a unique exclusive borrow and `raw`, `pointers` and `offsets`

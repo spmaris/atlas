@@ -199,6 +199,7 @@ pub fn tiny_streams_service(root: &Path, context_rows: u64, streams: u64, queue:
             select: 0,
             numerics: crate::chat::args::ChatNumerics::F32,
             summation: atlas_core::Summation::Sequential,
+            arithmetic: atlas_core::LinearArithmetic::Precise,
             context_rows,
             reuse: streams == 1,
             draft: None,

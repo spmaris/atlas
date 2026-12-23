@@ -1,6 +1,6 @@
 use super::packed_routed_experts::TABLE_ENTRY_BYTES;
+use super::qwen4_linear::raw_segments;
 use super::qwen4_linear::{bf16, dtype_code, scales_source};
-use super::qwen4_linear_group::raw_segments;
 use super::*;
 use atlas_backend::implementer::numerical::{check_mut, check_read};
 use atlas_backend::implementer::qwen4::{

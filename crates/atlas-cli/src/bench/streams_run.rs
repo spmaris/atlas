@@ -1,6 +1,7 @@
 //! The measured batch of `bench --streams`: prompts read one stream at a
 //! time, then decode steps of every running stream together.
 
+use crate::chat::args::{arithmetic_of, resolved_summation, summation_of};
 use std::{fs, path::Path, time::Instant};
 
 use atlas_backend::ModelBackend;
@@ -28,6 +29,7 @@ pub struct StreamRun {
 pub struct StreamsReport {
     pub streams: usize,
     pub summation: &'static str,
+    pub arithmetic: &'static str,
     pub kv_cache_bytes: u64,
     pub prefill_ms: f64,
     pub decode_ms: f64,
@@ -200,11 +202,12 @@ pub fn run<B: ModelBackend>(
     });
     let report = StreamsReport {
         streams: count,
-        summation: if inputs.args.parallel_sum {
-            "parallel"
-        } else {
-            "sequential"
-        },
+        summation: super::summation_name(resolved_summation(
+            arithmetic_of(inputs.args.precise),
+            summation_of(inputs.args.parallel_sum),
+            runtime.plan().holds_packed_experts(),
+        )),
+        arithmetic: super::arithmetic_name(arithmetic_of(inputs.args.precise)),
         kv_cache_bytes,
         prefill_ms,
         decode_ms,

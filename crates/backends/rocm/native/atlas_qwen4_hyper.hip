@@ -528,3 +528,5 @@ extern "C" int32_t atlas_hip_low_rank_hyper_combine_rows_v1(const void* const* s
     }
     return 0;
 }
+
+#include "atlas_qwen4_fast_mix.inc"

@@ -145,6 +145,20 @@ fn the_table_header_shows_the_summation_order() {
     assert!(super::super::report::table(&report).starts_with("summation: sequential\n"));
     report.meta.summation = "parallel".to_owned();
     assert!(super::super::report::table(&report).starts_with("summation: parallel\n"));
+    report.meta.arithmetic = "fast".to_owned();
+    assert!(
+        super::super::report::table(&report).starts_with("summation: parallel\narithmetic: fast\n")
+    );
+}
+
+#[test]
+fn a_report_written_before_the_arithmetic_field_reads_as_precise() {
+    let mut value = ok(serde_json::to_value(report(vec![run(0, &[1], 2)])));
+    value["meta"]
+        .as_object_mut()
+        .map(|meta| meta.remove("arithmetic"));
+    let read: Report = ok(serde_json::from_value(value));
+    assert_eq!(read.meta.arithmetic, "precise");
 }
 
 fn turn_over(ids: &[u64], window_ms: Option<u64>) -> crate::chat::session::TurnStats {

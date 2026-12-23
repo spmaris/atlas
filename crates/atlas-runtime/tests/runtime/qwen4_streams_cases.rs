@@ -2,7 +2,7 @@
 //! of a batch equals the same sequence decoded alone, logits bit for bit.
 
 use atlas_backend::ModelBackend;
-use atlas_core::{TokenId, TokenPosition};
+use atlas_core::{LinearArithmetic, TokenId, TokenPosition};
 use atlas_runtime::{GenerationError, PROMPT_CHUNK_ROWS, Runtime, RuntimeError, StreamToken};
 use atlas_testkit::ok;
 
@@ -303,4 +303,34 @@ pub fn check_stream_refusal<B: ModelBackend>(rt: &mut Runtime<B>) {
         rt.new_qwen4_streams(fit + 1, ROWS).is_err(),
         "{fit} + 1 fit"
     );
+}
+
+/// With `Fast` asked for, the backend is `Precise` again after a prompt chunk,
+/// kept or not, and after one that fails inside the walk.
+pub fn check_precise_after_prompt<B: ModelBackend>(rt: &mut Runtime<B>) {
+    rt.set_linear_arithmetic(LinearArithmetic::Fast);
+    let precise = |rt: &Runtime<B>, after: &str| {
+        let backend = rt.device_memory().linear_arithmetic();
+        assert_eq!(backend, LinearArithmetic::Precise, "after {after}");
+        assert_eq!(rt.linear_arithmetic(), LinearArithmetic::Fast);
+    };
+    precise(rt, "the request");
+    let tokens = prompt(3, 21);
+    let start = TokenPosition::new(0);
+    let mut state = ok(rt.new_qwen4_state(ROWS));
+    ok(rt.run_qwen4_prompt_chunk(&tokens, start, &mut state));
+    precise(rt, "a prompt chunk");
+    drop(ok(rt.run_qwen4_prompt_chunk_kept(&tokens, &mut state)));
+    precise(rt, "a kept prompt chunk");
+    // The state is no longer at position zero.
+    assert!(
+        rt.run_qwen4_prompt_chunk(&tokens, start, &mut state)
+            .is_err()
+    );
+    precise(rt, "a failed prompt chunk");
+    // More rows than the state has left.
+    let long = prompt(3, ROWS as usize);
+    assert!(rt.run_qwen4_prompt_chunk_kept(&long, &mut state).is_err());
+    precise(rt, "a failed kept prompt chunk");
+    ok(rt.release_qwen4_state(state));
 }

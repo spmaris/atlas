@@ -25,7 +25,7 @@ use worker::{Engine, Launch};
 
 use crate::{
     chat::{
-        args::summation_of,
+        args::{arithmetic_of, summation_of},
         build::{self, Target},
     },
     error::CliError,
@@ -156,6 +156,7 @@ pub fn run(args: &ServeArgs) -> Result<(), CliError> {
     let checkpoint = args.checkpoint.clone();
     let (backend, select, numerics) = (args.backend, args.select, args.numerics);
     let summation = summation_of(args.parallel_sum);
+    let arithmetic = arithmetic_of(args.precise);
     let streams = args.streams;
     let launch: Launch = Box::new(move |jobs| {
         let target = Target {
@@ -165,6 +166,7 @@ pub fn run(args: &ServeArgs) -> Result<(), CliError> {
             select,
             numerics,
             summation,
+            arithmetic,
             context_rows,
             reuse: streams == 1,
             draft: None,

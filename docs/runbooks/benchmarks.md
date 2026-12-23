@@ -9,7 +9,7 @@
 atlas-cli bench --checkpoint <dir> --backend cpu|rocm --output report.json \
   [--select N] [--numerics f32|qat] [--max-new-tokens 96] \
   [--prompts file.txt] [--repeats 1] [--warmup-tokens 40] \
-  [--parallel-sum] [--context ROWS] \
+  [--precise] [--parallel-sum] [--context ROWS] \
   [--streams N [--skip-alone-check]] [--pair-rows] [--mtp-draft [--mtp-tau P]]
 ```
 
@@ -22,6 +22,15 @@ atlas-cli bench --checkpoint <dir> --backend cpu|rocm --output report.json \
 - `--warmup-tokens N`: the "warm" statistics skip the first N generated tokens of
   each run (cold expert loads dominate them).
 - Logging defaults to `warn`, as for chat; `--log-level info` shows per-run lines.
+- By default linear arithmetic is fast and not bit-exact: int8 grouped linears
+  over 17 or more inputs of a prompt chunk round activations to int8 per 32
+  columns, and a 4-bit pack runs in the parallel order. Decode steps always use
+  the exact kernels. `--precise` keeps the exact kernels and the summation order asked for. The
+  report records it in `meta.arithmetic` (`fast` or `precise`); `chat` and
+  `serve` take the same flag. `bench --streams` reads each prompt by itself in
+  the same chunks as its solo run, so its alone check holds under both. `serve`
+  reads a prompt in 16-token chunks (exact) while another stream decodes, so its
+  default replies can differ with load.
 - `--parallel-sum` adds long reductions in a fixed parallel order instead of one
   left-to-right chain (4-bit pack only). It changes the logits, so compare only
   reports made with the same setting; the report records it in `meta.summation`.
@@ -70,7 +79,7 @@ Top level: `schema` (currently 1), `meta`, `runs`, `summary`.
 
 ### Streams report (`--streams N`, N above 1)
 
-Top level: `streams`, `summation`, `kv_cache_bytes`, `prefill_ms`, `decode_ms`,
+Top level: `streams`, `summation`, `arithmetic`, `kv_cache_bytes`, `prefill_ms`, `decode_ms`,
 `generated_tokens`, `tokens_per_second` (generated tokens over `decode_ms`, the
 batched decode only), `full_steps` (steps after the warmup that ran every
 stream), `full_step_ms` (latency statistics of those steps),

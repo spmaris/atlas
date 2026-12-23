@@ -220,14 +220,16 @@ impl<B: ModelBackend> Runtime<B> {
         let position = TokenPosition::new(state.position);
         let execution = ExecutionContext::new(ExecutionTraceId::new(0), token, position);
         let mut measured = TokenExecution::new(execution);
-        let (_, kept) = self.qwen4_walk_kept(
-            tokens,
-            position,
-            state,
-            &mut measured,
-            (stop, Pick::Logits, true),
-            None,
-        )?;
+        let (_, kept) = self.with_prompt_arithmetic(|runtime| {
+            runtime.qwen4_walk_kept(
+                tokens,
+                position,
+                state,
+                &mut measured,
+                (stop, Pick::Logits, true),
+                None,
+            )
+        })?;
         if kept.len() != tokens.len() {
             for streams in kept {
                 state.scratch.put(streams);

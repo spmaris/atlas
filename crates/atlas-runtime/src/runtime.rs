@@ -39,6 +39,7 @@ mod host_residency;
 mod host_staging;
 mod hyper_connection_execution;
 mod kv_cache;
+mod linear_arithmetic;
 mod linear_execution;
 mod operation;
 mod payload_buffer_pool;
@@ -145,6 +146,7 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     embedding: embedding_source::EmbeddingState<B::Allocation>,
     retained: qwen4::RetainedSequence<B::Allocation>,
     prompt_chunk: u64,
+    linear_arithmetic: atlas_core::LinearArithmetic,
     draft: Option<qwen4::DraftNorms<B::Allocation>>,
     draft_vocabulary: Option<qwen4::DraftVocabulary<B::Allocation>>,
     draft_hook: Option<crate::DraftHook>,
@@ -244,6 +246,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             draft_stats: None,
             draft_walks: Vec::new(),
             prompt_chunk: forward::PROMPT_CHUNK_ROWS,
+            linear_arithmetic: atlas_core::LinearArithmetic::Precise,
         })
     }
 

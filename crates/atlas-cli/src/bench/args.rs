@@ -34,6 +34,11 @@ pub struct BenchArgs {
     /// left-to-right chain (4-bit pack only; changes logits).
     #[arg(long)]
     pub parallel_sum: bool,
+    /// Bit-exact kernels and the summation order asked for. The default reads
+    /// prompts with faster, inexact int8 kernels, decodes with exact ones (and
+    /// takes `--parallel-sum` on a 4-bit pack).
+    #[arg(long)]
+    pub precise: bool,
     /// Most tokens one answer may generate.
     #[arg(long, default_value_t = 96, value_parser = clap::value_parser!(u64).range(1..))]
     pub max_new_tokens: u64,

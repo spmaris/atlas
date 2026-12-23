@@ -7,8 +7,8 @@ use atlas_testkit::ok;
 use atlas_testkit::qwen4_fixture::tiny_config_json;
 
 use super::qwen4_streams_cases::{
-    check_prompt_rows, check_stream_refusal, check_stream_reset, check_streams,
-    check_streams_greedy,
+    check_precise_after_prompt, check_prompt_rows, check_stream_refusal, check_stream_reset,
+    check_streams, check_streams_greedy,
 };
 use super::qwen4_synthetic::{BIG, Fixture, Rt, fixture, packed_fixture, runtime};
 
@@ -25,6 +25,12 @@ fn make(f: &Fixture, summation: Summation) -> Rt {
     ok(runtime(&f.root, BIG, ReferenceFaultPlan::new())
         .0
         .with_summation(summation))
+}
+
+#[test]
+fn fast_arithmetic_leaves_the_backend_precise_after_a_prompt() {
+    let f = fixture(&tiny_config_json());
+    check_precise_after_prompt(&mut make(&f, Summation::Sequential));
 }
 
 #[test]

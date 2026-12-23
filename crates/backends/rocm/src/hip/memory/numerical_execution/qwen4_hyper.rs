@@ -1,3 +1,4 @@
+use super::fast_hyper_mix::MixRowPointers;
 use super::*;
 use atlas_backend::implementer::qwen4::{validate_low_rank_combine, validate_low_rank_mix};
 
@@ -68,6 +69,26 @@ impl RocmDeviceMemory {
             (Err(e), _) | (_, Err(e)) => return Err(e),
         };
         let width = g.streams().saturating_mul(g.hidden());
+        if self.takes_fast_mix(weights) {
+            bind_device(self.ordinal)?;
+            let inject_pointer = [inject_output];
+            let count = usize::from(!inject_output.is_null());
+            if self.try_fast_hyper_mix_rows(
+                &MixRowPointers {
+                    sources: &[pointers.0],
+                    source_offsets: &[streams.offset()],
+                    inject_weights: (inject_weights, inject_weights_offset),
+                    injects: &inject_pointer[..count],
+                    inject_offsets: &[inject_output_offset][..count],
+                    mixed: &[destination(mixed)?],
+                    mixed_offsets: &[mixed.offset()],
+                },
+                weights,
+                g,
+            )? {
+                return Ok(());
+            }
+        }
         let (scratch, scratch_bytes) =
             match self.scratch(width.saturating_add(g.rank()).saturating_mul(4)) {
                 Ok(v) => v,
@@ -180,6 +201,24 @@ impl RocmDeviceMemory {
         let up = source(&weights.up)?;
         let down_scales = super::qwen4_linear::scales_source(weights.down_scale.as_ref())?;
         let up_scales = super::qwen4_linear::scales_source(weights.up_scale.as_ref())?;
+        if self.takes_fast_mix(weights) {
+            bind_device(self.ordinal)?;
+            if self.try_fast_hyper_mix_rows(
+                &MixRowPointers {
+                    sources: &sources,
+                    source_offsets: &source_offsets,
+                    inject_weights: (inject_weights, inject_weights_offset),
+                    injects: &injects,
+                    inject_offsets: &inject_offsets,
+                    mixed: &outs,
+                    mixed_offsets: &out_offsets,
+                },
+                weights,
+                g,
+            )? {
+                return Ok(());
+            }
+        }
         let width = g.streams().saturating_mul(g.hidden());
         let rows_at_once = used.min(64) as u64;
         let (scratch, scratch_bytes) = self.scratch(
@@ -343,6 +382,33 @@ impl LowRankHyperConnectionExecutionBackend for RocmDeviceMemory {
         geometry: LowRankHyperGeometry,
         mut mixed: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError> {
+        // The fast mix does not fold the combine in: run it first, then the mix
+        // as `execute_low_rank_hyper_mix` does, so a bundle's bits do not
+        // depend on which entry it came through.
+        if self.takes_fast_mix(&weights) {
+            validate_low_rank_mix(
+                self.device.id(),
+                &combined.as_view(),
+                &weights,
+                inject.as_ref(),
+                &geometry,
+                &mixed,
+            )?;
+            self.execute_low_rank_hyper_combine(
+                streams,
+                block_output,
+                block_inject,
+                combine_geometry,
+                combined.reborrow(),
+            )?;
+            return self.low_rank_mix(
+                &combined.as_view(),
+                &weights,
+                inject.as_mut(),
+                &geometry,
+                &mut mixed,
+            );
+        }
         self.low_rank_combine_mix(
             [&streams, &block_output, &block_inject],
             &combine_geometry,

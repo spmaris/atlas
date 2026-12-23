@@ -35,13 +35,13 @@ use atlas_testkit::ok;
 
 use super::qwen4_profile::{cli_sizing, device};
 
-const SEQ_LEN: usize = 256;
+pub(super) const SEQ_LEN: usize = 256;
 
-fn env_path(name: &str) -> PathBuf {
+pub(super) fn env_path(name: &str) -> PathBuf {
     PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set")))
 }
 
-fn q4_root() -> PathBuf {
+pub(super) fn q4_root() -> PathBuf {
     match std::env::var("ATLAS_QWEN4_Q4_ROOT") {
         Ok(path) => PathBuf::from(path),
         Err(_) => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -50,15 +50,15 @@ fn q4_root() -> PathBuf {
 }
 
 /// Rows of a `<u2` C-order `.npy` matrix, read by seek.
-struct NpyRows {
+pub(super) struct NpyRows {
     file: File,
     data_offset: u64,
-    rows: usize,
+    pub(super) rows: usize,
     width: usize,
 }
 
 impl NpyRows {
-    fn open(path: &Path) -> Self {
+    pub(super) fn open(path: &Path) -> Self {
         let mut file = ok(File::open(path));
         let mut prefix = [0_u8; 10];
         ok(file.read_exact(&mut prefix));
@@ -107,7 +107,7 @@ impl NpyRows {
     }
 
     /// The row as f32 (BF16 bits widened).
-    fn row(&mut self, index: usize) -> Vec<f32> {
+    pub(super) fn row(&mut self, index: usize) -> Vec<f32> {
         assert!(index < self.rows, "reference row {index} of {}", self.rows);
         let start = self.data_offset + (index * self.width * 2) as u64;
         ok(self.file.seek(SeekFrom::Start(start)));
@@ -121,7 +121,7 @@ impl NpyRows {
     }
 }
 
-fn load_corpus(path: &Path, limit: Option<usize>) -> Vec<Vec<u32>> {
+pub(super) fn load_corpus(path: &Path, limit: Option<usize>) -> Vec<Vec<u32>> {
     let value: serde_json::Value = ok(serde_json::from_slice(&ok(std::fs::read(path))));
     let eval = value["eval"].as_array().expect("corpus key `eval`");
     let count = limit.map_or(eval.len(), |n| n.min(eval.len()));
@@ -141,7 +141,7 @@ fn load_corpus(path: &Path, limit: Option<usize>) -> Vec<Vec<u32>> {
 }
 
 /// Natural-log softmax, stable, accumulated in f64.
-fn log_softmax(logits: &[f32]) -> Vec<f64> {
+pub(super) fn log_softmax(logits: &[f32]) -> Vec<f64> {
     let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let max = f64::from(max);
     let sum: f64 = logits.iter().map(|x| (f64::from(*x) - max).exp()).sum();
@@ -150,7 +150,7 @@ fn log_softmax(logits: &[f32]) -> Vec<f64> {
 }
 
 /// KL(p || q) from two log-probability vectors.
-fn kl(log_p: &[f64], log_q: &[f64]) -> f64 {
+pub(super) fn kl(log_p: &[f64], log_q: &[f64]) -> f64 {
     log_p
         .iter()
         .zip(log_q)
@@ -161,7 +161,7 @@ fn kl(log_p: &[f64], log_q: &[f64]) -> f64 {
         .sum()
 }
 
-fn argmax(values: &[f32]) -> usize {
+pub(super) fn argmax(values: &[f32]) -> usize {
     let mut best = 0;
     for (index, value) in values.iter().enumerate() {
         if *value > values[best] {
@@ -172,14 +172,14 @@ fn argmax(values: &[f32]) -> usize {
 }
 
 #[derive(Default)]
-struct Series(Vec<f64>);
+pub(super) struct Series(pub(super) Vec<f64>);
 
 impl Series {
-    fn push(&mut self, value: f64) {
+    pub(super) fn push(&mut self, value: f64) {
         self.0.push(value);
     }
 
-    fn mean(&self) -> f64 {
+    pub(super) fn mean(&self) -> f64 {
         self.0.iter().sum::<f64>() / self.0.len() as f64
     }
 
@@ -215,11 +215,11 @@ impl Series {
         values[rank.min(values.len() - 1)]
     }
 
-    fn line(&self, label: &str) -> String {
+    pub(super) fn line(&self, label: &str) -> String {
         format!("{label}: {:.6e} +- {:.2e}", self.mean(), self.sem())
     }
 
-    fn kl_line(&self, label: &str) -> String {
+    pub(super) fn kl_line(&self, label: &str) -> String {
         format!(
             "{} (median {:.6e}, p99 {:.6e})",
             self.line(label),
@@ -230,16 +230,16 @@ impl Series {
 }
 
 #[derive(Default)]
-struct Metrics {
-    kl_ref_seq: Series,
-    kl_ref_par: Series,
-    kl_seq_par: Series,
-    top1_seq: Series,
-    top1_par: Series,
-    top1_seq_par: Series,
-    nll_ref: Series,
-    nll_seq: Series,
-    nll_par: Series,
+pub(super) struct Metrics {
+    pub(super) kl_ref_seq: Series,
+    pub(super) kl_ref_par: Series,
+    pub(super) kl_seq_par: Series,
+    pub(super) top1_seq: Series,
+    pub(super) top1_par: Series,
+    pub(super) top1_seq_par: Series,
+    pub(super) nll_ref: Series,
+    pub(super) nll_seq: Series,
+    pub(super) nll_par: Series,
 }
 
 impl Metrics {
@@ -247,12 +247,12 @@ impl Metrics {
         self.kl_ref_seq.0.len()
     }
 
-    fn ppl(series: &Series) -> f64 {
+    pub(super) fn ppl(series: &Series) -> f64 {
         series.mean().exp()
     }
 }
 
-fn run_sequence(
+pub(super) fn run_sequence(
     runtime: &mut Runtime<RocmDeviceMemory>,
     tokens: &[u32],
     summation: Summation,

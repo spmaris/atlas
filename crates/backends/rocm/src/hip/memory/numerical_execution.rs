@@ -5,6 +5,8 @@ use atlas_backend::*;
 mod block_scaled_e2m1;
 mod cache_operations;
 mod expert_kernels;
+mod fast_hyper_mix;
+mod fast_linear;
 mod hyper_connection;
 mod packed_routed_experts;
 mod qwen4_attention;

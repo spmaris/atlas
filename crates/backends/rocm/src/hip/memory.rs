@@ -122,6 +122,12 @@ pub struct RocmDeviceMemory {
     scratch: Option<RocmAllocation>,
     /// Order of long reductions in the Qwen4 kernels (`SummationOrderBackend`).
     summation: atlas_core::Summation,
+    linear_arithmetic: atlas_core::LinearArithmetic,
+    /// The fast linear kernel's scratch, within the activation reserve of the
+    /// device budget.
+    fast_scratch: Option<RocmAllocation>,
+    /// The fast hyper-connection mix's scratch, likewise within that reserve.
+    fast_mix_scratch: Option<RocmAllocation>,
     async_readback: async_readback::AsyncReadbackState,
 }
 
@@ -141,6 +147,9 @@ impl RocmDeviceMemory {
             ordinal,
             scratch: None,
             summation: atlas_core::Summation::Sequential,
+            linear_arithmetic: atlas_core::LinearArithmetic::Precise,
+            fast_scratch: None,
+            fast_mix_scratch: None,
             async_readback: async_readback::AsyncReadbackState::new(ordinal),
         })
     }

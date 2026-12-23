@@ -1,5 +1,5 @@
+use super::qwen4_linear::raw_segments;
 use super::qwen4_linear::{bf16, dtype_code};
-use super::qwen4_linear_group::raw_segments;
 use super::*;
 use atlas_backend::{LinearGroupPart, MixedRoute};
 

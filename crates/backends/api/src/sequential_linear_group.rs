@@ -2,7 +2,7 @@ use crate::numerical::{NumericalGeometryFailure, NumericalPrimitive, invalid};
 use crate::sequential_linear::validate_sequential_linear;
 use crate::{
     BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
-    SequentialLinearExecutionBackend,
+    LinearArithmeticBackend, SequentialLinearExecutionBackend,
 };
 use atlas_core::{ActivationPrecision, StoredDType};
 
@@ -50,7 +50,9 @@ pub struct MixedRoute<'a, A: DeviceAllocation> {
 /// segment's output is bit-equal to the ungrouped call on that segment: each
 /// output stays one plain left-to-right F32 chain over the columns. 1 to
 /// `MAX_LINEAR_SEGMENTS` segments, each with its own distinct output.
-pub trait SequentialLinearGroupBackend: SequentialLinearExecutionBackend {
+pub trait SequentialLinearGroupBackend:
+    SequentialLinearExecutionBackend + LinearArithmeticBackend
+{
     fn execute_sequential_linear_group(
         &mut self,
         input: DeviceAllocationView<'_, Self::Allocation>,

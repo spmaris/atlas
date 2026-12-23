@@ -6,7 +6,7 @@ use atlas_backend::implementer::{
     numerical, qwen4,
 };
 use atlas_backend::*;
-use atlas_core::{StoredDType, Summation, TokenId};
+use atlas_core::{LinearArithmetic, StoredDType, Summation, TokenId};
 
 /// Columns summed sequentially before a block partial joins the row total. The
 /// HIP kernel and the independent oracle use the same blocked order.
@@ -99,6 +99,7 @@ pub struct ReferenceDeviceMemory {
     execute_embedding_calls: u64,
     execute_linear_calls: u64,
     summation: Summation,
+    linear_arithmetic: LinearArithmetic,
 }
 
 impl ReferenceDeviceMemory {
@@ -139,6 +140,7 @@ impl ReferenceDeviceMemory {
             execute_embedding_calls: 0,
             execute_linear_calls: 0,
             summation: Summation::Sequential,
+            linear_arithmetic: LinearArithmetic::Precise,
         }
     }
 

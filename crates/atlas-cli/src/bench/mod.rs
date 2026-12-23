@@ -18,12 +18,12 @@ mod transient;
 use std::{fs, io::Write, path::Path};
 
 pub use args::{BenchArgs, BenchCompareArgs};
-use atlas_core::Summation;
+use atlas_core::{LinearArithmetic, Summation};
 use report::{Meta, Report, SCHEMA, Summary};
 
 use crate::{
     chat::{
-        args::{ChatNumerics, summation_of},
+        args::{ChatNumerics, arithmetic_of, summation_of},
         build::{self, DeviceReport, Target},
     },
     error::CliError,
@@ -41,6 +41,13 @@ fn summation_name(summation: Summation) -> &'static str {
     match summation {
         Summation::Sequential => "sequential",
         Summation::Parallel => "parallel",
+    }
+}
+
+fn arithmetic_name(arithmetic: LinearArithmetic) -> &'static str {
+    match arithmetic {
+        LinearArithmetic::Precise => "precise",
+        LinearArithmetic::Fast => "fast",
     }
 }
 
@@ -72,7 +79,8 @@ fn build_report(
             atlas_version: env!("CARGO_PKG_VERSION").to_owned(),
             backend: device.backend.to_owned(),
             numerics: numerics_name(args.numerics).to_owned(),
-            summation: summation_name(summation_of(args.parallel_sum)).to_owned(),
+            summation: summation_name(device.summation).to_owned(),
+            arithmetic: arithmetic_name(device.arithmetic).to_owned(),
             device_name: device.name.clone(),
             device_memory_bytes: device.total_memory_bytes,
             max_new_tokens: args.max_new_tokens,
@@ -144,6 +152,7 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
         select: args.select,
         numerics: args.numerics,
         summation: summation_of(args.parallel_sum),
+        arithmetic: arithmetic_of(args.precise),
         context_rows,
         reuse: false,
         draft: None,

@@ -36,6 +36,10 @@ fn sequential() -> String {
     "sequential".to_owned()
 }
 
+fn precise() -> String {
+    "precise".to_owned()
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Meta {
     pub atlas_version: String,
@@ -44,6 +48,10 @@ pub struct Meta {
     /// `sequential` or `parallel`; reports written before the field existed read as `sequential`.
     #[serde(default = "sequential")]
     pub summation: String,
+    /// `precise` or `fast` linear kernels; reports written before the field
+    /// existed read as `precise`.
+    #[serde(default = "precise")]
+    pub arithmetic: String,
     pub device_name: String,
     pub device_memory_bytes: u64,
     pub max_new_tokens: u64,
@@ -311,7 +319,10 @@ fn cell(value: Option<f64>) -> String {
 }
 
 pub fn table(report: &Report) -> String {
-    let mut text = format!("summation: {}\n", report.meta.summation);
+    let mut text = format!(
+        "summation: {}\narithmetic: {}\n",
+        report.meta.summation, report.meta.arithmetic
+    );
     text.push_str(
         "run  prompt  rep  prompt_tok  gen_tok  ttft_ms  warm_p50_ms  warm_p90_ms  tok/s  warm_tok/s  wall_tok/s  digest\n",
     );

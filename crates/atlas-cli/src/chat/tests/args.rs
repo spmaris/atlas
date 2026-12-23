@@ -4,7 +4,7 @@ use atlas_runtime::TokenSelection;
 use clap::Parser;
 
 use crate::{
-    chat::args::{ChatBackend, ChatNumerics},
+    chat::args::{ChatBackend, ChatNumerics, arithmetic_of, resolved_summation},
     cli::Cli,
     error::CliError,
 };
@@ -169,4 +169,45 @@ fn parallel_sum_is_a_flag_that_defaults_off() {
         Err(error) => panic!("{error}"),
     };
     assert!(on.chat_args().parallel_sum);
+}
+
+#[test]
+fn precise_is_a_flag_that_defaults_off() {
+    let base = ["--checkpoint", "/models/x", "--backend", "cpu"];
+    let off = match parse(&base) {
+        Ok(value) => value,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(!off.chat_args().precise);
+    let mut flagged = base.to_vec();
+    flagged.push("--precise");
+    let on = match parse(&flagged) {
+        Ok(value) => value,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(on.chat_args().precise);
+}
+
+#[test]
+fn fast_arithmetic_takes_the_parallel_order_only_for_packed_experts() {
+    use atlas_core::{LinearArithmetic, Summation};
+
+    for asked in [Summation::Sequential, Summation::Parallel] {
+        for packed in [false, true] {
+            assert_eq!(
+                resolved_summation(arithmetic_of(true), asked, packed),
+                asked
+            );
+        }
+        assert_eq!(
+            resolved_summation(arithmetic_of(false), asked, false),
+            asked
+        );
+        assert_eq!(
+            resolved_summation(arithmetic_of(false), asked, true),
+            Summation::Parallel
+        );
+    }
+    assert_eq!(arithmetic_of(false), LinearArithmetic::Fast);
+    assert_eq!(arithmetic_of(true), LinearArithmetic::Precise);
 }

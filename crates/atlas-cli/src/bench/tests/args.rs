@@ -75,6 +75,30 @@ fn parallel_sum_is_off_unless_asked_for() {
 }
 
 #[test]
+fn precise_is_off_unless_asked_for() {
+    let base = [
+        "--checkpoint",
+        "/m",
+        "--backend",
+        "cpu",
+        "--output",
+        "/r.json",
+    ];
+    let off = match parse(&base) {
+        Ok(value) => value,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(!off.precise);
+    let mut flagged = base.to_vec();
+    flagged.push("--precise");
+    let on = match parse(&flagged) {
+        Ok(value) => value,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(on.precise);
+}
+
+#[test]
 fn logits_digests_stay_on_unless_the_flag_skips_them() {
     let base = [
         "--checkpoint",

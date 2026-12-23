@@ -1,0 +1,17 @@
+use crate::DeviceMemoryBackend;
+use atlas_core::LinearArithmetic;
+
+/// Backend state selecting exact or fast linear kernels.
+///
+/// It defaults to `LinearArithmetic::Precise`. In `LinearArithmetic::Fast` a
+/// backend may compute int8 grouped linears over many inputs
+/// (`SequentialLinearGroupBackend`) and the down and up matrices of int8
+/// hyper-connection mixes (`LowRankHyperConnectionExecutionBackend`) with
+/// per-block int8 activations. Bits then differ from `Precise`, and those of a
+/// grouped linear depend on how many inputs share a call. A backend without a fast kernel
+/// accepts the setting and computes precisely.
+pub trait LinearArithmeticBackend: DeviceMemoryBackend {
+    fn set_linear_arithmetic(&mut self, arithmetic: LinearArithmetic);
+
+    fn linear_arithmetic(&self) -> LinearArithmetic;
+}

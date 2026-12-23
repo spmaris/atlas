@@ -117,7 +117,8 @@ impl<B: ModelBackend> Runtime<B> {
     /// Prompt tokens at `position..` whose logits are not needed, walked
     /// through the plan together: each operation runs for every row in order
     /// before the next operation starts. Equal to `run_qwen4_prompt_token`
-    /// per token, bit for bit.
+    /// per token, bit for bit, in `Precise` arithmetic; in `Fast` the bits
+    /// depend on the chunk's size.
     pub fn run_qwen4_prompt_chunk(
         &mut self,
         tokens: &[TokenId],
@@ -128,8 +129,10 @@ impl<B: ModelBackend> Runtime<B> {
         let token = *need(tokens.first())?;
         let execution = ExecutionContext::new(ExecutionTraceId::new(0), token, position);
         let mut measured = TokenExecution::new(execution);
-        self.qwen4_walk(tokens, position, state, &mut measured, stop)
-            .map(|_| ())
+        self.with_prompt_arithmetic(|runtime| {
+            runtime.qwen4_walk(tokens, position, state, &mut measured, stop)
+        })
+        .map(|_| ())
     }
 
     /// The index of the last operation that carries state between tokens.

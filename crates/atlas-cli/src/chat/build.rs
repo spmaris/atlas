@@ -8,7 +8,7 @@ use atlas_backend_cpu::{CPU_BACKEND, CpuBackend, ReferenceDeviceMemory};
 #[cfg(feature = "rocm")]
 use atlas_backend_rocm::{ROCM_BACKEND, RocmBackend, RocmDeviceMemory};
 use atlas_checkpoint::CheckpointIndex;
-use atlas_core::{ModelPlan, Summation};
+use atlas_core::{LinearArithmetic, ModelPlan, Summation};
 use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, EmbeddingSource, GenerationControl,
     GenerationObserver, GenerationOutcome, GenerationRequest, GenerationStep, HostStoreCapacity,
@@ -17,7 +17,10 @@ use atlas_runtime::{
 };
 
 use super::{
-    args::{ChatArgs, ChatBackend, ChatNumerics, draft_of, summation_of},
+    args::{
+        ChatArgs, ChatBackend, ChatNumerics, arithmetic_of, draft_of, resolved_summation,
+        summation_of,
+    },
     capacity::{self, Budget},
     session::{GenerateFn, Settings, StepRecord, TurnStats},
     stream::TokenSink,
@@ -78,7 +81,9 @@ pub struct Target<'a> {
     pub backend: ChatBackend,
     pub select: u32,
     pub numerics: ChatNumerics,
+    /// The order asked for; fast arithmetic may override it (`resolved_summation`).
     pub summation: Summation,
+    pub arithmetic: LinearArithmetic,
     pub context_rows: u64,
     /// Keep the sequence state between generations (chat) or not (bench).
     pub reuse: bool,
@@ -90,6 +95,9 @@ pub struct DeviceReport {
     pub backend: &'static str,
     pub name: String,
     pub total_memory_bytes: u64,
+    /// What the built runtime runs with.
+    pub summation: Summation,
+    pub arithmetic: LinearArithmetic,
 }
 
 impl DeviceReport {
@@ -98,6 +106,8 @@ impl DeviceReport {
             backend,
             name: device.name().to_owned(),
             total_memory_bytes: device.total_memory(),
+            summation: Summation::Sequential,
+            arithmetic: LinearArithmetic::Precise,
         }
     }
 }
@@ -169,9 +179,9 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
     host_capacity: HostStoreCapacity,
     device_capacity: RuntimeDeviceCapacity,
     memory: B,
-    summation: Summation,
+    (arithmetic, asked): (LinearArithmetic, Summation),
     (reuse, rows, draft): (Option<u64>, u64, Option<atlas_runtime::DraftPolicy>),
-    device: &DeviceReport,
+    mut device: DeviceReport,
     mode: Mode<'_, '_>,
 ) -> Result<(), CliError> {
     let runtime = match Runtime::new(plan, checkpoint, host_capacity, device_capacity, memory) {
@@ -185,10 +195,14 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
         Some(rows) => runtime.with_sequence_reuse(rows),
         None => runtime,
     };
+    let summation = resolved_summation(arithmetic, asked, runtime.plan().holds_packed_experts());
     let mut runtime = match runtime.with_summation(summation) {
-        Ok(value) => value,
+        Ok(value) => value.with_linear_arithmetic(arithmetic),
         Err(source) => return Err(CliError::Runtime(source)),
     };
+    device.summation = runtime.summation();
+    device.arithmetic = runtime.linear_arithmetic();
+    let device = &device;
     // Required weights load here, through the reader pool, so the first
     // prompt's time to first token does not include them.
     let preload = match runtime.preload_required_weights() {
@@ -289,6 +303,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         select: args.select,
         numerics: args.numerics,
         summation: summation_of(args.parallel_sum),
+        arithmetic: arithmetic_of(args.precise),
         context_rows,
         reuse: true,
         draft: draft_of(args.mtp_draft, args.mtp_tau, args.mtp_depth, args.mtp_p_min),
@@ -368,13 +383,13 @@ fn run_mode(target: &Target<'_>, mode: Mode<'_, '_>) -> Result<(), CliError> {
                 HostStoreCapacity::new(budget.host_bytes),
                 capacity,
                 memory,
-                target.summation,
+                (target.arithmetic, target.summation),
                 (
                     target.reuse.then_some(target.context_rows),
                     target.context_rows,
                     target.draft,
                 ),
-                &DeviceReport::of("cpu", &device),
+                DeviceReport::of("cpu", &device),
                 mode,
             )
         }
@@ -448,13 +463,13 @@ fn run_rocm(
         HostStoreCapacity::new(budget.host_bytes),
         capacity,
         memory,
-        target.summation,
+        (target.arithmetic, target.summation),
         (
             target.reuse.then_some(target.context_rows),
             target.context_rows,
             target.draft,
         ),
-        &report,
+        report,
         mode,
     )
 }

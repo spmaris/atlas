@@ -60,6 +60,7 @@ pub fn report(runs: Vec<Run>) -> Report {
             backend: "cpu".to_owned(),
             numerics: "f32".to_owned(),
             summation: "sequential".to_owned(),
+            arithmetic: "precise".to_owned(),
             device_name: "test".to_owned(),
             device_memory_bytes: 1,
             max_new_tokens: 4,
