@@ -21,6 +21,7 @@ mod prefix_attention;
 mod quantization;
 mod qwen4_attention;
 mod qwen4_attention_chunk;
+mod qwen4_attention_heads;
 mod qwen4_attention_selected;
 mod qwen4_attention_seq;
 mod qwen4_gdn;

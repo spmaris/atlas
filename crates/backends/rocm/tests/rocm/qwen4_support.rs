@@ -41,6 +41,16 @@ pub fn early_gate_count() -> std::sync::MutexGuard<'static, ()> {
     }
 }
 
+/// Held by the tests that launch grouped attention sequences: the launch profile is per process, so another such test
+/// would add to the counts `qwen4_attention_heads` reads.
+pub fn sequence_launches() -> std::sync::MutexGuard<'static, ()> {
+    static LAUNCHES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    match LAUNCHES.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
 pub fn open_cpu() -> ReferenceDeviceMemory {
     ReferenceDeviceMemory::with_reported_capacity(1 << 30)
 }

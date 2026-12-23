@@ -88,6 +88,17 @@ __device__ inline float rope_value(const float* x, uint64_t i, uint64_t rotary, 
                           bf16);
 }
 
+// `head_norm`'s normed element from the inverse RMS and the element's norm weight.
+__device__ inline float normed_value(float x, float inverse, float weight, uint32_t bf16) {
+    return atlas_q4_round(__fmul_rn(__fmul_rn(x, inverse), __fadd_rn(1.0f, weight)), bf16);
+}
+
+// The output element of a head: its value sum under the sigmoid gate.
+__device__ inline float gated_value(float accumulator, float gate, uint32_t bf16) {
+    return atlas_q4_round(__fmul_rn(atlas_q4_round(accumulator, bf16), atlas_q4_round(atlas_q4_sigmoid(gate), bf16)),
+                          bf16);
+}
+
 // One workgroup per query head, with the key and value of `row` prepared in the same workgroup: the query and
 // the key are normed (their sums by two different threads) and rotated by one shared set of angles, exactly as
 // `head_norm` and `rotate` do, and the first head of each kv head writes the cache row. Position `row` is read
@@ -125,10 +136,8 @@ __device__ inline void attend_body(const float* gated_query, const float* key, c
     float normed_q = 0.0f;
     float normed_k = 0.0f;
     if (t < head_dim) {
-        normed_q = atlas_q4_round(
-            __fmul_rn(__fmul_rn(q[t], inverse_q), __fadd_rn(1.0f, atlas_q4_weight(norm_query, t, dtype))), bf16);
-        normed_k = atlas_q4_round(
-            __fmul_rn(__fmul_rn(k[t], inverse_k), __fadd_rn(1.0f, atlas_q4_weight(norm_key, t, dtype))), bf16);
+        normed_q = normed_value(q[t], inverse_q, atlas_q4_weight(norm_query, t, dtype), bf16);
+        normed_k = normed_value(k[t], inverse_k, atlas_q4_weight(norm_key, t, dtype), bf16);
     }
     __syncthreads();
     if (t < head_dim) {
@@ -280,8 +289,7 @@ __device__ inline void attend_body(const float* gated_query, const float* key, c
     }
     if (t < head_dim) {
         const float gate = gated_query[head * 2u * head_dim + head_dim + t];
-        output[head * head_dim + t] =
-            atlas_q4_round(__fmul_rn(atlas_q4_round(accumulator, bf16), atlas_q4_round(atlas_q4_sigmoid(gate), bf16)), bf16);
+        output[head * head_dim + t] = gated_value(accumulator, gate, bf16);
     }
 }
 
@@ -322,6 +330,13 @@ __global__ void attend_rows(FlowGate gate, AttentionRows rows, const unsigned ch
     atlas_flow_done(gate);
 }
 
+// The key maps of `AttentionRows` tokens under the indexer limit.
+struct SelectedKeys {
+    const uint32_t* groups[kAttentionRowsMax];
+    uint64_t selected[kAttentionRowsMax];
+    uint64_t tail_start[kAttentionRowsMax];
+};
+
 // The key half of `attend_body` for tokens of one sequence, and it must stay exactly that: block (kh, y) norms and
 // rotates token y's key of kv head kh with the same arithmetic in the same order and writes it, with the value, to
 // cache row `position[y]`. Each cache element is the float `attend_body` keeps in LDS, so later reads score alike.
@@ -343,8 +358,7 @@ __global__ void write_sequence_keys(FlowGate gate, AttentionRows rows, const uns
     __syncthreads();
     float normed = 0.0f;
     if (t < head_dim) {
-        normed = atlas_q4_round(
-            __fmul_rn(__fmul_rn(k[t], inverse_k), __fadd_rn(1.0f, atlas_q4_weight(norm_key, t, dtype))), bf16);
+        normed = normed_value(k[t], inverse_k, atlas_q4_weight(norm_key, t, dtype), bf16);
     }
     __syncthreads();
     if (t < head_dim) k[t] = normed;
@@ -376,6 +390,8 @@ __global__ void attend_sequence(FlowGate gate, AttentionRows rows, const unsigne
                               dtype, bf16, KeyMap{nullptr, 0u, 1u, 0u}, rows.output[r], blockIdx.x);
     atlas_flow_done(gate);
 }
+
+#include "atlas_qwen4_attention_heads.inc"
 
 int32_t grouped_attention(const void* gated_query, uint64_t gated_query_offset, const void* key,
                           uint64_t key_offset, const void* value, uint64_t value_offset, const void* norm_query,
@@ -567,9 +583,14 @@ extern "C" int32_t atlas_hip_grouped_attention_sequence_v1(
                                   epsilon, rope_base, dtype, bf16_rounding);
         if (written != 0) return written;
         const int32_t attended =
-            ATLAS_HIP_FLOW(attend_sequence, dim3(static_cast<uint32_t>(heads), count), dim3(atlas_q4_threads), 0,
-                             nullptr, table, nq, nk, heads, kv_heads, head_dim, rotary_dim, epsilon, rope_base, scale,
-                             dtype, bf16_rounding);
+            shares_heads(table.keys[0], heads, kv_heads, head_dim, rows[start + count - 1u].position + 1u)
+                ? ATLAS_HIP_FLOW((attend_sequence_heads<kHeadsPerBlock>),
+                                 dim3(static_cast<uint32_t>(heads / kHeadsPerBlock), count), dim3(atlas_q4_threads), 0,
+                                 nullptr, table, nq, nk, heads, kv_heads, head_dim, rotary_dim, epsilon, rope_base,
+                                 scale, dtype, bf16_rounding)
+                : ATLAS_HIP_FLOW(attend_sequence, dim3(static_cast<uint32_t>(heads), count), dim3(atlas_q4_threads), 0,
+                                 nullptr, table, nq, nk, heads, kv_heads, head_dim, rotary_dim, epsilon, rope_base,
+                                 scale, dtype, bf16_rounding);
         if (attended != 0) return attended;
     }
     return 0;
@@ -583,13 +604,6 @@ struct AtlasAttentionSelection {
 };
 
 namespace {
-// The key maps of `AttentionRows` tokens under the indexer limit.
-struct SelectedKeys {
-    const uint32_t* groups[kAttentionRowsMax];
-    uint64_t selected[kAttentionRowsMax];
-    uint64_t tail_start[kAttentionRowsMax];
-};
-
 // `attend_sequence` with each token attending its own selected groups and tail, as `attend<true>` does.
 __global__ void attend_sequence_selected(FlowGate gate, AttentionRows rows, SelectedKeys keys, uint64_t ratio,
                                          const unsigned char* norm_query, const unsigned char* norm_key,
@@ -634,21 +648,29 @@ extern "C" int32_t atlas_hip_grouped_attention_selected_sequence_v1(
         const uint32_t count = used - start < kAttentionRowsMax ? used - start : kAttentionRowsMax;
         const AttentionRows table = attention_table(rows, start, count);
         SelectedKeys lists = {};
+        uint64_t longest = 0;
         for (uint32_t r = 0; r < count; ++r) {
             const AtlasAttentionSelection& s = selections[start + r];
             lists.groups[r] = static_cast<const uint32_t*>(s.groups);
             lists.selected[r] = s.count * ratio;
             lists.tail_start[r] = s.tail_start;
+            const uint64_t length = lists.selected[r] + (rows[start + r].position + 1u - s.tail_start);
+            longest = length > longest ? length : longest;
         }
         const int32_t written =
             ATLAS_HIP_FLOW(write_sequence_keys, dim3(static_cast<uint32_t>(kv_heads), count), dim3(atlas_q4_threads),
                            0, nullptr, table, nk, kv_heads, head_dim, rotary_dim, epsilon, rope_base, dtype,
                            bf16_rounding);
         if (written != 0) return written;
-        const int32_t attended = ATLAS_HIP_FLOW(
-            attend_sequence_selected, dim3(static_cast<uint32_t>(heads), count), dim3(atlas_q4_threads), 0, nullptr,
-            table, lists, ratio, nq, nk, heads, kv_heads, head_dim, rotary_dim, epsilon, rope_base, scale, dtype,
-            bf16_rounding);
+        const int32_t attended =
+            shares_heads(table.keys[0], heads, kv_heads, head_dim, longest)
+                ? ATLAS_HIP_FLOW((attend_sequence_selected_heads<kHeadsPerBlock>),
+                                 dim3(static_cast<uint32_t>(heads / kHeadsPerBlock), count), dim3(atlas_q4_threads), 0,
+                                 nullptr, table, lists, ratio, nq, nk, heads, kv_heads, head_dim, rotary_dim, epsilon,
+                                 rope_base, scale, dtype, bf16_rounding)
+                : ATLAS_HIP_FLOW(attend_sequence_selected, dim3(static_cast<uint32_t>(heads), count),
+                                 dim3(atlas_q4_threads), 0, nullptr, table, lists, ratio, nq, nk, heads, kv_heads,
+                                 head_dim, rotary_dim, epsilon, rope_base, scale, dtype, bf16_rounding);
         if (attended != 0) return attended;
     }
     return 0;

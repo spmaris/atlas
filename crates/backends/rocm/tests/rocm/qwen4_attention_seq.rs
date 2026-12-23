@@ -1,18 +1,11 @@
+use super::qwen4_attention_heads::{Case, SHARED, Shape, attend};
 use super::qwen4_support::*;
 use atlas_backend::*;
-use atlas_backend_rocm::{RocmAllocation, RocmDeviceMemory};
+use atlas_backend_rocm::RocmDeviceMemory;
 use atlas_core::{ActivationPrecision, StoredDType};
 use atlas_testkit::ok;
 
-struct Shape {
-    heads: u64,
-    kv_heads: u64,
-    head_dim: u64,
-    rotary: u64,
-    base: f32,
-}
-
-fn pack(dtype: StoredDType, values: &[f32]) -> Vec<u8> {
+pub(super) fn pack(dtype: StoredDType, values: &[f32]) -> Vec<u8> {
     if dtype == StoredDType::F32 {
         f32_bytes(values)
     } else {
@@ -20,134 +13,20 @@ fn pack(dtype: StoredDType, values: &[f32]) -> Vec<u8> {
     }
 }
 
-fn same_bits(tag: &str, a: &[f32], b: &[f32]) {
+pub(super) fn same_bits(tag: &str, a: &[f32], b: &[f32]) {
     assert_eq!(a.len(), b.len(), "{tag}: length");
     for (i, (x, y)) in a.iter().zip(b).enumerate() {
         assert_eq!(x.to_bits(), y.to_bits(), "{tag}: element {i}: {x} vs {y}");
     }
 }
 
-type Input = (RocmAllocation, RocmAllocation, RocmAllocation);
-
-fn inputs_of(
-    (q, k, v): &Input,
-    query: u64,
-    row: u64,
-) -> GroupedAttentionInputs<'_, RocmAllocation> {
-    GroupedAttentionInputs {
-        gated_query: view(q, query),
-        key: view(k, row),
-        value: view(v, row),
-    }
-}
-
-/// Tokens `first..first + n` of one sequence over caches holding `first` earlier
-/// rows: per-token calls or one sequence call; returns every output, then both caches.
-fn attend(
-    b: &mut RocmDeviceMemory,
-    s: &Shape,
-    (first, n): (u64, u64),
-    (dtype, precision): (StoredDType, ActivationPrecision),
-    sequence: bool,
-) -> Vec<Vec<f32>> {
-    let (heads, kv, hd) = (s.heads, s.kv_heads, s.head_dim);
-    let max_context = first + n + 3;
-    let element = if dtype == StoredDType::F32 { 4 } else { 2 };
-    let g = ok(GroupedAttentionGeometry::new(
-        heads,
-        kv,
-        hd,
-        s.rotary,
-        1e-6,
-        s.base,
-        max_context,
-        precision,
-        dtype,
-    ));
-    let norm_q = upload(b, &pack(dtype, &lcg(1, hd as usize, 0.5)));
-    let norm_k = upload(b, &pack(dtype, &lcg(2, hd as usize, 0.5)));
-    let row = kv * hd;
-    let cache_bytes = max_context * row * 4;
-    let earlier = |seed: u64| {
-        let mut cache = lcg(seed, (first * row) as usize, 1.0);
-        cache.resize((max_context * row) as usize, 0.0);
-        f32_bytes(&cache)
-    };
-    let mut keys = upload(b, &earlier(7));
-    let mut values = upload(b, &earlier(8));
-    let mut inputs = Vec::new();
-    let mut outs = Vec::new();
-    for r in 0..n {
-        let position = first + r;
-        inputs.push((
-            upload(
-                b,
-                &f32_bytes(&lcg(100 + position, (heads * 2 * hd) as usize, 3.0)),
-            ),
-            upload(b, &f32_bytes(&lcg(200 + position, row as usize, 3.0))),
-            upload(b, &f32_bytes(&lcg(300 + position, row as usize, 3.0))),
-        ));
-        outs.push(zeros(b, heads * hd * 4));
-    }
-    let norms = GroupedAttentionNorms {
-        query: view(&norm_q, hd * element),
-        key: view(&norm_k, hd * element),
-    };
-    if sequence {
-        let mut rows: Vec<_> = inputs
-            .iter()
-            .zip(outs.iter_mut())
-            .map(|(x, out)| GroupedAttentionSequenceRow {
-                inputs: inputs_of(x, heads * 2 * hd * 4, row * 4),
-                output: view_mut(out, heads * hd * 4),
-            })
-            .collect();
-        ok(b.execute_grouped_attention_sequence(
-            &norms,
-            g,
-            first,
-            &mut rows,
-            GroupedAttentionCache {
-                keys: view_mut(&mut keys, cache_bytes),
-                values: view_mut(&mut values, cache_bytes),
-            },
-        ));
-    } else {
-        for (r, (x, out)) in inputs.iter().zip(outs.iter_mut()).enumerate() {
-            ok(b.execute_grouped_attention(
-                inputs_of(x, heads * 2 * hd * 4, row * 4),
-                norms.reborrow(),
-                g,
-                first + r as u64,
-                GroupedAttentionCache {
-                    keys: view_mut(&mut keys, cache_bytes),
-                    values: view_mut(&mut values, cache_bytes),
-                },
-                view_mut(out, heads * hd * 4),
-            ));
-        }
-    }
-    let mut result: Vec<_> = outs
-        .iter()
-        .map(|out| read_f32(b, out, (heads * hd) as usize))
-        .collect();
-    result.push(read_f32(b, &keys, (cache_bytes / 4) as usize));
-    result.push(read_f32(b, &values, (cache_bytes / 4) as usize));
-    result
-}
-
 #[test]
 #[ignore = "requires an accessible ROCm device and /dev/kfd"]
 fn rocm_grouped_attention_sequence_matches_one_token_calls() {
+    let _launches = sequence_launches();
     let mut gpu = open_gpu();
     let shapes = [
-        Shape {
-            heads: 16,
-            kv_heads: 2,
-            head_dim: 256,
-            rotary: 64,
-            base: 1e7,
-        },
+        SHARED,
         // Not a multiple of four: the plain, not the 16-byte, score loop.
         Shape {
             heads: 6,
@@ -163,8 +42,9 @@ fn rocm_grouped_attention_sequence_matches_one_token_calls() {
             for n in 2_u64..=4 {
                 for dtype in [StoredDType::F32, StoredDType::Bf16] {
                     for precision in [ActivationPrecision::Bf16, ActivationPrecision::F32] {
-                        let tokens = attend(&mut gpu, s, (first, n), (dtype, precision), false);
-                        let joined = attend(&mut gpu, s, (first, n), (dtype, precision), true);
+                        let case = Case::dense(first, n, (dtype, precision));
+                        let tokens = attend(&mut gpu, s, case, false);
+                        let joined = attend(&mut gpu, s, case, true);
                         for (index, (a, b)) in tokens.iter().zip(&joined).enumerate() {
                             let tag = format!(
                                 "seq {}x{} p{first} n{n} {dtype:?} {precision:?} #{index}",
@@ -434,6 +314,7 @@ fn chain(b: &mut RocmDeviceMemory, sequence: bool, calls: Calls) -> Vec<Vec<f32>
 #[ignore = "requires an accessible ROCm device and /dev/kfd"]
 fn rocm_attention_beside_the_indexer_append_matches_finished_calls() {
     let _count = early_gate_count();
+    let _launches = sequence_launches();
     const ATTEMPTS: usize = 8;
     let mut gpu = open_gpu();
     for sequence in [false, true] {

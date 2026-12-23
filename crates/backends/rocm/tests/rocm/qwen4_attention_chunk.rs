@@ -1,12 +1,14 @@
 //! The indexer scores and selected-group attention of a chunk of one sequence
 //! against the one-row calls, on ROCm and the CPU reference.
 
+use super::qwen4_attention_heads::launches;
 use super::qwen4_support::*;
 use atlas_backend::*;
 use atlas_core::{ActivationPrecision, StoredDType};
 use atlas_testkit::ok;
 
-const HEADS: u64 = 4;
+/// Two heads per kv head take one head per block, four share one.
+const HEADS: [u64; 2] = [4, 8];
 const KV: u64 = 2;
 const HD: u64 = 128;
 const RATIO: u64 = 4;
@@ -39,16 +41,17 @@ fn groups_of(position: u64) -> Vec<u32> {
 /// caches, from one call of each kind for all rows or one per row.
 fn run<B: Dev + GroupedAttentionExecutionBackend>(
     b: &mut B,
+    heads: u64,
     (first, n): (u64, u64),
     (dtype, precision): (StoredDType, ActivationPrecision),
     batched: bool,
 ) -> Vec<Vec<f32>> {
     let element = if dtype == StoredDType::F32 { 4 } else { 2 };
     let indexer = ok(Qwen4IndexerGeometry::new(
-        HEADS, HD, RATIO, 64, 1e-6, 1e7, GROUPS, precision, dtype,
+        heads, HD, RATIO, 64, 1e-6, 1e7, GROUPS, precision, dtype,
     ));
     let attention = ok(GroupedAttentionGeometry::new(
-        HEADS, KV, HD, 64, 1e-6, 1e7, CAPACITY, precision, dtype,
+        heads, KV, HD, 64, 1e-6, 1e7, CAPACITY, precision, dtype,
     ));
     let norm = upload(b, &pack(dtype, &lcg(1, HD as usize, 0.5)));
     let pooled = upload(b, &f32_bytes(&lcg(2, (GROUPS * HD) as usize, 1.0)));
@@ -57,10 +60,10 @@ fn run<B: Dev + GroupedAttentionExecutionBackend>(
     let inputs: Vec<_> = (0..n)
         .map(|r| {
             (
-                activation(100 + r, HEADS * 2 * HD),
+                activation(100 + r, heads * 2 * HD),
                 activation(200 + r, KV * HD),
                 activation(300 + r, KV * HD),
-                activation(400 + r, HEADS * HD),
+                activation(400 + r, heads * HD),
             )
         })
         .collect();
@@ -78,13 +81,13 @@ fn run<B: Dev + GroupedAttentionExecutionBackend>(
         .collect();
     let row_bytes = GROUPS * 4;
     let mut scores = upload(b, &f32_bytes(&vec![-1.0; (n * GROUPS) as usize]));
-    let mut outs: Vec<_> = (0..n).map(|_| zeros(b, HEADS * HD * 4)).collect();
+    let mut outs: Vec<_> = (0..n).map(|_| zeros(b, heads * HD * 4)).collect();
     let norm_view = view(&norm, HD * element);
     let norms = GroupedAttentionNorms {
         query: view(&norm, HD * element),
         key: view(&norm, HD * element),
     };
-    let queries: Vec<_> = inputs.iter().map(|i| view(&i.3, HEADS * HD * 4)).collect();
+    let queries: Vec<_> = inputs.iter().map(|i| view(&i.3, heads * HD * 4)).collect();
     let selections: Vec<_> = lists
         .iter()
         .map(|(groups, count, tail_start)| GroupedAttentionSelection {
@@ -99,11 +102,11 @@ fn run<B: Dev + GroupedAttentionExecutionBackend>(
         .zip(outs.iter_mut())
         .map(|(i, out)| GroupedAttentionSequenceRow {
             inputs: GroupedAttentionInputs {
-                gated_query: view(&i.0, HEADS * 2 * HD * 4),
+                gated_query: view(&i.0, heads * 2 * HD * 4),
                 key: view(&i.1, KV * HD * 4),
                 value: view(&i.2, KV * HD * 4),
             },
-            output: view_mut(out, HEADS * HD * 4),
+            output: view_mut(out, heads * HD * 4),
         })
         .collect();
     let cache = GroupedAttentionCache {
@@ -162,7 +165,7 @@ fn run<B: Dev + GroupedAttentionExecutionBackend>(
     let mut results = vec![read_f32(b, &scores, (n * GROUPS) as usize)];
     results.extend(
         outs.iter()
-            .map(|out| read_f32(b, out, (HEADS * HD) as usize)),
+            .map(|out| read_f32(b, out, (heads * HD) as usize)),
     );
     results.push(read_f32(b, &keys, (cache_bytes / 4) as usize));
     results.push(read_f32(b, &values, (cache_bytes / 4) as usize));
@@ -172,29 +175,35 @@ fn run<B: Dev + GroupedAttentionExecutionBackend>(
 #[test]
 #[ignore = "requires an accessible ROCm device and /dev/kfd"]
 fn rocm_chunk_scores_and_selected_attention_match_one_row_calls() {
+    let _launches = sequence_launches();
     let mut gpu = open_gpu();
     let mut cpu = open_cpu();
     // Below the budget of 4 groups, crossing it mid-chunk, above it with a group
     // completing mid-chunk, and more rows than one launch table holds.
     for (first, n) in [(5_u64, 6_u64), (15, 8), (25, 6), (14, 18)] {
-        for dtype in [StoredDType::F32, StoredDType::Bf16] {
-            for precision in [ActivationPrecision::Bf16, ActivationPrecision::F32] {
-                let tag = format!("chunk p{first} n{n} {dtype:?} {precision:?}");
-                let one = run(&mut gpu, (first, n), (dtype, precision), false);
-                let joined = run(&mut gpu, (first, n), (dtype, precision), true);
-                let host = run(&mut cpu, (first, n), (dtype, precision), true);
-                let single = run(&mut cpu, (first, n), (dtype, precision), false);
-                for (index, ((a, b), (c, d))) in one
-                    .iter()
-                    .zip(&joined)
-                    .zip(host.iter().zip(&single))
-                    .enumerate()
-                {
-                    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-                    assert!(bits(a) == bits(b), "{tag} #{index}: ROCm batched differs");
-                    assert!(bits(c) == bits(d), "{tag} #{index}: CPU batched differs");
-                    let close = diff(&format!("{tag} #{index}"), b, c);
-                    assert!(close.max_abs <= 1e-3, "{tag} #{index}");
+        for heads in HEADS {
+            for dtype in [StoredDType::F32, StoredDType::Bf16] {
+                for precision in [ActivationPrecision::Bf16, ActivationPrecision::F32] {
+                    let tag = format!("chunk h{heads} p{first} n{n} {dtype:?} {precision:?}");
+                    let one = run(&mut gpu, heads, (first, n), (dtype, precision), false);
+                    let (joined, shared) = launches("attend_sequence_selected_heads", || {
+                        run(&mut gpu, heads, (first, n), (dtype, precision), true)
+                    });
+                    assert_eq!(shared > 0, heads == 8, "{tag}: shared launches {shared}");
+                    let host = run(&mut cpu, heads, (first, n), (dtype, precision), true);
+                    let single = run(&mut cpu, heads, (first, n), (dtype, precision), false);
+                    for (index, ((a, b), (c, d))) in one
+                        .iter()
+                        .zip(&joined)
+                        .zip(host.iter().zip(&single))
+                        .enumerate()
+                    {
+                        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                        assert!(bits(a) == bits(b), "{tag} #{index}: ROCm batched differs");
+                        assert!(bits(c) == bits(d), "{tag} #{index}: CPU batched differs");
+                        let close = diff(&format!("{tag} #{index}"), b, c);
+                        assert!(close.max_abs <= 1e-3, "{tag} #{index}");
+                    }
                 }
             }
         }
