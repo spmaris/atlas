@@ -74,6 +74,7 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_qwen4_attention.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_head.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_attention_heads.inc".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_attention_split.inc".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_indexer.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_ngram.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_ngram_chunk.inc".to_owned(),

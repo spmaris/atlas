@@ -6,6 +6,9 @@ use atlas_backend::implementer::qwen4::{
 mod chunk;
 mod indexer;
 mod rows;
+mod split;
+
+pub(in crate::hip::memory) use split::SplitAttentionScratch;
 
 type GroupList = (*const c_void, u64, u64, u64, u64);
 
@@ -208,6 +211,36 @@ impl RocmDeviceMemory {
         match bind_device(self.ordinal) {
             Ok(()) => {}
             Err(e) => return Err(e),
+        }
+        let row = [rows::AttentionRowArgument {
+            gated_query: rows::at(activations.0, inputs.gated_query.offset()),
+            key: rows::at(activations.1, inputs.key.offset()),
+            value: rows::at(activations.2, inputs.value.offset()),
+            keys: rows::at_mut(targets.0, keys_offset),
+            values: rows::at_mut(targets.1, values_offset),
+            output: rows::at_mut(targets.2, output_offset),
+            position,
+        }];
+        let selection = list.map(|(groups, offset, count, ratio, tail_start)| {
+            (
+                [chunk::SelectionArgument {
+                    groups: rows::at(groups, offset),
+                    count,
+                    tail_start,
+                }],
+                ratio,
+            )
+        });
+        let selections = selection.as_ref().map(|(s, ratio)| (s.as_slice(), *ratio));
+        if self
+            .split_attention_serves(&g, &row, selections)
+            .contains(&true)
+        {
+            let norms = split::NormPointers {
+                query: (query_norm, norms.query.offset()),
+                key: (key_norm, norms.key.offset()),
+            };
+            return self.split_attention(norms, &g, &row, selections, split::RowRelation::Separate);
         }
         let scale = (g.head_dim() as f64).powf(-0.5) as f32;
         let dtype = if g.weight_dtype() == StoredDType::F32 {

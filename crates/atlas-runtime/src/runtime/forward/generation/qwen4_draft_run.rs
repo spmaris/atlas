@@ -285,7 +285,9 @@ impl<B: ModelBackend> Runtime<B> {
                     .ok_or((position, RuntimeError::ForwardContract))?;
                 let rows = hidden.into_iter().zip(next.iter().copied()).collect();
                 let flags = turn.committed();
-                draft = self.qwen4_draft_head(turn, rows, flags)?;
+                // The head reads the prompt here, so its sums are a prompt read's.
+                draft =
+                    self.with_ordered_sums(|runtime| runtime.qwen4_draft_head(turn, rows, flags))?;
             }
             if taken < rows.len() {
                 return Ok((

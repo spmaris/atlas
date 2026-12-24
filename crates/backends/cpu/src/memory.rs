@@ -100,6 +100,7 @@ pub struct ReferenceDeviceMemory {
     execute_linear_calls: u64,
     summation: Summation,
     linear_arithmetic: LinearArithmetic,
+    attention_sums: atlas_core::AttentionSums,
 }
 
 impl ReferenceDeviceMemory {
@@ -141,6 +142,7 @@ impl ReferenceDeviceMemory {
             execute_linear_calls: 0,
             summation: Summation::Sequential,
             linear_arithmetic: LinearArithmetic::Precise,
+            attention_sums: atlas_core::AttentionSums::Ordered,
         }
     }
 

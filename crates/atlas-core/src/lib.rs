@@ -50,8 +50,9 @@ pub use member::{MemberError, MemberView};
 pub use ngram_embedding::{NgramEmbeddingPlan, NgramPlanError};
 pub use normalization::{NormalizationPlan, NormalizationPlanError, RmsNormalizationPlan};
 pub use numerics::{
-    ActivationPrecision, DynamicBlockFp8Ue8m0Policy, LinearArithmetic, NumericsPolicyError,
-    OutputRounding, QuantizedInputPolicy, SUMMATION_GROUP, SUMMATION_LANES, Summation,
+    ActivationPrecision, AttentionSums, DynamicBlockFp8Ue8m0Policy, LinearArithmetic,
+    NumericsPolicyError, OutputRounding, QuantizedInputPolicy, SUMMATION_GROUP, SUMMATION_LANES,
+    Summation,
 };
 pub use plan::{
     ModelPlan, Operation, OperationKind, PlanExclusion, PlanExclusionReason, RoutedWeightGroups,

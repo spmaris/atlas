@@ -23,6 +23,16 @@ pub enum LinearArithmetic {
     Fast,
 }
 
+/// Whether grouped attention sums over the keys in one ordered chain. `Ordered` is
+/// bit-equal to the CPU reference; `Split` may sum parts of a token's context apart
+/// and join them, a split that follows from the token's own key count alone.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AttentionSums {
+    #[default]
+    Ordered,
+    Split,
+}
+
 /// Precision every intermediate activation is rounded to between operations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ActivationPrecision {

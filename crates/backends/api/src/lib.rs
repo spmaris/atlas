@@ -5,6 +5,7 @@
 
 mod async_readback;
 mod attention;
+mod attention_sums;
 mod backend;
 mod block_scaled_e2m1;
 mod block_scaled_fp8;
@@ -54,6 +55,7 @@ pub mod implementer;
 
 pub use async_readback::{AsyncF32ReadbackBackend, AsyncReadbackOperation};
 pub use attention::SingleTokenAttentionExecutionBackend;
+pub use attention_sums::AttentionSumsBackend;
 pub use backend::DeviceDiscovery;
 pub use block_scaled_e2m1::{BlockScaledE2m1LinearBackend, E2M1_BLOCK, E2M1_LANES};
 pub use block_scaled_fp8::{BlockScaledFp8Geometry, BlockScaledFp8LinearBackend};

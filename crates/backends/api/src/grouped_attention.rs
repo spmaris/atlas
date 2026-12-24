@@ -200,7 +200,9 @@ impl<A: DeviceAllocation> GroupedAttentionNorms<'_, A> {
 /// the output projection: per-head query/key norms, partial rotate-half RoPE at
 /// `position`, cache append, causal softmax attention over positions
 /// `0..=position` and the sigmoid output gate.
-pub trait GroupedAttentionExecutionBackend: DeviceMemoryBackend {
+pub trait GroupedAttentionExecutionBackend:
+    crate::AttentionSumsBackend + DeviceMemoryBackend
+{
     /// Writes key and value of `position` into the cache (rows `0..position`
     /// must already hold the earlier tokens) and `[heads * head_dim]` gated
     /// attention output, the input of the output projection.

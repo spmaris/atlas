@@ -1,16 +1,17 @@
 //! The indexer scores and selected-group attention of a chunk of one sequence.
 
 use super::rows::{AttentionRowArgument, at, at_mut, count};
+use super::split::{NormPointers, RowRelation, runs};
 use super::*;
 use atlas_backend::GroupedAttentionSequenceRow;
 use atlas_backend::implementer::qwen4::{sequence_position, sequence_scores_row};
 
 /// One row's group list, the pointer advanced by its view offset.
 #[repr(C)]
-struct SelectionArgument {
-    groups: *const c_void,
-    count: u64,
-    tail_start: u64,
+pub(super) struct SelectionArgument {
+    pub(super) groups: *const c_void,
+    pub(super) count: u64,
+    pub(super) tail_start: u64,
 }
 
 // Native contract as in `super::rows`.
@@ -120,7 +121,6 @@ pub(super) fn selected_sequence(
     selections: &[GroupedAttentionSelection<'_, RocmAllocation>],
     mut cache: GroupedAttentionCache<'_, RocmAllocation>,
 ) -> Result<(), BackendError> {
-    let used = count(rows.len(), NumericalPrimitive::GroupedAttention)?;
     let ratio = match selections.first() {
         Some(s) if selections.len() == rows.len() => s.ratio,
         _ => {
@@ -174,6 +174,32 @@ pub(super) fn selected_sequence(
     }
     let (query_norm, key_norm) = (source(&norms.query)?, source(&norms.key)?);
     bind_device(memory.ordinal)?;
+    let pointers = NormPointers {
+        query: (query_norm, norms.query.offset()),
+        key: (key_norm, norms.key.offset()),
+    };
+    let served = memory.split_attention_serves(&g, &table, Some((&lists, ratio)));
+    for (range, serves) in runs(&served) {
+        let (part, chosen) = (&table[range.clone()], &lists[range]);
+        if serves {
+            let chosen = Some((chosen, ratio));
+            memory.split_attention(pointers, &g, part, chosen, RowRelation::Sequence)?;
+        } else {
+            exact_selected_sequence(pointers, &g, part, chosen, ratio)?;
+        }
+    }
+    Ok(())
+}
+
+/// The exact kernel over consecutive rows that `selected_sequence` validated.
+fn exact_selected_sequence(
+    norms: NormPointers,
+    g: &GroupedAttentionGeometry,
+    table: &[AttentionRowArgument],
+    lists: &[SelectionArgument],
+    ratio: u64,
+) -> Result<(), BackendError> {
+    let used = count(table.len(), NumericalPrimitive::GroupedAttention)?;
     let dtype = if g.weight_dtype() == StoredDType::F32 {
         1
     } else {
@@ -189,10 +215,10 @@ pub(super) fn selected_sequence(
             lists.as_ptr(),
             used,
             ratio,
-            query_norm,
-            norms.query.offset(),
-            key_norm,
-            norms.key.offset(),
+            norms.query.0,
+            norms.query.1,
+            norms.key.0,
+            norms.key.1,
             g.heads(),
             g.kv_heads(),
             g.head_dim(),

@@ -41,7 +41,7 @@ pub(super) fn runtime(root: &std::path::Path, summation: Summation) -> Runtime<R
     let device = device();
     let sizing = cli_sizing(&plan, &device);
     // The single-sequence sizing holds one state; the other three come from the weights.
-    let streams = 512 << 20;
+    let streams = 1024 << 20;
     let capacity = ok(RuntimeDeviceCapacity::new(
         DeviceStoreCapacity::new(sizing.device_weights - streams),
         ActivationStoreCapacity::new(sizing.activation),

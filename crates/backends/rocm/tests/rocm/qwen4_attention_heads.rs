@@ -54,6 +54,18 @@ impl Case {
             offset: 0,
         }
     }
+
+    pub(super) fn limited(
+        first: u64,
+        n: u64,
+        formats: (StoredDType, ActivationPrecision),
+        groups: u64,
+    ) -> Self {
+        Self {
+            groups: Some(groups),
+            ..Self::dense(first, n, formats)
+        }
+    }
 }
 
 /// The result of `calls` and how many launches it made of the kernel `name`.

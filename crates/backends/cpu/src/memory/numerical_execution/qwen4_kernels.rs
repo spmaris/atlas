@@ -2,6 +2,7 @@ use super::*;
 use crate::qwen4::{Matrix, Rounding, Weights};
 
 mod attention;
+mod attention_sums;
 mod block_scaled_e2m1;
 mod elementwise;
 mod gated_delta_net;

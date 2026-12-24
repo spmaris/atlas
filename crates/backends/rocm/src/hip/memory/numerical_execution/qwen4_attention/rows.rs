@@ -1,3 +1,4 @@
+use super::split::{NormPointers, RowRelation, runs};
 use super::*;
 use atlas_backend::implementer::qwen4::{
     sequence_position, validate_grouped_attention, validate_indexer_append,
@@ -6,6 +7,7 @@ use atlas_backend::{GroupedAttentionRow, GroupedAttentionSequenceRow, Qwen4Index
 
 /// One token of one sequence: device pointers already advanced by their view offsets.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub(super) struct AttentionRowArgument {
     pub(super) gated_query: *const c_void,
     pub(super) key: *const c_void,
@@ -118,7 +120,6 @@ pub(super) fn attention_rows(
     g: GroupedAttentionGeometry,
     rows: &mut [GroupedAttentionRow<'_, RocmAllocation>],
 ) -> Result<(), BackendError> {
-    let used = count(rows.len(), NumericalPrimitive::GroupedAttention)?;
     let mut table = Vec::with_capacity(rows.len());
     for row in rows.iter_mut() {
         validate_grouped_attention(
@@ -150,6 +151,36 @@ pub(super) fn attention_rows(
     }
     let (query_norm, key_norm) = (source(&norms.query)?, source(&norms.key)?);
     bind_device(memory.ordinal)?;
+    let pointers = NormPointers {
+        query: (query_norm, norms.query.offset()),
+        key: (key_norm, norms.key.offset()),
+    };
+    let served = memory.split_attention_serves(&g, &table, None);
+    let mut split = Vec::new();
+    let mut exact = Vec::with_capacity(table.len());
+    for (row, serves) in table.into_iter().zip(served) {
+        if serves {
+            split.push(row);
+        } else {
+            exact.push(row);
+        }
+    }
+    if !exact.is_empty() {
+        exact_rows(pointers, &g, &exact)?;
+    }
+    if !split.is_empty() {
+        memory.split_attention(pointers, &g, &split, None, RowRelation::Separate)?;
+    }
+    Ok(())
+}
+
+/// The exact kernel over rows that `attention_rows` validated.
+fn exact_rows(
+    norms: NormPointers,
+    g: &GroupedAttentionGeometry,
+    table: &[AttentionRowArgument],
+) -> Result<(), BackendError> {
+    let used = count(table.len(), NumericalPrimitive::GroupedAttention)?;
     let dtype = if g.weight_dtype() == StoredDType::F32 {
         1
     } else {
@@ -162,10 +193,10 @@ pub(super) fn attention_rows(
         atlas_hip_grouped_attention_rows_v1(
             table.as_ptr(),
             used,
-            query_norm,
-            norms.query.offset(),
-            key_norm,
-            norms.key.offset(),
+            norms.query.0,
+            norms.query.1,
+            norms.key.0,
+            norms.key.1,
             g.heads(),
             g.kv_heads(),
             g.head_dim(),
@@ -242,7 +273,6 @@ pub(super) fn attention_sequence(
     rows: &mut [GroupedAttentionSequenceRow<'_, RocmAllocation>],
     mut cache: GroupedAttentionCache<'_, RocmAllocation>,
 ) -> Result<(), BackendError> {
-    let used = count(rows.len(), NumericalPrimitive::GroupedAttention)?;
     let offsets = (cache.keys.offset(), cache.values.offset());
     let keys = at_mut(destination(&mut cache.keys)?, offsets.0);
     let values = at_mut(destination(&mut cache.values)?, offsets.1);
@@ -274,6 +304,29 @@ pub(super) fn attention_sequence(
     }
     let (query_norm, key_norm) = (source(&norms.query)?, source(&norms.key)?);
     bind_device(memory.ordinal)?;
+    let pointers = NormPointers {
+        query: (query_norm, norms.query.offset()),
+        key: (key_norm, norms.key.offset()),
+    };
+    // Tokens before the cut wrote their cache rows when the rest starts, as in one launch.
+    for (range, serves) in runs(&memory.split_attention_serves(&g, &table, None)) {
+        let part = &table[range];
+        if serves {
+            memory.split_attention(pointers, &g, part, None, RowRelation::Sequence)?;
+        } else {
+            exact_sequence(pointers, &g, part)?;
+        }
+    }
+    Ok(())
+}
+
+/// The exact kernel over consecutive rows that `attention_sequence` validated.
+fn exact_sequence(
+    norms: NormPointers,
+    g: &GroupedAttentionGeometry,
+    table: &[AttentionRowArgument],
+) -> Result<(), BackendError> {
+    let used = count(table.len(), NumericalPrimitive::GroupedAttention)?;
     let dtype = if g.weight_dtype() == StoredDType::F32 {
         1
     } else {
@@ -287,10 +340,10 @@ pub(super) fn attention_sequence(
         atlas_hip_grouped_attention_sequence_v1(
             table.as_ptr(),
             used,
-            query_norm,
-            norms.query.offset(),
-            key_norm,
-            norms.key.offset(),
+            norms.query.0,
+            norms.query.1,
+            norms.key.0,
+            norms.key.1,
             g.heads(),
             g.kv_heads(),
             g.head_dim(),

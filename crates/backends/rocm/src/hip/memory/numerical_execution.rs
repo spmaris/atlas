@@ -28,6 +28,7 @@ use crate::hip::ffi;
 use atlas_backend::{
     NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive, RotaryParameters,
 };
+pub(in crate::hip::memory) use qwen4_attention::SplitAttentionScratch;
 use summation::parallel_flag;
 fn status(primitive: Primitive, operation: Stage, value: i32) -> Result<(), BackendError> {
     if value == 0 {

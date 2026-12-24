@@ -2,6 +2,9 @@
 #include "atlas_qwen4_common.h"
 #include "atlas_qwen4_head.h"
 
+#include <cstring>
+#include <vector>
+
 #pragma clang fp contract(off)
 
 namespace {
@@ -327,15 +330,12 @@ struct SelectedKeys {
 // The key half of `attend_body` for tokens of one sequence, and it must stay exactly that: block (kh, y) norms and
 // rotates token y's key of kv head kh with the same arithmetic in the same order and writes it, with the value, to
 // cache row `position[y]`. Each cache element is the float `attend_body` keeps in LDS, so later reads score alike.
-__global__ void write_sequence_keys(FlowGate gate, AttentionRows rows, const unsigned char* norm_key,
+__device__ inline void sequence_key(const AttentionRows& rows, uint32_t r, uint64_t kh, const unsigned char* norm_key,
                                     uint64_t kv_heads, uint64_t head_dim, uint64_t rotary, float epsilon, float base,
                                     uint32_t dtype, uint32_t bf16) {
     __shared__ alignas(16) float k[kMaxHeadDim];
     __shared__ float inverse_k;
-    atlas_flow_wait(gate);
     const uint32_t t = threadIdx.x;
-    const uint32_t r = blockIdx.y;
-    const uint64_t kh = blockIdx.x;
     if (t < head_dim) k[t] = rows.key[r][kh * head_dim + t];
     __syncthreads();
     if (t == 0u) inverse_k = norm_inverse(k, head_dim, epsilon);
@@ -360,6 +360,13 @@ __global__ void write_sequence_keys(FlowGate gate, AttentionRows rows, const uns
         rows.keys[r][at] = k[t];
         rows.values[r][at] = rows.value[r][kh * head_dim + t];
     }
+}
+
+__global__ void write_sequence_keys(FlowGate gate, AttentionRows rows, const unsigned char* norm_key,
+                                    uint64_t kv_heads, uint64_t head_dim, uint64_t rotary, float epsilon, float base,
+                                    uint32_t dtype, uint32_t bf16) {
+    atlas_flow_wait(gate);
+    sequence_key(rows, blockIdx.y, blockIdx.x, norm_key, kv_heads, head_dim, rotary, epsilon, base, dtype, bf16);
     atlas_flow_done(gate);
 }
 
@@ -379,6 +386,7 @@ __global__ void attend_sequence(FlowGate gate, AttentionRows rows, const unsigne
 }
 
 #include "atlas_qwen4_attention_heads.inc"
+#include "atlas_qwen4_attention_split.inc"
 
 int32_t grouped_attention(const void* gated_query, uint64_t gated_query_offset, const void* key,
                           uint64_t key_offset, const void* value, uint64_t value_offset, const void* norm_query,
@@ -659,6 +667,93 @@ extern "C" int32_t atlas_hip_grouped_attention_selected_sequence_v1(
                                  dim3(atlas_q4_threads), 0, nullptr, table, lists, ratio, nq, nk, heads, kv_heads,
                                  head_dim, rotary_dim, epsilon, rope_base, scale, dtype, bf16_rounding);
         if (attended != 0) return attended;
+    }
+    return 0;
+}
+
+// Whether the split kernels serve a token attending `length` keys: a property of the token and the model's shape only.
+extern "C" uint32_t atlas_hip_split_attention_serves_v1(uint64_t length, uint64_t heads, uint64_t kv_heads,
+                                                        uint64_t head_dim, uint64_t rotary_dim, uint32_t bf16_rounding,
+                                                        const void* keys) {
+    return split_serves(length, heads, kv_heads, head_dim, rotary_dim, bf16_rounding, keys) ? 1u : 0u;
+}
+
+// Tokens that `atlas_hip_split_attention_serves_v1` accepts, in fast arithmetic. `sequence` says they are consecutive
+// tokens of one cache, whose rows are then all written first; otherwise each row has caches of its own. `selections`
+// is null without the indexer limit. `scratch` is device memory only these launches use; each waits for all earlier
+// ones, so every pass may reuse it.
+extern "C" int32_t atlas_hip_split_attention_v1(
+    const AtlasAttentionRow* rows, const AtlasAttentionSelection* selections, uint32_t used, uint32_t sequence,
+    uint64_t ratio, const void* norm_query, uint64_t norm_query_offset, const void* norm_key,
+    uint64_t norm_key_offset, uint64_t heads, uint64_t kv_heads, uint64_t head_dim, uint64_t rotary_dim,
+    float epsilon, float rope_base, float scale, uint64_t max_context, uint32_t dtype, uint32_t bf16_rounding,
+    void* scratch, uint64_t scratch_bytes) {
+    if (!attention_rows_valid(rows, used, norm_query, norm_query_offset, norm_key, norm_key_offset, heads, kv_heads,
+                              head_dim, rotary_dim, epsilon, rope_base, scale, max_context, dtype, bf16_rounding) ||
+        scratch == nullptr || scratch_bytes < kSplitScratchBytes || sequence > 1u ||
+        (selections != nullptr && ratio == 0u)) {
+        return atlas_q4_invalid();
+    }
+    const auto length_of = [&](uint32_t n) {
+        const uint64_t end = rows[n].position + 1u;
+        return selections == nullptr ? end : selections[n].count * ratio + (end - selections[n].tail_start);
+    };
+    for (uint32_t n = 0; n < used; ++n) {
+        if (selections != nullptr) {
+            const AtlasAttentionSelection& s = selections[n];
+            if (s.groups == nullptr || s.count == 0u || s.count > UINT64_MAX / ratio || s.tail_start % ratio != 0u ||
+                s.count * ratio > s.tail_start || s.tail_start > rows[n].position + 1u) {
+                return atlas_q4_invalid();
+            }
+        }
+        if (!split_serves(length_of(n), heads, kv_heads, head_dim, rotary_dim, bf16_rounding, rows[n].keys) ||
+            (sequence != 0u && (rows[n].keys != rows[0].keys || rows[n].values != rows[0].values ||
+                                rows[n].position != rows[0].position + n))) {
+            return atlas_q4_invalid();
+        }
+    }
+    const unsigned char* nq = static_cast<const unsigned char*>(norm_query) + norm_query_offset;
+    const unsigned char* nk = static_cast<const unsigned char*>(norm_key) + norm_key_offset;
+    const uint32_t kv = static_cast<uint32_t>(kv_heads);
+    float* records = static_cast<float*>(scratch);
+    for (uint32_t start = 0; start < used; start += kAttentionRowsMax) {
+        const uint32_t count = used - start < kAttentionRowsMax ? used - start : kAttentionRowsMax;
+        SplitRows a = {};
+        a.rows = attention_table(rows, start, count);
+        uint32_t columns = 0;
+        for (uint32_t r = 0; r < count; ++r) {
+            const uint64_t length = length_of(start + r);
+            a.length[r] = static_cast<uint32_t>(length);
+            a.parts[r] = split_parts(length);
+            columns = a.parts[r] > columns ? a.parts[r] : columns;
+            if (selections != nullptr) {
+                const AtlasAttentionSelection& s = selections[start + r];
+                a.lists.groups[r] = static_cast<const uint32_t*>(s.groups);
+                a.lists.selected[r] = s.count * ratio;
+                a.lists.tail_start[r] = s.tail_start;
+            }
+            const SplitAngles& angles = split_angles(rows[start + r].position, rope_base);
+            std::memcpy(a.cosine[r], angles.cosine, sizeof angles.cosine);
+            std::memcpy(a.sine[r], angles.sine, sizeof angles.sine);
+        }
+        if (sequence != 0u) {
+            const int32_t written =
+                ATLAS_HIP_FLOW(write_sequence_keys, dim3(kv, count), dim3(atlas_q4_threads), 0, nullptr, a.rows, nk,
+                               kv_heads, head_dim, rotary_dim, epsilon, rope_base, dtype, bf16_rounding);
+            if (written != 0) return written;
+        }
+        const uint32_t writes = 1u - sequence;
+        const dim3 grid(kv, columns + writes, count);
+        const int32_t summed =
+            selections != nullptr
+                ? ATLAS_HIP_FLOW(split_attention<true>, grid, dim3(atlas_q4_threads), 0, nullptr, a, columns, writes,
+                                 nq, nk, kv_heads, ratio, epsilon, rope_base, scale, dtype, records)
+                : ATLAS_HIP_FLOW(split_attention<false>, grid, dim3(atlas_q4_threads), 0, nullptr, a, columns, writes,
+                                 nq, nk, kv_heads, ratio, epsilon, rope_base, scale, dtype, records);
+        if (summed != 0) return summed;
+        const int32_t joined = ATLAS_HIP_FLOW(split_attention_join, dim3(static_cast<uint32_t>(heads), count),
+                                              dim3(atlas_q4_threads), 0, nullptr, a, records);
+        if (joined != 0) return joined;
     }
     return 0;
 }

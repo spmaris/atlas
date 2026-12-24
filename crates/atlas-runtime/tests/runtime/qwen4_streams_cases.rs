@@ -2,7 +2,7 @@
 //! of a batch equals the same sequence decoded alone, logits bit for bit.
 
 use atlas_backend::ModelBackend;
-use atlas_core::{LinearArithmetic, TokenId, TokenPosition};
+use atlas_core::{AttentionSums, LinearArithmetic, TokenId, TokenPosition};
 use atlas_runtime::{GenerationError, PROMPT_CHUNK_ROWS, Runtime, RuntimeError, StreamToken};
 use atlas_testkit::ok;
 
@@ -313,6 +313,9 @@ pub fn check_precise_after_prompt<B: ModelBackend>(rt: &mut Runtime<B>) {
         let backend = rt.device_memory().linear_arithmetic();
         assert_eq!(backend, LinearArithmetic::Precise, "after {after}");
         assert_eq!(rt.linear_arithmetic(), LinearArithmetic::Fast);
+        // Decode steps split their attention sums.
+        let sums = rt.device_memory().attention_sums();
+        assert_eq!(sums, AttentionSums::Split, "after {after}");
     };
     precise(rt, "the request");
     let tokens = prompt(3, 21);

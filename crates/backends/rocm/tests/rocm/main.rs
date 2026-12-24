@@ -48,5 +48,6 @@ mod qwen4_ngram_rows;
 mod qwen4_parallel;
 mod qwen4_route;
 mod qwen4_rows;
+mod qwen4_split_attention;
 mod qwen4_support;
 mod routing;
