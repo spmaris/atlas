@@ -496,3 +496,38 @@ fn manifest_still_rejects_a_dotdot_name_that_points_at_a_symlink() {
         Err(CheckpointError::ShardPathEscape { .. })
     ));
 }
+
+#[test]
+fn a_missing_shard_is_accepted_only_when_all_its_tensors_may_be_absent() {
+    let directory = require_ok(tempfile::tempdir());
+    let shard = directory.path().join("b.safetensors");
+    write_safetensors(&shard, &[("text.weight", "U8", &[1_u64], &[7])]);
+    let manifest = directory.path().join("model.safetensors.index.json");
+    require_ok(fs::write(
+        &manifest,
+        r#"{"weight_map":{
+            "image.a":"a.safetensors","image.b":"a.safetensors","text.weight":"b.safetensors"
+        }}"#,
+    ));
+    let source = || CheckpointSource::Manifest(manifest.clone());
+
+    let index = require_ok(CheckpointIndex::open_with_absent(source(), |name| {
+        name.starts_with("image.")
+    }));
+    assert!(index.absent_tensors().eq(["image.a", "image.b"]));
+    assert_eq!(index.shards().len(), 1);
+    assert_eq!(index.tensors().len(), 1);
+    let payload = require_ok(index.read_tensor_payload_exact("text.weight", 1));
+    assert_eq!(payload.bytes(), &[7]);
+
+    for refused in [
+        CheckpointIndex::open(source()),
+        CheckpointIndex::open_with_absent(source(), |name| name == "image.a"),
+    ] {
+        assert!(matches!(refused, Err(CheckpointError::Io { .. })));
+    }
+
+    // A shard that is present is read whatever the predicate says.
+    let complete = require_ok(CheckpointIndex::open_with_absent(source(), |_| true));
+    assert!(complete.tensor_by_name("text.weight").is_some());
+}

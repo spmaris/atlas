@@ -5,6 +5,7 @@ members = [
     "crates/atlas-checkpoint",
     "crates/models/api",
     "crates/models/deepseek-v4",
+    "crates/models/deepseek-v41",
     "crates/models/qwen4",
     "crates/models/synthetic",
     "crates/models/registry",

@@ -8,6 +8,8 @@
 
 pub mod backend;
 pub mod deepseek_adapter_fixture;
+pub mod deepseek_v41_fixture;
+pub mod deepseek_v41_tiny_fixture;
 pub mod forward_fixture;
 pub mod hc_fixture;
 pub mod latent_fixture;

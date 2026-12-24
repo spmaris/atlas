@@ -1,10 +1,9 @@
-use crate::{AttentionPlanError, IndexerGeometry};
+use crate::{
+    AttentionPlanError, CompressedSource, CompressorPooling, Fp8BlockEdge, IndexerGeometry,
+    SelectionSource,
+};
 
 mod group;
-
-/// Edge length of the FP8 scale block; a grouped output projection's rank must
-/// be a multiple of it so each group owns whole scale rows.
-const SCALE_BLOCK: u64 = 128;
 
 fn positive_finite(value: f64) -> bool {
     value.is_finite() && value > 0.
@@ -89,6 +88,7 @@ impl RopePlan {
 pub struct CompressorGeometry {
     head_dim: u64,
     coefficient: u32,
+    pooling: CompressorPooling,
 }
 
 impl CompressorGeometry {
@@ -102,7 +102,17 @@ impl CompressorGeometry {
         Ok(Self {
             head_dim,
             coefficient,
+            pooling: CompressorPooling::BiasedGate,
         })
+    }
+    #[must_use]
+    pub const fn with_pooling(mut self, pooling: CompressorPooling) -> Self {
+        self.pooling = pooling;
+        self
+    }
+    #[must_use]
+    pub const fn pooling(self) -> CompressorPooling {
+        self.pooling
     }
     #[must_use]
     pub const fn head_dim(self) -> u64 {
@@ -122,6 +132,12 @@ pub enum AttentionCompression {
         compressor: CompressorGeometry,
         indexer: Option<IndexerGeometry>,
     },
+    /// Compressed rows and their selection may each come from an earlier layer.
+    Shared {
+        ratio: u32,
+        compressed: CompressedSource,
+        selection: SelectionSource,
+    },
 }
 
 impl AttentionCompression {
@@ -130,7 +146,12 @@ impl AttentionCompression {
         compressor: CompressorGeometry,
         indexer: Option<IndexerGeometry>,
     ) -> Result<Self, AttentionPlanError> {
-        if ratio < 2 {
+        let biased =
+            |compressor: CompressorGeometry| compressor.pooling == CompressorPooling::BiasedGate;
+        if ratio < 2
+            || !biased(compressor)
+            || !indexer.is_none_or(|indexer| biased(indexer.compressor()))
+        {
             return Err(AttentionPlanError::CompressionGeometry);
         }
         Ok(Self::Compressed {
@@ -154,9 +175,13 @@ pub struct LatentSinkAttentionPlan {
     window: u64,
     rope: RopePlan,
     compression: AttentionCompression,
+    block_edge: Fp8BlockEdge,
+    normalizes_query_heads: bool,
 }
 
 impl LatentSinkAttentionPlan {
+    /// A plan whose FP8 matrices are scaled in blocks of 128 and whose query
+    /// heads are RMS-normalized after the query-up projection.
     #[allow(
         clippy::too_many_arguments,
         reason = "the plan is the explicit, validated geometry of one attention architecture"
@@ -174,6 +199,41 @@ impl LatentSinkAttentionPlan {
         rope: RopePlan,
         compression: AttentionCompression,
     ) -> Result<Self, AttentionPlanError> {
+        Self::with_block_edge(
+            hidden_size,
+            heads,
+            head_dimension,
+            rotary_dimensions,
+            query_rank,
+            output_groups,
+            output_rank,
+            epsilon,
+            window,
+            rope,
+            compression,
+            Fp8BlockEdge::Edge128,
+        )
+    }
+
+    /// [`Self::new`] with an explicit edge of the FP8 scale blocks.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the plan is the explicit, validated geometry of one attention architecture"
+    )]
+    pub fn with_block_edge(
+        hidden_size: u64,
+        heads: u64,
+        head_dimension: u64,
+        rotary_dimensions: u64,
+        query_rank: u64,
+        output_groups: u64,
+        output_rank: u64,
+        epsilon: f32,
+        window: u64,
+        rope: RopePlan,
+        compression: AttentionCompression,
+        block_edge: Fp8BlockEdge,
+    ) -> Result<Self, AttentionPlanError> {
         match validate_scalars(
             hidden_size,
             heads,
@@ -185,6 +245,7 @@ impl LatentSinkAttentionPlan {
             epsilon,
             window,
             compression,
+            block_edge,
         ) {
             Ok(()) => {}
             Err(error) => return Err(error),
@@ -201,7 +262,23 @@ impl LatentSinkAttentionPlan {
             window,
             rope,
             compression,
+            block_edge,
+            normalizes_query_heads: true,
         })
+    }
+    /// The query heads enter the attention as projected.
+    #[must_use]
+    pub const fn without_query_head_normalization(mut self) -> Self {
+        self.normalizes_query_heads = false;
+        self
+    }
+    #[must_use]
+    pub const fn normalizes_query_heads(self) -> bool {
+        self.normalizes_query_heads
+    }
+    #[must_use]
+    pub const fn block_edge(self) -> Fp8BlockEdge {
+        self.block_edge
     }
     #[must_use]
     pub const fn hidden_size(self) -> u64 {
@@ -287,6 +364,7 @@ fn validate_scalars(
     epsilon: f32,
     window: u64,
     compression: AttentionCompression,
+    block_edge: Fp8BlockEdge,
 ) -> Result<(), AttentionPlanError> {
     use AttentionPlanError::{
         CompressionGeometry as Compression, LatentGeometry as Geometry, LatentRotary,
@@ -336,7 +414,8 @@ fn validate_scalars(
     if !epsilon.is_finite() || epsilon <= 0. {
         return Err(AttentionPlanError::LatentNumericalParameters);
     }
-    if !output_rank.is_multiple_of(SCALE_BLOCK) {
+    // Each output group must own whole scale rows.
+    if !output_rank.is_multiple_of(u64::from(block_edge.get())) {
         return Err(AttentionPlanError::OutputRankAlignment { output_rank });
     }
     if let AttentionCompression::Compressed {
@@ -364,6 +443,34 @@ fn validate_scalars(
                 [indexer.heads(), hidden, 4],
                 [ratio, inner_width, 4],
                 [inner_width, hidden, 4],
+            ] {
+                match product(&factors, Compression) {
+                    Ok(_) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    if let AttentionCompression::Shared {
+        compressed,
+        selection,
+        ..
+    } = compression
+    {
+        if let CompressedSource::Own(compressor) = compressed
+            && compressor.head_dim != head_dimension
+        {
+            return Err(Compression);
+        }
+        if let SelectionSource::Own { indexer, .. } = selection {
+            // The rotary tail of the index keys is as wide as that of the rows.
+            if indexer.head_dim() < rotary_dimensions {
+                return Err(Compression);
+            }
+            for factors in [
+                [indexer.heads(), indexer.head_dim(), query_rank],
+                [indexer.heads(), hidden, 4],
+                [indexer.head_dim(), head_dimension, 4],
             ] {
                 match product(&factors, Compression) {
                     Ok(_) => {}

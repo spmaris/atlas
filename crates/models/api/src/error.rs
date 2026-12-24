@@ -65,6 +65,16 @@ pub enum ModelError {
         field: &'static str,
         reason: &'static str,
     },
+    #[error("model configuration field {field} is {value}; only {expected} is supported")]
+    UnsupportedConfigValue {
+        field: &'static str,
+        value: String,
+        expected: &'static str,
+    },
+    #[error(
+        "Engram table of layer {layer} is configured with {configured} rows, but its bucket ranges do not add up to that"
+    )]
+    EngramTableRows { layer: u32, configured: u64 },
     #[error("unsupported router scoring function {value:?}")]
     UnsupportedScoringFunction { value: String },
     #[error("unsupported rope scaling type {kind:?}; only yarn is executable")]

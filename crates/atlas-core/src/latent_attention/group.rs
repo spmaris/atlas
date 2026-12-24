@@ -4,8 +4,9 @@ use std::{
 };
 
 use crate::{
-    AttentionPlanError, BlockScaledFp8Pair, StoredDType, TensorId, TensorRole, TensorSpec,
-    WeightGroup, WeightGroupKind, WeightGroupMember,
+    AttentionPlanError, BlockScaledFp8Error, BlockScaledFp8Pair, CompressedSource,
+    CompressorPooling, SelectionSource, StoredDType, TensorId, TensorRole, TensorSpec, WeightGroup,
+    WeightGroupKind, WeightGroupMember,
 };
 
 use super::{AttentionCompression, LatentSinkAttentionPlan};
@@ -97,6 +98,15 @@ impl LatentSinkAttentionPlan {
                             });
                         }
                     };
+                    if pair.block_edge() != self.block_edge {
+                        let edge = pair.block_edge().get();
+                        return Err(AttentionPlanError::LatentFp8 {
+                            role: weight,
+                            source: BlockScaledFp8Error::UnsupportedBlock {
+                                block: [edge, edge],
+                            },
+                        });
+                    }
                     if pair.out_features() != out_features || pair.in_features() != in_features {
                         return Err(AttentionPlanError::LatentTensorShape { role: weight });
                     }
@@ -191,6 +201,44 @@ impl LatentSinkAttentionPlan {
                     vec![inner_width, self.hidden_size],
                 ));
                 members.push(float(IndexerCompressorNormalization, vec![inner.head_dim]));
+            }
+        }
+        if let AttentionCompression::Shared {
+            compressed,
+            selection,
+            ..
+        } = self.compression
+        {
+            let owned = match compressed {
+                CompressedSource::Own(compressor) => Some(compressor),
+                CompressedSource::Layer(_) => None,
+            };
+            if let Some(compressor) = owned {
+                let projection = vec![compressor.head_dim, self.hidden_size];
+                members.push(float(CompressorKeyValueWeight, projection.clone()));
+                if compressor.pooling == CompressorPooling::Gate {
+                    members.push(float(CompressorGateWeight, projection));
+                }
+                members.push(float(CompressorNormalization, vec![compressor.head_dim]));
+            }
+            if let SelectionSource::Own { indexer, .. } = selection {
+                members.push(fp8(
+                    IndexerQueryUpWeight,
+                    IndexerQueryUpScale,
+                    indexer.heads() * indexer.head_dim(),
+                    self.query_rank,
+                ));
+                members.push(float(
+                    IndexerHeadWeight,
+                    vec![indexer.heads(), self.hidden_size],
+                ));
+                if owned.is_some() {
+                    members.push(float(
+                        IndexerKeyWeight,
+                        vec![indexer.head_dim(), self.head_dimension],
+                    ));
+                    members.push(float(IndexerKeyNormalization, vec![indexer.head_dim()]));
+                }
             }
         }
         members

@@ -13,6 +13,10 @@ pub enum NgramPlanError {
         "n-gram geometry must be nonzero, the heads times the row width must equal the embedding width, and the n-gram size must be at least two"
     )]
     Geometry,
+    #[error(
+        "Engram geometry must be nonzero, with one bucket range per n-gram size and head and whole scale blocks per row"
+    )]
+    EngramGeometry,
     #[error("n-gram epsilon must be finite and positive")]
     Epsilon,
     #[error("n-gram operation requires its plan and one matching n-gram weight group")]

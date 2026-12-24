@@ -34,6 +34,21 @@ pub enum HyperConnectionPlanError {
     Contract,
     #[error("hyper-connection plan has {plan} streams but the model declares {declared}")]
     StreamTopology { plan: u32, declared: u32 },
+    #[error(
+        "all stream mixes must share one pre-mix timing, and exactly a delayed pre mix is collapsed from the carried mix"
+    )]
+    PreMixTiming,
+}
+
+/// Which sublayer's `pre` coefficients mix the streams into a sublayer input.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreMixTiming {
+    /// The coefficients the sublayer computes from its own input streams.
+    SameSublayer,
+    /// The coefficients the previous sublayer computed. The first sublayer of
+    /// the stack reads stream 0 alone, and the last sublayer's coefficients
+    /// are carried to the stream collapse.
+    PreviousSublayer,
 }
 
 fn finite_positive(
@@ -80,6 +95,7 @@ pub struct HyperConnectionPlan {
     norm_eps_bits: u32,
     hc_eps_bits: u32,
     site_norm_eps_bits: u32,
+    pre_mix_timing: PreMixTiming,
 }
 
 impl HyperConnectionPlan {
@@ -118,7 +134,18 @@ impl HyperConnectionPlan {
             norm_eps_bits,
             hc_eps_bits,
             site_norm_eps_bits,
+            pre_mix_timing: PreMixTiming::SameSublayer,
         })
+    }
+
+    #[must_use]
+    pub const fn with_pre_mix_timing(mut self, timing: PreMixTiming) -> Self {
+        self.pre_mix_timing = timing;
+        self
+    }
+    #[must_use]
+    pub const fn pre_mix_timing(self) -> PreMixTiming {
+        self.pre_mix_timing
     }
 
     #[must_use]
@@ -315,5 +342,31 @@ impl StreamCollapsePlan {
         } else {
             Err(HyperConnectionPlanError::Contract)
         }
+    }
+}
+
+/// A stream collapse without weights: the streams are summed with the `pre`
+/// coefficients the last sublayer computed ([`PreMixTiming::PreviousSublayer`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CarriedCollapsePlan {
+    streams: u32,
+    hidden: u64,
+}
+
+impl CarriedCollapsePlan {
+    pub fn new(streams: u32, hidden: u64) -> Result<Self, HyperConnectionPlanError> {
+        match geometry(streams, hidden) {
+            Ok(_) => Ok(Self { streams, hidden }),
+            Err(error) => Err(error),
+        }
+    }
+
+    #[must_use]
+    pub const fn streams(self) -> u32 {
+        self.streams
+    }
+    #[must_use]
+    pub const fn hidden(self) -> u64 {
+        self.hidden
     }
 }

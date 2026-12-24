@@ -50,7 +50,7 @@ pub enum AttentionPlanError {
     LatentGeometry,
     #[error("rotary width must be positive, even, and at most the head width")]
     LatentRotary,
-    #[error("latent-sink output rank {output_rank} must be a multiple of the 128-wide scale block")]
+    #[error("latent-sink output rank {output_rank} must be a multiple of the FP8 scale block edge")]
     OutputRankAlignment { output_rank: u64 },
     #[error("latent-sink epsilon, rotary base or YaRN parameters are invalid")]
     LatentNumericalParameters,
@@ -77,6 +77,27 @@ pub enum AttentionPlanError {
         #[source]
         source: BlockScaledFp8Error,
     },
+    #[error(
+        "layer {layer} reads from layer {source_layer}, which is not an earlier latent-sink layer"
+    )]
+    SourceNotEarlier { layer: u32, source_layer: u32 },
+    #[error("layer {layer} reads from layer {source_layer}, which does not own what is read")]
+    SourceNotOwner { layer: u32, source_layer: u32 },
+    #[error(
+        "layer {layer} has compression ratio {ratio} but its source {source_layer} has {source_ratio}"
+    )]
+    SourceRatio {
+        layer: u32,
+        source_layer: u32,
+        ratio: u32,
+        source_ratio: u32,
+    },
+    #[error("layer {layer} and its source {source_layer} differ in key width or rotary embedding")]
+    SourceGeometry { layer: u32, source_layer: u32 },
+    #[error("layer {layer} takes a selection from layer {source_layer} over other compressed rows")]
+    SelectionRows { layer: u32, source_layer: u32 },
+    #[error("layer {layer} selects inside candidates of layer {source_layer}, which produces none")]
+    MissingCandidates { layer: u32, source_layer: u32 },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

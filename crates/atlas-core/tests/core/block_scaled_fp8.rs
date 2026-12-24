@@ -187,3 +187,19 @@ fn scale_shape_must_be_the_ceiling_block_grid() {
         })
     ));
 }
+
+#[test]
+fn both_block_edges_shape_the_scale_grid() {
+    for (block, edge, grid) in [
+        (32, Fp8BlockEdge::Edge32, [5, 4]),
+        (128, Fp8BlockEdge::Edge128, [2, 1]),
+    ] {
+        let pair = atlas_testkit::ok(BlockScaledFp8Pair::new(
+            &weight_spec(vec![129, 128], StoredDType::F8E4M3, [block, block]),
+            &scale_spec(grid.to_vec(), StoredDType::F8E8M0),
+        ));
+        assert_eq!(pair.block_edge(), edge);
+        assert_eq!(edge.get(), block);
+        assert_eq!(pair.scale_shape(), grid);
+    }
+}

@@ -10,8 +10,8 @@ use atlas_backend::{
     DeviceAllocationViewMut, DeviceMemoryBackend, NumericalExecutionOperation,
 };
 use atlas_core::{
-    AttentionPlan, DynamicBlockFp8Ue8m0Policy, ModelPlan, OperationKind, OutputRounding,
-    QuantizedInputPolicy,
+    AttentionPlan, DynamicBlockFp8Ue8m0Policy, KvQuantizationSpan, ModelPlan, OperationKind,
+    OutputRounding, QuantizedInputPolicy,
 };
 
 use super::Runtime;
@@ -51,7 +51,10 @@ impl QatMode {
 /// must be a whole number of blocks.
 pub(crate) fn policy_is_executable(plan: &ModelPlan, policy: DynamicBlockFp8Ue8m0Policy) -> bool {
     let mode = QatMode::new(policy);
-    if mode.activation_block != 128 {
+    if mode.activation_block != 128
+        || policy.kv_span() != KvQuantizationSpan::NonRotary
+        || policy.quantizes_output_down_input()
+    {
         return false;
     }
     let whole = |width: u64, block: u64| width != 0 && width.is_multiple_of(block);

@@ -20,6 +20,7 @@ use crate::{chat::args::ChatNumerics, chat::capacity, cli, error::CliError};
 mod tests;
 
 const DEEPSEEK_MODEL_TYPE: &str = "deepseek_v4";
+const DEEPSEEK_V41_MODEL_TYPE: &str = "deepseek_v41";
 const QWEN4_MODEL_TYPE: &str = "qwen4_moe";
 
 /// Upstream DeepSeek QAT: 1x128 activation blocks, 1x64 KV non-RoPE blocks, BF16 sublayer outputs.
@@ -58,6 +59,12 @@ impl ModelFamily {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
+        // Known and plannable (`atlas plan`), but no runtime path executes it.
+        if probe.model_type.as_deref() == Some(DEEPSEEK_V41_MODEL_TYPE) {
+            return Err(CliError::ModelNotExecutable {
+                model: "DeepSeek-V4.1-Flash",
+            });
+        }
         match probe.model_type.as_deref().and_then(Self::from_model_type) {
             Some(family) => Ok(family),
             None => Err(CliError::UnknownModelFamily {

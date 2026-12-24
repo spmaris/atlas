@@ -51,6 +51,7 @@ mod resident_routed;
 pub use self::required_preload::RequiredPreloadSummary;
 mod stage_synchronization;
 mod summation;
+mod unsupported_forms;
 mod weight_eviction;
 mod weight_ordering;
 mod weight_residency;
@@ -137,6 +138,8 @@ struct ExpectedWeightGroup {
 
 pub struct Runtime<B: DeviceMemoryBackend> {
     plan: Arc<ModelPlan>,
+    /// Operations of the plan no execution path computes; see `unsupported_forms`.
+    unsupported: BTreeSet<usize>,
     weights: weight_residency::WeightResidency<B::Allocation>,
     activation_store: DeviceActivationStore<B::Allocation>,
     kv_cache_store: KvCacheStore<B::Allocation>,
@@ -218,6 +221,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let checkpoint = Arc::new(checkpoint);
         let payload_readers = payload_readers::PayloadReaders::new(Arc::clone(&checkpoint));
         Ok(Self {
+            unsupported: unsupported_forms::unsupported_operations(&plan),
             plan: Arc::new(plan),
             weights: weight_residency::WeightResidency {
                 residency,
@@ -286,6 +290,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         input: Option<OperationInput>,
         routing: Option<&RoutingDecision>,
     ) -> Result<Vec<SchedulerAction>, RuntimeError> {
+        match self.refuse_unsupported_operation(operation_index) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
         // Sequence-state attention exists only at position 0,
         // except a window-only latent layer that reads its own KV cache.
         // Refuse before any weight group is scheduled for staging.

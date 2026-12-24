@@ -10,6 +10,7 @@ mod low_rank;
 mod mixers;
 mod operation;
 mod routing;
+mod shared_attention;
 
 pub use operation::{
     Operation, OperationKind, PlanExclusion, PlanExclusionReason, RoutedWeightGroups,
@@ -30,6 +31,7 @@ pub struct ModelPlan {
     trunk_len: usize,
     draft_groups: BTreeSet<WeightGroupId>,
     exclusions: Vec<PlanExclusion>,
+    excluded_tokens: Vec<crate::TokenId>,
     quantized_input_policy: crate::QuantizedInputPolicy,
     activation_precision: crate::ActivationPrecision,
     residual_streams: crate::ResidualStreams,
@@ -92,11 +94,15 @@ impl ModelPlan {
                 entry.hyper_connection(),
                 entry.stream_collapse(),
                 entry.low_rank_hyper_connection(),
+                entry.carried_stream_collapse(),
+                entry.engram(),
             ) {
-                (Some(plan), _, _) => plan.streams(),
-                (None, Some(plan), _) => plan.streams(),
-                (None, None, Some(plan)) => plan.streams(),
-                (None, None, None) => continue,
+                (Some(plan), _, _, _, _) => plan.streams(),
+                (None, Some(plan), _, _, _) => plan.streams(),
+                (None, None, Some(plan), _, _) => plan.streams(),
+                (None, None, None, Some(plan), _) => plan.streams(),
+                (None, None, None, None, Some(plan)) => plan.streams(),
+                (None, None, None, None, None) => continue,
             };
             if plan_streams != declared {
                 return Err(PlanError::HyperConnection {
@@ -172,5 +178,16 @@ impl ModelPlan {
     #[must_use]
     pub fn exclusions(&self) -> &[PlanExclusion] {
         &self.exclusions
+    }
+    /// Declares input tokens whose meaning lies outside the plan, such as the
+    /// placeholders of a modality it excludes.
+    #[must_use]
+    pub fn with_excluded_tokens(mut self, tokens: Vec<crate::TokenId>) -> Self {
+        self.excluded_tokens = tokens;
+        self
+    }
+    #[must_use]
+    pub fn excluded_tokens(&self) -> &[crate::TokenId] {
+        &self.excluded_tokens
     }
 }

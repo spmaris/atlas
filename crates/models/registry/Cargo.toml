@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 atlas-model-api = { path = "../api" }
 atlas-model-deepseek-v4 = { path = "../deepseek-v4" }
+atlas-model-deepseek-v41 = { path = "../deepseek-v41" }
 atlas-model-qwen4 = { path = "../qwen4" }
 atlas-model-synthetic = { path = "../synthetic" }
 

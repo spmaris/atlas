@@ -97,6 +97,8 @@ enum BackendChoice {
 pub(crate) enum ModelChoice {
     Synthetic,
     Deepseek,
+    #[value(name = "deepseek-v41")]
+    DeepseekV41,
     Qwen4,
 }
 
@@ -266,6 +268,15 @@ fn parse_selection(value: &str, choice: BackendChoice) -> Result<DeviceSelection
 }
 
 pub(crate) fn open_checkpoint(path: &Path) -> Result<CheckpointIndex, CliError> {
+    open_checkpoint_with_absent(path, |_| false)
+}
+
+/// [`open_checkpoint`] that accepts a missing shard holding only tensors
+/// `may_be_absent` names.
+pub(crate) fn open_checkpoint_with_absent(
+    path: &Path,
+    may_be_absent: impl Fn(&str) -> bool,
+) -> Result<CheckpointIndex, CliError> {
     let source = if path
         .file_name()
         .and_then(|name| name.to_str())
@@ -275,7 +286,7 @@ pub(crate) fn open_checkpoint(path: &Path) -> Result<CheckpointIndex, CliError> 
     } else {
         CheckpointSource::SingleFile(path.to_path_buf())
     };
-    match CheckpointIndex::open(source) {
+    match CheckpointIndex::open_with_absent(source, may_be_absent) {
         Ok(value) => Ok(value),
         Err(source) => Err(CliError::Checkpoint(source)),
     }

@@ -1,6 +1,8 @@
 mod attention_plan;
 mod block_scaled_fp8;
+mod delayed_pre_mix;
 mod draft_segment;
+mod engram;
 mod execution_ids;
 mod expert;
 mod fused_expert;
@@ -20,5 +22,6 @@ mod routing;
 mod row_int8;
 mod scored_routing;
 mod scored_routing_plan;
+mod shared_attention;
 mod shared_expert_plan;
 mod token_mix;

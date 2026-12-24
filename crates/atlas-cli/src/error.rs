@@ -50,6 +50,8 @@ pub enum CliError {
         path: PathBuf,
         model_type: Option<String>,
     },
+    #[error("Atlas can plan {model} but not run it yet")]
+    ModelNotExecutable { model: &'static str },
     #[error("--numerics qat is defined only for DeepSeek-V4-Flash, not {model}")]
     QatUnsupported { model: &'static str },
     #[error("chat template could not render the conversation")]

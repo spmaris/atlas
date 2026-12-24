@@ -266,3 +266,16 @@ fn both_families_plan_capacity_and_qwen4_reserves_its_state_bytes() {
     assert!(state > 0);
     assert_eq!(planned.kv_cache_bytes, state);
 }
+
+#[test]
+fn deepseek_v41_is_recognized_but_not_run() {
+    let root = root_with(
+        r#"{"model_type": "deepseek_v41", "text_config": {"model_type": "deepseek_v41_text"}}"#,
+    );
+    assert!(matches!(
+        ModelFamily::detect(root.path()),
+        Err(CliError::ModelNotExecutable {
+            model: "DeepSeek-V4.1-Flash"
+        })
+    ));
+}

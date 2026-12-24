@@ -239,6 +239,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     }
 
     fn stream_operation_plan(&self, operation: usize) -> Result<StreamOperation, RuntimeError> {
+        match self.refuse_unsupported_operation(operation) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
         match self.plan.operations().get(operation) {
             Some(op) => Ok(StreamOperation {
                 plan: op.hyper_connection(),

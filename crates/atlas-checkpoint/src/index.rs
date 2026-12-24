@@ -113,13 +113,24 @@ pub struct CheckpointIndex {
     shards: Vec<ShardInfo>,
     retained_shards: BTreeMap<ShardId, RetainedShard>,
     tensors_by_name: BTreeMap<String, IndexedTensor>,
+    absent_tensors: BTreeSet<String>,
 }
 
 impl CheckpointIndex {
     pub fn open(source: CheckpointSource) -> Result<Self, CheckpointError> {
+        Self::open_with_absent(source, |_| false)
+    }
+
+    /// [`Self::open`] that accepts a missing shard file when `may_be_absent`
+    /// holds for the name of every tensor the manifest places in it. Those
+    /// tensors are not indexed; [`Self::absent_tensors`] names them.
+    pub fn open_with_absent(
+        source: CheckpointSource,
+        may_be_absent: impl Fn(&str) -> bool,
+    ) -> Result<Self, CheckpointError> {
         match source {
             CheckpointSource::SingleFile(path) => Self::open_single(path),
-            CheckpointSource::Manifest(path) => Self::open_manifest(path),
+            CheckpointSource::Manifest(path) => Self::open_manifest(path, may_be_absent),
         }
     }
 
@@ -147,7 +158,10 @@ impl CheckpointIndex {
         )
     }
 
-    fn open_manifest(path: PathBuf) -> Result<Self, CheckpointError> {
+    fn open_manifest(
+        path: PathBuf,
+        may_be_absent: impl Fn(&str) -> bool,
+    ) -> Result<Self, CheckpointError> {
         let canonical_manifest = match canonical_file(&path) {
             Ok(value) => value,
             Err(error) => return Err(error),
@@ -169,7 +183,7 @@ impl CheckpointIndex {
         }
         let mut parsed_shards = Vec::new();
         let mut canonical_shards = BTreeMap::new();
-        for (index, shard_name) in shard_names.into_iter().enumerate() {
+        for shard_name in shard_names {
             let relative = PathBuf::from(&shard_name);
             if escapes_root(&relative) {
                 return Err(CheckpointError::ShardPathEscape {
@@ -180,6 +194,14 @@ impl CheckpointIndex {
             let joined = root.join(&relative);
             let canonical = match canonical_file(&joined) {
                 Ok(value) => value,
+                Err(CheckpointError::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::NotFound
+                        && weight_map.iter().all(|(tensor, shard)| {
+                            *shard != shard_name || may_be_absent(tensor)
+                        }) =>
+                {
+                    continue;
+                }
                 Err(error) => return Err(error),
             };
             canonical_shards.insert(shard_name.clone(), canonical.clone());
@@ -193,7 +215,7 @@ impl CheckpointIndex {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
-            let id = match shard_id_from_index(index) {
+            let id = match shard_id_from_index(parsed_shards.len()) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
@@ -204,14 +226,30 @@ impl CheckpointIndex {
             parsed_shards.push((shard, parsed.file, parsed.payload_start, parsed.tensors));
         }
         let mut declared_tensors = BTreeMap::new();
+        let mut absent_tensors = BTreeSet::new();
         for (tensor, shard_name) in weight_map {
-            let shard_path = match canonical_shards.get(&shard_name) {
-                Some(value) => value.clone(),
-                None => root.join(shard_name),
-            };
-            declared_tensors.insert(tensor, shard_path);
+            match canonical_shards.get(&shard_name) {
+                Some(value) => {
+                    declared_tensors.insert(tensor, value.clone());
+                }
+                None => {
+                    absent_tensors.insert(tensor);
+                }
+            }
         }
-        assemble(root, parsed_shards, Some(declared_tensors))
+        match assemble(root, parsed_shards, Some(declared_tensors)) {
+            Ok(index) => Ok(Self {
+                absent_tensors,
+                ..index
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Names of the manifest's tensors whose shard file was accepted as
+    /// missing.
+    pub fn absent_tensors(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.absent_tensors.iter().map(String::as_str)
     }
 
     #[must_use]
@@ -338,6 +376,7 @@ fn assemble(
         shards,
         retained_shards,
         tensors_by_name,
+        absent_tensors: BTreeSet::new(),
     })
 }
 

@@ -6,6 +6,7 @@
 mod attention;
 mod block_scaled_fp8;
 mod dtype;
+mod engram;
 mod error;
 mod expert;
 mod grouped_attention;
@@ -13,6 +14,7 @@ mod hyper_connection;
 mod id;
 mod latent_attention;
 mod latent_indexer;
+mod latent_sources;
 mod latent_window;
 mod low_rank_hyper_connection;
 mod member;
@@ -29,13 +31,15 @@ mod token_mix;
 mod weight_group;
 
 pub use attention::{AttentionPlan, AttentionPlanError, DENSE_ATTENTION_ROLES, DenseAttentionPlan};
-pub use block_scaled_fp8::{BLOCK_SCALED_FP8_BLOCK_EDGE, BlockScaledFp8Error, BlockScaledFp8Pair};
+pub use block_scaled_fp8::{BlockScaledFp8Error, BlockScaledFp8Pair, Fp8BlockEdge};
 pub use dtype::StoredDType;
+pub use engram::EngramPlan;
 pub use error::PlanError;
 pub use expert::{ExpertPlan, ExpertPlanError, RoutingWeightPlacement, RoutingWeightSource};
 pub use grouped_attention::{GroupedAttentionPlan, GroupedIndexer};
 pub use hyper_connection::{
-    HyperConnectionEpsilon, HyperConnectionPlan, HyperConnectionPlanError, StreamCollapsePlan,
+    CarriedCollapsePlan, HyperConnectionEpsilon, HyperConnectionPlan, HyperConnectionPlanError,
+    PreMixTiming, StreamCollapsePlan,
 };
 pub use id::{
     ActivationId, ExecutionContext, ExecutionTraceId, KvCacheId, TensorId, TokenId, TokenPosition,
@@ -45,14 +49,17 @@ pub use latent_attention::{
     AttentionCompression, CompressorGeometry, LatentSinkAttentionPlan, RopePlan, YarnPlan,
 };
 pub use latent_indexer::IndexerGeometry;
+pub use latent_sources::{
+    CandidateRole, CompressedSource, CompressorPooling, LatentIndexer, SelectionSource,
+};
 pub use low_rank_hyper_connection::LowRankHyperConnectionPlan;
 pub use member::{MemberError, MemberView};
 pub use ngram_embedding::{NgramEmbeddingPlan, NgramPlanError};
 pub use normalization::{NormalizationPlan, NormalizationPlanError, RmsNormalizationPlan};
 pub use numerics::{
-    ActivationPrecision, AttentionSums, DynamicBlockFp8Ue8m0Policy, LinearArithmetic,
-    NumericsPolicyError, OutputRounding, QuantizedInputPolicy, SUMMATION_GROUP, SUMMATION_LANES,
-    Summation,
+    ActivationPrecision, AttentionSums, DynamicBlockFp8Ue8m0Policy, KvQuantizationSpan,
+    LinearArithmetic, NumericsPolicyError, OutputRounding, QuantizedInputPolicy, SUMMATION_GROUP,
+    SUMMATION_LANES, Summation,
 };
 pub use plan::{
     ModelPlan, Operation, OperationKind, PlanExclusion, PlanExclusionReason, RoutedWeightGroups,

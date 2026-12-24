@@ -192,6 +192,16 @@ where
         observer: &mut dyn GenerationObserver,
         started: Instant,
     ) -> Result<GenerationOutcome, RuntimeError> {
+        match self.refuse_unsupported_plan() {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        let excluded = self.plan.excluded_tokens();
+        if let Some(token) = request.prompt().iter().find(|id| excluded.contains(id)) {
+            return Err(failure(GenerationError::ExcludedToken {
+                token: token.value(),
+            }));
+        }
         let count = request.max_generated_tokens();
         let start = request.start_position().value();
         if count == 0 {

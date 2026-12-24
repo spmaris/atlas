@@ -6,6 +6,7 @@ use atlas_checkpoint::CheckpointIndex;
 use atlas_models::{
     ModelAdapter,
     deepseek_v4::{DeepSeekV4FlashAdapter, DeepSeekV4FlashConfig},
+    deepseek_v41::{DeepSeekV41Adapter, DeepSeekV41Config, is_excluded_tensor},
     qwen4::{
         Qwen4Adapter, Qwen4Config, Qwen4DenseInt8, Qwen4ExpertFormat, weight_summary_with_int8,
     },
@@ -80,6 +81,24 @@ pub(crate) fn run(
                 Err(error) => return Err(error),
             };
             let plan = match DeepSeekV4FlashAdapter.build_plan(&config, &index) {
+                Ok(value) => value,
+                Err(source) => return Err(CliError::Model(source)),
+            };
+            emit_runtime(inspection_runtime(plan, index))
+        }
+        ModelChoice::DeepseekV41 => {
+            let config = match config_path {
+                Some(path) => match cli::read_config::<DeepSeekV41Config>(path) {
+                    Ok(value) => value,
+                    Err(error) => return Err(error),
+                },
+                None => return Err(CliError::MissingDeepSeekConfig),
+            };
+            let index = match cli::open_checkpoint_with_absent(path, is_excluded_tensor) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
+            let plan = match DeepSeekV41Adapter.build_plan(&config, &index) {
                 Ok(value) => value,
                 Err(source) => return Err(CliError::Model(source)),
             };

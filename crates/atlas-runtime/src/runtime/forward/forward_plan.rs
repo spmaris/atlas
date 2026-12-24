@@ -20,6 +20,10 @@ where
         if operation_count == 0 {
             return Err(RuntimeError::ForwardContract);
         }
+        match self.refuse_unsupported_plan() {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
         for (position, operation) in self.plan.operations().iter().enumerate() {
             if operation_is_qwen4_kind(operation) {
                 return Err(RuntimeError::UnsupportedOperation {

@@ -140,6 +140,7 @@ that wait first.
 | `atlas-models` | Facade re-exporting the model crates under `crates/models/` | model crates |
 | `atlas-model-api` | Adapter trait, tensor resolution, shared error type | core, checkpoint |
 | `atlas-model-deepseek-v4` | DeepSeek V4 Flash adapter; builds the plan | core, checkpoint, model-api |
+| `atlas-model-deepseek-v41` | DeepSeek V4.1 Flash adapter; builds the text plan, which no backend runs yet | core, checkpoint, model-api |
 | `atlas-model-qwen4` | Qwen4 config, tensor inventory, weight groups | core, checkpoint, model-api |
 | `atlas-model-synthetic` | Synthetic MoE adapter for tests | core, checkpoint, model-api |
 | `atlas-backend` | Backend-neutral traits and types | core |

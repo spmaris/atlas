@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Operation, OperationKind, Segment};
 use crate::{
-    StoredDType, TensorId, TensorRole, TensorSpec, WeightGroup, WeightGroupId, WeightGroupKind,
-    WeightGroupMember,
+    PreMixTiming, StoredDType, TensorId, TensorRole, TensorSpec, WeightGroup, WeightGroupId,
+    WeightGroupKind, WeightGroupMember,
     role_check::{claim_row_scale, row_scales_claimed},
 };
 
@@ -45,6 +45,11 @@ pub(super) fn validate_stream_operation(
             if plan.streams() < 2 {
                 return Err(Error::SingleStream);
             }
+            if mix_timings(&operations[..operation_index])
+                .any(|timing| timing != plan.pre_mix_timing())
+            {
+                return Err(Error::PreMixTiming);
+            }
             let group = match single_group() {
                 Ok(value) => value,
                 Err(error) => return Err(error),
@@ -76,12 +81,19 @@ pub(super) fn validate_stream_operation(
                     if mix_plan.streams() == plan.streams()
                         && mix_plan.hidden() == plan.hidden() =>
                 {
-                    Ok(())
+                    if mix_plan.pre_mix_timing() == plan.pre_mix_timing() {
+                        Ok(())
+                    } else {
+                        Err(Error::PreMixTiming)
+                    }
                 }
                 _ => Err(Error::Contract),
             }
         }
         OperationKind::StreamCollapse => {
+            if let Some(plan) = operation.carried_stream_collapse() {
+                return validate_carried_collapse(plan, operation, &operations[..operation_index]);
+            }
             let plan = match operation.stream_collapse() {
                 Some(value) => value,
                 None => return Err(Error::Contract),
@@ -93,6 +105,11 @@ pub(super) fn validate_stream_operation(
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
+            if mix_timings(&operations[..operation_index])
+                .any(|timing| timing == PreMixTiming::PreviousSublayer)
+            {
+                return Err(Error::PreMixTiming);
+            }
             plan.validate_group(group, tensors)
         }
         OperationKind::Embedding
@@ -106,6 +123,45 @@ pub(super) fn validate_stream_operation(
         | OperationKind::DraftInput
         | OperationKind::LanguageModelHead => Ok(()),
     }
+}
+
+fn mix_timings(operations: &[Operation]) -> impl Iterator<Item = PreMixTiming> + '_ {
+    operations
+        .iter()
+        .filter(|operation| matches!(operation.kind(), OperationKind::StreamMix { .. }))
+        .filter_map(Operation::hyper_connection)
+        .map(crate::HyperConnectionPlan::pre_mix_timing)
+}
+
+/// The carried mix is the one the last stream mix computed, so at least one
+/// mix must precede the collapse and all of them must be delayed.
+fn validate_carried_collapse(
+    plan: crate::CarriedCollapsePlan,
+    operation: &Operation,
+    earlier: &[Operation],
+) -> Result<(), crate::HyperConnectionPlanError> {
+    use crate::HyperConnectionPlanError as Error;
+    if plan.streams() < 2 {
+        return Err(Error::SingleStream);
+    }
+    let last = earlier
+        .iter()
+        .rev()
+        .filter(|operation| matches!(operation.kind(), OperationKind::StreamMix { .. }))
+        .find_map(Operation::hyper_connection);
+    match last {
+        Some(mix)
+            if mix.streams() == plan.streams()
+                && mix.hidden() == plan.hidden()
+                && operation.stream_collapse().is_none()
+                && operation.required_weight_groups().len() == 0
+                && operation.routed_weight_groups().is_none() => {}
+        _ => return Err(Error::Contract),
+    }
+    if mix_timings(earlier).any(|timing| timing != PreMixTiming::PreviousSublayer) {
+        return Err(Error::PreMixTiming);
+    }
+    Ok(())
 }
 
 pub(super) fn validate_dense_routing(

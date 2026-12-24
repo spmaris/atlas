@@ -42,19 +42,31 @@ pub(super) fn validate_ngram(
     groups: &BTreeMap<WeightGroupId, WeightGroup>,
     tensors: &BTreeMap<TensorId, TensorSpec>,
 ) -> Result<(), NgramPlanError> {
-    let (layer, plan) = match (operation.kind(), operation.ngram_embedding()) {
-        (OperationKind::NgramEmbedding { layer }, Some(plan)) => (*layer, plan),
+    let layer = match operation.kind() {
+        OperationKind::NgramEmbedding { layer } => *layer,
         _ => return Err(NgramPlanError::WeightGroup),
     };
     let group = match single_group(operation, groups) {
         Some(group) if group.kind() == &(WeightGroupKind::NgramEmbedding { layer }) => group,
         _ => return Err(NgramPlanError::WeightGroup),
     };
-    match plan.validate_group(group, tensors) {
-        Ok(()) => {}
-        Err(error) => return Err(error),
+    match (operation.ngram_embedding(), operation.engram()) {
+        (Some(plan), None) => {
+            match plan.validate_group(group, tensors) {
+                Ok(()) => {}
+                Err(error) => return Err(error),
+            }
+            plan.validate_tables(groups, tensors)
+        }
+        (None, Some(plan)) => {
+            match plan.validate_group(group, tensors) {
+                Ok(()) => {}
+                Err(error) => return Err(error),
+            }
+            plan.validate_table(groups, tensors)
+        }
+        _ => Err(NgramPlanError::WeightGroup),
     }
-    plan.validate_tables(groups, tensors)
 }
 
 pub(super) fn validate_grouped_attention(

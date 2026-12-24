@@ -2,10 +2,9 @@ use super::*;
 
 /// Operations only the Qwen4 forward pass (`run_qwen4_token`) executes.
 pub(super) fn operation_is_qwen4_kind(operation: &atlas_core::Operation) -> bool {
-    matches!(
-        operation.kind(),
-        OperationKind::TokenMix { .. } | OperationKind::NgramEmbedding { .. }
-    ) || matches!(operation.attention(), Some(AttentionPlan::Grouped(_)))
+    matches!(operation.kind(), OperationKind::TokenMix { .. })
+        || operation.ngram_embedding().is_some()
+        || matches!(operation.attention(), Some(AttentionPlan::Grouped(_)))
         || operation.low_rank_hyper_connection().is_some()
         || operation
             .expert_execution()

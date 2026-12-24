@@ -178,6 +178,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-model-deepseek-v41"
+version = "0.1.0"
+dependencies = [
+ "atlas-checkpoint",
+ "atlas-core",
+ "atlas-model-api",
+ "atlas-testkit",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "atlas-model-qwen4"
 version = "0.1.0"
 dependencies = [
@@ -208,6 +221,7 @@ dependencies = [
  "atlas-core",
  "atlas-model-api",
  "atlas-model-deepseek-v4",
+ "atlas-model-deepseek-v41",
  "atlas-model-qwen4",
  "atlas-model-synthetic",
  "atlas-testkit",

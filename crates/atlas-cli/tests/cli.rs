@@ -274,3 +274,32 @@ fn real_checkpoint_directory_holds_a_loadable_tokenizer() {
     let stderr = require_ok(String::from_utf8(output.stderr));
     assert!(!stderr.contains("tokenizer failed"), "{stderr}");
 }
+
+#[test]
+fn plan_describes_deepseek_v41_without_the_shards_it_excludes() {
+    let layout = atlas_testkit::deepseek_v41_fixture::Layout::reduced();
+    let checkpoint = layout.write(&layout.excluded_shards());
+    let root = checkpoint.root();
+    let output = require_ok(
+        Command::new(binary())
+            .args(["plan", "--model", "deepseek-v41", "--checkpoint"])
+            .arg(root.join("model.safetensors.index.json"))
+            .arg("--config")
+            .arg(root.join("config.json"))
+            .output(),
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("plan=deepseek-v4.1-flash tensors=3138 "),
+        "{text}"
+    );
+    assert!(
+        text.contains("mtp.:2401:unsupported-execution-scope"),
+        "{text}"
+    );
+}

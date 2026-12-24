@@ -82,6 +82,12 @@ pub enum TensorRole {
     DraftHiddenNormalization,
     DraftEmbeddingProjection,
     DraftHiddenProjection,
+    /// Projects the unrotated compressed latent to an index key.
+    IndexerKeyWeight,
+    EngramKeyValueWeight,
+    EngramKeyValueScale,
+    EngramQueryWeight,
+    EngramKeyWeight,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

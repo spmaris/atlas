@@ -1,4 +1,6 @@
-use atlas_core::{AttentionPlan, CompressorGeometry, ModelPlan, OperationKind, StoredDType};
+use atlas_core::{
+    AttentionCompression, AttentionPlan, CompressorGeometry, ModelPlan, OperationKind, StoredDType,
+};
 
 use crate::{GenerationError, KvCacheGeometry, KvCacheRole};
 
@@ -110,6 +112,9 @@ pub(super) fn plan_layers(
                 dense.head_dimension(),
             ),
             Some(AttentionPlan::LatentSink(latent)) => {
+                if matches!(latent.compression(), AttentionCompression::Shared { .. }) {
+                    return Err(GenerationError::SharedCompressedRows { layer });
+                }
                 (KvCacheRole::KeyValue, 1, latent.head_dimension())
             }
             _ => continue,

@@ -10,6 +10,7 @@ use super::mixers::{validate_grouped_attention, validate_ngram, validate_token_m
 use super::routing::{
     ScoredRouter, validate_dense_routing, validate_scored_routing, validate_stream_operation,
 };
+use super::shared_attention::validate_shared_attention;
 use super::{ModelPlan, Operation, OperationKind, PlanExclusion, Segment};
 use crate::{PlanError, TensorId, TensorSpec, WeightGroup, WeightGroupId, WeightGroupKind};
 
@@ -121,6 +122,7 @@ impl ModelPlan {
             trunk_len,
             draft_groups: BTreeSet::new(),
             exclusions,
+            excluded_tokens: Vec::new(),
             quantized_input_policy: crate::QuantizedInputPolicy::NoneF32,
             activation_precision: crate::ActivationPrecision::F32,
             residual_streams: crate::ResidualStreams::SINGLE,
@@ -135,6 +137,10 @@ pub(super) fn validate_segment(
     groups: &BTreeMap<WeightGroupId, WeightGroup>,
     tensors: &BTreeMap<TensorId, TensorSpec>,
 ) -> Result<(), PlanError> {
+    match validate_shared_attention(operations, offset) {
+        Ok(()) => {}
+        Err(error) => return Err(error),
+    }
     for (local_index, operation) in operations.iter().enumerate() {
         let operation_index = offset + local_index;
         if let Some(crate::RoutingPlan::Dense(metadata)) = operation.routing() {
@@ -224,6 +230,7 @@ pub(super) fn validate_segment(
         }
         if matches!(operation.kind(), OperationKind::NgramEmbedding { .. })
             || operation.ngram_embedding().is_some()
+            || operation.engram().is_some()
         {
             match validate_ngram(operation, groups, tensors) {
                 Ok(()) => {}

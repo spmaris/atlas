@@ -40,11 +40,22 @@ pub enum ActivationPrecision {
     Bf16,
 }
 
+/// Which values of a window key/value row are quantized.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KvQuantizationSpan {
+    /// All but the rotary tail.
+    NonRotary,
+    /// The whole row, rotary tail included.
+    WholeRow,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DynamicBlockFp8Ue8m0Policy {
     activation_block: u32,
     kv_non_rope_block: u32,
     output_rounding: OutputRounding,
+    kv_span: KvQuantizationSpan,
+    quantized_output_down_input: bool,
 }
 
 impl DynamicBlockFp8Ue8m0Policy {
@@ -63,7 +74,32 @@ impl DynamicBlockFp8Ue8m0Policy {
             activation_block,
             kv_non_rope_block,
             output_rounding,
+            kv_span: KvQuantizationSpan::NonRotary,
+            quantized_output_down_input: false,
         })
+    }
+
+    #[must_use]
+    pub const fn with_kv_span(mut self, span: KvQuantizationSpan) -> Self {
+        self.kv_span = span;
+        self
+    }
+
+    #[must_use]
+    pub const fn kv_span(self) -> KvQuantizationSpan {
+        self.kv_span
+    }
+
+    /// The input of the grouped output-down projection is quantized too.
+    #[must_use]
+    pub const fn with_quantized_output_down_input(mut self) -> Self {
+        self.quantized_output_down_input = true;
+        self
+    }
+
+    #[must_use]
+    pub const fn quantizes_output_down_input(self) -> bool {
+        self.quantized_output_down_input
     }
 
     #[must_use]

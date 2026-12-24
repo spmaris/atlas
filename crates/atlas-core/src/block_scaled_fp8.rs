@@ -1,7 +1,30 @@
 use crate::{StoredDType, TensorId, TensorSpec};
 use thiserror::Error;
 
-pub const BLOCK_SCALED_FP8_BLOCK_EDGE: u32 = 128;
+/// Edge length of the square blocks that share one scale in an FP8 matrix.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Fp8BlockEdge {
+    Edge32,
+    Edge128,
+}
+
+impl Fp8BlockEdge {
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        match self {
+            Self::Edge32 => 32,
+            Self::Edge128 => 128,
+        }
+    }
+
+    const fn from_block(block: [u32; 2]) -> Option<Self> {
+        match block {
+            [32, 32] => Some(Self::Edge32),
+            [128, 128] => Some(Self::Edge128),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum BlockScaledFp8Error {
@@ -15,7 +38,7 @@ pub enum BlockScaledFp8Error {
     WeightShape,
     #[error("block-scaled FP8 weight has no quantization metadata")]
     MissingQuantization,
-    #[error("block-scaled FP8 block {block:?} is not the supported 128x128")]
+    #[error("block-scaled FP8 block {block:?} is not a supported 32x32 or 128x128 block")]
     UnsupportedBlock { block: [u32; 2] },
     #[error("weight declares scale {declared:?} but the supplied scale tensor is {actual:?}")]
     ScaleLinkMismatch {
@@ -35,6 +58,7 @@ pub struct BlockScaledFp8Pair {
     scale: TensorId,
     out_features: u64,
     in_features: u64,
+    block_edge: Fp8BlockEdge,
 }
 
 impl BlockScaledFp8Pair {
@@ -55,12 +79,14 @@ impl BlockScaledFp8Pair {
             Some(value) => value,
             None => return Err(BlockScaledFp8Error::MissingQuantization),
         };
-        let edge = BLOCK_SCALED_FP8_BLOCK_EDGE;
-        if quantization.block_size() != [edge, edge] {
-            return Err(BlockScaledFp8Error::UnsupportedBlock {
-                block: quantization.block_size(),
-            });
-        }
+        let block_edge = match Fp8BlockEdge::from_block(quantization.block_size()) {
+            Some(value) => value,
+            None => {
+                return Err(BlockScaledFp8Error::UnsupportedBlock {
+                    block: quantization.block_size(),
+                });
+            }
+        };
         if quantization.scale() != Some(scale.id()) {
             return Err(BlockScaledFp8Error::ScaleLinkMismatch {
                 declared: quantization.scale(),
@@ -72,7 +98,7 @@ impl BlockScaledFp8Pair {
                 dtype: scale.stored_dtype(),
             });
         }
-        let edge = u64::from(edge);
+        let edge = u64::from(block_edge.get());
         let expected = [out_features.div_ceil(edge), in_features.div_ceil(edge)];
         if scale.shape() != expected {
             return Err(BlockScaledFp8Error::ScaleShape {
@@ -85,6 +111,7 @@ impl BlockScaledFp8Pair {
             scale: scale.id(),
             out_features,
             in_features,
+            block_edge,
         })
     }
 
@@ -109,8 +136,13 @@ impl BlockScaledFp8Pair {
     }
 
     #[must_use]
+    pub const fn block_edge(&self) -> Fp8BlockEdge {
+        self.block_edge
+    }
+
+    #[must_use]
     pub const fn scale_shape(&self) -> [u64; 2] {
-        let edge = BLOCK_SCALED_FP8_BLOCK_EDGE as u64;
+        let edge = self.block_edge.get() as u64;
         [
             self.out_features.div_ceil(edge),
             self.in_features.div_ceil(edge),

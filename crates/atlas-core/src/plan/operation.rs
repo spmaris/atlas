@@ -50,6 +50,8 @@ pub struct Operation {
     low_rank_hyper_connection: Option<crate::LowRankHyperConnectionPlan>,
     token_mix: Option<crate::TokenMixPlan>,
     ngram: Option<crate::NgramEmbeddingPlan>,
+    carried_collapse: Option<crate::CarriedCollapsePlan>,
+    engram: Option<crate::EngramPlan>,
 }
 
 impl Operation {
@@ -68,6 +70,8 @@ impl Operation {
             low_rank_hyper_connection: None,
             token_mix: None,
             ngram: None,
+            carried_collapse: None,
+            engram: None,
         }
     }
 
@@ -94,6 +98,8 @@ impl Operation {
             low_rank_hyper_connection: None,
             token_mix: None,
             ngram: None,
+            carried_collapse: None,
+            engram: None,
         }
     }
 
@@ -121,6 +127,8 @@ impl Operation {
             low_rank_hyper_connection: None,
             token_mix: None,
             ngram: None,
+            carried_collapse: None,
+            engram: None,
         }
     }
     #[must_use]
@@ -142,6 +150,8 @@ impl Operation {
             low_rank_hyper_connection: None,
             token_mix: None,
             ngram: None,
+            carried_collapse: None,
+            engram: None,
         }
     }
     #[must_use]
@@ -175,6 +185,8 @@ impl Operation {
             low_rank_hyper_connection: None,
             token_mix: None,
             ngram: None,
+            carried_collapse: None,
+            engram: None,
         }
     }
     #[must_use]
@@ -201,6 +213,8 @@ impl Operation {
             low_rank_hyper_connection: None,
             token_mix: None,
             ngram: None,
+            carried_collapse: None,
+            engram: None,
         }
     }
     #[must_use]
@@ -222,6 +236,8 @@ impl Operation {
             low_rank_hyper_connection: None,
             token_mix: None,
             ngram: None,
+            carried_collapse: None,
+            engram: None,
         }
     }
     #[must_use]
@@ -239,6 +255,8 @@ impl Operation {
             low_rank_hyper_connection: None,
             token_mix: None,
             ngram: None,
+            carried_collapse: None,
+            engram: None,
         }
     }
     #[must_use]
@@ -272,6 +290,28 @@ impl Operation {
     #[must_use]
     pub const fn ngram_embedding(&self) -> Option<&crate::NgramEmbeddingPlan> {
         self.ngram.as_ref()
+    }
+    /// The Engram form of an n-gram embedding.
+    #[must_use]
+    pub fn with_engram(layer: u32, group: WeightGroupId, plan: crate::EngramPlan) -> Self {
+        let mut operation = Self::new(OperationKind::NgramEmbedding { layer }, vec![group]);
+        operation.engram = Some(plan);
+        operation
+    }
+    #[must_use]
+    pub const fn engram(&self) -> Option<&crate::EngramPlan> {
+        self.engram.as_ref()
+    }
+    /// A stream collapse from the mix the last sublayer carried out.
+    #[must_use]
+    pub fn with_carried_stream_collapse(plan: crate::CarriedCollapsePlan) -> Self {
+        let mut operation = Self::new(OperationKind::StreamCollapse, Vec::new());
+        operation.carried_collapse = Some(plan);
+        operation
+    }
+    #[must_use]
+    pub const fn carried_stream_collapse(&self) -> Option<crate::CarriedCollapsePlan> {
+        self.carried_collapse
     }
     #[must_use]
     pub fn with_low_rank_stream_mix(

@@ -7,6 +7,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         operation: usize,
         input: OperationInput,
     ) -> Result<CheckedLatentAttention, RuntimeError> {
+        match self.refuse_unsupported_operation(operation) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
         let op = match self.plan.operations().get(operation) {
             Some(v) => v,
             None => {

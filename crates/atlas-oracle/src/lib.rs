@@ -6,6 +6,7 @@
 pub mod attention_sequence;
 pub mod compressor;
 pub mod config;
+pub mod deepseek_v41;
 pub mod error;
 pub mod formats;
 pub mod indexer;

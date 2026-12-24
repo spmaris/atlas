@@ -63,6 +63,10 @@ pub enum OracleError {
         keys: usize,
     },
     EmptySequence,
+    ChunkAfterStart {
+        position: usize,
+        tokens: usize,
+    },
     ContextExceeded {
         position: usize,
         limit: usize,
@@ -128,6 +132,10 @@ impl fmt::Display for OracleError {
                 "layer {layer} produced {keys} attention keys at position 0, expected 1"
             ),
             Self::EmptySequence => write!(f, "a sequence forward needs at least one token"),
+            Self::ChunkAfterStart { position, tokens } => write!(
+                f,
+                "{tokens} tokens were given at position {position}; only one per call is possible after the start"
+            ),
             Self::ContextExceeded { position, limit } => write!(
                 f,
                 "position {position} is beyond the supported context of {limit} tokens"
