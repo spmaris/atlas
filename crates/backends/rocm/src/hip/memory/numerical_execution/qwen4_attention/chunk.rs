@@ -172,6 +172,11 @@ pub(super) fn selected_sequence(
             tail_start: s.tail_start,
         });
     }
+    // SAFETY: every row is validated above against the one cache at consecutive positions, and
+    // the views stay borrowed for the call.
+    if unsafe { fast::attention(memory, norms, &g, &table, Some((&lists, ratio))) }? {
+        return Ok(());
+    }
     let (query_norm, key_norm) = (source(&norms.query)?, source(&norms.key)?);
     bind_device(memory.ordinal)?;
     let pointers = NormPointers {

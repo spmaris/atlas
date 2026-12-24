@@ -133,6 +133,8 @@ pub struct RocmDeviceMemory {
     fast_experts_scratch: Option<RocmAllocation>,
     /// The split attention's part records, likewise within that reserve.
     split_attention_scratch: numerical_execution::SplitAttentionScratch,
+    /// The fast attention's scratch, likewise within that reserve.
+    fast_attention_scratch: Option<RocmAllocation>,
     async_readback: async_readback::AsyncReadbackState,
 }
 
@@ -158,6 +160,7 @@ impl RocmDeviceMemory {
             fast_mix_scratch: None,
             fast_experts_scratch: None,
             split_attention_scratch: numerical_execution::SplitAttentionScratch::Unrequested,
+            fast_attention_scratch: None,
             async_readback: async_readback::AsyncReadbackState::new(ordinal),
         })
     }

@@ -1,6 +1,7 @@
-//! Fast mode's split attention sums on the real int8 pack: they run in decode steps only, and a
-//! sequence's decode logits are the same bits alone, beside other streams and after a step of several
-//! of its own tokens. Ignored: needs ROCm and the pack; run in release.
+//! Fast mode's attention on the real int8 pack: prompt reads run the fast kernel and never the
+//! split sums, decode steps the split sums and never the fast kernel. A sequence's decode logits are
+//! the same bits alone, beside other streams and after a step of several of its own tokens.
+//! Ignored: needs ROCm and the pack; run in release.
 
 use atlas_backend_rocm::{ProfileMode, RocmDeviceMemory, profile_entries, set_profile_mode};
 use atlas_core::{LinearArithmetic, Summation, TokenId, TokenPosition};
@@ -43,21 +44,33 @@ fn alone(rt: &mut Runtime<RocmDeviceMemory>, prompt: &[TokenId]) -> (Vec<TokenId
     (fed, out)
 }
 
-fn split_launches(calls: impl FnOnce()) -> u64 {
+/// What `calls` ran: split kernel launches and calls the fast attention served.
+#[derive(Debug, PartialEq)]
+struct AttentionUse {
+    split: u64,
+    fast: u64,
+}
+
+fn attention_use(
+    rt: &mut Runtime<RocmDeviceMemory>,
+    calls: impl FnOnce(&mut Runtime<RocmDeviceMemory>),
+) -> AttentionUse {
+    let before = rt.device_memory().fast_attention_engaged();
     set_profile_mode(ProfileMode::Calls);
-    calls();
-    let count = profile_entries()
+    calls(rt);
+    let split = profile_entries()
         .iter()
         .filter(|e| e.name.contains("split_attention<"))
         .map(|e| e.calls)
         .sum();
     set_profile_mode(ProfileMode::Off);
-    count
+    let fast = rt.device_memory().fast_attention_engaged() - before;
+    AttentionUse { split, fast }
 }
 
 #[test]
 #[ignore = "needs ROCm and the Qwen4 int8 pack (ATLAS_QWEN4_Q4D8_ROOT); release"]
-fn qwen4_rocm_real_split_attention_runs_in_decode_steps_only() {
+fn qwen4_rocm_real_split_attention_decodes_and_fast_attention_reads_prompts() {
     let _device = DEVICE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -66,28 +79,59 @@ fn qwen4_rocm_real_split_attention_runs_in_decode_steps_only() {
         Summation::Parallel,
     );
     let tokens = prompt(9, 600);
-    for (arithmetic, in_decode) in [
-        (LinearArithmetic::Precise, false),
-        (LinearArithmetic::Fast, true),
-    ] {
+    let (last, earlier) = tokens.split_last().expect("a prompt");
+    // Long pieces, a short one and a single token.
+    let pieces = [
+        &earlier[..512],
+        &earlier[512..515],
+        &earlier[515..516],
+        &earlier[516..],
+    ];
+    for arithmetic in [LinearArithmetic::Precise, LinearArithmetic::Fast] {
         rt.set_linear_arithmetic(arithmetic);
+        let served = arithmetic == LinearArithmetic::Fast;
+        let check_read = |used: AttentionUse, what: &str| {
+            assert_eq!(used.split, 0, "{arithmetic:?}, {what}: {used:?}");
+            assert_eq!(used.fast > 0, served, "{arithmetic:?}, {what}: {used:?}");
+        };
+        let check_decode = |used: AttentionUse, what: &str| {
+            assert_eq!(used.fast, 0, "{arithmetic:?}, {what}: {used:?}");
+            assert_eq!(used.split > 0, served, "{arithmetic:?}, {what}: {used:?}");
+        };
+
         let mut state = ok(rt.new_qwen4_state(tokens.len() as u64));
-        let (last, earlier) = tokens.split_last().expect("a prompt");
-        // Long pieces, a short one and a single token.
-        for piece in [
-            &earlier[..512],
-            &earlier[512..515],
-            &earlier[515..516],
-            &earlier[516..],
-        ] {
+        for piece in pieces {
             let at = TokenPosition::new(state.position());
-            let read = split_launches(|| ok(rt.run_qwen4_prompt_chunk(piece, at, &mut state)));
-            assert_eq!(read, 0, "{arithmetic:?}, a piece of {}", piece.len());
+            let used = attention_use(&mut rt, |rt| {
+                ok(rt.run_qwen4_prompt_chunk(piece, at, &mut state));
+            });
+            check_read(used, &format!("a piece of {}", piece.len()));
         }
         let at = TokenPosition::new(state.position());
-        let decode = split_launches(|| drop(ok(rt.run_qwen4_token(*last, at, &mut state))));
-        assert_eq!(decode > 0, in_decode, "{arithmetic:?}: {decode} launches");
+        let used = attention_use(&mut rt, |rt| {
+            ok(rt.run_qwen4_token(*last, at, &mut state));
+        });
+        check_decode(used, "one token");
         ok(rt.release_qwen4_state(state));
+
+        let mut streams = ok(rt.new_qwen4_streams(2, (tokens.len() + 8) as u64));
+        for slot in 0..2 {
+            for piece in pieces {
+                let used = attention_use(&mut rt, |rt| {
+                    ok(rt.read_qwen4_stream_prompt(&mut streams, slot, piece));
+                });
+                check_read(used, &format!("a stream's piece of {}", piece.len()));
+            }
+        }
+        let used = attention_use(&mut rt, |rt| {
+            ok(rt.run_qwen4_streams_step(&mut streams, &[(0, *last), (1, *last)]));
+        });
+        check_decode(used, "two streams");
+        let used = attention_use(&mut rt, |rt| {
+            ok(rt.run_qwen4_stream_greedy_rows(&mut streams, 0, &[*last; 3]));
+        });
+        check_decode(used, "three tokens in one step");
+        ok(rt.release_qwen4_streams(streams));
     }
 }
 

@@ -4,6 +4,7 @@ use atlas_backend::implementer::qwen4::{
 };
 
 mod chunk;
+mod fast;
 mod indexer;
 mod rows;
 mod split;
@@ -169,6 +170,17 @@ impl GroupedAttentionExecutionBackend for RocmDeviceMemory {
     ) -> Result<(), BackendError> {
         indexer::select(self, scores, count, groups)
     }
+    fn execute_qwen4_indexer_select_sequence(
+        &mut self,
+        g: Qwen4IndexerGeometry,
+        first: u64,
+        rows: u64,
+        scores: DeviceAllocationView<'_, Self::Allocation>,
+        count: u64,
+        groups: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        indexer::select_sequence(self, &g, first, rows, &scores, count, groups)
+    }
 }
 
 impl RocmDeviceMemory {
@@ -208,10 +220,6 @@ impl RocmDeviceMemory {
             (Ok(a), Ok(b), Ok(c)) => (a, b, c),
             (Err(e), ..) | (_, Err(e), _) | (_, _, Err(e)) => return Err(e),
         };
-        match bind_device(self.ordinal) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
         let row = [rows::AttentionRowArgument {
             gated_query: rows::at(activations.0, inputs.gated_query.offset()),
             key: rows::at(activations.1, inputs.key.offset()),
@@ -232,6 +240,18 @@ impl RocmDeviceMemory {
             )
         });
         let selections = selection.as_ref().map(|(s, ratio)| (s.as_slice(), *ratio));
+        // SAFETY: the callers validated the token and its list, and the views stay borrowed for
+        // the call.
+        let served = unsafe { fast::attention(self, &norms, &g, &row, selections) };
+        match served {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(e) => return Err(e),
+        }
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
         if self
             .split_attention_serves(&g, &row, selections)
             .contains(&true)

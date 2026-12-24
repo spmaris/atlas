@@ -156,7 +156,7 @@ __global__ void score_groups(FlowGate gate, const float* query, const unsigned c
     atlas_flow_done(gate);
 }
 
-constexpr uint32_t kScoreRowsMax = 16u;
+constexpr uint32_t kScoreRowsMax = 64u;
 
 struct ScoreRows {
     const float* query[kScoreRowsMax];
@@ -164,14 +164,16 @@ struct ScoreRows {
 
 // `score_groups` of up to kScoreRowsMax queries of one sequence at positions `first + y`: block row y scores the
 // groups complete at its own position, into row y of `scores`, `stride` floats apart.
-__global__ void score_group_rows(ScoreRows rows, const unsigned char* norm, uint64_t heads, uint64_t head_dim,
-                                 uint64_t rotary, float epsilon, float base, uint64_t first, uint64_t ratio,
+__global__ void score_group_rows(FlowGate gate, ScoreRows rows, const unsigned char* norm, uint64_t heads,
+                                 uint64_t head_dim, uint64_t rotary, float epsilon, float base, uint64_t first, uint64_t ratio,
                                  uint32_t dtype, uint32_t bf16, float scale, const float* pooled, uint64_t stride,
                                  float* scores) {
+    atlas_flow_wait(gate);
     const uint32_t r = blockIdx.y;
     const uint64_t position = first + r;
     score_body(rows.query[r], norm, heads, head_dim, rotary, epsilon, base, static_cast<float>(position), dtype, bf16,
                scale, pooled, (position + 1u) / ratio, scores + r * stride);
+    atlas_flow_done(gate);
 }
 
 // Larger for a higher score; -0.0 and 0.0 alike, matched by bits so that no compiler folds it away.
@@ -198,8 +200,8 @@ __device__ inline void scan(uint32_t* tally) {
 // The indices of the `count` highest of `groups` scores, ties to the lower index, ascending, from one workgroup: a
 // radix search over `score_order` for the count-th highest, then each thread writes the chosen of its own slice.
 // A NaN score has no rank and raises the fault word; the list still holds `count` indices in range.
-__global__ void select_groups(FlowGate gate, const float* scores, uint32_t groups, uint32_t count, uint32_t* chosen) {
-    atlas_flow_wait(gate);
+__device__ inline void select_body(const FlowGate& gate, const float* scores, uint32_t groups, uint32_t count,
+                                   uint32_t* chosen) {
     __shared__ uint32_t tally[atlas_q4_threads];
     __shared__ uint32_t threshold;
     __shared__ uint32_t ties;  // how many scores at the threshold are chosen
@@ -266,6 +268,22 @@ __global__ void select_groups(FlowGate gate, const float* scores, uint32_t group
             --take;
         }
     }
+}
+
+__global__ void select_groups(FlowGate gate, const float* scores, uint32_t groups, uint32_t count, uint32_t* chosen) {
+    atlas_flow_wait(gate);
+    select_body(gate, scores, groups, count, chosen);
+    atlas_flow_done(gate);
+}
+
+// `select_groups` of the tokens of one sequence at positions `first + x`: block x selects among the groups complete
+// at its own position, all of them when they are at most `count`.
+__global__ void select_group_rows(FlowGate gate, const float* scores, uint64_t stride, uint64_t first, uint64_t ratio,
+                                  uint32_t count, uint32_t* chosen) {
+    atlas_flow_wait(gate);
+    const uint64_t r = blockIdx.x;
+    const uint32_t groups = static_cast<uint32_t>((first + r + 1u) / ratio);
+    select_body(gate, scores + r * stride, groups, groups < count ? groups : count, chosen + r * count);
     atlas_flow_done(gate);
 }
 
@@ -366,7 +384,7 @@ extern "C" int32_t atlas_hip_qwen4_indexer_score_sequence_v1(
         for (uint32_t r = 0; r < count; ++r) table.query[r] = static_cast<const float*>(queries[start + r]);
         const uint64_t most = (first + start + count) / ratio;
         const uint64_t blocks = (most + atlas_q4_threads - 1u) / atlas_q4_threads;
-        const int32_t status = ATLAS_HIP_LAUNCH(
+        const int32_t status = ATLAS_HIP_FLOW(
             score_group_rows, dim3(static_cast<uint32_t>(blocks), count), dim3(atlas_q4_threads), 0, nullptr, table,
             atlas_bytes_at(norm, norm_offset), heads, head_dim, rotary_dim, epsilon, rope_base, first + start, ratio,
             dtype, bf16_rounding, scale, atlas_input_at(pooled, pooled_offset), groups,
@@ -374,6 +392,24 @@ extern "C" int32_t atlas_hip_qwen4_indexer_score_sequence_v1(
         if (status != 0) return status;
     }
     return 0;
+}
+
+// `atlas_hip_qwen4_indexer_select_v1` of `rows` tokens of one sequence at positions `first, first + 1, ...`: row `r`
+// takes the best `count` of the `(first + r + 1) / ratio` scores at `scores + r * groups`, or all of them when there
+// are fewer, into `chosen + r * count`.
+extern "C" int32_t atlas_hip_qwen4_indexer_select_sequence_v1(const void* scores, uint64_t scores_offset,
+                                                              uint64_t groups, uint64_t ratio, uint64_t first,
+                                                              uint32_t rows, uint64_t count, void* chosen,
+                                                              uint64_t chosen_offset) {
+    if (rows == 0u || ratio == 0u || first >= (1ull << 24) || (first + 1u) / ratio == 0u ||
+        (first + rows) / ratio > groups || groups >= (1ull << 24) || count == 0u || count > groups ||
+        !atlas_q4_valid_span(scores, scores_offset, rows * groups, 4u) ||
+        !atlas_q4_valid_span(chosen, chosen_offset, rows * count, 4u)) {
+        return atlas_q4_invalid();
+    }
+    return ATLAS_HIP_FLOW(select_group_rows, dim3(rows), dim3(atlas_q4_threads), 0, nullptr,
+                          atlas_input_at(scores, scores_offset), groups, first, ratio, static_cast<uint32_t>(count),
+                          reinterpret_cast<uint32_t*>(atlas_output_at(chosen, chosen_offset)));
 }
 
 // One key for atlas_hip_qwen4_indexer_append_rows_v1 and _sequence_v1; pointers already offset.

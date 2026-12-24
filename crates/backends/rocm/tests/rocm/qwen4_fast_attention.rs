@@ -1,0 +1,342 @@
+//! Grouped attention in fast arithmetic: against the reference, and that a token's
+//! bits do not depend on how its prompt is cut into calls.
+
+use super::qwen4_support::*;
+use atlas_backend::*;
+use atlas_core::{ActivationPrecision, LinearArithmetic, StoredDType};
+use atlas_testkit::ok;
+
+const HEADS: u64 = 16;
+const KV: u64 = 2;
+const HD: u64 = 256;
+const RATIO: u64 = 4;
+/// F32 values of one output row and of one cache row.
+const OUTPUT: u64 = HEADS * HD;
+const ROW: u64 = KV * HD;
+/// Values behind each output row and rows behind the cache that no call may write.
+const GUARD: u64 = 8;
+const MARK: f32 = -77.5;
+
+/// Tokens `first..first + n` of one sequence over a cache of `first` earlier rows.
+#[derive(Clone, Copy, Debug)]
+struct Case {
+    first: u64,
+    n: u64,
+    /// Each token attends this many finished groups and its tail, not every position.
+    groups: Option<u64>,
+    precision: ActivationPrecision,
+}
+
+/// `count` finished groups spread over the context of `position`, different per position.
+fn groups_of(position: u64, count: u64) -> Vec<u32> {
+    let complete = (position + 1) / RATIO;
+    let skipped = complete - count;
+    let shift = position % 7;
+    let mut groups: Vec<u32> = (0..count)
+        .map(|i| (i + skipped * (i + shift) / (count + 7)) as u32)
+        .collect();
+    groups.dedup();
+    assert_eq!(groups.len() as u64, count);
+    groups
+}
+
+/// Queries of random values, but heads 0 and 9 repeat the token's own key, so
+/// their weight sits on the newest position.
+fn token(position: u64) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let mut query = lcg(1000 + position, (HEADS * 2 * HD) as usize, 3.0);
+    let key = lcg(20_000 + position, ROW as usize, 3.0);
+    let value = lcg(40_000 + position, ROW as usize, 3.0);
+    let hd = HD as usize;
+    query[..hd].copy_from_slice(&key[..hd]);
+    query[18 * hd..19 * hd].copy_from_slice(&key[hd..]);
+    (query, key, value)
+}
+
+/// The case in calls of `cuts` tokens, a cut of one through the one-token call.
+/// Returns the outputs and both caches, guards included.
+fn attend<B: Dev + GroupedAttentionExecutionBackend>(
+    b: &mut B,
+    case: Case,
+    cuts: &[u64],
+) -> [Vec<f32>; 3] {
+    assert_eq!(cuts.iter().sum::<u64>(), case.n);
+    let context = case.first + case.n;
+    let g = ok(GroupedAttentionGeometry::new(
+        HEADS,
+        KV,
+        HD,
+        64,
+        1e-6,
+        1e7,
+        context,
+        case.precision,
+        StoredDType::F32,
+    ));
+    let norm_q = upload(b, &f32_bytes(&lcg(1, HD as usize, 0.5)));
+    let norm_k = upload(b, &f32_bytes(&lcg(2, HD as usize, 0.5)));
+    let earlier = |seed: u64| {
+        let mut cache = lcg(seed, (case.first * ROW) as usize, 1.0);
+        cache.resize(((context + GUARD) * ROW) as usize, MARK);
+        f32_bytes(&cache)
+    };
+    let mut keys = upload(b, &earlier(7));
+    let mut values = upload(b, &earlier(8));
+    let mut inputs = Vec::new();
+    let mut outs = Vec::new();
+    let mut lists = Vec::new();
+    for position in case.first..context {
+        let (q, k, v) = token(position);
+        inputs.push((
+            upload(b, &f32_bytes(&q)),
+            upload(b, &f32_bytes(&k)),
+            upload(b, &f32_bytes(&v)),
+        ));
+        outs.push(upload(
+            b,
+            &f32_bytes(&vec![MARK; (OUTPUT + GUARD) as usize]),
+        ));
+        if let Some(count) = case.groups {
+            let list = groups_of(position, count);
+            let bytes: Vec<u8> = list.iter().flat_map(|g| g.to_le_bytes()).collect();
+            lists.push(upload(b, &bytes));
+        }
+    }
+    let norms = GroupedAttentionNorms {
+        query: view(&norm_q, HD * 4),
+        key: view(&norm_k, HD * 4),
+    };
+    let mut at = 0_usize;
+    for &cut in cuts {
+        let first = case.first + at as u64;
+        let end = at + cut as usize;
+        let mut rows: Vec<_> = inputs[at..end]
+            .iter()
+            .zip(&mut outs[at..end])
+            .map(|((q, k, v), out)| GroupedAttentionSequenceRow {
+                inputs: GroupedAttentionInputs {
+                    gated_query: view(q, HEADS * 2 * HD * 4),
+                    key: view(k, ROW * 4),
+                    value: view(v, ROW * 4),
+                },
+                output: view_mut(out, OUTPUT * 4),
+            })
+            .collect();
+        let mut selections: Vec<_> = (first..)
+            .zip(lists.get(at..end).unwrap_or_default())
+            .map(|(position, list)| GroupedAttentionSelection {
+                groups: view(list, case.groups.unwrap_or_default() * 4),
+                count: case.groups.unwrap_or_default(),
+                ratio: RATIO,
+                tail_start: (position + 1) / RATIO * RATIO,
+            })
+            .collect();
+        let cache = GroupedAttentionCache {
+            keys: view_mut(&mut keys, context * ROW * 4),
+            values: view_mut(&mut values, context * ROW * 4),
+        };
+        match (cut, case.groups) {
+            (1, None) => {
+                let Some(row) = rows.pop() else {
+                    unreachable!()
+                };
+                ok(b.execute_grouped_attention(
+                    row.inputs,
+                    norms.reborrow(),
+                    g,
+                    first,
+                    cache,
+                    row.output,
+                ));
+            }
+            (1, Some(_)) => {
+                let (Some(row), Some(selection)) = (rows.pop(), selections.pop()) else {
+                    unreachable!()
+                };
+                ok(b.execute_grouped_attention_selected(
+                    row.inputs,
+                    norms.reborrow(),
+                    g,
+                    first,
+                    selection,
+                    cache,
+                    row.output,
+                ));
+            }
+            (_, None) => {
+                ok(b.execute_grouped_attention_sequence(&norms, g, first, &mut rows, cache))
+            }
+            (_, Some(_)) => ok(b.execute_grouped_attention_selected_sequence(
+                &norms,
+                g,
+                first,
+                &mut rows,
+                &selections,
+                cache,
+            )),
+        }
+        at = end;
+    }
+    let mut output = Vec::new();
+    for out in &outs {
+        output.extend(read_f32(b, out, (OUTPUT + GUARD) as usize));
+    }
+    let cached = ((context + GUARD) * ROW) as usize;
+    [
+        output,
+        read_f32(b, &keys, cached),
+        read_f32(b, &values, cached),
+    ]
+}
+
+fn bits(values: &[f32]) -> Vec<u32> {
+    values.iter().map(|v| v.to_bits()).collect()
+}
+
+fn dense(first: u64, n: u64) -> Case {
+    Case {
+        first,
+        n,
+        groups: None,
+        precision: ActivationPrecision::Bf16,
+    }
+}
+
+/// Contexts around one span of 64 keys, around the 2048 budget, and long lists
+/// over a context past one pass of 512 tokens.
+fn cases() -> Vec<Case> {
+    let limited = |first, n, groups| Case {
+        groups: Some(groups),
+        ..dense(first, n)
+    };
+    vec![
+        dense(0, 70),
+        dense(63, 33),
+        Case {
+            precision: ActivationPrecision::F32,
+            ..dense(200, 20)
+        },
+        dense(2030, 21),
+        limited(2100, 37, 512),
+        limited(300, 40, 9),
+        Case {
+            precision: ActivationPrecision::F32,
+            ..limited(2100, 18, 512)
+        },
+    ]
+}
+
+/// The largest absolute error of each head of each token, over that head's largest value.
+fn worst_error(actual: &[f32], expected: &[f32]) -> f32 {
+    let row = (OUTPUT + GUARD) as usize;
+    let mut worst = 0.0_f32;
+    for (a, e) in actual.chunks_exact(row).zip(expected.chunks_exact(row)) {
+        let (a, _) = a[..OUTPUT as usize].as_chunks::<{ HD as usize }>();
+        let (e, _) = e[..OUTPUT as usize].as_chunks::<{ HD as usize }>();
+        for (a, e) in a.iter().zip(e) {
+            let size = e.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
+            let error = a
+                .iter()
+                .zip(e)
+                .fold(0.0_f32, |m, (a, e)| m.max((a - e).abs()));
+            assert!(error.is_finite());
+            worst = worst.max(error / size);
+        }
+    }
+    worst
+}
+
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_fast_attention_is_close_to_the_reference() {
+    let _launches = sequence_launches();
+    let mut gpu = open_gpu();
+    let mut cpu = open_cpu();
+    gpu.set_linear_arithmetic(LinearArithmetic::Fast);
+    for case in cases() {
+        let before = gpu.fast_attention_engaged();
+        let [output, keys, values] = attend(&mut gpu, case, &[case.n]);
+        assert_eq!(gpu.fast_attention_engaged(), before + 1, "{case:?}");
+        let [expected, expected_keys, expected_values] = attend(&mut cpu, case, &[case.n]);
+        // The cache serves later exact calls, so it holds the exact floats; guards too.
+        assert!(bits(&keys) == bits(&expected_keys), "{case:?}: keys");
+        assert!(bits(&values) == bits(&expected_values), "{case:?}: values");
+        let (outputs, _) = output.as_chunks::<{ (OUTPUT + GUARD) as usize }>();
+        let (references, _) = expected.as_chunks::<{ (OUTPUT + GUARD) as usize }>();
+        for (a, e) in outputs.iter().zip(references) {
+            assert_eq!(a[OUTPUT as usize..], e[OUTPUT as usize..], "{case:?}");
+        }
+        let worst = worst_error(&output, &expected);
+        println!("{case:?}: worst relative error {worst}");
+        assert!(worst < 0.03, "{case:?}: {worst}");
+    }
+}
+
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_fast_attention_bits_do_not_depend_on_the_calls() {
+    let _launches = sequence_launches();
+    let mut gpu = open_gpu();
+    gpu.set_linear_arithmetic(LinearArithmetic::Fast);
+    let mut long = cases();
+    // More than one pass over the scratch.
+    long.push(dense(100, 530));
+    for case in long {
+        let whole = attend(&mut gpu, case, &[case.n]).map(|v| bits(&v));
+        for cuts in [
+            vec![1; case.n as usize],
+            vec![case.n - 1, 1],
+            vec![1, case.n - 1],
+            vec![3, 14, case.n - 17],
+        ] {
+            let before = gpu.fast_attention_engaged();
+            let cut = attend(&mut gpu, case, &cuts).map(|v| bits(&v));
+            assert_eq!(
+                gpu.fast_attention_engaged() - before,
+                cuts.len() as u64,
+                "{case:?}: every call takes the fast kernels"
+            );
+            assert!(cut == whole, "{case:?} in {} calls", cuts.len());
+        }
+    }
+}
+
+/// A list that names every finished group attends what the unselected call attends.
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_fast_attention_over_every_group_is_the_unselected_attention() {
+    let _launches = sequence_launches();
+    let mut gpu = open_gpu();
+    gpu.set_linear_arithmetic(LinearArithmetic::Fast);
+    // Positions of one tail each, so that one list length covers all their groups.
+    for first in [83_u64, 2047] {
+        let every = Case {
+            groups: Some((first + 1) / RATIO),
+            ..dense(first, 4)
+        };
+        let a = attend(&mut gpu, every, &[4]).map(|v| bits(&v));
+        let b = attend(&mut gpu, dense(first, 4), &[4]).map(|v| bits(&v));
+        assert!(a == b, "first {first}");
+    }
+}
+
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_precise_attention_does_not_use_the_fast_kernels() {
+    let _launches = sequence_launches();
+    let mut gpu = open_gpu();
+    let mut cpu = open_cpu();
+    let case = dense(63, 33);
+    gpu.set_linear_arithmetic(LinearArithmetic::Fast);
+    let fast = attend(&mut gpu, case, &[case.n]).map(|v| bits(&v));
+    gpu.set_linear_arithmetic(LinearArithmetic::Precise);
+    let before = gpu.fast_attention_engaged();
+    let precise = attend(&mut gpu, case, &[case.n]).map(|v| bits(&v));
+    let single = attend(&mut gpu, case, &[1; 33]).map(|v| bits(&v));
+    assert_eq!(gpu.fast_attention_engaged(), before);
+    let reference = attend(&mut cpu, case, &[case.n]).map(|v| bits(&v));
+    assert!(precise == reference && single == reference);
+    assert!(
+        fast[0] != reference[0],
+        "the fast kernels round differently"
+    );
+}

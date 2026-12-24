@@ -279,6 +279,48 @@ pub fn validate_indexer_select<A: DeviceAllocation>(
     check_mut(device, groups, count * 4, NumericalOperand::Output)
 }
 
+/// `scores` holds `rows` rows of `g.groups()` scores and `groups` as many of `count`; every
+/// row has a complete group and none more than `g.groups()`.
+pub fn validate_indexer_select_sequence<A: DeviceAllocation>(
+    device: DeviceId,
+    g: &Qwen4IndexerGeometry,
+    first: u64,
+    rows: u64,
+    scores: &DeviceAllocationView<'_, A>,
+    count: u64,
+    groups: &DeviceAllocationViewMut<'_, A>,
+) -> Result<(), BackendError> {
+    let Some(last) = rows.checked_sub(1).and_then(|r| first.checked_add(r)) else {
+        return Err(invalid(PRIMITIVE, NumericalGeometryFailure::SegmentCount));
+    };
+    match group_bound(g, last) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    if count == 0 || count > g.groups || g.complete_groups(first) == 0 {
+        return Err(invalid(PRIMITIVE, NumericalGeometryFailure::KeyCount));
+    }
+    if g.groups >= 1 << 24 {
+        return Err(invalid(PRIMITIVE, NumericalGeometryFailure::RowLimit));
+    }
+    let sizes = (
+        span_bytes(&[rows, g.groups], 4, PRIMITIVE),
+        span_bytes(&[rows, count], 4, PRIMITIVE),
+    );
+    let (scores_bytes, groups_bytes) = match sizes {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => return Err(e),
+    };
+    match check_reads(
+        device,
+        &[(scores, scores_bytes, 4, NumericalOperand::Scores)],
+    ) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    check_mut(device, groups, groups_bytes, NumericalOperand::Output)
+}
+
 /// The part of `scores` that row `r` of a same-sequence score call writes, after
 /// checking that `scores` holds exactly `rows` rows of `g.groups()` scores.
 pub fn sequence_scores_row<'a, A: DeviceAllocation>(
@@ -338,6 +380,44 @@ pub(crate) fn score_sequence<B: GroupedAttentionExecutionBackend + ?Sized>(
             pooled.reborrow(),
             row,
         ) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn select_sequence<B: GroupedAttentionExecutionBackend + ?Sized>(
+    backend: &mut B,
+    g: &Qwen4IndexerGeometry,
+    first: u64,
+    rows: u64,
+    count: u64,
+    (scores, mut groups): (
+        DeviceAllocationView<'_, B::Allocation>,
+        DeviceAllocationViewMut<'_, B::Allocation>,
+    ),
+) -> Result<(), BackendError> {
+    let device = backend.device().id();
+    match validate_indexer_select_sequence(device, g, first, rows, &scores, count, &groups) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let base = groups.offset();
+    for r in 0..rows {
+        let complete = g.complete_groups(first + r);
+        let taken = complete.min(count);
+        let offset = scores.offset() + r * g.groups * 4;
+        let row = match DeviceAllocationView::new(scores.allocation(), offset, complete * 4) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let offset = base + r * count * 4;
+        let list = match DeviceAllocationViewMut::new(groups.allocation_mut(), offset, taken * 4) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        match backend.execute_qwen4_indexer_select(row, taken, list) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }

@@ -103,22 +103,21 @@ __device__ inline void attend_heads_body(const float* gated_query, const float* 
     __syncthreads();
     const uint64_t stride = kv_heads * head_dim;
     if constexpr (kSelected) {
+        // Where each position's cache row starts. The token's own row is read from the cache too, which
+        // `write_sequence_keys` has filled: testing for it at every load made this kernel a third slower.
         for (uint32_t i = t; i < length; i += atlas_q4_threads) {
-            resolved[i] = static_cast<uint32_t>(key_row<kSelected>(map, i));
+            resolved[i] = static_cast<uint32_t>(key_row<kSelected>(map, i) * stride);
         }
         __syncthreads();
     }
-    const auto cached_row = [&](uint64_t i) -> uint64_t {
-        if constexpr (kSelected) return resolved[i];
-        return i;
-    };
     for (uint64_t i = t; i < length; i += atlas_q4_threads) {
-        const uint64_t r = cached_row(i);
         float score[N];
-        if (r == row) {
+        if constexpr (kSelected) {
+            score_heads<N>(keys + resolved[i] + kh * head_dim, q, head_dim, scale, bf16, score);
+        } else if (i == row) {
             score_heads<N>(k, q, head_dim, scale, bf16, score);
         } else {
-            score_heads<N>(keys + r * stride + kh * head_dim, q, head_dim, scale, bf16, score);
+            score_heads<N>(keys + i * stride + kh * head_dim, q, head_dim, scale, bf16, score);
         }
 #pragma unroll
         for (uint32_t n = 0; n < N; ++n) cached[n][i] = score[n];
@@ -171,8 +170,11 @@ __device__ inline void attend_heads_body(const float* gated_query, const float* 
     __syncthreads();
     if (t >= head_dim) return;
     const auto value_of = [&](uint64_t i) {
-        const uint64_t r = cached_row(i);
-        return r == row ? value[kh * head_dim + t] : values[r * stride + kh * head_dim + t];
+        if constexpr (kSelected) {
+            return values[static_cast<uint64_t>(resolved[i]) + kh * head_dim + t];
+        } else {
+            return i == row ? value[kh * head_dim + t] : values[i * stride + kh * head_dim + t];
+        }
     };
     float accumulator[N];
 #pragma unroll

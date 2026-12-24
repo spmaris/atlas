@@ -75,6 +75,8 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_qwen4_head.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_attention_heads.inc".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_attention_split.inc".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_attention_rows.h".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_attention_fast.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_indexer.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_ngram.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_ngram_chunk.inc".to_owned(),
@@ -132,6 +134,7 @@ fn main() {
         .file("native/atlas_qwen4_hyper.hip")
         .file("native/atlas_qwen4_gdn.hip")
         .file("native/atlas_qwen4_attention.hip")
+        .file("native/atlas_qwen4_attention_fast.hip")
         .file("native/atlas_qwen4_indexer.hip")
         .file("native/atlas_qwen4_ngram.hip")
         .try_compile("atlas_hip_bridge");

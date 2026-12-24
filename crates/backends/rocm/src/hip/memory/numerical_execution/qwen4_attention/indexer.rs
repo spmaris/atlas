@@ -1,6 +1,7 @@
 use super::*;
 use atlas_backend::implementer::qwen4::{
     validate_indexer_append, validate_indexer_score, validate_indexer_select,
+    validate_indexer_select_sequence,
 };
 
 fn dtype_code(g: &Qwen4IndexerGeometry) -> u32 {
@@ -150,6 +151,60 @@ pub(super) fn select(
             input,
             scores.offset(),
             scores.length() / 4,
+            count,
+            target,
+            groups_offset,
+        )
+    };
+    status(Primitive::GroupedAttention, Stage::Execute, value)
+}
+
+pub(super) fn select_sequence(
+    memory: &mut RocmDeviceMemory,
+    g: &Qwen4IndexerGeometry,
+    first: u64,
+    rows: u64,
+    scores: &DeviceAllocationView<'_, RocmAllocation>,
+    count: u64,
+    mut groups: DeviceAllocationViewMut<'_, RocmAllocation>,
+) -> Result<(), BackendError> {
+    let device = memory.device.id();
+    match validate_indexer_select_sequence(device, g, first, rows, scores, count, &groups) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let used = match u32::try_from(rows) {
+        Ok(v) => v,
+        Err(_) => {
+            return Err(BackendError::NumericalGeometry {
+                primitive: NumericalPrimitive::GroupedAttention,
+                reason: NumericalGeometryFailure::SegmentCount,
+            });
+        }
+    };
+    let input = match source(scores) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let groups_offset = groups.offset();
+    let target = match destination(&mut groups) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match bind_device(memory.ordinal) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    // SAFETY: validation proves both spans on the bound device and that no row has more
+    // complete groups than the row of scores it reads; groups is an exclusive borrow.
+    let value = unsafe {
+        ffi::atlas_hip_qwen4_indexer_select_sequence_v1(
+            input,
+            scores.offset(),
+            g.groups(),
+            g.ratio(),
+            first,
+            used,
             count,
             target,
             groups_offset,

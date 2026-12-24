@@ -120,6 +120,12 @@ pub(super) fn attention_rows(
     g: GroupedAttentionGeometry,
     rows: &mut [GroupedAttentionRow<'_, RocmAllocation>],
 ) -> Result<(), BackendError> {
+    if rows.is_empty() {
+        return Err(BackendError::NumericalGeometry {
+            primitive: NumericalPrimitive::GroupedAttention,
+            reason: NumericalGeometryFailure::SegmentCount,
+        });
+    }
     let mut table = Vec::with_capacity(rows.len());
     for row in rows.iter_mut() {
         validate_grouped_attention(
@@ -148,6 +154,22 @@ pub(super) fn attention_rows(
             output: at_mut(destination(&mut row.output)?, offsets.2),
             position: row.position,
         });
+    }
+    // The fast kernels take one sequence per call; whether they serve a call depends on the
+    // shape and the scratch only, so rows left over are computed exactly.
+    let mut left = 0;
+    for row in &table {
+        // SAFETY: the row is validated above and its views stay borrowed for the call.
+        let served =
+            unsafe { fast::attention(memory, norms, &g, std::slice::from_ref(row), None) }?;
+        if !served {
+            break;
+        }
+        left += 1;
+    }
+    table.drain(..left);
+    if table.is_empty() {
+        return Ok(());
     }
     let (query_norm, key_norm) = (source(&norms.query)?, source(&norms.key)?);
     bind_device(memory.ordinal)?;
@@ -301,6 +323,11 @@ pub(super) fn attention_sequence(
             output: at_mut(destination(&mut row.output)?, output),
             position,
         });
+    }
+    // SAFETY: every row is validated above against the one cache at consecutive positions, and
+    // the views stay borrowed for the call.
+    if unsafe { fast::attention(memory, norms, &g, &table, None) }? {
+        return Ok(());
     }
     let (query_norm, key_norm) = (source(&norms.query)?, source(&norms.key)?);
     bind_device(memory.ordinal)?;

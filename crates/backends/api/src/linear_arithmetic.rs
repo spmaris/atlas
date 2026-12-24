@@ -17,8 +17,10 @@ use atlas_core::LinearArithmetic;
 /// operations with a different summation order, in
 /// `execute_gated_delta_net_rows` calls of 4 or more tokens. Its calls of 1 to
 /// 3 tokens, its calls with snapshots and its calls over several streams stay
-/// exact. A backend without a fast kernel accepts the setting and computes
-/// precisely.
+/// exact. `Fast` may also compute grouped attention, at every call size, from
+/// F16 copies of its operands; a token's bits then do not depend on the other
+/// tokens of the call. A backend without a fast kernel accepts the setting and
+/// computes precisely.
 pub trait LinearArithmeticBackend: DeviceMemoryBackend {
     fn set_linear_arithmetic(&mut self, arithmetic: LinearArithmetic);
 

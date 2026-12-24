@@ -7,7 +7,7 @@ use atlas_runtime::Runtime;
 use atlas_testkit::ok;
 use atlas_testkit::qwen4_fixture::{tiny_config_json, write_int8_qwen4_checkpoint};
 
-use super::qwen4_reuse::{checkpoint, runtime};
+use super::qwen4_reuse::{checkpoint, runtime, runtime_with_kv};
 #[path = "../runtime/qwen4_streams_cases.rs"]
 pub(super) mod cases;
 use cases::{
@@ -138,4 +138,50 @@ fn rocm_fast_arithmetic_batches_of_17_or_more_decode_as_each_alone() {
 fn rocm_fast_arithmetic_leaves_the_backend_precise_after_a_prompt() {
     let directory = fast_checkpoint();
     check_precise_after_prompt(&mut runtime(directory.path(), Summation::Sequential));
+}
+
+/// Prompt reads use the fast attention at every size, a single token and rows
+/// past the indexer budget included; no decode step does, whatever its shape.
+#[test]
+#[ignore = "needs ROCm"]
+fn rocm_fast_attention_reads_prompts_and_never_decodes() {
+    let directory = ok(tempfile::tempdir());
+    let mut json = tiny_config_json();
+    // The head dimension the fast attention serves.
+    json["text_config"]["head_dim"] = serde_json::json!(256);
+    // Keeps the fixture's rotary width of 4, which its indexer heads of 8 hold.
+    json["text_config"]["rope_parameters"]["partial_rotary_factor"] =
+        serde_json::json!(4.0 / 256.0);
+    ok(write_int8_qwen4_checkpoint(directory.path(), &json, &[]));
+    // Two streams of these wide heads need more than the 1 MiB of `runtime`.
+    let mut rt = runtime_with_kv(directory.path(), Summation::Sequential, 1 << 22);
+    rt.set_linear_arithmetic(LinearArithmetic::Fast);
+    let calls = |rt: &Runtime<RocmDeviceMemory>| rt.device_memory().fast_attention_engaged();
+
+    let token = TokenId::new(1);
+    let mut state = ok(rt.new_qwen4_state(cases::ROWS));
+    for rows in [1, 2, 20, 1] {
+        let before = calls(&rt);
+        let start = TokenPosition::new(state.position());
+        ok(rt.run_qwen4_prompt_chunk(&vec![token; rows], start, &mut state));
+        assert!(calls(&rt) > before, "a prompt read of {rows} rows");
+    }
+    let mut streams = ok(rt.new_qwen4_streams(2, cases::ROWS));
+    for (slot, rows) in [(0, 5), (1, 20)] {
+        let before = calls(&rt);
+        ok(rt.read_qwen4_stream_prompt(&mut streams, slot, &vec![token; rows]));
+        assert!(calls(&rt) > before, "a stream prompt of {rows} rows");
+    }
+
+    let before = calls(&rt);
+    let next = TokenPosition::new(state.position());
+    ok(rt.run_qwen4_token(token, next, &mut state));
+    ok(rt.run_qwen4_greedy_rows_kept(&[token; 3], &mut state));
+    ok(rt.run_qwen4_streams_step(&mut streams, &[(1, token)]));
+    ok(rt.run_qwen4_streams_step(&mut streams, &[(0, token), (1, token)]));
+    ok(rt.run_qwen4_streams_greedy(&mut streams, &[(0, token), (1, token)]));
+    ok(rt.run_qwen4_stream_greedy_rows(&mut streams, 1, &[token; 2]));
+    assert_eq!(calls(&rt), before, "a decode step used the fast attention");
+    ok(rt.release_qwen4_streams(streams));
+    ok(rt.release_qwen4_state(state));
 }

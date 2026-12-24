@@ -36,6 +36,15 @@ pub(super) fn checkpoint(packed: bool) -> tempfile::TempDir {
 }
 
 pub(super) fn runtime(root: &std::path::Path, summation: Summation) -> Runtime<RocmDeviceMemory> {
+    runtime_with_kv(root, summation, 1 << 20)
+}
+
+/// `runtime` with a KV store of `kv_bytes`.
+pub(super) fn runtime_with_kv(
+    root: &std::path::Path,
+    summation: Summation,
+    kv_bytes: u64,
+) -> Runtime<RocmDeviceMemory> {
     let config: Qwen4Config = ok(serde_json::from_slice(&ok(std::fs::read(
         root.join("config.json"),
     ))));
@@ -47,7 +56,7 @@ pub(super) fn runtime(root: &std::path::Path, summation: Summation) -> Runtime<R
         DeviceStoreCapacity::new(BIG),
         ActivationStoreCapacity::new(0),
     ))
-    .with_kv_caches(KvCacheStoreCapacity::new(1 << 20)));
+    .with_kv_caches(KvCacheStoreCapacity::new(kv_bytes)));
     let memory = ok(RocmDeviceMemory::open(device()));
     let rt = ok(Runtime::new(
         plan,

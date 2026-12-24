@@ -25,62 +25,12 @@ pub(super) struct SelectedSequence<A> {
     pub(super) lists: Vec<(u64, u64)>,
 }
 
-/// Top `count` groups into `chosen`, ties to the lower index (NaN compares equal), ascending:
-/// the oracle's rule. A partial selection with `keys` as scratch, linear in the scores.
-pub(super) fn select_groups_into(
-    scores: &[f32],
-    count: usize,
-    keys: &mut Vec<u64>,
-    chosen: &mut Vec<usize>,
-) {
-    chosen.clear();
-    if count >= scores.len() {
-        chosen.extend(0..scores.len());
-        return;
-    }
-    // NaN leaves no total order to select by; such a row keeps the full sort's result.
-    if scores.iter().any(|s| s.is_nan()) {
-        chosen.extend(sorted_groups(scores, count));
-        return;
-    }
-    let Some(last) = count.checked_sub(1) else {
-        return;
-    };
-    keys.clear();
-    keys.extend(scores.iter().enumerate().map(|(i, s)| rank(*s, i)));
-    let threshold = *keys.select_nth_unstable(last).1;
-    let ranked = scores.iter().enumerate().map(|(i, s)| (i, rank(*s, i)));
-    chosen.extend(ranked.filter(|(_, r)| *r <= threshold).map(|(i, _)| i));
-}
-
-/// A higher score, then a lower index, gives a smaller rank. Not defined for NaN.
-fn rank(score: f32, index: usize) -> u64 {
-    // Adding zero turns -0.0 into 0.0, so the two tie.
-    let bits = (score + 0.0).to_bits();
-    let ascending = match bits >> 31 {
-        0 => bits | 0x8000_0000,
-        _ => !bits,
-    };
-    (u64::from(!ascending) << 32) | index as u64
-}
-
-pub(super) fn sorted_groups(scores: &[f32], count: usize) -> Vec<usize> {
-    let mut index: Vec<usize> = (0..scores.len()).collect();
-    index.sort_by(|a, b| {
-        let by_score = scores[*b].partial_cmp(&scores[*a]);
-        by_score.unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(b))
-    });
-    index.truncate(count);
-    index.sort_unstable();
-    index
-}
-
 impl<B: ModelBackend> Kernels<'_, B> {
     /// The group lists of tokens of one sequence at consecutive positions from
     /// `cache.position`, all of whose keys are appended and whose indexer
-    /// projections (queries, then key) end their `pres`. The rows past the budget
-    /// are scored in one launch and read back once; the rows before them take every
-    /// complete group. A row only sees the groups complete at its own position.
+    /// projections (queries, then key) end their `pres`, each with a complete group.
+    /// Scored and selected on the device without a wait: a row takes the budget's best
+    /// of the groups complete at its own position, or all of them within the budget.
     pub(super) fn select_sequence(
         &mut self,
         group: WeightGroupId,
@@ -94,61 +44,69 @@ impl<B: ModelBackend> Kernels<'_, B> {
         let budget = u64::from(ix.group_budget());
         let first = cache.position;
         let rows = pres.len() as u64;
-        let complete = |row: u64| (first + row + 1) / ratio;
-        // Positions rise, so the rows past the budget are the last ones.
-        let unlimited = (0..rows).take_while(|r| complete(*r) <= budget).count() as u64;
         // The groups up to the last row's, one row of scores apart.
         let (geometry, _) = self.indexer_state(group, plan, first + rows)?;
-        let stride = geometry.groups();
         let [_, pooled, ..] = &mut *cache.index else {
             return Err(RuntimeError::ForwardContract);
         };
-        let mut host = step!(self.host_f32(((rows - unlimited) * stride) as usize));
         // Sized by the capacity so that the pool sees one length per row count.
         let mut scores = step!(self.take(Site::Attention, rows * ix.groups(capacity) * 4));
-        let scored = self.score_sequence(
-            group,
-            (geometry, first + unlimited),
-            &pres[unlimited as usize..],
-            pooled,
-            &mut scores,
-            &mut host,
-        );
+        let mut groups = match self.take(Site::Attention, rows * budget * 4) {
+            Ok(a) => a,
+            Err(e) => {
+                self.put(scores);
+                return Err(e);
+            }
+        };
+        let selected = self
+            .score_sequence(group, (geometry, first), pres, pooled, &mut scores)
+            .and_then(|()| {
+                self.pick_sequence((geometry, first), rows, budget, &scores, &mut groups)
+            });
+        // Launches keep their order, so a later user of the pooled buffer runs after these.
         self.put(scores);
-        scored?;
-        // Every list takes a whole budget, so the upload length is one per row count.
-        let mut bytes = vec![0_u8; (rows * budget * 4) as usize];
-        let mut lists = Vec::with_capacity(pres.len());
-        let mut scored = host.chunks(stride as usize);
-        let (mut keys, mut chosen) = (Vec::new(), Vec::new());
-        for (row, list) in (0..rows).zip(bytes.chunks_mut((budget * 4) as usize)) {
-            let groups = complete(row) as usize;
-            match row < unlimited {
-                true => {
-                    chosen.clear();
-                    chosen.extend(0..groups);
-                }
-                false => {
-                    let scores = need(scored.next().and_then(|s| s.get(..groups)))?;
-                    select_groups_into(scores, budget as usize, &mut keys, &mut chosen);
-                }
-            }
-            for (slot, g) in list.chunks_mut(4).zip(&chosen) {
-                slot.copy_from_slice(&(*g as u32).to_le_bytes());
-            }
-            lists.push((chosen.len() as u64, complete(row) * ratio));
+        if let Err(e) = selected {
+            self.put(groups);
+            return Err(e);
         }
-        let groups = step!(self.upload(Site::Attention, &bytes));
+        let lists = (1..=rows).map(|row| {
+            let complete = (first + row) / ratio;
+            (complete.min(budget), complete * ratio)
+        });
         Ok(SelectedSequence {
             groups,
             stride: budget,
             ratio,
-            lists,
+            lists: lists.collect(),
         })
     }
 
-    /// The group scores of the queries of `pres`, at positions from `first`, into
-    /// `scores` and `host`, after one device wait.
+    /// Each row's group list from its row of `scores`, `budget` entries apart in `groups`.
+    fn pick_sequence(
+        &mut self,
+        (geometry, first): (Qwen4IndexerGeometry, u64),
+        rows: u64,
+        budget: u64,
+        scores: &B::Allocation,
+        groups: &mut B::Allocation,
+    ) -> Result<(), RuntimeError> {
+        let scored = bk!(
+            self,
+            Site::Attention,
+            DeviceAllocationView::new(scores, 0, rows * geometry.groups() * 4)
+        );
+        let target = view_mut(Site::Attention, self.op, groups)?;
+        bk!(
+            self,
+            Site::Attention,
+            self.memory.execute_qwen4_indexer_select_sequence(
+                geometry, first, rows, scored, budget, target
+            )
+        );
+        Ok(())
+    }
+
+    /// The group scores of the queries of `pres`, at positions from `first`, into `scores`.
     fn score_sequence(
         &mut self,
         group: WeightGroupId,
@@ -156,7 +114,6 @@ impl<B: ModelBackend> Kernels<'_, B> {
         pres: &[Vec<B::Allocation>],
         pooled: &mut B::Allocation,
         scores: &mut B::Allocation,
-        host: &mut [f32],
     ) -> Result<(), RuntimeError> {
         let query_norm = self.weight(group, TensorRole::IndexerQueryNormalization)?;
         let width = geometry.heads() * geometry.head_dim() * 4;
@@ -176,7 +133,7 @@ impl<B: ModelBackend> Kernels<'_, B> {
             Site::Attention,
             DeviceAllocationView::new(&*pooled, 0, geometry.groups() * geometry.head_dim() * 4)
         );
-        let bytes = host.len() as u64 * 4;
+        let bytes = pres.len() as u64 * geometry.groups() * 4;
         let target = bk!(
             self,
             Site::Attention,
@@ -193,17 +150,6 @@ impl<B: ModelBackend> Kernels<'_, B> {
                 &pooled,
                 target
             )
-        );
-        bk!(self, Site::Attention, self.memory.wait());
-        let read = bk!(
-            self,
-            Site::Attention,
-            DeviceAllocationView::new(&*scores, 0, bytes)
-        );
-        bk!(
-            self,
-            Site::Attention,
-            self.memory.read_f32_slice(read, host)
         );
         Ok(())
     }
@@ -325,24 +271,5 @@ impl<B: ModelBackend> Kernels<'_, B> {
             ratio,
             tail_start: complete * ratio,
         }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::select_groups_into;
-
-    fn select_groups(scores: &[f32], count: usize) -> Vec<usize> {
-        let mut chosen = Vec::new();
-        select_groups_into(scores, count, &mut Vec::new(), &mut chosen);
-        chosen
-    }
-
-    #[test]
-    fn selection_prefers_high_scores_then_low_indices_and_returns_them_ascending() {
-        let scores = [0.5, 2.0, 0.5, -0.0, 0.0, 2.0];
-        assert_eq!(select_groups(&scores, 3), vec![0, 1, 5]);
-        assert_eq!(select_groups(&scores, 5), vec![0, 1, 2, 3, 5]);
-        assert_eq!(select_groups(&[0.0, -0.0], 1), vec![0]);
     }
 }

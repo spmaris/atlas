@@ -219,6 +219,99 @@ fn rocm_group_selection_follows_the_score_launch() {
     assert_eq!(chain!(gpu), chain!(cpu));
 }
 
+/// The lists of `rows` tokens from `first`, each over its own score row, with
+/// one word behind them that the call must not write.
+fn select_sequence<B: Dev + GroupedAttentionExecutionBackend>(
+    b: &mut B,
+    first: u64,
+    rows: u64,
+    capacity: u64,
+    count: u64,
+    scores: &[f32],
+) -> Vec<u32> {
+    let g = ok(Qwen4IndexerGeometry::new(
+        4,
+        128,
+        4,
+        64,
+        1e-6,
+        1e7,
+        capacity,
+        ActivationPrecision::F32,
+        StoredDType::F32,
+    ));
+    let source = upload(b, &f32_bytes(scores));
+    let words = (rows * count) as usize;
+    let mut groups = upload(b, &[0xAB; 4].repeat(words + 1));
+    ok(b.execute_qwen4_indexer_select_sequence(
+        g,
+        first,
+        rows,
+        view(&source, rows * capacity * 4),
+        count,
+        view_mut(&mut groups, rows * count * 4),
+    ));
+    let lists: Vec<u32> = read_f32(b, &groups, words + 1)
+        .into_iter()
+        .map(f32::to_bits)
+        .collect();
+    assert_eq!(lists[words], 0xABAB_ABAB, "the word behind the lists");
+    lists
+}
+
+/// Token `r` chooses among the finished groups at its own position only, and
+/// takes all of them while they fit the budget.
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_group_selection_of_a_chunk_matches_the_one_token_rule() {
+    let mut gpu = open_gpu();
+    // (first position, tokens, budget): inside, across and past the budget.
+    for (first, rows, count) in [
+        (2040_u64, 40_u64, 512_u64),
+        (2051, 1, 512),
+        (2560, 130, 512),
+        (30, 9, 8),
+        (3, 70, 5),
+    ] {
+        let capacity = (first + rows) / 4 + 3;
+        let sets: Vec<_> = (0..rows)
+            .map(|r| patterns((capacity + r) as usize))
+            .collect();
+        for index in 0..sets[0].len() {
+            let mut scores = Vec::new();
+            for (r, set) in sets.iter().enumerate() {
+                let complete = ((first + r as u64 + 1) / 4) as usize;
+                let mut row = set[index].1[..capacity as usize].to_vec();
+                // Groups that are not finished yet would win, were they read.
+                row[complete..].fill(f32::INFINITY);
+                scores.extend(row);
+            }
+            let lists = select_sequence(&mut gpu, first, rows, capacity, count, &scores);
+            for r in 0..rows {
+                let complete = (first + r + 1) / 4;
+                let row = &scores[(r * capacity) as usize..][..complete as usize];
+                let take = count.min(complete) as usize;
+                let mut expected: Vec<usize> = (0..row.len()).collect();
+                // A stable sort keeps the lower index first; -0.0 equals 0.0.
+                expected.sort_by(|a, b| match row[*b].partial_cmp(&row[*a]) {
+                    Some(order) => order,
+                    None => panic!("NaN in the test scores"),
+                });
+                expected.truncate(take);
+                expected.sort_unstable();
+                let list = &lists[(r * count) as usize..][..take];
+                assert!(
+                    list.iter()
+                        .map(|g| *g as usize)
+                        .eq(expected.iter().copied()),
+                    "{}: token {r} of {rows} from {first}, budget {count}",
+                    sets[0][index].0
+                );
+            }
+        }
+    }
+}
+
 /// Raises a device fault, which whichever call completes next reports: it runs
 /// in a process of its own, so that no other test can receive it.
 #[test]
@@ -227,14 +320,32 @@ fn rocm_group_selection_reports_a_nan_score() {
     const CHILD: &str = "ATLAS_ROCM_NAN_SELECTION_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let name = "qwen4_group_select::rocm_group_selection_reports_a_nan_score";
-        let status = ok(std::process::Command::new(ok(std::env::current_exe()))
-            .args(["--exact", name, "--ignored"])
-            .env(CHILD, "1")
-            .status());
-        assert!(status.success(), "the child process failed");
+        for call in ["one", "chunk"] {
+            let status = ok(std::process::Command::new(ok(std::env::current_exe()))
+                .args(["--exact", name, "--ignored"])
+                .env(CHILD, call)
+                .status());
+            assert!(status.success(), "the child process failed: {call}");
+        }
         return;
     }
     let mut gpu = open_gpu();
+    if std::env::var(CHILD).is_ok_and(|call| call == "chunk") {
+        // Token 1 of 2, over three finished groups and a budget of two.
+        let scores = [1.0, 2.0, 3.0, 0.0, 1.0, f32::NAN, 2.0, 0.0];
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            select_sequence(&mut gpu, 11, 2, 4, 2, &scores)
+        }));
+        let message = match result {
+            Ok(lists) => format!("no error, lists {lists:?}"),
+            Err(panic) => match panic.downcast::<String>() {
+                Ok(text) => *text,
+                Err(_) => String::from("a panic without a message"),
+            },
+        };
+        assert!(message.contains("AtlasFlowFault"), "{message}");
+        return;
+    }
     let source = upload(&mut gpu, &f32_bytes(&[1.0, f32::NAN, 2.0]));
     let mut groups = zeros(&mut gpu, 8);
     ok(gpu.execute_qwen4_indexer_select(view(&source, 12), 2, view_mut(&mut groups, 8)));

@@ -432,6 +432,27 @@ pub trait GroupedAttentionExecutionBackend:
         count: u64,
         groups: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
+
+    /// `execute_qwen4_indexer_select` for `rows` tokens of one sequence at positions
+    /// `first, first + 1, ...`, from scores laid out as `execute_qwen4_indexer_score_sequence`
+    /// writes them: row `r` takes the best `count` of the groups complete at its position,
+    /// all of them when there are fewer, to the start of row `r` of `groups`, `count` apart.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the operation is the explicit geometry plus its operand views"
+    )]
+    fn execute_qwen4_indexer_select_sequence(
+        &mut self,
+        geometry: crate::Qwen4IndexerGeometry,
+        first: u64,
+        rows: u64,
+        scores: DeviceAllocationView<'_, Self::Allocation>,
+        count: u64,
+        groups: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        let operands = (scores, groups);
+        crate::qwen4_indexer::select_sequence(self, &geometry, first, rows, count, operands)
+    }
 }
 
 /// Position of row `r` of a same-sequence call starting at `first`.
