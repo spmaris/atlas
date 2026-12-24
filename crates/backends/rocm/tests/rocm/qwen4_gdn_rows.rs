@@ -101,12 +101,14 @@ fn run<B: Dev + GatedDeltaNetExecutionBackend>(
 #[test]
 #[ignore = "requires an accessible ROCm device and /dev/kfd"]
 fn rocm_gated_delta_net_rows_equal_one_call_per_token() {
+    // One-token calls and chunks over one launch table engage the early gate.
+    let _count = early_gate_count();
     let mut gpu = open_gpu();
     for shape in [(2, 4, 8, 12, 4), (3, 3, 17, 29, 2), (16, 32, 128, 128, 4)] {
         for dtype in [StoredDType::Bf16, StoredDType::F32] {
             // Both sides of the chunk stages' smallest and largest launches.
             let long: &[u64] = if shape.2 == 128 {
-                &[37, 64, 512, 515]
+                &[37, 64, 129, 512, 515]
             } else {
                 &[]
             };

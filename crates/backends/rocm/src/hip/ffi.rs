@@ -655,6 +655,7 @@ unsafe extern "C" {
         used: u32,
         scratch: *mut c_void,
         scratch_bytes: u64,
+        fused: u32,
     ) -> i32;
     pub(crate) fn atlas_hip_gated_delta_net_streams_v1(
         qkv: *const *const c_void,

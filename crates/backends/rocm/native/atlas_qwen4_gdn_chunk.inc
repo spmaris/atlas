@@ -4,8 +4,8 @@
 // scratch; each array is contiguous over the tokens of a launch. Key and value dimension are kCachedDim and
 // the conv kernel is kGdnChunkKernel.
 constexpr uint32_t kGdnChunkRows = 512u;
-constexpr uint32_t kGdnChunkTable = 64u;  // tokens whose pointers one preparation or output launch takes
-constexpr uint32_t kGdnChunkTile = 16u;   // tokens whose k and q the recurrence holds in LDS at once
+constexpr uint32_t kGdnChunkTable = 128u;  // tokens whose pointers one preparation or output launch takes
+constexpr uint32_t kGdnChunkRun = 4u;      // tokens one preparation workgroup owns
 constexpr uint32_t kGdnChunkKernel = 4u;
 constexpr uint32_t kGdnChunkTaps = kGdnChunkKernel - 1u;
 constexpr uint32_t kGdnChunkThreads = 256u;
@@ -32,28 +32,40 @@ struct GdnScratch {
     float *q, *k, *v, *raw, *beta, *decay;
 };
 
-__device__ __forceinline__ float gdn_fence(uint32_t i, float x) {
-    // Keeps the scheduler from hoisting every k/q load, as the barriers of the single launch do.
-    if ((i & 15u) == 15u) asm volatile("" : "+v"(x) :: "memory");
-    return x;
+// The sum of squares of one row in LDS, left to right.
+__device__ __forceinline__ float gdn_square_sum(const float* row) {
+    float sum = 0.0f;
+#pragma unroll 16
+    for (uint32_t i = 0; i < kCachedDim; i += 4u) {
+        const float4 x = *reinterpret_cast<const float4*>(row + i);
+        sum = __fadd_rn(sum, __fmul_rn(x.x, x.x));
+        sum = __fadd_rn(sum, __fmul_rn(x.y, x.y));
+        sum = __fadd_rn(sum, __fmul_rn(x.z, x.z));
+        sum = __fadd_rn(sum, __fmul_rn(x.w, x.w));
+    }
+    return sum;
 }
 
-// One workgroup per (key head, token); `first` is the launch's first token of the chunk, and inputs older
-// than the chunk come from the conv state.
+// One workgroup per (key head, run of kGdnChunkRun tokens), so that a channel's inputs and taps are read once for
+// the run. The launch owns tokens [first, first + group) of the chunk; inputs older than the chunk come from the
+// conv state.
 __global__ __launch_bounds__(kGdnChunkThreads) void gdn_chunk_prep(
     FlowGate gate, const GdnPrepRows rows, const GdnShape shape, const GdnScratch s, const unsigned char* conv,
-    const unsigned char* a_log, const unsigned char* dt_bias, const float* conv_state, uint32_t first,
+    const unsigned char* a_log, const unsigned char* dt_bias, const float* conv_state, uint32_t first, uint32_t group,
     float l2_epsilon, float query_scale, uint32_t dtype, uint32_t bf16) {
     atlas_flow_wait(gate);
-    __shared__ float q[kCachedDim], k[kCachedDim], inverse[2];
-    const uint32_t kh = blockIdx.x, r = blockIdx.y, at = first + r;
+    __shared__ __align__(16) float qk[2][kGdnChunkRun][kCachedDim];
+    __shared__ float inverse[2][kGdnChunkRun];
+    const uint32_t kh = blockIdx.x, base = blockIdx.y * kGdnChunkRun, at = first + base;
+    const uint32_t used = group - base < kGdnChunkRun ? group - base : kGdnChunkRun;
     const uint32_t repeat = static_cast<uint32_t>(shape.value_heads / shape.key_heads);
-    if (threadIdx.x < repeat) {
-        const uint64_t h = static_cast<uint64_t>(kh) * repeat + threadIdx.x;
-        const uint64_t slot = static_cast<uint64_t>(at) * shape.value_heads + h;
-        s.beta[slot] = atlas_q4_round(atlas_q4_sigmoid(rows.beta[r][h]), bf16);
+    for (uint32_t item = threadIdx.x; item < repeat * used; item += blockDim.x) {
+        const uint32_t u = item / repeat;
+        const uint64_t h = static_cast<uint64_t>(kh) * repeat + item % repeat;
+        const uint64_t slot = static_cast<uint64_t>(at + u) * shape.value_heads + h;
+        s.beta[slot] = atlas_q4_round(atlas_q4_sigmoid(rows.beta[base + u][h]), bf16);
         const float rate = __fmul_rn(-atlas_exp_rounded(atlas_q4_weight(a_log, h, dtype)),
-                                     softplus(__fadd_rn(rows.alpha[r][h], atlas_q4_weight(dt_bias, h, dtype))));
+                                     softplus(__fadd_rn(rows.alpha[base + u][h], atlas_q4_weight(dt_bias, h, dtype))));
         s.decay[slot] = atlas_exp_rounded(rate);
     }
     const uint32_t v_items = repeat * kCachedDim;
@@ -63,98 +75,50 @@ __global__ __launch_bounds__(kGdnChunkThreads) void gdn_chunk_prep(
                                                           : 2u * shape.key_width +
                                                                 kh * static_cast<uint64_t>(v_items) +
                                                                 (item - 2u * kCachedDim);
-        float accumulator = 0.0f;
-        for (uint32_t t = 0; t < kGdnChunkTaps; ++t) {
-            const float x = at + t >= kGdnChunkTaps ? rows.qkv[r + t][channel]
-                                                    : conv_state[channel * kGdnChunkTaps + at + t];
-            accumulator = __fadd_rn(accumulator,
-                                    __fmul_rn(x, atlas_q4_weight(conv, channel * kGdnChunkKernel + t, dtype)));
+        float x[kGdnChunkTaps + kGdnChunkRun], taps[kGdnChunkKernel];
+#pragma unroll
+        for (uint32_t t = 0; t < kGdnChunkTaps + kGdnChunkRun; ++t) {
+            x[t] = t >= kGdnChunkTaps + used ? 0.0f
+                   : at + t >= kGdnChunkTaps ? rows.qkv[base + t][channel]
+                                             : conv_state[channel * kGdnChunkTaps + at + t];
         }
-        accumulator = __fadd_rn(
-            accumulator, __fmul_rn(rows.qkv[r + kGdnChunkTaps][channel],
-                                   atlas_q4_weight(conv, channel * kGdnChunkKernel + kGdnChunkTaps, dtype)));
-        const float activated = atlas_q4_round(atlas_q4_silu(atlas_q4_round(accumulator, bf16)), bf16);
-        if (item < kCachedDim) {
-            q[item] = activated;
-        } else if (item < 2u * kCachedDim) {
-            k[item - kCachedDim] = activated;
+#pragma unroll
+        for (uint32_t t = 0; t < kGdnChunkKernel; ++t) taps[t] = atlas_q4_weight(conv, channel * kGdnChunkKernel + t, dtype);
+#pragma unroll
+        for (uint32_t u = 0; u < kGdnChunkRun; ++u) {
+            float accumulator = 0.0f;
+#pragma unroll
+            for (uint32_t t = 0; t < kGdnChunkKernel; ++t) accumulator = __fadd_rn(accumulator, __fmul_rn(x[u + t], taps[t]));
+            const float activated = atlas_q4_round(atlas_q4_silu(atlas_q4_round(accumulator, bf16)), bf16);
+            if (item < 2u * kCachedDim) {
+                qk[item / kCachedDim][u][item % kCachedDim] = activated;
+            } else if (u < used) {
+                s.v[(at + u) * shape.value_width + kh * static_cast<uint64_t>(v_items) + (item - 2u * kCachedDim)] = activated;
+            }
+        }
+    }
+    __syncthreads();
+    if (threadIdx.x < 2u * kGdnChunkRun) {
+        const uint32_t half = threadIdx.x / kGdnChunkRun, u = threadIdx.x % kGdnChunkRun;
+        inverse[half][u] = __fdiv_rn(1.0f, sqrtf(__fadd_rn(gdn_square_sum(qk[half][u]), l2_epsilon)));
+    }
+    __syncthreads();
+    const uint32_t half = threadIdx.x / kCachedDim, i = threadIdx.x % kCachedDim;
+#pragma unroll
+    for (uint32_t u = 0; u < kGdnChunkRun; ++u) {
+        if (u >= used) break;
+        const uint64_t slot = (at + u) * shape.key_width + kh * kCachedDim + i;
+        const float unit = __fmul_rn(qk[half][u][i], inverse[half][u]);
+        if (half == 0u) {
+            s.q[slot] = __fmul_rn(unit, query_scale);
         } else {
-            s.v[at * shape.value_width + kh * static_cast<uint64_t>(v_items) + (item - 2u * kCachedDim)] = activated;
+            s.k[slot] = unit;
         }
-    }
-    __syncthreads();
-    if (threadIdx.x < 2u) {
-        const float* source = threadIdx.x == 0u ? q : k;
-        float sum = 0.0f;
-        for (uint32_t i = 0; i < kCachedDim; ++i) sum = __fadd_rn(sum, __fmul_rn(source[i], source[i]));
-        inverse[threadIdx.x] = __fdiv_rn(1.0f, sqrtf(__fadd_rn(sum, l2_epsilon)));
-    }
-    __syncthreads();
-    if (threadIdx.x < kCachedDim) {
-        const uint64_t slot = at * shape.key_width + kh * kCachedDim + threadIdx.x;
-        s.q[slot] = __fmul_rn(__fmul_rn(q[threadIdx.x], inverse[0]), query_scale);
-        s.k[slot] = __fmul_rn(k[threadIdx.x], inverse[1]);
     }
     atlas_flow_done(gate);
 }
 
-// One workgroup per value head: thread j keeps column j of the head's state in registers over all tokens,
-// with the sums of the single launch in its order. k and q are staged through LDS a tile at a time.
-__global__ __launch_bounds__(kCachedDim) void gdn_chunk_recurrence(FlowGate gate, const GdnShape shape,
-                                                                  const GdnScratch s, uint32_t count, uint32_t bf16,
-                                                                  float* recurrent) {
-    atlas_flow_wait(gate);
-    __shared__ __align__(16) float k[kGdnChunkTile][kCachedDim], q[kGdnChunkTile][kCachedDim];
-    __shared__ float decays[kGdnChunkTile], betas[kGdnChunkTile];
-    const uint32_t head = blockIdx.x, j = threadIdx.x;
-    const uint32_t kh = head / static_cast<uint32_t>(shape.value_heads / shape.key_heads);
-    float* state = recurrent + static_cast<uint64_t>(head) * kCachedDim * kCachedDim;
-    float column[kCachedDim];
-#pragma unroll
-    for (uint32_t i = 0; i < kCachedDim; ++i) column[i] = state[i * kCachedDim + j];
-    constexpr uint32_t quads = kCachedDim / 4u;
-    for (uint32_t start = 0; start < count; start += kGdnChunkTile) {
-        const uint32_t used = count - start < kGdnChunkTile ? count - start : kGdnChunkTile;
-        float v[kGdnChunkTile];
-#pragma unroll
-        for (uint32_t u = 0; u < kGdnChunkTile; ++u) {
-            v[u] = u < used ? s.v[(start + u) * shape.value_width + head * kCachedDim + j] : 0.0f;
-        }
-        __syncthreads();
-        for (uint32_t item = threadIdx.x; item < used * quads; item += blockDim.x) {
-            const uint32_t u = item / quads, a = item % quads;
-            const uint64_t at = (start + u) * shape.key_width + kh * kCachedDim + a * 4u;
-            *reinterpret_cast<float4*>(&k[u][a * 4u]) = *reinterpret_cast<const float4*>(s.k + at);
-            *reinterpret_cast<float4*>(&q[u][a * 4u]) = *reinterpret_cast<const float4*>(s.q + at);
-        }
-        if (threadIdx.x < used) {
-            const uint64_t slot = (start + threadIdx.x) * shape.value_heads + head;
-            decays[threadIdx.x] = s.decay[slot];
-            betas[threadIdx.x] = s.beta[slot];
-        }
-        __syncthreads();
-        for (uint32_t u = 0; u < used; ++u) {
-            const float decay = decays[u];
-            float kv = 0.0f;
-            float result = 0.0f;
-#pragma unroll
-            for (uint32_t i = 0; i < kCachedDim; ++i) {
-                column[i] = __fmul_rn(column[i], decay);
-                kv = gdn_fence(i, __fadd_rn(kv, __fmul_rn(column[i], k[u][i])));
-            }
-            const float delta = __fmul_rn(__fsub_rn(v[u], kv), betas[u]);
-#pragma unroll
-            for (uint32_t i = 0; i < kCachedDim; ++i) {
-                column[i] = __fadd_rn(column[i], __fmul_rn(k[u][i], delta));
-                result = gdn_fence(i, __fadd_rn(result, __fmul_rn(column[i], q[u][i])));
-            }
-            s.raw[(start + u) * shape.value_width + head * kCachedDim + j] = atlas_q4_round(result, bf16);
-        }
-    }
-#pragma unroll
-    for (uint32_t i = 0; i < kCachedDim; ++i) state[i * kCachedDim + j] = column[i];
-    atlas_flow_done(gate);
-}
+#include "atlas_qwen4_gdn_recurrence.inc"
 
 // The output norm and z gate, one workgroup per (value head, token).
 __global__ __launch_bounds__(kCachedDim) void gdn_chunk_output(FlowGate gate, const GdnOutRows rows,
@@ -162,21 +126,21 @@ __global__ __launch_bounds__(kCachedDim) void gdn_chunk_output(FlowGate gate, co
                                                               const unsigned char* norm, uint32_t first,
                                                               float norm_epsilon, uint32_t dtype, uint32_t bf16) {
     atlas_flow_wait(gate);
-    __shared__ float lds[kCachedDim], scale;
+    __shared__ __align__(16) float lds[kCachedDim];
+    __shared__ float scale;
     const uint64_t at = static_cast<uint64_t>(blockIdx.x) * kCachedDim + threadIdx.x;
     const float h = raw[(first + blockIdx.y) * shape.value_width + at];
+    const float z = rows.z[blockIdx.y][at];
     lds[threadIdx.x] = h;
     __syncthreads();
     if (threadIdx.x == 0u) {
-        float sum = 0.0f;
-        for (uint32_t i = 0; i < kCachedDim; ++i) sum = __fadd_rn(sum, __fmul_rn(lds[i], lds[i]));
-        scale = __fdiv_rn(1.0f, sqrtf(__fadd_rn(__fdiv_rn(sum, static_cast<float>(kCachedDim)), norm_epsilon)));
+        const float mean = __fdiv_rn(gdn_square_sum(lds), static_cast<float>(kCachedDim));
+        scale = __fdiv_rn(1.0f, sqrtf(__fadd_rn(mean, norm_epsilon)));
     }
     __syncthreads();
     const float normed = atlas_q4_round(__fmul_rn(h, scale), bf16);
     const float scaled = atlas_q4_round(__fmul_rn(atlas_q4_weight(norm, threadIdx.x, dtype), normed), bf16);
-    rows.output[blockIdx.y][at] =
-        atlas_q4_round(__fmul_rn(scaled, atlas_q4_sigmoid(rows.z[blockIdx.y][at])), bf16);
+    rows.output[blockIdx.y][at] = atlas_q4_round(__fmul_rn(scaled, atlas_q4_sigmoid(z)), bf16);
     atlas_flow_done(gate);
 }
 
@@ -211,6 +175,7 @@ struct GdnChunk {
     float *conv_state, *recurrent;
     float l2_epsilon, norm_epsilon, query_scale;
     uint32_t dtype, bf16;
+    bool fused;  // the recurrence in fused operations
 };
 
 // The per-token spans of the tokens of one launch of the recurrence, as the entry point takes them.
@@ -250,13 +215,23 @@ int32_t launch_gdn_chunk(const GdnShape& shape, const GdnChunk& w, const GdnView
             rows.beta[r] = atlas_input_at(v.beta[start + r], v.beta_offsets[start + r]);
             rows.alpha[r] = atlas_input_at(v.alpha[start + r], v.alpha_offsets[start + r]);
         }
-        const int32_t status = ATLAS_HIP_FLOW(gdn_chunk_prep, dim3(heads, group), dim3(kGdnChunkThreads), 0, nullptr,
-                                              rows, shape, s, w.conv, w.a_log, w.dt_bias, w.conv_state, start,
-                                              w.l2_epsilon, w.query_scale, w.dtype, w.bf16);
+        // The launches of a stage read nothing another one writes; the first waits for the inputs.
+        const dim3 grid(heads, (group + kGdnChunkRun - 1u) / kGdnChunkRun);
+#define ATLAS_GDN_PREP_ARGS                                                                                          \
+    rows, shape, s, w.conv, w.a_log, w.dt_bias, w.conv_state, start, group, w.l2_epsilon, w.query_scale, w.dtype, w.bf16
+        const int32_t status = start == 0u ? ATLAS_HIP_FLOW(gdn_chunk_prep, grid, dim3(kGdnChunkThreads), 0, nullptr,
+                                                            ATLAS_GDN_PREP_ARGS)
+                                           : ATLAS_HIP_FLOW_BESIDE("gdn_chunk_prep", gdn_chunk_prep, grid,
+                                                                   dim3(kGdnChunkThreads), 0, nullptr,
+                                                                   ATLAS_GDN_PREP_ARGS);
+#undef ATLAS_GDN_PREP_ARGS
         if (status != 0) return status;
     }
-    int32_t status = ATLAS_HIP_FLOW(gdn_chunk_recurrence, dim3(value_heads), dim3(kCachedDim), 0, nullptr, shape, s,
-                                    count, w.bf16, w.recurrent);
+    const dim3 columns(value_heads, kCachedDim / kGdnColumns);
+    int32_t status = w.fused ? ATLAS_HIP_FLOW(gdn_chunk_recurrence_fused, columns, dim3(kGdnColumns), 0, nullptr, shape,
+                                              s, count, w.bf16, w.recurrent)
+                             : ATLAS_HIP_FLOW(gdn_chunk_recurrence, columns, dim3(kGdnColumns), 0, nullptr, shape, s,
+                                              count, w.bf16, w.recurrent);
     if (status != 0) return status;
     for (uint32_t start = 0; start < count; start += kGdnChunkTable) {
         const uint32_t group = count - start < kGdnChunkTable ? count - start : kGdnChunkTable;
@@ -265,8 +240,12 @@ int32_t launch_gdn_chunk(const GdnShape& shape, const GdnChunk& w, const GdnView
             rows.z[r] = atlas_input_at(v.z[start + r], v.z_offsets[start + r]);
             rows.output[r] = atlas_output_at(v.outputs[start + r], v.output_offsets[start + r]);
         }
-        status = ATLAS_HIP_FLOW(gdn_chunk_output, dim3(value_heads, group), dim3(kCachedDim), 0, nullptr, rows, shape,
-                                s.raw, w.norm, start, w.norm_epsilon, w.dtype, w.bf16);
+        const dim3 grid(value_heads, group);
+#define ATLAS_GDN_OUT_ARGS rows, shape, s.raw, w.norm, start, w.norm_epsilon, w.dtype, w.bf16
+        status = start == 0u ? ATLAS_HIP_FLOW(gdn_chunk_output, grid, dim3(kCachedDim), 0, nullptr, ATLAS_GDN_OUT_ARGS)
+                             : ATLAS_HIP_FLOW_BESIDE("gdn_chunk_output", gdn_chunk_output, grid, dim3(kCachedDim), 0,
+                                                     nullptr, ATLAS_GDN_OUT_ARGS);
+#undef ATLAS_GDN_OUT_ARGS
         if (status != 0) return status;
     }
     GdnLast last = {};

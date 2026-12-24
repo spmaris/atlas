@@ -1,6 +1,8 @@
 #include "atlas_hip_bridge.h"
 #include "atlas_qwen4_common.h"
 
+#include <type_traits>
+
 #pragma clang fp contract(off)
 
 namespace {
@@ -535,7 +537,7 @@ int32_t gdn_rows(
     uint32_t dtype, uint32_t bf16_rounding, void* conv_state, uint64_t conv_state_offset, void* recurrent,
     uint64_t recurrent_offset, void* const* outputs, const uint64_t* output_offsets, void* const* snap_convs,
     const uint64_t* snap_conv_offsets, void* const* snap_recurrents, const uint64_t* snap_recurrent_offsets,
-    uint32_t used, void* scratch, uint64_t scratch_bytes) {
+    uint32_t used, void* scratch, uint64_t scratch_bytes, uint32_t fused) {
     const uint64_t element = dtype == 2u ? 2u : 4u;
     if ((dtype != 1u && dtype != 2u) || bf16_rounding > 1u || key_heads == 0u || value_heads == 0u ||
         value_heads % key_heads != 0u || key_dim == 0u || key_dim > kMaxDim || value_dim == 0u ||
@@ -580,7 +582,7 @@ int32_t gdn_rows(
                                 atlas_bytes_at(dt_bias, dt_bias_offset), atlas_bytes_at(norm, norm_offset),
                                 atlas_output_at(conv_state, conv_state_offset),
                                 atlas_output_at(recurrent, recurrent_offset), l2_epsilon, norm_epsilon, query_scale,
-                                dtype, bf16_rounding};
+                                dtype, bf16_rounding, fused != 0u};
         const uint64_t most = used < kGdnChunkRows ? used : kGdnChunkRows;
         if (gdn_chunk_stride(shape) * most > scratch_bytes / 4u) return atlas_q4_invalid();
         for (uint32_t base = 0; base < used; base += kGdnChunkRows) {
@@ -657,11 +659,12 @@ extern "C" int32_t atlas_hip_gated_delta_net_rows_snap_v1(
                     a_log, a_log_offset, dt_bias, dt_bias_offset, norm, norm_offset, key_heads, value_heads, key_dim,
                     value_dim, kernel, l2_epsilon, norm_epsilon, query_scale, dtype, bf16_rounding, conv_state,
                     conv_state_offset, recurrent, recurrent_offset, outputs, output_offsets, snap_convs,
-                    snap_conv_offsets, snap_recurrents, snap_recurrent_offsets, used, nullptr, 0u);
+                    snap_conv_offsets, snap_recurrents, snap_recurrent_offsets, used, nullptr, 0u, 0u);
 }
 
 // `atlas_hip_gated_delta_net_rows_v1` with `scratch_bytes` of device scratch for the chunk stages: up to
-// kGdnChunkRows tokens of 2 * (key width + value width + value heads) floats each.
+// kGdnChunkRows tokens of 2 * (key width + value width + value heads) floats each. `fused` runs the recurrence of
+// the chunk stages in fused operations, whose results differ from the single launch in rounding.
 extern "C" int32_t atlas_hip_gated_delta_net_chunk_v1(
     const void* const* qkv, const uint64_t* qkv_offsets, const void* const* z, const uint64_t* z_offsets,
     const void* const* beta, const uint64_t* beta_offsets, const void* const* alpha, const uint64_t* alpha_offsets,
@@ -670,13 +673,13 @@ extern "C" int32_t atlas_hip_gated_delta_net_chunk_v1(
     uint64_t key_dim, uint64_t value_dim, uint64_t kernel, float l2_epsilon, float norm_epsilon, float query_scale,
     uint32_t dtype, uint32_t bf16_rounding, void* conv_state, uint64_t conv_state_offset, void* recurrent,
     uint64_t recurrent_offset, void* const* outputs, const uint64_t* output_offsets, uint32_t used, void* scratch,
-    uint64_t scratch_bytes) {
-    if (scratch == nullptr) return atlas_q4_invalid();
+    uint64_t scratch_bytes, uint32_t fused) {
+    if (scratch == nullptr || fused > 1u) return atlas_q4_invalid();
     return gdn_rows(qkv, qkv_offsets, z, z_offsets, beta, beta_offsets, alpha, alpha_offsets, conv, conv_offset,
                     a_log, a_log_offset, dt_bias, dt_bias_offset, norm, norm_offset, key_heads, value_heads, key_dim,
                     value_dim, kernel, l2_epsilon, norm_epsilon, query_scale, dtype, bf16_rounding, conv_state,
                     conv_state_offset, recurrent, recurrent_offset, outputs, output_offsets, nullptr, nullptr,
-                    nullptr, nullptr, used, scratch, scratch_bytes);
+                    nullptr, nullptr, used, scratch, scratch_bytes, fused);
 }
 
 extern "C" int32_t atlas_hip_gated_delta_net_rows_v1(

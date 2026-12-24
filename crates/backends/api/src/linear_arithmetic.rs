@@ -12,8 +12,13 @@ use atlas_core::LinearArithmetic;
 /// compute large calls of the routed experts (`execute_routed_experts_rows`
 /// with [`LARGE_ROUTED_ROWS`](crate::LARGE_ROUTED_ROWS) rows or more) with F16
 /// activations in a different summation order. Smaller calls stay exact, so a
-/// token's expert bits can depend on how many rows share its call. A backend
-/// without a fast kernel accepts the setting and computes precisely.
+/// token's expert bits can depend on how many rows share its call. `Fast` may
+/// also run the recurrence of `GatedDeltaNetExecutionBackend` in fused
+/// operations with a different summation order, in
+/// `execute_gated_delta_net_rows` calls of 4 or more tokens. Its calls of 1 to
+/// 3 tokens, its calls with snapshots and its calls over several streams stay
+/// exact. A backend without a fast kernel accepts the setting and computes
+/// precisely.
 pub trait LinearArithmeticBackend: DeviceMemoryBackend {
     fn set_linear_arithmetic(&mut self, arithmetic: LinearArithmetic);
 

@@ -26,14 +26,18 @@ atlas-cli bench --checkpoint <dir> --backend cpu|rocm --output report.json \
 - By default linear arithmetic is fast and not bit-exact: int8 grouped linears
   over 17 or more inputs of a prompt chunk round activations to int8 per 32
   columns, and a 4-bit pack runs in the parallel order. Prompt chunks of 64 or
-  more rows run the 4-bit routed experts in F16 matrix instructions, and smaller
-  chunks run them exactly. Decode steps always use the exact kernels. `--precise`
-  keeps the exact kernels and the summation order asked for. The
-  report records it in `meta.arithmetic` (`fast` or `precise`); `chat` and
-  `serve` take the same flag. `bench --streams` reads each prompt by itself in
-  the same chunks as its solo run, so its alone check holds under both. `serve`
-  reads a prompt in 16-token chunks (exact) while another stream decodes, so its
-  default replies can differ with load.
+  more rows run the 4-bit routed experts in F16 matrix instructions, and
+  smaller chunks run them exactly. Prompt chunks of 4 or more tokens run the
+  gated DeltaNet recurrence in fused operations with a different summation
+  order; calls of 1 to 3 tokens run it exactly, and so do calls that keep the
+  state after each token to undo drafts, whatever their length. Decode steps
+  always use the exact kernels. `--precise` keeps the exact kernels and the
+  summation order asked for. The report records it in `meta.arithmetic` (`fast`
+  or `precise`); `chat` and `serve` take the same flag. `bench --streams` reads
+  each prompt by itself in the same chunks as its solo run, so its alone check
+  holds under both. `serve` reads a prompt in 16-token chunks while another
+  stream decodes, which run the linears and experts exactly and the recurrence
+  fused, so its default replies can differ with load.
 - `--parallel-sum` adds long reductions in a fixed parallel order instead of one
   left-to-right chain (4-bit pack only). It changes the logits, so compare only
   reports made with the same setting; the report records it in `meta.summation`.

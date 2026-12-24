@@ -70,6 +70,7 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_qwen4_hyper_plain.inc".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_gdn.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_gdn_chunk.inc".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_gdn_recurrence.inc".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_attention.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_head.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_attention_heads.inc".to_owned(),

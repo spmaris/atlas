@@ -320,6 +320,7 @@ impl RocmDeviceMemory {
         } else {
             None
         };
+        let fused = self.linear_arithmetic == atlas_core::LinearArithmetic::Fast;
         // SAFETY: every row is validated as the one-token call validates it, so each
         // activation, parameter, state, snapshot and output span is on the bound
         // device; the outputs, the state and the snapshots are unique exclusive
@@ -367,6 +368,7 @@ impl RocmDeviceMemory {
                     used,
                     scratch,
                     scratch_bytes,
+                    u32::from(fused),
                 )
             } else {
                 ffi::atlas_hip_gated_delta_net_rows_snap_v1(

@@ -25,6 +25,7 @@ mod qwen4_attention_heads;
 mod qwen4_attention_selected;
 mod qwen4_attention_seq;
 mod qwen4_fast_experts;
+mod qwen4_fast_gdn;
 mod qwen4_fast_hyper_mix;
 mod qwen4_fast_linear;
 mod qwen4_gdn;
