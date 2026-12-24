@@ -231,6 +231,10 @@ int32_t atlas_hip_event_synchronize_v1(void* event);
 /* Focused embedding execution. All spans and device identity are validated by
  * the safe Rust caller before this narrow ABI is entered. dtype is 1 for F32
  * and 2 for BF16. */
+int32_t atlas_hip_embedding_to_f32_rows_v1(const void* rows, uint64_t rows_offset, uint64_t hidden_size,
+                                           uint32_t dtype, uint32_t copies, void* const* outputs,
+                                           const uint64_t* output_offsets, uint32_t count);
+
 int32_t atlas_hip_embedding_to_f32_v1(const void* weights, uint64_t weights_offset,
                                       uint64_t vocabulary, uint64_t hidden_size,
                                       uint32_t dtype, uint64_t token, void* output,

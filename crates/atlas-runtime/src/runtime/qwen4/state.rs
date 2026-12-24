@@ -15,6 +15,8 @@ pub(super) struct Scratch<A> {
     /// The routing operation launched nothing and left the whole step, router
     /// and shared expert included, to `qwen4_rows_experts`.
     pub(super) deferred: bool,
+    /// The host bytes a prompt chunk joins a batch of embedding rows in.
+    pub(super) embedding_batch: Vec<u8>,
 }
 
 impl<A> Default for Scratch<A> {
@@ -24,6 +26,7 @@ impl<A> Default for Scratch<A> {
             tables: BTreeMap::new(),
             routed: None,
             deferred: false,
+            embedding_batch: Vec::new(),
         }
     }
 }

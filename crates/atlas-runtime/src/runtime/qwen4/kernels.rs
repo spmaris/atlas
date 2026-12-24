@@ -376,6 +376,79 @@ impl<'a, B: ModelBackend> Kernels<'a, B> {
         Ok(bundle)
     }
 
+    /// `embed` of `count` rows held back to back in `rows`, with one upload
+    /// into a staging buffer of `capacity` rows and one conversion for all.
+    pub(super) fn embed_rows(
+        &mut self,
+        rows: &[u8],
+        (count, capacity): (usize, usize),
+        hidden: u64,
+        streams: u64,
+        dtype: StoredDType,
+    ) -> Result<Vec<B::Allocation>, RuntimeError> {
+        if count == 0 || count > capacity {
+            return Err(RuntimeError::ForwardContract);
+        }
+        let row_bytes = rows.len() as u64 / count as u64;
+        let staging = step!(self.take(Site::Stream, capacity as u64 * row_bytes));
+        let mut held = vec![staging];
+        undo_bk!(
+            self,
+            held,
+            Site::Stream,
+            self.memory
+                .populate_device_allocation_from_host(&mut held[0], 0, rows)
+        );
+        let mut bundles = Vec::with_capacity(count);
+        for _ in 0..count {
+            match self.take(Site::Stream, streams * hidden * 4) {
+                Ok(bundle) => bundles.push(bundle),
+                Err(error) => {
+                    self.recycle(&mut bundles);
+                    self.recycle(&mut held);
+                    return Err(error);
+                }
+            }
+        }
+        let converted =
+            self.convert_rows(&held[0], rows.len(), hidden, streams, dtype, &mut bundles);
+        self.recycle(&mut held);
+        match converted {
+            Ok(()) => Ok(bundles),
+            Err(error) => {
+                self.recycle(&mut bundles);
+                Err(error)
+            }
+        }
+    }
+
+    fn convert_rows(
+        &mut self,
+        staging: &B::Allocation,
+        bytes: usize,
+        hidden: u64,
+        streams: u64,
+        dtype: StoredDType,
+        bundles: &mut [B::Allocation],
+    ) -> Result<(), RuntimeError> {
+        let rows = bk!(
+            self,
+            Site::Stream,
+            DeviceAllocationView::new(staging, 0, bytes as u64)
+        );
+        let mut outputs = Vec::with_capacity(bundles.len());
+        for bundle in bundles.iter_mut() {
+            outputs.push(step!(view_mut(Site::Stream, self.op, bundle)));
+        }
+        bk!(
+            self,
+            Site::Stream,
+            self.memory
+                .execute_embedding_to_f32_rows(rows, hidden, dtype, streams, &mut outputs)
+        );
+        Ok(())
+    }
+
     pub(super) fn lm_head(
         &mut self,
         group: WeightGroupId,

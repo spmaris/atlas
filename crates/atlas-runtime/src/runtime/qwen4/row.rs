@@ -82,6 +82,8 @@ impl<B: ModelBackend> Runtime<B> {
             };
         }
         match operation.kind() {
+            // `qwen4_rows_embed` embedded every row of a prompt chunk.
+            OperationKind::Embedding if bundle.is_some() => {}
             OperationKind::Embedding => {
                 let group = need(group)?;
                 let (bytes, hidden_size, dtype) = match embedding_read.take() {

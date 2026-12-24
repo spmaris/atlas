@@ -1,20 +1,62 @@
 use crate::{
     BackendError, Bf16RoundingExecutionBackend, Bf16RoundingGeometry, DeviceAllocationView,
-    DeviceAllocationViewMut, NumericalGeometryFailure, NumericalPrimitive,
-    RmsNormalizationExecutionBackend, RoundedElementwiseExecutionBackend,
+    DeviceAllocationViewMut, EmbeddingExecutionBackend, NumericalGeometryFailure,
+    NumericalPrimitive, RmsNormalizationExecutionBackend, RoundedElementwiseExecutionBackend,
     SequentialLinearExecutionBackend, SequentialLinearSegment,
+    embedding::validate_embedding_rows_geometry,
 };
-use atlas_core::{ActivationPrecision, StoredDType};
+use atlas_core::{ActivationPrecision, StoredDType, TokenId};
 
 /// Several independent calls of one Qwen4 operation in one backend call.
 /// Every output is bit-equal to the call it stands for; the defaults make
 /// those calls in order.
 pub trait Qwen4RowsBackend:
-    RmsNormalizationExecutionBackend
+    EmbeddingExecutionBackend
+    + RmsNormalizationExecutionBackend
     + Bf16RoundingExecutionBackend
     + RoundedElementwiseExecutionBackend
     + SequentialLinearExecutionBackend
 {
+    /// `execute_embedding_to_f32` of row `n` of `rows` into each of the
+    /// `copies` consecutive rows of `outputs[n]`; `rows` holds one table row
+    /// of `hidden_size` elements per output, back to back.
+    fn execute_embedding_to_f32_rows(
+        &mut self,
+        rows: DeviceAllocationView<'_, Self::Allocation>,
+        hidden_size: u64,
+        stored_dtype: StoredDType,
+        copies: u64,
+        outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        let (row_bytes, slot_bytes) = validate_embedding_rows_geometry(
+            rows.device_id(),
+            &rows,
+            hidden_size,
+            stored_dtype,
+            copies,
+            outputs,
+        )?;
+        for (n, output) in outputs.iter_mut().enumerate() {
+            for copy in 0..copies {
+                let row = DeviceAllocationView::new(
+                    rows.allocation(),
+                    rows.offset() + n as u64 * row_bytes,
+                    row_bytes,
+                )?;
+                let at = output.offset() + copy * slot_bytes;
+                let slot = DeviceAllocationViewMut::new(output.allocation_mut(), at, slot_bytes)?;
+                self.execute_embedding_to_f32(
+                    row,
+                    &[1, hidden_size],
+                    stored_dtype,
+                    TokenId::new(0),
+                    slot,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// `execute_rms_normalization(inputs[n], weights[n])` into `outputs[n]`,
     /// then `execute_bf16_rounding` of the output under BF16 activations.
     #[allow(

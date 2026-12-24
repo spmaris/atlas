@@ -15,7 +15,9 @@ pub mod elementwise {
 }
 
 pub mod embedding {
-    pub use crate::embedding::{EmbeddingGeometry, validate_embedding_geometry};
+    pub use crate::embedding::{
+        EmbeddingGeometry, validate_embedding_geometry, validate_embedding_rows_geometry,
+    };
 }
 
 pub mod expert {

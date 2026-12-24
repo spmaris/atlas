@@ -1,10 +1,17 @@
 use atlas_backend::ModelBackend;
 use atlas_core::{Operation, OperationKind, StoredDType, TensorId, TokenId, WeightGroupId};
 
+use super::kernels::{Kernels, step};
 use super::lifecycle::need;
 use super::reads::Reads;
+use super::row::{Row, Shared};
+use super::state::Scratch;
 use crate::runtime::payload_readers::ReadJob;
 use crate::{Runtime, RuntimeError};
+
+/// The most embedding rows of a prompt chunk that share one upload and one
+/// conversion.
+const EMBEDDING_BATCH_ROWS: usize = 64;
 
 /// An embedding row read queued at the start of the step, with what the
 /// embedding operation needs from the table.
@@ -131,5 +138,70 @@ impl<B: ModelBackend> Runtime<B> {
             .embedding_rows
             .insert(tensor, token.value(), &row);
         Ok((row, hidden, dtype))
+    }
+
+    /// The embedding operation of a prompt chunk, `EMBEDDING_BATCH_ROWS` rows
+    /// at a time: a batch is uploaded and converted as soon as its own reads
+    /// are done, while the later rows' reads are still in flight. Every row it
+    /// embeds is left with its `bundle`; other operations are left alone.
+    pub(super) fn qwen4_rows_embed(
+        &mut self,
+        index: usize,
+        shared: &Shared<'_>,
+        scratch: &mut Scratch<B::Allocation>,
+        rows: &mut [Row<B::Allocation>],
+    ) -> Result<(), RuntimeError> {
+        let operation = &shared.operations[index];
+        if !matches!(operation.kind(), OperationKind::Embedding) {
+            return Ok(());
+        }
+        let group = need(operation.required_weight_groups().next())?;
+        let mut joined = std::mem::take(&mut scratch.embedding_batch);
+        let mut result = Ok(());
+        for batch in rows.chunks_mut(EMBEDDING_BATCH_ROWS) {
+            result = self.qwen4_embed_batch((index, group), shared, scratch, batch, &mut joined);
+            if result.is_err() {
+                break;
+            }
+        }
+        scratch.embedding_batch = joined;
+        result
+    }
+
+    fn qwen4_embed_batch(
+        &mut self,
+        (index, group): (usize, WeightGroupId),
+        shared: &Shared<'_>,
+        scratch: &mut Scratch<B::Allocation>,
+        rows: &mut [Row<B::Allocation>],
+        joined: &mut Vec<u8>,
+    ) -> Result<(), RuntimeError> {
+        joined.clear();
+        let mut geometry = None;
+        for row in rows.iter_mut() {
+            let (bytes, hidden, dtype) = match row.embedding_read.take() {
+                Some(pending) => step!(self.embedding_wait(pending)),
+                None => step!(self.qwen4_embedding_row(group, row.token)),
+            };
+            joined.extend_from_slice(&bytes);
+            row.hidden = hidden;
+            geometry = Some((hidden, dtype));
+        }
+        let (hidden, dtype) = need(geometry)?;
+        let mut k = Kernels::<B> {
+            plan: &self.plan,
+            store: &self.weights.device_store,
+            memory: &mut self.device_memory,
+            pool: scratch,
+            op: index,
+            precision: shared.precision,
+        };
+        let size = (rows.len(), EMBEDDING_BATCH_ROWS);
+        let streams = u64::from(shared.streams);
+        let bundles = step!(k.embed_rows(joined, size, hidden, streams, dtype));
+        for (row, bundle) in rows.iter_mut().zip(bundles) {
+            row.bundle = Some(bundle);
+        }
+        Ok(())
     }
 }

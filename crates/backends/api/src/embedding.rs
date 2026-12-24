@@ -233,3 +233,87 @@ pub fn validate_embedding_geometry<A: DeviceAllocation>(
         output_bytes,
     })
 }
+
+/// Checks a batch of table rows against its outputs and returns the bytes of
+/// one row and of one converted row: `rows` holds one row per output back to
+/// back, and every output takes `copies` converted rows.
+pub fn validate_embedding_rows_geometry<A: DeviceAllocation>(
+    device: crate::DeviceId,
+    rows: &DeviceAllocationView<'_, A>,
+    hidden_size: u64,
+    stored_dtype: StoredDType,
+    copies: u64,
+    outputs: &[DeviceAllocationViewMut<'_, A>],
+) -> Result<(u64, u64), BackendError> {
+    if rows.device_id() != device {
+        return Err(BackendError::AllocationDeviceMismatch {
+            expected: device,
+            actual: rows.device_id(),
+        });
+    }
+    let element_bytes = match stored_dtype {
+        StoredDType::F32 => 4_u64,
+        StoredDType::Bf16 => 2_u64,
+        _ => return Err(BackendError::UnsupportedEmbeddingDType { stored_dtype }),
+    };
+    for (dimension, size) in [
+        ("hidden_size", hidden_size),
+        ("copies", copies),
+        ("rows", outputs.len() as u64),
+    ] {
+        if size == 0 {
+            return Err(BackendError::EmbeddingZeroDimension { dimension });
+        }
+    }
+    if !rows.offset().is_multiple_of(element_bytes) {
+        return Err(BackendError::EmbeddingSpanMisaligned {
+            span: "weights",
+            offset: rows.offset(),
+            alignment: element_bytes,
+        });
+    }
+    let row_bytes = match hidden_size.checked_mul(element_bytes) {
+        Some(value) => value,
+        None => return Err(BackendError::EmbeddingGeometryOverflow),
+    };
+    let required_input = match row_bytes.checked_mul(outputs.len() as u64) {
+        Some(value) => value,
+        None => return Err(BackendError::EmbeddingGeometryOverflow),
+    };
+    if rows.length() != required_input {
+        return Err(BackendError::EmbeddingInputByteLengthMismatch {
+            expected: required_input,
+            actual: rows.length(),
+        });
+    }
+    let slot_bytes = match hidden_size.checked_mul(4) {
+        Some(value) => value,
+        None => return Err(BackendError::EmbeddingGeometryOverflow),
+    };
+    let output_bytes = match slot_bytes.checked_mul(copies) {
+        Some(value) => value,
+        None => return Err(BackendError::EmbeddingGeometryOverflow),
+    };
+    for output in outputs {
+        if output.device_id() != device {
+            return Err(BackendError::AllocationDeviceMismatch {
+                expected: device,
+                actual: output.device_id(),
+            });
+        }
+        if !output.offset().is_multiple_of(4) {
+            return Err(BackendError::EmbeddingSpanMisaligned {
+                span: "output",
+                offset: output.offset(),
+                alignment: 4,
+            });
+        }
+        if output.length() != output_bytes {
+            return Err(BackendError::EmbeddingOutputByteLengthMismatch {
+                expected: output_bytes,
+                actual: output.length(),
+            });
+        }
+    }
+    Ok((row_bytes, slot_bytes))
+}

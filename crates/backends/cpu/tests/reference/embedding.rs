@@ -1,6 +1,7 @@
 use atlas_backend::{
     BackendError, DeviceAllocationView, DeviceAllocationViewMut, DeviceMemoryBackend,
     DeviceMemoryOperation, EmbeddingExecutionBackend, EmbeddingExecutionOperation,
+    Qwen4RowsBackend,
 };
 use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceFaultPlan};
 use atlas_core::{StoredDType, TokenId};
@@ -49,6 +50,43 @@ fn reference_embedding_converts_little_endian_bf16_to_exact_f32_bytes() {
             f32::from_bits(0x0001_0000).to_le_bytes(),
         ]
         .concat()
+    );
+}
+
+#[test]
+fn reference_embedding_rows_write_every_copy_and_refuse_a_short_input() {
+    let mut backend = ReferenceDeviceMemory::with_reported_capacity(128);
+    let rows = allocate_with_bytes(&mut backend, &f32_bytes(&[1.0, 2.0, 3.0, 4.0]));
+    let mut first = require_ok(backend.allocate_device_bytes(16));
+    let mut second = require_ok(backend.allocate_device_bytes(16));
+    {
+        let mut outputs = [
+            require_ok(DeviceAllocationViewMut::new(&mut first, 0, 16)),
+            require_ok(DeviceAllocationViewMut::new(&mut second, 0, 16)),
+        ];
+        let short = require_ok(DeviceAllocationView::new(&rows, 0, 12));
+        assert!(matches!(
+            backend.execute_embedding_to_f32_rows(short, 2, StoredDType::F32, 2, &mut outputs),
+            Err(BackendError::EmbeddingInputByteLengthMismatch {
+                expected: 16,
+                actual: 12,
+            })
+        ));
+        require_ok(backend.execute_embedding_to_f32_rows(
+            require_ok(DeviceAllocationView::new(&rows, 0, 16)),
+            2,
+            StoredDType::F32,
+            2,
+            &mut outputs,
+        ));
+    }
+    assert_eq!(
+        require_ok(backend.read_allocation_bytes(&first, 0, 16)),
+        f32_bytes(&[1.0, 2.0, 1.0, 2.0])
+    );
+    assert_eq!(
+        require_ok(backend.read_allocation_bytes(&second, 0, 16)),
+        f32_bytes(&[3.0, 4.0, 3.0, 4.0])
     );
 }
 

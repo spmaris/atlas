@@ -328,12 +328,17 @@ impl<B: ModelBackend> Runtime<B> {
         if span.end > operations.len() {
             return Err(RuntimeError::ForwardContract);
         }
+        // Several rows of one sequence that stop before the head; decode steps embed row by row.
+        let prompt_chunk = stopped && lanes.len() == 1 && rows.len() > 1;
         for index in span {
             let operation = &operations[index];
             let rows_head =
                 rows.len() > 1 || (pick == Pick::Greedy && index >= self.plan.trunk_len());
             if rows_head && matches!(operation.kind(), OperationKind::LanguageModelHead) {
                 return self.qwen4_rows_head(index, &shared, scratch, rows, measured, pick);
+            }
+            if prompt_chunk {
+                step!(self.qwen4_rows_embed(index, &shared, scratch, rows));
             }
             step!(self.qwen4_rows_op(index, &shared, lanes, scratch, rows, measured));
             step!(self.qwen4_rows_ngram(index, &shared, lanes, scratch, rows, measured));

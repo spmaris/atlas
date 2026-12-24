@@ -2,6 +2,7 @@ use super::qwen4_linear::{bf16, dtype_code, scales_source};
 use super::*;
 use atlas_backend::NumericalOperand;
 use atlas_backend::Qwen4RowsBackend;
+use atlas_backend::implementer::embedding::validate_embedding_rows_geometry;
 use atlas_backend::implementer::qwen4::{rows_match, rows_per_output};
 
 /// Device pointers and byte offsets of read-only views, in order.
@@ -115,6 +116,57 @@ impl RocmDeviceMemory {
 }
 
 impl Qwen4RowsBackend for RocmDeviceMemory {
+    fn execute_embedding_to_f32_rows(
+        &mut self,
+        rows: DeviceAllocationView<'_, Self::Allocation>,
+        hidden_size: u64,
+        stored_dtype: StoredDType,
+        copies: u64,
+        outputs: &mut [DeviceAllocationViewMut<'_, Self::Allocation>],
+    ) -> Result<(), BackendError> {
+        validate_embedding_rows_geometry(
+            self.device.id(),
+            &rows,
+            hidden_size,
+            stored_dtype,
+            copies,
+            outputs,
+        )?;
+        let (Ok(copies), Ok(n)) = (u32::try_from(copies), u32::try_from(outputs.len())) else {
+            return Err(BackendError::EmbeddingGeometryOverflow);
+        };
+        let input = source(&rows)?;
+        let (outs, out_offsets) = destinations(outputs)?;
+        bind_device(self.ordinal)?;
+        // SAFETY: `rows` was checked as exactly `n` rows of `hidden_size`
+        // elements and every output as `copies` F32 rows on this device; the
+        // outputs are distinct exclusive borrows, the tables hold `n` entries
+        // each and every owner survives launch and sync.
+        let value = unsafe {
+            ffi::atlas_hip_embedding_to_f32_rows_v1(
+                input,
+                rows.offset(),
+                hidden_size,
+                if stored_dtype == StoredDType::F32 {
+                    1
+                } else {
+                    2
+                },
+                copies,
+                outs.as_ptr(),
+                out_offsets.as_ptr(),
+                n,
+            )
+        };
+        if value != 0 {
+            return Err(hip_embedding_status(
+                EmbeddingExecutionOperation::Execute,
+                value,
+            ));
+        }
+        Ok(())
+    }
+
     fn execute_rms_normalization_rows(
         &mut self,
         inputs: &[DeviceAllocationView<'_, Self::Allocation>],

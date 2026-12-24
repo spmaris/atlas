@@ -1325,6 +1325,16 @@ unsafe extern "C" {
     ) -> i32;
     pub(crate) fn atlas_hip_event_record_v1(event: *mut c_void) -> i32;
     pub(crate) fn atlas_hip_event_synchronize_v1(event: *mut c_void) -> i32;
+    pub(crate) fn atlas_hip_embedding_to_f32_rows_v1(
+        rows: *const c_void,
+        rows_offset: u64,
+        hidden_size: u64,
+        dtype: u32,
+        copies: u32,
+        outputs: *const *mut c_void,
+        output_offsets: *const u64,
+        count: u32,
+    ) -> i32;
     pub(crate) fn atlas_hip_embedding_to_f32_v1(
         weights: *const c_void,
         weights_offset: u64,

@@ -24,6 +24,7 @@ mod qwen4_attention_chunk;
 mod qwen4_attention_heads;
 mod qwen4_attention_selected;
 mod qwen4_attention_seq;
+mod qwen4_embedding_rows;
 mod qwen4_fast_attention;
 mod qwen4_fast_experts;
 mod qwen4_fast_gdn;
