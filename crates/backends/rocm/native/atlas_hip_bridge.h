@@ -229,8 +229,8 @@ int32_t atlas_hip_event_record_v1(void* event);
 int32_t atlas_hip_event_synchronize_v1(void* event);
 
 /* Focused embedding execution. All spans and device identity are validated by
- * the safe Rust caller before this narrow ABI is entered. dtype is 1 for F32
- * and 2 for BF16. */
+ * the safe Rust caller before this narrow ABI is entered. dtype is 1 for F32,
+ * 2 for BF16 and 3 for Q8Block32 (see the wide linear below). The rows entry takes 1 and 2 only. */
 int32_t atlas_hip_embedding_to_f32_rows_v1(const void* rows, uint64_t rows_offset, uint64_t hidden_size,
                                            uint32_t dtype, uint32_t copies, void* const* outputs,
                                            const uint64_t* output_offsets, uint32_t count);
@@ -243,6 +243,13 @@ int32_t atlas_hip_embedding_to_f32_v1(const void* weights, uint64_t weights_offs
 /* Checked by the safe Rust caller: F32 input/output and row-major F32/BF16
  * weights; dtype 1 = F32, 2 = BF16. No model or checkpoint semantics. */
 int32_t atlas_hip_linear_to_f32_v1(const void* input, uint64_t input_offset,
+    const void* weights, uint64_t weight_offset, uint64_t columns, uint64_t rows,
+    uint32_t dtype, void* output, uint64_t output_offset);
+/* The same product with two extensions. dtype 3 = Q8Block32: a row is its int8 codes followed by
+ * one F16 scale per 32 codes, and a weight is the exact F32 product of the two. A non-null
+ * `activation_scales` holds one F32 per 128 columns that multiplies the partial sum of that block. */
+int32_t atlas_hip_wide_linear_to_f32_v1(const void* input, uint64_t input_offset,
+    const void* activation_scales, uint64_t activation_scales_offset,
     const void* weights, uint64_t weight_offset, uint64_t columns, uint64_t rows,
     uint32_t dtype, void* output, uint64_t output_offset);
 

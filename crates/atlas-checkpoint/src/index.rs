@@ -9,13 +9,18 @@ use atlas_core::StoredDType;
 
 use crate::{
     CheckpointError,
+    gguf::SourceEncoding,
     manifest::read_weight_map,
     payload_read::open_direct_descriptor,
     safetensors_header::{HeaderTensor, read_header},
 };
 
+mod encoded_read;
+mod from_gguf;
 mod read;
 mod read_range;
+
+pub use encoded_read::{SharedPairRequest, TimedPayload};
 
 /// A byte range of one tensor payload and the shape its bytes are read as.
 #[derive(Clone, Copy, Debug)]
@@ -78,6 +83,7 @@ pub struct IndexedTensor {
     dtype: StoredDType,
     shape: Vec<u64>,
     location: TensorLocation,
+    encoding: SourceEncoding,
 }
 
 impl IndexedTensor {
@@ -93,6 +99,8 @@ impl IndexedTensor {
     pub fn shape(&self) -> &[u64] {
         &self.shape
     }
+    /// Where the stored bytes are. In a GGUF file these can be fewer or more
+    /// than the bytes a read of the tensor returns.
     #[must_use]
     pub const fn location(&self) -> &TensorLocation {
         &self.location
@@ -355,6 +363,7 @@ fn assemble(
                 shard,
                 absolute_range: start..end,
             },
+            encoding: SourceEncoding::Plain,
         };
         tensors_by_name.insert(name, indexed);
     }

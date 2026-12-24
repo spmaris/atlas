@@ -1,23 +1,53 @@
-use super::*;
+use super::{stored_row::decode_row, *};
 
-impl LinearExecutionBackend for ReferenceDeviceMemory {
-    fn execute_linear_to_f32(
+impl ReferenceDeviceMemory {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the operands of one product, as in the backend trait"
+    )]
+    fn linear_to_f32(
         &mut self,
-        input: DeviceAllocationView<'_, Self::Allocation>,
-        weights: DeviceAllocationView<'_, Self::Allocation>,
+        input: &DeviceAllocationView<'_, ReferenceAllocation>,
+        activation_scales: Option<&DeviceAllocationView<'_, ReferenceAllocation>>,
+        weights: &DeviceAllocationView<'_, ReferenceAllocation>,
         input_features: u64,
         output_features: u64,
         dtype: StoredDType,
-        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+        output: &mut DeviceAllocationViewMut<'_, ReferenceAllocation>,
     ) -> Result<(), BackendError> {
         let geometry = match LinearGeometry::new(input_features, output_features, dtype) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        match geometry.validate_views(self.device.id(), &input, &weights, dtype, &output) {
+        match geometry.validate_views(self.device.id(), input, weights, dtype, output) {
             Ok(()) => {}
             Err(error) => return Err(error),
         }
+        let scale_data = match activation_scales {
+            Some(scales) => {
+                match geometry.validate_activation_scales(self.device.id(), scales) {
+                    Ok(()) => {}
+                    Err(error) => return Err(error),
+                }
+                let start = match device_length_to_usize(scales.offset()) {
+                    Ok(value) => value,
+                    Err(error) => return Err(error),
+                };
+                match scales.allocation().resource.as_ref() {
+                    Some(value) => Some(&value[start..]),
+                    None => {
+                        return Err(BackendError::AllocationAlreadyReleased {
+                            device: scales.device_id(),
+                        });
+                    }
+                }
+            }
+            None => None,
+        };
+        let row_bytes = match device_length_to_usize(geometry.weight_bytes() / output_features) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
         let n = match device_length_to_usize(input_features) {
             Ok(value) => value,
             Err(error) => return Err(error),
@@ -75,44 +105,93 @@ impl LinearExecutionBackend for ReferenceDeviceMemory {
             Some(value) => value,
             None => return Err(BackendError::AllocationAlreadyReleased { device: out_device }),
         };
-        let stride = if dtype == StoredDType::Bf16 { 2 } else { 4 };
+        let mut x = Vec::with_capacity(n);
+        match decode_row(&input_data[ix..ix + n * 4], StoredDType::F32, &mut x) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        let mut row_values = Vec::with_capacity(n);
         for row in 0..m {
+            row_values.clear();
+            let start = wx + row * row_bytes;
+            match decode_row(
+                &weight_data[start..start + row_bytes],
+                dtype,
+                &mut row_values,
+            ) {
+                Ok(()) => {}
+                Err(error) => return Err(error),
+            }
             // Blocked accumulation: every 128-column block is summed
             // sequentially from zero and the block partials are then summed in
             // order, exactly as the independent oracle (and the HIP kernel) do.
             let mut sum = 0_f32;
-            let mut partial = 0_f32;
-            for column in 0..n {
-                if column != 0 && column % LINEAR_ACCUMULATION_BLOCK == 0 {
-                    sum += partial;
-                    partial = 0_f32;
+            for (block, (xs, ws)) in x
+                .chunks(LINEAR_ACCUMULATION_BLOCK)
+                .zip(row_values.chunks(LINEAR_ACCUMULATION_BLOCK))
+                .enumerate()
+            {
+                let mut partial = 0_f32;
+                for (x, weight) in xs.iter().zip(ws) {
+                    partial += x * weight;
                 }
-                let i = ix + column * 4;
-                let x = f32::from_le_bytes([
-                    input_data[i],
-                    input_data[i + 1],
-                    input_data[i + 2],
-                    input_data[i + 3],
-                ]);
-                let w = wx + (row * n + column) * stride;
-                let weight = if stride == 2 {
-                    f32::from_bits(
-                        u32::from(u16::from_le_bytes([weight_data[w], weight_data[w + 1]])) << 16,
-                    )
-                } else {
-                    f32::from_le_bytes([
-                        weight_data[w],
-                        weight_data[w + 1],
-                        weight_data[w + 2],
-                        weight_data[w + 3],
-                    ])
-                };
-                partial += x * weight;
+                if let Some(scales) = scale_data {
+                    let at = block * 4;
+                    partial *= f32::from_le_bytes([
+                        scales[at],
+                        scales[at + 1],
+                        scales[at + 2],
+                        scales[at + 3],
+                    ]);
+                }
+                sum += partial;
             }
-            sum += partial;
             out[ox + row * 4..ox + row * 4 + 4].copy_from_slice(&sum.to_le_bytes());
         }
         self.linear_event(Some(serial), geometry.output_bytes(), false)
+    }
+}
+
+impl LinearExecutionBackend for ReferenceDeviceMemory {
+    fn execute_linear_to_f32(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        input_features: u64,
+        output_features: u64,
+        dtype: StoredDType,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        self.linear_to_f32(
+            &input,
+            None,
+            &weights,
+            input_features,
+            output_features,
+            dtype,
+            &mut output,
+        )
+    }
+
+    fn execute_linear_with_activation_scales_to_f32(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        activation_scales: DeviceAllocationView<'_, Self::Allocation>,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        input_features: u64,
+        output_features: u64,
+        dtype: StoredDType,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        self.linear_to_f32(
+            &input,
+            Some(&activation_scales),
+            &weights,
+            input_features,
+            output_features,
+            dtype,
+            &mut output,
+        )
     }
 }
 
@@ -203,11 +282,15 @@ impl EmbeddingExecutionBackend for ReferenceDeviceMemory {
         };
         match stored_dtype {
             StoredDType::F32 => output_resource[output_start..output_end].copy_from_slice(row),
-            StoredDType::Bf16 => {
+            StoredDType::Bf16 | StoredDType::Q8Block32 => {
+                let mut values = Vec::with_capacity((output_end - output_start) / 4);
+                match decode_row(row, stored_dtype, &mut values) {
+                    Ok(()) => {}
+                    Err(error) => return Err(error),
+                }
                 let (targets, _) = output_resource[output_start..output_end].as_chunks_mut::<4>();
-                for (source, target) in row.as_chunks::<2>().0.iter().zip(targets.iter_mut()) {
-                    let bits = u16::from_le_bytes([source[0], source[1]]);
-                    target.copy_from_slice(&f32::from_bits(u32::from(bits) << 16).to_le_bytes());
+                for (value, target) in values.iter().zip(targets.iter_mut()) {
+                    *target = value.to_le_bytes();
                 }
             }
             _ => return Err(BackendError::UnsupportedEmbeddingDType { stored_dtype }),

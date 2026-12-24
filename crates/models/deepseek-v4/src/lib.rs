@@ -5,21 +5,27 @@
 
 mod bindings;
 mod config;
+mod gguf;
 mod indexer;
 mod layers;
 mod weight_bindings;
 
 pub use atlas_model_api::DeepSeekScoringFunction;
-pub use config::{DeepSeekExpertDType, DeepSeekScaleFormat, DeepSeekV4FlashConfig, DeepSeekYarn};
+pub use atlas_model_api::GgufTensorMap;
+pub use config::{
+    DeepSeekExpertDType, DeepSeekScaleFormat, DeepSeekV4FlashConfig, DeepSeekYarn,
+    GgufConfiguration,
+};
+pub use gguf::{ARCHITECTURE as GGUF_ARCHITECTURE, map_gguf_tensors};
 
 use atlas_checkpoint::CheckpointIndex;
 use atlas_core::{
     ModelPlan, Operation, OperationKind, PlanExclusion, PlanExclusionReason, ResidualStreams,
-    StoredDType, TensorRole, WeightGroupKind,
+    TensorRole, WeightGroupKind,
 };
 
 use self::{
-    bindings::plain_binding,
+    bindings::{matrix_binding, norm_binding},
     layers::{append_layer_groups, append_layer_operations},
     weight_bindings::{
         append_weight_group, head_bindings, stream_collapse_bindings, validate_mtp_namespaces,
@@ -44,6 +50,7 @@ impl ModelAdapter<DeepSeekV4FlashConfig> for DeepSeekV4FlashAdapter {
         };
         match (config.expert_dtype(), config.scale_format()) {
             (DeepSeekExpertDType::Fp4, Some(DeepSeekScaleFormat::Ue8m0)) => {}
+            (DeepSeekExpertDType::Fp4, None) if config.typed_by_tensors() => {}
             (DeepSeekExpertDType::Fp4, None) => {
                 return Err(ModelError::MissingExpertQuantizationConfig);
             }
@@ -58,14 +65,13 @@ impl ModelAdapter<DeepSeekV4FlashConfig> for DeepSeekV4FlashAdapter {
         let mut operations = Vec::new();
         let mut next_group = 0_u64;
 
-        let embedding = match plain_binding(
+        let embedding = match matrix_binding(
             checkpoint,
             "embed.weight",
-            vec![
+            [
                 u64::from(config.vocabulary_size()),
                 u64::from(config.hidden_size()),
             ],
-            StoredDType::Bf16,
             TensorRole::Weight,
         ) {
             Ok(value) => value,
@@ -134,11 +140,10 @@ impl ModelAdapter<DeepSeekV4FlashConfig> for DeepSeekV4FlashAdapter {
         };
         operations.push(Operation::with_stream_collapse(collapse_group, collapse));
 
-        let final_norm = match plain_binding(
+        let final_norm = match norm_binding(
             checkpoint,
             "norm.weight",
-            vec![u64::from(config.hidden_size())],
-            StoredDType::Bf16,
+            u64::from(config.hidden_size()),
             TensorRole::Normalization,
         ) {
             Ok(value) => value,

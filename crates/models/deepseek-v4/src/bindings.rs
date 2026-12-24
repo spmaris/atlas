@@ -29,6 +29,66 @@ pub(super) fn plain_binding(
     }
 }
 
+/// A tensor published as BF16 that a GGUF file may hold in another of the types
+/// `accepted`.
+fn converted_binding(
+    checkpoint: &CheckpointIndex,
+    name: String,
+    shape: Vec<u64>,
+    role: TensorRole,
+    accepted: impl Fn(StoredDType) -> bool,
+) -> Result<TensorBinding, ModelError> {
+    let dtype = match checkpoint.tensor_by_name(&name) {
+        Some(tensor) if accepted(tensor.dtype()) => tensor.dtype(),
+        // The declaration reports the mismatch or the absence.
+        Some(_) | None => StoredDType::Bf16,
+    };
+    plain_binding(checkpoint, name, shape, dtype, role)
+}
+
+/// A normalization vector: BF16 as published, F32 in GGUF files.
+pub(super) fn norm_binding(
+    checkpoint: &CheckpointIndex,
+    name: impl Into<String>,
+    features: u64,
+    role: TensorRole,
+) -> Result<TensorBinding, ModelError> {
+    converted_binding(checkpoint, name.into(), vec![features], role, |dtype| {
+        dtype == StoredDType::F32
+    })
+}
+
+/// The router matrix: BF16 as published, F32 or BF16 in GGUF files.
+pub(super) fn router_binding(
+    checkpoint: &CheckpointIndex,
+    name: impl Into<String>,
+    shape: [u64; 2],
+    role: TensorRole,
+) -> Result<TensorBinding, ModelError> {
+    converted_binding(checkpoint, name.into(), shape.to_vec(), role, |dtype| {
+        dtype == StoredDType::F32
+    })
+}
+
+/// A matrix read by the linear or embedding kernels: BF16 as published, any
+/// type those kernels read as stored in GGUF files.
+pub(super) fn matrix_binding(
+    checkpoint: &CheckpointIndex,
+    name: impl Into<String>,
+    shape: [u64; 2],
+    role: TensorRole,
+) -> Result<TensorBinding, ModelError> {
+    converted_binding(
+        checkpoint,
+        name.into(),
+        shape.to_vec(),
+        role,
+        StoredDType::is_lone_matrix,
+    )
+}
+
+/// An FP8 weight with its block scales, or the same matrix stored without a
+/// companion, as GGUF files hold it.
 #[allow(
     clippy::too_many_arguments,
     reason = "the arguments keep physical layout, quantization, and semantic role explicit"
@@ -39,11 +99,29 @@ pub(super) fn fp8_pair(
     weight_shape: [u64; 2],
     weight_role: TensorRole,
     scale_role: TensorRole,
-    block_size: [u32; 2],
+    block_size: Option<[u32; 2]>,
 ) -> Result<Vec<TensorBinding>, ModelError> {
     let weight_name = weight_name.into();
     let scale_name = match weight_name.strip_suffix(".weight") {
         Some(stem) => format!("{stem}.scale"),
+        None => {
+            return Err(ModelError::MissingQuantizationBlock {
+                weight: weight_name,
+            });
+        }
+    };
+    let stored_alone = checkpoint.tensor_by_name(&scale_name).is_none()
+        && checkpoint
+            .tensor_by_name(&weight_name)
+            .is_some_and(|tensor| tensor.dtype().is_lone_matrix());
+    if stored_alone {
+        return match matrix_binding(checkpoint, weight_name, weight_shape, weight_role) {
+            Ok(value) => Ok(vec![value]),
+            Err(error) => Err(error),
+        };
+    }
+    let block_size = match block_size {
+        Some(value) => value,
         None => {
             return Err(ModelError::MissingQuantizationBlock {
                 weight: weight_name,
@@ -163,10 +241,7 @@ pub(super) fn attention_bindings(
     let query_rank = u64::from(config.q_lora_rank());
     let output_groups = u64::from(config.output_groups());
     let output_rank = u64::from(config.output_lora_rank());
-    let block_size = match config.weight_block_size() {
-        Some(value) => value,
-        None => return Err(ModelError::MissingExpertQuantizationConfig),
-    };
+    let block_size = config.weight_block_size();
     let prefix = format!("layers.{layer}.attn");
     let mut bindings = Vec::new();
     for binding in [
@@ -177,18 +252,16 @@ pub(super) fn attention_bindings(
             StoredDType::F32,
             TensorRole::AttentionSink,
         ),
-        plain_binding(
+        norm_binding(
             checkpoint,
             format!("{prefix}.q_norm.weight"),
-            vec![query_rank],
-            StoredDType::Bf16,
+            query_rank,
             TensorRole::QueryNormalization,
         ),
-        plain_binding(
+        norm_binding(
             checkpoint,
             format!("{prefix}.kv_norm.weight"),
-            vec![head_dim],
-            StoredDType::Bf16,
+            head_dim,
             TensorRole::KeyValueNormalization,
         ),
     ] {
@@ -276,11 +349,10 @@ pub(super) fn attention_bindings(
             let index_heads = u64::from(config.index_heads());
             let index_head_dim = u64::from(config.index_head_dim());
             let index_prefix = format!("{prefix}.indexer");
-            match plain_binding(
+            match matrix_binding(
                 checkpoint,
                 format!("{index_prefix}.weights_proj.weight"),
-                vec![index_heads, hidden],
-                StoredDType::Bf16,
+                [index_heads, hidden],
                 TensorRole::IndexerHeadWeight,
             ) {
                 Ok(value) => bindings.push(value),
@@ -351,25 +423,22 @@ fn append_compressor_bindings(
             StoredDType::F32,
             position_bias,
         ),
-        plain_binding(
+        norm_binding(
             checkpoint,
             format!("{prefix}.norm.weight"),
-            vec![head_dim],
-            StoredDType::Bf16,
+            head_dim,
             normalization,
         ),
-        plain_binding(
+        matrix_binding(
             checkpoint,
             format!("{prefix}.wgate.weight"),
-            vec![coefficient * head_dim, hidden],
-            StoredDType::Bf16,
+            [coefficient * head_dim, hidden],
             gate,
         ),
-        plain_binding(
+        matrix_binding(
             checkpoint,
             format!("{prefix}.wkv.weight"),
-            vec![coefficient * head_dim, hidden],
-            StoredDType::Bf16,
+            [coefficient * head_dim, hidden],
             key_value,
         ),
     ] {

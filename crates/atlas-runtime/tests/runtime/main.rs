@@ -2,6 +2,8 @@ mod activation_store;
 mod compressor_only_generation;
 mod compressor_only_steps;
 mod deepseek_adapter_forward;
+mod deepseek_gguf;
+mod deepseek_gguf_cases;
 mod deepseek_reuse;
 mod embedding_source;
 mod execution_context;

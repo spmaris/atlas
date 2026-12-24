@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use thiserror::Error;
 
-use crate::{PackedTensorLayout, StoredDType, TensorSpec, WeightGroupMember};
+use crate::{PackedTensorLayout, Q8_BLOCK_COLUMNS, StoredDType, TensorSpec, WeightGroupMember};
 
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum MemberError {
@@ -14,6 +14,8 @@ pub enum MemberError {
     SlicePackedLeadingAxis,
     #[error("a slice does not start and end on a byte boundary")]
     SliceNotByteAligned,
+    #[error("a row of a block-scaled tensor does not hold whole 32-column blocks")]
+    PartialBlockRow,
     #[error("member byte arithmetic overflowed")]
     ByteLengthOverflow,
 }
@@ -64,7 +66,14 @@ fn bits_of(shape: &[u64], dtype: StoredDType) -> Result<u64, MemberError> {
             None => return Err(MemberError::ByteLengthOverflow),
         };
     }
-    match elements.checked_mul(u64::from(dtype.bits_per_element())) {
+    if dtype == StoredDType::Q8Block32
+        && !shape
+            .last()
+            .is_some_and(|columns| columns.is_multiple_of(Q8_BLOCK_COLUMNS))
+    {
+        return Err(MemberError::PartialBlockRow);
+    }
+    match dtype.storage_bits(elements) {
         Some(value) => Ok(value),
         None => Err(MemberError::ByteLengthOverflow),
     }

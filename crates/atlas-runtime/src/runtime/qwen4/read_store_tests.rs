@@ -10,6 +10,7 @@ fn job(name: &str, offset: u64) -> ReadJob {
         byte_len: 8,
         shape: vec![1, 4],
         buffer: None,
+        companion: None,
     }
 }
 

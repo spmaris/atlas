@@ -1,4 +1,5 @@
 use super::indexer_query::indexer_query_of;
+use super::projection::stored_projection;
 use super::*;
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
@@ -137,37 +138,34 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 None => Err(contract(operation)),
             }
         };
+        // The operand of a matrix-vector product, which may be stored in blocks.
+        let matrix = |role: TensorRole, elements: u64| -> Result<Located, RuntimeError> {
+            let bits = match expected.tensors.iter().find(|t| t.role == role) {
+                Some(t) if t.stored_dtype.is_lone_matrix() => t.stored_dtype.storage_bits(elements),
+                _ => None,
+            };
+            match bits {
+                Some(bits) => locate(role, bits / 8),
+                None => Err(contract(operation)),
+            }
+        };
         let fp8 = |weight: TensorRole,
                    scale: TensorRole,
                    in_features: u64,
                    out_features: u64,
                    calls: u64|
-         -> Result<Fp8Linear, RuntimeError> {
+         -> Result<Projection, RuntimeError> {
             let call = match BlockScaledFp8Geometry::new(in_features, out_features / calls) {
                 Ok(v) => v,
                 Err(e) => return Err(geometry_error(e)),
             };
-            let (weight_bytes, scale_bytes) = match (
-                call.weight_bytes().checked_mul(calls),
-                call.scale_bytes().checked_mul(calls),
-            ) {
-                (Some(w), Some(s)) => (w, s),
-                _ => return Err(contract(operation)),
-            };
-            let weight = match locate(weight, weight_bytes) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let scale = match locate(scale, scale_bytes) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            Ok(Fp8Linear {
-                weight: weight.id,
-                scale: scale.id,
-                geometry: call,
-                calls,
-            })
+            let has_scale = expected.tensors.iter().any(|t| t.role == scale);
+            stored_projection(
+                (weight, has_scale.then_some(scale)),
+                (call, calls),
+                (&locate, &matrix),
+                operation,
+            )
         };
         let hidden = plan.hidden_size();
         let query = plan.query_width();
@@ -321,11 +319,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 Ok(v) => v,
                 Err(e) => return Err(e),
             };
-            let key_value = match float_width(roles[1], projection) {
+            let key_value = match matrix(roles[1], projection) {
                 Ok(v) => v,
                 Err(e) => return Err(e),
             };
-            let gate = match float_width(roles[2], projection) {
+            let gate = match matrix(roles[2], projection) {
                 Ok(v) => v,
                 Err(e) => return Err(e),
             };
@@ -416,7 +414,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     };
                     let query = match indexer_query_of(
                         (operation, plan, index, numerics),
-                        (&fp8, &float_width, &rotary_wide, &geometry_error),
+                        (&fp8, &matrix, &rotary_wide, &geometry_error),
                         position,
                     ) {
                         Ok(v) => v,

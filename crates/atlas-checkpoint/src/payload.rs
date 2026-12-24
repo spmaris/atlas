@@ -48,6 +48,7 @@ impl OwnedTensorPayload {
         self.shard_id
     }
 
+    /// The stored bytes the payload was read from.
     #[must_use]
     pub const fn absolute_range(&self) -> &Range<u64> {
         &self.absolute_range
@@ -72,8 +73,8 @@ impl OwnedTensorPayload {
     }
 
     #[must_use]
-    pub fn byte_len(&self) -> u64 {
-        self.absolute_range.end - self.absolute_range.start
+    pub const fn byte_len(&self) -> u64 {
+        (self.data_range.end - self.data_range.start) as u64
     }
 
     #[must_use]

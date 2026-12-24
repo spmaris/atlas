@@ -1,4 +1,4 @@
-use super::*;
+use super::{projection::projection_calls, *};
 
 impl<B> Runtime<B>
 where
@@ -117,7 +117,7 @@ where
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                fp8_calls(
+                projection_calls(
                     backend_memory,
                     weights,
                     group,
@@ -135,7 +135,7 @@ where
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                fp8_calls(
+                projection_calls(
                     backend_memory,
                     weights,
                     group,
@@ -154,7 +154,7 @@ where
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                fp8_calls(
+                projection_calls(
                     backend_memory,
                     weights,
                     group,
@@ -172,7 +172,7 @@ where
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                fp8_calls(
+                projection_calls(
                     backend_memory,
                     weights,
                     group,

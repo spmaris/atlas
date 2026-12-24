@@ -4,6 +4,7 @@ mod async_readback;
 mod attention_prefix;
 mod block_scaled_fp8;
 mod compressor_pool;
+mod dense_matrix;
 mod device_copy;
 mod device_memory;
 mod embedding;

@@ -22,6 +22,7 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_hip_helpers.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_embedding.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_linear.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_wide_linear.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_attention_prefix.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_prefix_attention.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_expert.hip".to_owned(),
@@ -107,6 +108,7 @@ fn main() {
         .file("native/atlas_hip_bridge.cpp")
         .file("native/atlas_embedding.hip")
         .file("native/atlas_linear.hip")
+        .file("native/atlas_wide_linear.hip")
         .file("native/atlas_attention_prefix.hip")
         .file("native/atlas_prefix_attention.hip")
         .file("native/atlas_expert.hip")

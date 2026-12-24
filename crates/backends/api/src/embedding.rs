@@ -1,6 +1,9 @@
 use atlas_core::{StoredDType, TokenId};
 
-use crate::{BackendError, DeviceAllocation, DeviceMemoryBackend, device_memory::checked_span_end};
+use crate::{
+    BackendError, DeviceAllocation, DeviceMemoryBackend, device_memory::checked_span_end,
+    linear::stored_row_bytes,
+};
 
 pub struct DeviceAllocationView<'a, A: DeviceAllocation> {
     allocation: &'a A,
@@ -165,9 +168,9 @@ pub fn validate_embedding_geometry<A: DeviceAllocation>(
             actual: shape.len(),
         });
     }
-    let element_bytes = match stored_dtype {
+    let alignment = match stored_dtype {
         StoredDType::F32 => 4_u64,
-        StoredDType::Bf16 => 2_u64,
+        StoredDType::Bf16 | StoredDType::Q8Block32 => 2_u64,
         _ => return Err(BackendError::UnsupportedEmbeddingDType { stored_dtype }),
     };
     let vocabulary = shape[0];
@@ -182,11 +185,11 @@ pub fn validate_embedding_geometry<A: DeviceAllocation>(
             dimension: "hidden_size",
         });
     }
-    if !weights.offset().is_multiple_of(element_bytes) {
+    if !weights.offset().is_multiple_of(alignment) {
         return Err(BackendError::EmbeddingSpanMisaligned {
             span: "weights",
             offset: weights.offset(),
-            alignment: element_bytes,
+            alignment,
         });
     }
     if !output.offset().is_multiple_of(4) {
@@ -199,9 +202,12 @@ pub fn validate_embedding_geometry<A: DeviceAllocation>(
     if token.value() >= vocabulary {
         return Err(BackendError::EmbeddingTokenOutOfBounds { token, vocabulary });
     }
-    let row_bytes = match hidden_size.checked_mul(element_bytes) {
-        Some(value) => value,
-        None => return Err(BackendError::EmbeddingGeometryOverflow),
+    let row_bytes = match stored_row_bytes(stored_dtype, hidden_size) {
+        Ok(value) => value,
+        Err(BackendError::LinearGeometryOverflow) => {
+            return Err(BackendError::EmbeddingGeometryOverflow);
+        }
+        Err(error) => return Err(error),
     };
     let required_input = match vocabulary.checked_mul(row_bytes) {
         Some(value) => value,

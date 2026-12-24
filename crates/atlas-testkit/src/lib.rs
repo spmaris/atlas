@@ -8,9 +8,12 @@
 
 pub mod backend;
 pub mod deepseek_adapter_fixture;
+pub mod deepseek_gguf_fixture;
 pub mod deepseek_v41_fixture;
 pub mod deepseek_v41_tiny_fixture;
+pub mod dense_matrix_cases;
 pub mod forward_fixture;
+pub mod gguf_writer;
 pub mod hc_fixture;
 pub mod latent_fixture;
 pub mod qwen4_fixture;

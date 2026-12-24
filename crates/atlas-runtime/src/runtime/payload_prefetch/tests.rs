@@ -55,13 +55,13 @@ fn a_group_is_taken_while_a_later_group_has_not_replied() {
         )),
         ..PayloadPrefetch::default()
     };
-    require_ok(reply.send((1, read_of(&index))));
-    require_ok(reply.send((0, read_of(&index))));
+    require_ok(reply.send((1, Some(read_of(&index)))));
+    require_ok(reply.send((0, Some(read_of(&index)))));
     let first = prefetch.take_group(group(1));
     assert_eq!(present(&first), vec![true, true]);
     assert!(prefetch.in_flight.is_some());
 
-    require_ok(reply.send((2, read_of(&index))));
+    require_ok(reply.send((2, Some(read_of(&index)))));
     drop(reply);
     let second = prefetch.take_group(group(2));
     assert_eq!(present(&second), vec![true]);
@@ -81,8 +81,8 @@ fn replies_of_later_groups_are_kept_when_they_arrive_first() {
         )),
         ..PayloadPrefetch::default()
     };
-    require_ok(reply.send((1, read_of(&index))));
-    require_ok(reply.send((0, read_of(&index))));
+    require_ok(reply.send((1, Some(read_of(&index)))));
+    require_ok(reply.send((0, Some(read_of(&index)))));
     assert_eq!(present(&prefetch.take_group(group(1))), vec![true]);
     assert_eq!(present(&prefetch.take_group(group(2))), vec![true]);
     drop(reply);
@@ -100,7 +100,7 @@ fn a_disconnected_channel_leaves_the_missing_slots_empty() {
         )),
         ..PayloadPrefetch::default()
     };
-    require_ok(reply.send((0, read_of(&index))));
+    require_ok(reply.send((0, Some(read_of(&index)))));
     drop(reply);
     assert_eq!(present(&prefetch.take_group(group(1))), vec![true, false]);
     assert_eq!(present(&prefetch.take_group(group(2))), vec![false]);
@@ -130,7 +130,7 @@ fn clearing_after_a_partial_take_returns_the_other_buffers_to_the_pool() {
         embedding_rows: EmbeddingRowCache::default(),
     };
     for position in 0..3 {
-        require_ok(reply.send((position, read_of(&index))));
+        require_ok(reply.send((position, Some(read_of(&index)))));
     }
     drop(reply);
     assert_eq!(present(&source.prefetch.take_group(group(1))), vec![true]);
@@ -163,9 +163,9 @@ fn ending_retention_returns_every_held_batch_to_the_pool() {
     };
     source.retain_prefetch(true);
     for position in 0..2 {
-        require_ok(early_reply.send((position, read_of(&index))));
+        require_ok(early_reply.send((position, Some(read_of(&index)))));
     }
-    require_ok(late_reply.send((0, read_of(&index))));
+    require_ok(late_reply.send((0, Some(read_of(&index)))));
     drop((early_reply, late_reply));
     assert_eq!(source.prefetch.pending().count(), 3);
     source.finish_prefetch();
@@ -176,4 +176,32 @@ fn ending_retention_returns_every_held_batch_to_the_pool() {
     assert!(source.prefetch.earlier.is_empty());
     assert!(source.prefetch.in_flight.is_none());
     assert_eq!(source.pool.bytes(), 2 * capacity);
+}
+
+/// Payload reads of one expert: three from GGUF, six from safetensors.
+#[test]
+fn an_expert_of_a_gguf_is_three_reads() {
+    use atlas_testkit::{
+        deepseek_adapter_fixture::adapter_tiny, deepseek_gguf_fixture::DenseStorage,
+    };
+
+    let tiny = adapter_tiny(1);
+    let index = tiny.index();
+    let plan = tiny.plan(&index);
+    let gguf = tiny.as_gguf(DenseStorage::Bf16, 1);
+    for ((index, plan), reads) in [((index, plan), 6), (gguf.load(), 3)] {
+        let mut groups = require_ok(build_expected_groups(&plan));
+        mark_shared_ranges(&mut groups, &index);
+        let mut experts = 0;
+        for group in groups.values() {
+            let companions = group.tensors.iter().filter(|t| t.shares_range_with_next);
+            if matches!(group.kind, WeightGroupKind::Expert { .. }) {
+                experts += 1;
+                assert_eq!(group.tensors.len() - companions.count(), reads);
+            } else {
+                assert_eq!(companions.count(), 0);
+            }
+        }
+        assert_eq!(experts, 24);
+    }
 }

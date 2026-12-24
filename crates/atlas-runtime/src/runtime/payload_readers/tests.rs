@@ -25,6 +25,7 @@ fn job(byte_len: u64) -> ReadJob {
         byte_len,
         shape: vec![byte_len],
         buffer: None,
+        companion: None,
     }
 }
 
@@ -58,4 +59,95 @@ fn only_all_small_batches_use_the_small_lane() {
     run(&mut readers, jobs(false));
     assert_eq!(readers.thread_count(), MAX_SMALL_READER_THREADS);
     assert!(readers.thread_count() > MAX_LARGE_READER_THREADS);
+}
+
+const EXPERTS: u64 = 3;
+const CODES: u64 = 2048 * 16;
+const SCALES: u64 = 2048;
+
+/// Three MXFP4 matrices, each served as a codes and a scales tensor.
+fn stacked_experts() -> (tempfile::TempDir, Arc<CheckpointIndex>) {
+    use atlas_checkpoint::{Gguf, GgufLayout, GgufView};
+    use atlas_testkit::gguf_writer::{GgufWriter, MXFP4, mxfp4_blocks};
+
+    let stack = (0..EXPERTS as u8)
+        .flat_map(|e| mxfp4_blocks(&[e + 1; CODES as usize], &[e + 100; SCALES as usize]))
+        .collect();
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = directory.path().join("m.gguf");
+    let file = GgufWriter::default().tensor("exps", MXFP4, &[EXPERTS, 1024, 64], stack);
+    std::fs::write(&path, file.build()).expect("write checkpoint");
+    let view = |name: String, layout| GgufView {
+        name,
+        source: "exps".to_owned(),
+        layout,
+    };
+    let views: Vec<GgufView> = (0..EXPERTS)
+        .flat_map(|index| {
+            [
+                view(format!("codes{index}"), GgufLayout::Mxfp4Codes { index }),
+                view(format!("scales{index}"), GgufLayout::Mxfp4Scales { index }),
+            ]
+        })
+        .collect();
+    let gguf = Gguf::open(&path).expect("header");
+    let index = CheckpointIndex::from_gguf(gguf, &views).expect("index");
+    (directory, Arc::new(index))
+}
+
+fn pair(codes: u64, scales: u64) -> ReadJob {
+    ReadJob {
+        name: format!("codes{codes}"),
+        tensor_byte_len: CODES,
+        byte_offset: 0,
+        byte_len: CODES,
+        shape: vec![1024, 32],
+        buffer: None,
+        companion: Some(Companion {
+            name: format!("scales{scales}"),
+            byte_len: SCALES,
+            buffer: None,
+        }),
+    }
+}
+
+fn replies(index: Arc<CheckpointIndex>, jobs: Vec<ReadJob>) -> Vec<PayloadReply> {
+    let mut readers = PayloadReaders::new(index);
+    let Ok(results) = readers.submit(jobs) else {
+        panic!("batch was not queued");
+    };
+    let mut replies: Vec<PayloadReply> = results.iter().collect();
+    replies.sort_by_key(|(index, _)| *index);
+    replies
+}
+
+#[test]
+fn one_job_replies_with_codes_and_scales_in_order() {
+    let (_directory, index) = stacked_experts();
+    let replies = replies(index, vec![pair(0, 0), pair(1, 1), pair(2, 2)]);
+    assert_eq!(replies.len(), 6);
+    for (position, (index, read)) in replies.into_iter().enumerate() {
+        assert_eq!(index, position);
+        let Some(Ok((payload, _))) = read else {
+            panic!("payload {position} was not read");
+        };
+        let expert = position as u8 / 2;
+        let (byte, length) = match position % 2 {
+            0 => (expert + 1, CODES),
+            _ => (expert + 100, SCALES),
+        };
+        assert_eq!(payload.byte_len(), length);
+        assert!(payload.bytes().iter().all(|value| *value == byte));
+    }
+}
+
+#[test]
+fn a_failed_pair_replies_for_both_and_leaves_the_others() {
+    let (_directory, index) = stacked_experts();
+    let replies = replies(index, vec![pair(0, 1), pair(2, 2)]);
+    let kinds: Vec<Option<bool>> = replies
+        .iter()
+        .map(|(_, read)| read.as_ref().map(Result::is_ok))
+        .collect();
+    assert_eq!(kinds, [Some(false), None, Some(true), Some(true)]);
 }

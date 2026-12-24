@@ -7,7 +7,6 @@ use crate::{
 use atlas_backend::{
     BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
     DeviceInfo, DeviceMemoryOperation, EmbeddingExecutionBackend, EmbeddingExecutionOperation,
-    LinearExecutionBackend, LinearExecutionOperation, LinearGeometry,
     implementer::{
         device_memory::{checked_span_end, device_length_to_usize},
         embedding::validate_embedding_geometry,
@@ -17,6 +16,7 @@ use atlas_core::{StoredDType, TokenId};
 mod async_readback;
 mod device_memory_backend;
 mod greedy_rows;
+mod linear;
 mod numerical_execution;
 mod release;
 mod routing_readback;
@@ -230,92 +230,6 @@ impl RocmDeviceMemory {
     }
 }
 
-impl LinearExecutionBackend for RocmDeviceMemory {
-    fn execute_linear_to_f32(
-        &mut self,
-        input: DeviceAllocationView<'_, Self::Allocation>,
-        weights: DeviceAllocationView<'_, Self::Allocation>,
-        columns: u64,
-        rows: u64,
-        dtype: StoredDType,
-        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
-    ) -> Result<(), BackendError> {
-        let dtype_code = match dtype {
-            StoredDType::F32 => 1,
-            StoredDType::Bf16 => 2,
-            _ => {
-                return Err(BackendError::UnsupportedLinearDType {
-                    stored_dtype: dtype,
-                });
-            }
-        };
-        let geometry = match LinearGeometry::new(columns, rows, dtype) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        match geometry.validate_views(self.device.id(), &input, &weights, dtype, &output) {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
-        let i = match input.allocation().resource.as_ref() {
-            Some(value) => value,
-            None => {
-                return Err(BackendError::AllocationAlreadyReleased {
-                    device: input.device_id(),
-                });
-            }
-        };
-        let w = match weights.allocation().resource.as_ref() {
-            Some(value) => value,
-            None => {
-                return Err(BackendError::AllocationAlreadyReleased {
-                    device: weights.device_id(),
-                });
-            }
-        };
-        let offset = output.offset();
-        let device = output.device_id();
-        let o = match output.allocation_mut().resource.as_ref() {
-            Some(value) => value,
-            None => return Err(BackendError::AllocationAlreadyReleased { device }),
-        };
-        match bind_device(self.ordinal) {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
-        // SAFETY: checked views prove live allocations, same device, aligned
-        // exact spans and checked geometry. Immutable inputs and unique staged
-        // output stay owned through launch; runtime synchronizes before publish.
-        let status = unsafe {
-            super::ffi::atlas_hip_linear_to_f32_v1(
-                i.pointer,
-                input.offset(),
-                w.pointer,
-                weights.offset(),
-                columns,
-                rows,
-                dtype_code,
-                o.pointer,
-                offset,
-            )
-        };
-        linear_status(LinearExecutionOperation::Execute, status)
-    }
-}
-
-fn linear_status(operation: LinearExecutionOperation, status: i32) -> Result<(), BackendError> {
-    if status == 0 {
-        return Ok(());
-    }
-    let (name, message) = hip_error_text(status);
-    Err(BackendError::HipLinearStatus {
-        operation,
-        status,
-        name,
-        message,
-    })
-}
-
 impl EmbeddingExecutionBackend for RocmDeviceMemory {
     fn execute_embedding_to_f32(
         &mut self,
@@ -361,6 +275,7 @@ impl EmbeddingExecutionBackend for RocmDeviceMemory {
         let dtype = match stored_dtype {
             StoredDType::F32 => 1_u32,
             StoredDType::Bf16 => 2_u32,
+            StoredDType::Q8Block32 => 3_u32,
             _ => return Err(BackendError::UnsupportedEmbeddingDType { stored_dtype }),
         };
         match bind_device(self.ordinal) {

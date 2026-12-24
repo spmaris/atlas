@@ -8,10 +8,12 @@ mod config;
 mod declare;
 mod engram;
 mod exclusions;
+mod gguf;
 mod layers;
 
 pub use config::DeepSeekV41Config;
 pub use exclusions::is_excluded_tensor;
+pub use gguf::{ARCHITECTURE as GGUF_ARCHITECTURE, map_gguf_tensors};
 
 use atlas_checkpoint::CheckpointIndex;
 use atlas_core::{

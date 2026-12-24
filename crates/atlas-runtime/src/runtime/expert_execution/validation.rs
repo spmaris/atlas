@@ -105,7 +105,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             };
             let align = match t.stored_dtype {
                 StoredDType::F32 => 4,
-                StoredDType::Bf16 => 2,
+                StoredDType::Bf16 | StoredDType::Q8Block32 => 2,
                 _ => 1,
             };
             if v.device_id() != self.device_memory.device().id()

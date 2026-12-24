@@ -3,11 +3,11 @@ use std::sync::mpsc::Receiver;
 use atlas_checkpoint::CheckpointError;
 
 use crate::RuntimeError;
-use crate::runtime::payload_readers::{PayloadRead, PayloadReaders, ReadJob};
+use crate::runtime::payload_readers::{PayloadReaders, PayloadReply, ReadJob};
 
 /// A batch of positioned reads either queued on the reader pool or kept to run on the calling thread.
 pub(in crate::runtime) enum Reads {
-    Queued(Receiver<(usize, PayloadRead)>),
+    Queued(Receiver<PayloadReply>),
     Serial(Vec<ReadJob>),
     /// Bytes already in hand, with nothing left to read.
     Ready(Vec<Vec<u8>>),
@@ -48,8 +48,10 @@ impl Reads {
                         return Err(RuntimeError::ForwardContract);
                     };
                     match read {
-                        Ok((payload, _)) => *slot = payload.bytes().to_vec(),
-                        Err(source) => return Err(failed(index, source)),
+                        Some(Ok((payload, _))) => *slot = payload.bytes().to_vec(),
+                        Some(Err(source)) => return Err(failed(index, source)),
+                        // Row reads have no companions.
+                        None => return Err(RuntimeError::ForwardContract),
                     }
                     *done = true;
                 }

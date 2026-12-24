@@ -14,7 +14,7 @@ use atlas_models::{
 use atlas_tokenizer::{ChatFormat, ChatRenderOptions, ThinkingMode, Tokenizer};
 use serde::Deserialize;
 
-use crate::{chat::args::ChatNumerics, chat::capacity, cli, error::CliError};
+use crate::{chat::args::ChatNumerics, chat::capacity, cli, error::CliError, gguf_model};
 
 #[cfg(test)]
 mod tests;
@@ -52,8 +52,12 @@ struct ConfigProbe {
 }
 
 impl ModelFamily {
-    /// Decides the family from the `model_type` of `<root>/config.json`.
+    /// Decides the family from the `model_type` of `<root>/config.json`, or from
+    /// the architecture if `root` is a GGUF file.
     pub fn detect(root: &Path) -> Result<Self, CliError> {
+        if gguf_model::is_gguf(root) {
+            return gguf_model::detect(root);
+        }
         let path = root.join("config.json");
         let probe = match cli::read_config::<ConfigProbe>(&path) {
             Ok(value) => value,
@@ -131,7 +135,11 @@ impl ModelFamily {
     /// The tokenizer and the id of the token that closes a reply.
     pub fn load_tokenizer(self, root: &Path) -> Result<(Tokenizer, u32), CliError> {
         let description = self.description();
-        let tokenizer = match Tokenizer::from_file(&root.join(description.tokenizer_file)) {
+        let path = gguf_model::companion_directory(root).join(description.tokenizer_file);
+        if gguf_model::is_gguf(root) && !path.is_file() {
+            return Err(CliError::MissingGgufTokenizer { path });
+        }
+        let tokenizer = match Tokenizer::from_file(&path) {
             Ok(value) => value,
             Err(source) => return Err(CliError::Tokenizer(source)),
         };
@@ -145,7 +153,8 @@ impl ModelFamily {
         }
     }
 
-    /// Builds the plan from `<root>/config.json` and the checkpoint index.
+    /// Builds the plan from `<root>/config.json` and the checkpoint index, or
+    /// from the GGUF file `root`.
     pub fn load_plan(
         self,
         root: &Path,
@@ -153,6 +162,12 @@ impl ModelFamily {
     ) -> Result<(CheckpointIndex, ModelPlan), CliError> {
         let config_path = root.join("config.json");
         let (checkpoint, plan) = match self {
+            Self::DeepSeekV4 if gguf_model::is_gguf(root) => {
+                match gguf_model::load_deepseek_v4(root, None) {
+                    Ok(value) => value,
+                    Err(error) => return Err(error),
+                }
+            }
             Self::DeepSeekV4 => match cli::read_config::<DeepSeekV4FlashConfig>(&config_path) {
                 Ok(config) => match open_index(root) {
                     Ok(checkpoint) => match DeepSeekV4FlashAdapter.build_plan(&config, &checkpoint)

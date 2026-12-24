@@ -26,7 +26,9 @@ impl LatentSinkAttentionPlan {
             .iter()
             .map(|member| match member {
                 Expected::Float { .. } => 1,
-                Expected::Fp8 { .. } => 2,
+                Expected::Fp8 { weight, scale, .. } => {
+                    2 - usize::from(is_lone_matrix(group, tensors, *weight, *scale))
+                }
             })
             .sum();
         if group.members().len() != expected_count {
@@ -68,7 +70,10 @@ impl LatentSinkAttentionPlan {
                     {
                         return Err(AttentionPlanError::LatentTensorShape { role });
                     }
-                    if !matches!(spec.stored_dtype(), StoredDType::F32 | StoredDType::Bf16) {
+                    if !match spec.stored_dtype() {
+                        StoredDType::F32 | StoredDType::Bf16 => true,
+                        dtype => dtype.is_lone_matrix() && is_projection(role),
+                    } {
                         return Err(AttentionPlanError::LatentTensorDType {
                             role,
                             dtype: spec.stored_dtype(),
@@ -85,6 +90,15 @@ impl LatentSinkAttentionPlan {
                         Ok(value) => value,
                         Err(error) => return Err(error),
                     };
+                    if is_lone_matrix(group, tensors, weight, scale) {
+                        if weight_spec.shape() != [out_features, in_features]
+                            || weight_spec.quantization().is_some()
+                            || weight_spec.packed_layout().is_some()
+                        {
+                            return Err(AttentionPlanError::LatentTensorShape { role: weight });
+                        }
+                        continue;
+                    }
                     let scale_spec = match find(scale) {
                         Ok(value) => value,
                         Err(error) => return Err(error),
@@ -243,6 +257,41 @@ impl LatentSinkAttentionPlan {
         }
         members
     }
+}
+
+/// Whether the group stores the projection as one dense matrix instead of the
+/// block-scaled FP8 pair.
+fn is_lone_matrix(
+    group: &WeightGroup,
+    tensors: &BTreeMap<TensorId, TensorSpec>,
+    weight: TensorRole,
+    scale: TensorRole,
+) -> bool {
+    let mut dense = false;
+    for member in group.members() {
+        if member.role() == scale {
+            return false;
+        }
+        if member.role() == weight {
+            dense = member
+                .effective_spec(tensors)
+                .is_some_and(|spec| spec.stored_dtype().is_lone_matrix());
+        }
+    }
+    dense
+}
+
+/// Dense members read by a matrix-vector product; the others are vectors and
+/// position tables that no kernel reads in blocks.
+const fn is_projection(role: TensorRole) -> bool {
+    matches!(
+        role,
+        TensorRole::CompressorKeyValueWeight
+            | TensorRole::CompressorGateWeight
+            | TensorRole::IndexerHeadWeight
+            | TensorRole::IndexerCompressorKeyValueWeight
+            | TensorRole::IndexerCompressorGateWeight
+    )
 }
 
 enum Expected {

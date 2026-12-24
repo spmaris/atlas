@@ -1,10 +1,11 @@
 use crate::{
     CheckpointError,
+    gguf::SourceEncoding,
     payload_buffer::{PayloadReadTiming, obtain_payload_buffer, payload_length_to_usize},
     payload_read::{PayloadSpan, ShardFiles, read_payload_into},
 };
 
-use super::{CheckpointIndex, payload_range_length};
+use super::{CheckpointIndex, PayloadRangeRequest, payload_range_length};
 
 impl CheckpointIndex {
     /// whole tensor, checked as `read_tensor_payload_exact` checks it. The
@@ -26,6 +27,17 @@ impl CheckpointIndex {
                 });
             }
         };
+        if indexed.encoding != SourceEncoding::Plain {
+            let range = PayloadRangeRequest {
+                offset,
+                length,
+                shape: &[length],
+            };
+            return match self.read_encoded_into(indexed, expected_byte_len, Some(range), None) {
+                Ok((payload, _)) => Ok(payload.bytes().to_vec()),
+                Err(error) => Err(error),
+            };
+        }
         let absolute_range = indexed.location.absolute_range.clone();
         let indexed_byte_len = match payload_range_length(logical_name, &absolute_range) {
             Ok(value) => value,

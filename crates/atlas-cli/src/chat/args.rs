@@ -50,7 +50,8 @@ impl DraftChoice {
 pub struct ChatArgs {
     /// Checkpoint directory (config.json, the tokenizer and
     /// model.safetensors.index.json). The model family is read from the
-    /// `model_type` of config.json: DeepSeek-V4-Flash or Qwen4.
+    /// `model_type` of config.json: DeepSeek-V4-Flash or Qwen4. A DeepSeek-V4
+    /// GGUF file (its first part) also works, with tokenizer.json beside it.
     #[arg(long)]
     pub checkpoint: PathBuf,
     #[arg(long, value_enum)]

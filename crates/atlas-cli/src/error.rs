@@ -52,6 +52,17 @@ pub enum CliError {
     },
     #[error("Atlas can plan {model} but not run it yet")]
     ModelNotExecutable { model: &'static str },
+    #[error(
+        "GGUF file {path} has architecture {architecture:?}; Atlas runs only deepseek4 from GGUF"
+    )]
+    UnsupportedGgufArchitecture {
+        path: PathBuf,
+        architecture: Option<String>,
+    },
+    #[error(
+        "{path} is missing: a GGUF file only names its pre-tokenizer, so the model's own tokenizer.json must lie beside it"
+    )]
+    MissingGgufTokenizer { path: PathBuf },
     #[error("--numerics qat is defined only for DeepSeek-V4-Flash, not {model}")]
     QatUnsupported { model: &'static str },
     #[error("chat template could not render the conversation")]

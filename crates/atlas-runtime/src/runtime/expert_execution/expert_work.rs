@@ -273,18 +273,30 @@ where
                             .device_memory
                             .execute_block_scaled_fp8_linear_to_f32(x, w, scales, geometry, output),
                     }
-                } else if quantized {
-                    // The reference defines no quantized arithmetic for dense projections.
-                    return Err(contract(op));
                 } else {
-                    self.device_memory.execute_linear_to_f32(
-                        x,
-                        w,
-                        columns,
-                        rows,
-                        spec.stored_dtype(),
-                        output,
-                    )
+                    match activation_scales {
+                        // Per 128 columns, as the reference scales its FP8 products.
+                        Some(a) if block == 128 => self
+                            .device_memory
+                            .execute_linear_with_activation_scales_to_f32(
+                                x,
+                                a,
+                                w,
+                                columns,
+                                rows,
+                                spec.stored_dtype(),
+                                output,
+                            ),
+                        Some(_) => return Err(contract(op)),
+                        None => self.device_memory.execute_linear_to_f32(
+                            x,
+                            w,
+                            columns,
+                            rows,
+                            spec.stored_dtype(),
+                            output,
+                        ),
+                    }
                 }
             }
             Work::GatedProduct(gate, up, n, limit, scale) => {

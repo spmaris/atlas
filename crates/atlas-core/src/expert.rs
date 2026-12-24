@@ -186,7 +186,7 @@ impl ExpertPlan {
             return Err(ExpertPlanError::SharedProjection);
         }
         match (weight.stored_dtype(), weight.quantization(), scale) {
-            (StoredDType::F32 | StoredDType::Bf16, None, None) => Ok(()),
+            (dtype, None, None) if dtype.is_lone_matrix() => Ok(()),
             (StoredDType::F8E4M3, Some(_), Some(scale)) => {
                 match crate::BlockScaledFp8Pair::new(weight, scale) {
                     Ok(_) => Ok(()),

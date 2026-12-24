@@ -8,13 +8,8 @@ pub(super) fn float_view<'a, A: DeviceAllocation>(
     features: u64,
     (device, operation): (atlas_backend::DeviceId, usize),
 ) -> Result<DeviceAllocationView<'a, A>, RuntimeError> {
-    let element = if tensor.dtype == StoredDType::Bf16 {
-        2
-    } else {
-        4
-    };
-    let bytes = match features.checked_mul(element) {
-        Some(v) => v,
+    let bytes = match tensor.dtype.storage_bits(features) {
+        Some(bits) => bits / 8,
         None => return Err(contract(operation)),
     };
     match weight_span(store, group, tensor.id, bytes, device, operation) {

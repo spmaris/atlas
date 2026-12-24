@@ -48,6 +48,7 @@ impl<B: ModelBackend> Runtime<B> {
             byte_len: row_bytes,
             shape: vec![1, hidden],
             buffer: None,
+            companion: None,
         };
         Ok((job, tensor.id, hidden, tensor.stored_dtype))
     }

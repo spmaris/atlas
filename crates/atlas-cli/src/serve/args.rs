@@ -7,7 +7,8 @@ use crate::chat::args::{ChatBackend, ChatNumerics};
 /// Serve a checkpoint over an OpenAI-style HTTP chat API.
 #[derive(Args, Debug)]
 pub struct ServeArgs {
-    /// Checkpoint directory; its name is the served model id.
+    /// Checkpoint directory or DeepSeek-V4 GGUF file; its name is the served
+    /// model id.
     #[arg(long)]
     pub checkpoint: PathBuf,
     #[arg(long, value_enum)]

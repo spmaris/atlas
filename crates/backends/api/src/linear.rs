@@ -5,7 +5,10 @@ use crate::{
 use atlas_core::StoredDType;
 
 /// Bias-free, row-major single-token matrix-vector execution. All input values
-/// are F32; F32/BF16 weights accumulate into F32 in increasing column order.
+/// are F32; F32/BF16/Q8Block32 weights accumulate into F32 in increasing column
+/// order. A Q8Block32 weight is the F32 product of its code and its block
+/// scale, which is exact, so the result equals the F32 product of the decoded
+/// matrix bit for bit.
 pub trait LinearExecutionBackend: DeviceMemoryBackend {
     fn execute_linear_to_f32(
         &mut self,
@@ -16,6 +19,38 @@ pub trait LinearExecutionBackend: DeviceMemoryBackend {
         stored_weight_dtype: StoredDType,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
+
+    /// The same product for a quantized activation: `activation_scales` holds
+    /// one F32 scale per 128 input columns, and each 128-column partial sum is
+    /// multiplied by its scale before it is added to the row's sum.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the operands of one product, as in the other linear kernels"
+    )]
+    fn execute_linear_with_activation_scales_to_f32(
+        &mut self,
+        input: DeviceAllocationView<'_, Self::Allocation>,
+        activation_scales: DeviceAllocationView<'_, Self::Allocation>,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        input_features: u64,
+        output_features: u64,
+        stored_weight_dtype: StoredDType,
+        output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError>;
+}
+
+/// Input columns summed before their partial sum joins the row's sum.
+const ACCUMULATION_COLUMNS: u64 = 128;
+
+/// Bytes of one matrix row of `columns` elements.
+pub(crate) fn stored_row_bytes(dtype: StoredDType, columns: u64) -> Result<u64, BackendError> {
+    if dtype == StoredDType::Q8Block32 && !columns.is_multiple_of(atlas_core::Q8_BLOCK_COLUMNS) {
+        return Err(BackendError::PartialQuantizedBlock { columns });
+    }
+    match dtype.storage_bits(columns) {
+        Some(bits) => Ok(bits / 8),
+        None => Err(BackendError::LinearGeometryOverflow),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,6 +64,7 @@ pub enum LinearSpan {
     Input,
     Weights,
     RowScales,
+    ActivationScales,
     Output,
 }
 
@@ -45,7 +81,7 @@ impl LinearGeometry {
         dtype: StoredDType,
     ) -> Result<Self, BackendError> {
         match dtype {
-            StoredDType::F32 | StoredDType::Bf16 => {
+            StoredDType::F32 | StoredDType::Bf16 | StoredDType::Q8Block32 => {
                 Self::with_dtype(input_features, output_features, dtype)
             }
             _ => Err(BackendError::UnsupportedLinearDType {
@@ -61,7 +97,14 @@ impl LinearGeometry {
         output_features: u64,
         dtype: StoredDType,
     ) -> Result<Self, BackendError> {
-        Self::with_dtype(input_features, output_features, dtype)
+        match dtype {
+            StoredDType::F32 | StoredDType::Bf16 | StoredDType::I8 => {
+                Self::with_dtype(input_features, output_features, dtype)
+            }
+            _ => Err(BackendError::UnsupportedLinearDType {
+                stored_dtype: dtype,
+            }),
+        }
     }
 
     fn with_dtype(
@@ -75,24 +118,15 @@ impl LinearGeometry {
                 output_features,
             });
         }
-        let element_bytes = match dtype {
-            StoredDType::F32 => 4,
-            StoredDType::Bf16 => 2,
-            StoredDType::I8 => 1,
-            _ => {
-                return Err(BackendError::UnsupportedLinearDType {
-                    stored_dtype: dtype,
-                });
-            }
+        let row_bytes = match stored_row_bytes(dtype, input_features) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
         };
         let input_bytes = match input_features.checked_mul(4) {
             Some(value) => value,
             None => return Err(BackendError::LinearGeometryOverflow),
         };
-        let weight_bytes = match input_features
-            .checked_mul(output_features)
-            .and_then(|n| n.checked_mul(element_bytes))
-        {
+        let weight_bytes = match row_bytes.checked_mul(output_features) {
             Some(value) => value,
             None => return Err(BackendError::LinearGeometryOverflow),
         };
@@ -144,7 +178,7 @@ impl LinearGeometry {
                 self.weight_bytes,
                 match dtype {
                     StoredDType::I8 => 1,
-                    StoredDType::Bf16 => 2,
+                    StoredDType::Bf16 | StoredDType::Q8Block32 => 2,
                     _ => 4,
                 },
             ),
@@ -180,6 +214,36 @@ impl LinearGeometry {
         }
         Ok(())
     }
+    /// Checks that `scales` holds one F32 value per 128 input columns.
+    pub fn validate_activation_scales<A: DeviceAllocation>(
+        &self,
+        device: DeviceId,
+        scales: &DeviceAllocationView<'_, A>,
+    ) -> Result<(), BackendError> {
+        if scales.device_id() != device {
+            return Err(BackendError::AllocationDeviceMismatch {
+                expected: device,
+                actual: scales.device_id(),
+            });
+        }
+        if !scales.offset().is_multiple_of(4) {
+            return Err(BackendError::LinearSpanMisaligned {
+                span: LinearSpan::ActivationScales,
+                offset: scales.offset(),
+                alignment: 4,
+            });
+        }
+        let expected = self.input_bytes.div_ceil(ACCUMULATION_COLUMNS * 4) * 4;
+        if scales.length() != expected {
+            return Err(BackendError::LinearByteLengthMismatch {
+                span: LinearSpan::ActivationScales,
+                expected,
+                actual: scales.length(),
+            });
+        }
+        Ok(())
+    }
+
     /// Checks `row_scales` against `dtype`: required, `output_features` F32
     /// values, for I8 weights and absent otherwise.
     pub fn validate_row_scales<A: DeviceAllocation>(

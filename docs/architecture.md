@@ -122,6 +122,46 @@ compression ratio:
 Each kind has its own KV cache. Caches belong to
 one generation request and are released when it ends.
 
+### Checkpoint formats
+
+The rest of Atlas sees one `CheckpointIndex`, whichever format is on disk.
+
+* **Safetensors:** the published checkpoint of any supported family.
+* **GGUF:** DeepSeek V4 files as llama.cpp's converter writes them, in one file
+  or split. `atlas-checkpoint` parses the format; the model adapter maps GGUF
+  tensor names to the published ones and reads the settings from the metadata.
+  Settings that are missing come from a `config.json` beside the file, and
+  Atlas reports which. `tokenizer.json` must lie beside the file, because GGUF
+  only names the pre-tokenizer rule and does not contain it.
+
+DeepSeek V4.1 GGUF files do not run. Only the table of their tensor names is
+prepared, in the V4.1 adapter; the plan has no place yet for their Engram tables
+and gates.
+
+Nothing is rounded again when a GGUF file is read:
+
+| GGUF type | Used for | What Atlas does |
+| --- | --- | --- |
+| MXFP4 | routed experts | splits the blocks into the FP4 codes and scales of the published checkpoint |
+| Q8_0 | matrices, embedding, head | keeps codes and scales, grouped per row; the kernels multiply `code * scale` |
+| BF16, F32 | matrices, norms, router | as stored |
+| I32 | hash routing table | widens to I64 |
+
+Other types, such as Q4_K, are recognised but refused by the plan.
+
+A GGUF file stacks the experts of a layer, so one expert lies in three ranges
+(gate, up, down). Atlas reads exactly those ranges, together, and keeps the
+expert as one residency unit. The MXFP4 split runs on the CPU in the reader
+thread, once per disk read. RAM and VRAM copies and the expert kernels are
+therefore the same as with safetensors.
+
+Results against the safetensors checkpoint:
+
+* A GGUF file with **BF16** matrices gives identical logits: every published FP8
+  value fits BF16.
+* A GGUF file with **Q8_0** matrices does not. Q8_0 is a different rounding of
+  those weights, so logits differ and generated text can differ.
+
 ### Synchronisation
 
 A token launches a few thousand GPU kernels. Waiting for the device after each
@@ -136,7 +176,7 @@ that wait first.
 | Crate | Role | Depends on |
 | --- | --- | --- |
 | `atlas-core` | Model plans, identifiers and execution contracts | none |
-| `atlas-checkpoint` | Checkpoint index and payload reading | core |
+| `atlas-checkpoint` | Checkpoint index and payload reading, safetensors and GGUF | core |
 | `atlas-models` | Facade re-exporting the model crates under `crates/models/` | model crates |
 | `atlas-model-api` | Adapter trait, tensor resolution, shared error type | core, checkpoint |
 | `atlas-model-deepseek-v4` | DeepSeek V4 Flash adapter; builds the plan | core, checkpoint, model-api |

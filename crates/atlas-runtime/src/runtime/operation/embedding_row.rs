@@ -2,22 +2,18 @@ use super::embedding_validation::{embedding_group, embedding_plan_tensor};
 use super::*;
 
 pub(super) fn stored_row_bytes(tensor: &ExpectedWeightTensor) -> Result<u64, RuntimeError> {
-    let element_bytes = match tensor.stored_dtype {
-        StoredDType::F32 => 4_u64,
-        StoredDType::Bf16 => 2_u64,
-        actual => {
-            return Err(RuntimeError::EmbeddingTensorDType {
-                tensor: tensor.id,
-                actual,
-            });
-        }
-    };
+    if !tensor.stored_dtype.is_lone_matrix() {
+        return Err(RuntimeError::EmbeddingTensorDType {
+            tensor: tensor.id,
+            actual: tensor.stored_dtype,
+        });
+    }
     match tensor
         .shape
         .get(1)
-        .and_then(|hidden| hidden.checked_mul(element_bytes))
+        .and_then(|hidden| tensor.stored_dtype.storage_bits(*hidden))
     {
-        Some(value) => Ok(value),
+        Some(bits) => Ok(bits / 8),
         None => Err(RuntimeError::EmbeddingByteOverflow { tensor: tensor.id }),
     }
 }

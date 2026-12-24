@@ -8,6 +8,7 @@ mod chat;
 mod cli;
 mod error;
 mod error_reporting;
+mod gguf_model;
 mod logging;
 mod model_family;
 mod plan;

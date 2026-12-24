@@ -1288,6 +1288,19 @@ unsafe extern "C" {
         output: *mut c_void,
         output_offset: u64,
     ) -> i32;
+    pub(crate) fn atlas_hip_wide_linear_to_f32_v1(
+        input: *const c_void,
+        input_offset: u64,
+        activation_scales: *const c_void,
+        activation_scales_offset: u64,
+        weights: *const c_void,
+        weight_offset: u64,
+        columns: u64,
+        rows: u64,
+        dtype: u32,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
     pub(crate) fn atlas_hip_device_count_v1(count: *mut u32) -> i32;
     pub(crate) fn atlas_hip_device_info_v1(ordinal: u32, output: *mut RawRocmDeviceV1) -> i32;
     pub(crate) fn atlas_hip_error_details_v1(

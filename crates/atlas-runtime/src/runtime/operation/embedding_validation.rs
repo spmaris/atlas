@@ -184,20 +184,11 @@ pub(super) fn embedding_plan_tensor(
             actual: tensor.shape.len(),
         });
     }
-    let stored_element_bytes = match tensor.stored_dtype {
-        StoredDType::F32 => 4_u64,
-        StoredDType::Bf16 => 2_u64,
-        actual => {
-            return Err(RuntimeError::EmbeddingTensorDType {
-                tensor: tensor.id,
-                actual,
-            });
-        }
+    let row_bytes = match stored_row_bytes(tensor) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
     };
-    let expected_weight_bytes = match tensor.shape[0]
-        .checked_mul(tensor.shape[1])
-        .and_then(|elements| elements.checked_mul(stored_element_bytes))
-    {
+    let expected_weight_bytes = match tensor.shape[0].checked_mul(row_bytes) {
         Some(value) => value,
         None => return Err(RuntimeError::EmbeddingByteOverflow { tensor: tensor.id }),
     };

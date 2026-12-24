@@ -6,6 +6,19 @@
 #include <limits>
 
 namespace {
+// A Q8Block32 row: the int8 codes, then one F16 scale per 32 codes.
+__global__ void embedding_q8_to_f32_kernel(FlowGate gate, const unsigned char* row, uint64_t row_elements,
+                                           float* output) {
+    atlas_flow_wait(gate);
+    const uint64_t column = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (column < row_elements) {
+        const float code = static_cast<float>(static_cast<signed char>(row[column]));
+        const float scale = static_cast<float>(reinterpret_cast<const _Float16*>(row + row_elements)[column / 32u]);
+        output[column] = __fmul_rn(code, scale);
+    }
+    atlas_flow_done(gate);
+}
+
 // Gated: every thread reaches the wait and the done, so out-of-range threads skip only the copy.
 __global__ void embedding_to_f32_kernel(FlowGate gate, const unsigned char* weights, uint64_t row_elements,
                                         uint32_t dtype, float* output) {
@@ -48,7 +61,7 @@ extern "C" int32_t atlas_hip_embedding_to_f32_v1(
     const void* weights, uint64_t weights_offset, uint64_t vocabulary, uint64_t hidden_size,
     uint32_t dtype, uint64_t token, void* output, uint64_t output_offset) {
     if (weights == nullptr || output == nullptr || vocabulary == 0 || hidden_size == 0 ||
-        token >= vocabulary || (dtype != 1u && dtype != 2u)) {
+        token >= vocabulary || dtype < 1u || dtype > 3u || (dtype == 3u && hidden_size % 32u != 0u)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
     if (weights_offset > static_cast<uint64_t>(std::numeric_limits<size_t>::max()) ||
@@ -61,6 +74,10 @@ extern "C" int32_t atlas_hip_embedding_to_f32_v1(
     const uint64_t grid = (hidden_size + block_size - 1u) / block_size;
     if (grid > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max())) {
         return static_cast<int32_t>(hipErrorInvalidConfiguration);
+    }
+    if (dtype == 3u) {
+        return ATLAS_HIP_FLOW(embedding_q8_to_f32_kernel, dim3(static_cast<uint32_t>(grid)),
+                              dim3(block_size), 0, nullptr, input, hidden_size, destination);
     }
     return ATLAS_HIP_FLOW(embedding_to_f32_kernel, dim3(static_cast<uint32_t>(grid)),
                        dim3(block_size), 0, nullptr, input, hidden_size, dtype, destination);

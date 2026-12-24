@@ -17,6 +17,7 @@ use crate::{
     bench::{self, BenchArgs, BenchCompareArgs},
     chat::{self, ChatArgs},
     error::CliError,
+    gguf_model,
     logging::{LogLevel, resolved_log_level},
     plan,
     serve::{self, ServeArgs},
@@ -293,6 +294,9 @@ pub(crate) fn open_checkpoint_with_absent(
 }
 
 fn run_inspect_checkpoint(path: &Path) -> Result<(), CliError> {
+    if gguf_model::is_gguf(path) {
+        return gguf_model::inspect(path);
+    }
     let index = match open_checkpoint(path) {
         Ok(value) => value,
         Err(error) => return Err(error),

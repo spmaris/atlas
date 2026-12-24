@@ -113,7 +113,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         );
         let mut buffers = Vec::with_capacity(expected.tensors.len());
         let mut prefetched = self.payloads.prefetch.take_group(group);
-        for tensor in &expected.tensors {
+        for (position, tensor) in expected.tensors.iter().enumerate() {
             tracing::debug!(
                 execution_trace_id = execution.execution_trace_id().value(),
                 token_position = execution.token_position().value(),
@@ -137,17 +137,44 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 None => {
                     let wait_started = Instant::now();
                     let recycled = self.payloads.pool.take(tensor.byte_len);
+                    let shared = match expected.tensors.get(position + 1) {
+                        Some(next) if tensor.shares_range_with_next => Some(next),
+                        Some(_) | None => None,
+                    };
                     let range = atlas_checkpoint::PayloadRangeRequest {
                         offset: tensor.byte_offset,
                         length: tensor.byte_len,
                         shape: &tensor.shape,
                     };
-                    let serial = self.payloads.checkpoint.read_tensor_payload_range_into(
-                        &tensor.logical_name,
-                        tensor.tensor_byte_len,
-                        range,
-                        recycled,
-                    );
+                    let serial = match shared {
+                        None => self.payloads.checkpoint.read_tensor_payload_range_into(
+                            &tensor.logical_name,
+                            tensor.tensor_byte_len,
+                            range,
+                            recycled,
+                        ),
+                        Some(next) => {
+                            let buffers = [recycled, self.payloads.pool.take(next.byte_len)];
+                            match self.payloads.checkpoint.read_shared_pair_into(
+                                atlas_checkpoint::SharedPairRequest {
+                                    codes: &tensor.logical_name,
+                                    codes_byte_len: tensor.byte_len,
+                                    scales: &next.logical_name,
+                                    scales_byte_len: next.byte_len,
+                                },
+                                buffers,
+                                &mut None,
+                            ) {
+                                Ok([codes, scales]) => {
+                                    // The next pass takes this instead of reading.
+                                    prefetched.pop_front();
+                                    prefetched.push_front(Some(Ok(scales)));
+                                    Ok(codes)
+                                }
+                                Err(error) => Err(error),
+                            }
+                        }
+                    };
                     crate::observability::add_elapsed(
                         &mut measurements.payload_wait_nanoseconds,
                         wait_started,
@@ -405,6 +432,7 @@ pub(super) fn build_expected_groups(
                 role: member.role(),
                 stored_dtype: tensor.stored_dtype(),
                 shape: view.shape().to_vec(),
+                shares_range_with_next: false,
             });
         }
         let previous = expected_groups.insert(
@@ -421,4 +449,21 @@ pub(super) fn build_expected_groups(
         }
     }
     Ok(expected_groups)
+}
+
+/// Finds the members that one read of the checkpoint gives in pairs. Only whole
+/// tensors that follow each other in their group are paired.
+pub(super) fn mark_shared_ranges(
+    groups: &mut BTreeMap<WeightGroupId, ExpectedWeightGroup>,
+    checkpoint: &atlas_checkpoint::CheckpointIndex,
+) {
+    for group in groups.values_mut() {
+        for first in 1..group.tensors.len() {
+            if let [tensor, next] = &mut group.tensors[first - 1..=first] {
+                tensor.shares_range_with_next = tensor.byte_len == tensor.tensor_byte_len
+                    && next.byte_len == next.tensor_byte_len
+                    && checkpoint.shares_stored_range(&tensor.logical_name, &next.logical_name);
+            }
+        }
+    }
 }

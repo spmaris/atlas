@@ -235,13 +235,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             };
         if view.device_id() != device
             || view.length() != geometry.weight_bytes()
-            || !view
-                .offset()
-                .is_multiple_of(if tensor.stored_dtype == StoredDType::Bf16 {
-                    2
-                } else {
-                    4
-                })
+            || !view.offset().is_multiple_of(match tensor.stored_dtype {
+                StoredDType::Bf16 | StoredDType::Q8Block32 => 2,
+                _ => 4,
+            })
         {
             return Err(invalid(LinearContract::TensorMetadata));
         }

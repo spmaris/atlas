@@ -16,7 +16,7 @@ use std::{
 
 use atlas_checkpoint::{
     CheckpointError, CheckpointIndex, OwnedTensorPayload, PayloadBuffer, PayloadRangeRequest,
-    PayloadReadTiming,
+    PayloadReadTiming, SharedPairRequest,
 };
 
 /// Reader threads for batches with any large read. Large reads are
@@ -35,7 +35,11 @@ const SMALL_READ_BYTES: u64 = 64 * 1024;
 /// it to the measurements of the group the payload belongs to.
 pub(super) type PayloadRead = Result<(OwnedTensorPayload, PayloadReadTiming), CheckpointError>;
 
-type Reply = Sender<(usize, PayloadRead)>;
+/// Position and result of one payload. `None` means that the read it was part
+/// of failed; the error came with the payload before it.
+pub(super) type PayloadReply = (usize, Option<PayloadRead>);
+
+type Reply = Sender<PayloadReply>;
 
 pub(super) struct ReadJob {
     pub(super) name: String,
@@ -46,6 +50,23 @@ pub(super) struct ReadJob {
     pub(super) byte_len: u64,
     pub(super) shape: Vec<u64>,
     pub(super) buffer: Option<PayloadBuffer>,
+    /// A second tensor that the same checkpoint range holds. Its payload has
+    /// the position after this job's own.
+    pub(super) companion: Option<Companion>,
+}
+
+/// The scales that lie between the codes a [`ReadJob`] reads.
+pub(super) struct Companion {
+    pub(super) name: String,
+    pub(super) byte_len: u64,
+    pub(super) buffer: Option<PayloadBuffer>,
+}
+
+impl ReadJob {
+    /// Payloads this job replies with.
+    pub(super) fn payload_count(&self) -> usize {
+        1 + usize::from(self.companion.is_some())
+    }
 }
 
 struct QueuedJob {
@@ -79,7 +100,7 @@ impl Lane {
         &mut self,
         checkpoint: &Arc<CheckpointIndex>,
         jobs: Vec<ReadJob>,
-    ) -> Result<Receiver<(usize, PayloadRead)>, Vec<ReadJob>> {
+    ) -> Result<Receiver<PayloadReply>, Vec<ReadJob>> {
         let wanted = jobs.len().min(self.cap);
         while self.workers.len() < wanted {
             let checkpoint = Arc::clone(checkpoint);
@@ -99,7 +120,10 @@ impl Lane {
         };
         let (reply, results) = channel();
         let mut returned = Vec::new();
-        for (index, job) in jobs.into_iter().enumerate() {
+        let mut next_index = 0_usize;
+        for job in jobs {
+            let index = next_index;
+            next_index += job.payload_count();
             match sender.send(QueuedJob {
                 index,
                 job,
@@ -159,12 +183,13 @@ impl PayloadReaders {
 
     /// Queues `jobs` and returns the receiver of their results, or gives every
     /// job back if no thread could be started or the queue is closed. Results
-    /// arrive tagged with the job's position in `jobs`. A batch goes to the
+    /// arrive tagged with the payload's position, counting a companion after the
+    /// payload of its job. A batch goes to the
     /// small lane only if all its reads are small; it is never split.
     pub(super) fn submit(
         &mut self,
         jobs: Vec<ReadJob>,
-    ) -> Result<Receiver<(usize, PayloadRead)>, Vec<ReadJob>> {
+    ) -> Result<Receiver<PayloadReply>, Vec<ReadJob>> {
         let lane = if is_small_batch(&jobs) {
             &mut self.small
         } else {
@@ -182,6 +207,9 @@ impl Drop for PayloadReaders {
 }
 
 fn reader_loop(checkpoint: &CheckpointIndex, receiver: &Mutex<Receiver<QueuedJob>>) {
+    // Stored bytes of shared ranges, kept so that each read does not map fresh
+    // memory; as large as the largest such range.
+    let mut scratch = None;
     loop {
         let next = match receiver.lock() {
             Ok(guard) => guard.recv(),
@@ -198,7 +226,34 @@ fn reader_loop(checkpoint: &CheckpointIndex, receiver: &Mutex<Receiver<QueuedJob
             byte_len,
             shape,
             buffer,
+            companion,
         } = job;
+        if let Some(companion) = companion {
+            let request = SharedPairRequest {
+                codes: &name,
+                codes_byte_len: tensor_byte_len,
+                scales: &companion.name,
+                scales_byte_len: companion.byte_len,
+            };
+            let buffers = [buffer, companion.buffer];
+            let (codes, scales) = match catch_unwind(AssertUnwindSafe(|| {
+                checkpoint.read_shared_pair_into(request, buffers, &mut scratch)
+            })) {
+                Ok(Ok([codes, scales])) => (Ok(codes), Some(Ok(scales))),
+                // The group fails on the codes, so the scales have no result.
+                Ok(Err(error)) => (Err(error), None),
+                Err(_) => (
+                    Err(CheckpointError::PayloadReaderPanicked { tensor: name }),
+                    None,
+                ),
+            };
+            for (index, read) in [(index, Some(codes)), (index + 1, scales)] {
+                match reply.send((index, read)) {
+                    Ok(()) | Err(_) => {}
+                }
+            }
+            continue;
+        }
         // A panicking read must not kill the thread: queued jobs would then
         // have no reader and their batch would never complete.
         let read = match catch_unwind(AssertUnwindSafe(|| {
@@ -214,7 +269,7 @@ fn reader_loop(checkpoint: &CheckpointIndex, receiver: &Mutex<Receiver<QueuedJob
         };
         // A closed reply channel means the batch was abandoned; the result,
         // and any buffer in it, is dropped.
-        match reply.send((index, read)) {
+        match reply.send((index, Some(read))) {
             Ok(()) | Err(_) => {}
         }
     }

@@ -61,7 +61,7 @@ pub(crate) use self::stage_synchronization::wait_unless_deferred;
 pub use self::weight_eviction::WeightEvictionPolicy;
 mod quantization_execution;
 mod qwen4;
-use self::host_residency::build_expected_groups;
+use self::host_residency::{build_expected_groups, mark_shared_ranges};
 pub use self::qwen4::{Qwen4Hidden, Qwen4Split, Qwen4State, Qwen4Streams, StreamToken, draft_top1};
 use self::weight_eviction::Tier;
 mod device_residency;
@@ -127,6 +127,9 @@ struct ExpectedWeightTensor {
     stored_dtype: StoredDType,
     /// The member's effective shape.
     shape: Vec<u64>,
+    /// This member and the next lie interleaved in one checkpoint range, so
+    /// one read gives both.
+    shares_range_with_next: bool,
 }
 
 struct ExpectedWeightGroup {
@@ -205,10 +208,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 });
             }
         }
-        let expected_groups = match build_expected_groups(&plan) {
+        let mut expected_groups = match build_expected_groups(&plan) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
+        mark_shared_ranges(&mut expected_groups, &checkpoint);
         if device_capacity.total_bytes() > device_memory.device().total_memory() {
             return Err(RuntimeError::DeviceCapacityExceedsReported {
                 requested: device_capacity.total_bytes(),

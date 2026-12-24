@@ -3,6 +3,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum ModelError {
+    #[error(transparent)]
+    GgufSettings(#[from] crate::GgufSettingsError),
     #[error("model configuration field {field} must be greater than zero")]
     InvalidZero { field: &'static str },
     #[error("top-k routing value {top_k} exceeds expert count {experts}")]

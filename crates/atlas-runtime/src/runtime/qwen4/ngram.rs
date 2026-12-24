@@ -187,6 +187,7 @@ impl<B: ModelBackend> Runtime<B> {
                 byte_len: row_bytes,
                 shape: vec![1, plan.row_width()],
                 buffer: None,
+                companion: None,
             });
             tensors.push(tensor);
         }

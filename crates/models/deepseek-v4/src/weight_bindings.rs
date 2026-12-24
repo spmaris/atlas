@@ -8,7 +8,10 @@ use atlas_core::{
 
 use super::{
     DeepSeekV4FlashConfig,
-    bindings::{TensorBinding, fp4_pair, fp8_pair, plain_binding},
+    bindings::{
+        TensorBinding, fp4_pair, fp8_pair, matrix_binding, norm_binding, plain_binding,
+        router_binding,
+    },
 };
 use atlas_model_api::ModelError;
 
@@ -19,11 +22,10 @@ pub(super) fn router_bindings(
 ) -> Result<Vec<TensorBinding>, ModelError> {
     let prefix = format!("layers.{layer}.ffn.gate");
     let mut bindings = Vec::new();
-    match plain_binding(
+    match router_binding(
         checkpoint,
         format!("{prefix}.weight"),
-        vec![u64::from(config.experts()), u64::from(config.hidden_size())],
-        StoredDType::Bf16,
+        [u64::from(config.experts()), u64::from(config.hidden_size())],
         TensorRole::Weight,
     ) {
         Ok(value) => bindings.push(value),
@@ -71,10 +73,7 @@ pub(super) fn routed_expert_bindings(
         [intermediate, hidden],
         [hidden, intermediate],
         true,
-        match config.weight_block_size() {
-            Some(value) => value,
-            None => return Err(ModelError::MissingExpertQuantizationConfig),
-        },
+        config.weight_block_size(),
     )
 }
 
@@ -91,10 +90,7 @@ pub(super) fn shared_expert_bindings(
         [intermediate, hidden],
         [hidden, intermediate],
         false,
-        match config.weight_block_size() {
-            Some(value) => value,
-            None => return Err(ModelError::MissingExpertQuantizationConfig),
-        },
+        config.weight_block_size(),
     )
 }
 
@@ -104,7 +100,7 @@ fn projection_bindings(
     input_projection_shape: [u64; 2],
     output_projection_shape: [u64; 2],
     packed: bool,
-    fp8_block_size: [u32; 2],
+    fp8_block_size: Option<[u32; 2]>,
 ) -> Result<Vec<TensorBinding>, ModelError> {
     let mut bindings = Vec::with_capacity(6);
     for (projection, shape, weight_role, scale_role) in [
@@ -190,11 +186,10 @@ pub(super) fn hyper_connection_bindings(
             StoredDType::F32,
             TensorRole::Auxiliary,
         ),
-        plain_binding(
+        norm_binding(
             checkpoint,
             format!("layers.{layer}.{norm}.weight"),
-            vec![hidden],
-            StoredDType::Bf16,
+            hidden,
             TensorRole::Normalization,
         ),
     ] {
@@ -248,14 +243,13 @@ pub(super) fn head_bindings(
     config: &DeepSeekV4FlashConfig,
     checkpoint: &CheckpointIndex,
 ) -> Result<Vec<TensorBinding>, ModelError> {
-    match plain_binding(
+    match matrix_binding(
         checkpoint,
         "head.weight",
-        vec![
+        [
             u64::from(config.vocabulary_size()),
             u64::from(config.hidden_size()),
         ],
-        StoredDType::Bf16,
         TensorRole::Weight,
     ) {
         Ok(value) => Ok(vec![value]),

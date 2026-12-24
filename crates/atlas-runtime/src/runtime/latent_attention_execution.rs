@@ -45,6 +45,7 @@ mod indexer_query;
 mod indexer_select;
 mod indexer_work;
 mod latent_work;
+mod projection;
 mod staging;
 mod validation;
 
@@ -80,13 +81,17 @@ struct Located {
     dtype: StoredDType,
 }
 
-/// An FP8 weight and its scales. `geometry` describes one call; `calls` is the
-/// number of equal row-blocks of the stored tensors one execution walks (the
-/// output-down projection runs one call per output group).
-struct Fp8Linear {
+/// A projection stored as an FP8 weight with its scales, or as one dense matrix
+/// (`scale` is `None`) of type `dtype`. `geometry` describes one call, whose
+/// weight takes `weight_bytes`; `calls` is the number of equal row-blocks of the
+/// stored tensors one execution walks (the output-down projection runs one call
+/// per output group).
+struct Projection {
     weight: TensorId,
-    scale: TensorId,
+    scale: Option<TensorId>,
+    dtype: StoredDType,
     geometry: BlockScaledFp8Geometry,
+    weight_bytes: u64,
     calls: u64,
 }
 
@@ -94,11 +99,11 @@ struct CheckedLatentAttention {
     input: ActivationId,
     group: WeightGroupId,
     plan: LatentSinkAttentionPlan,
-    query_down: Fp8Linear,
-    query_up: Fp8Linear,
-    key_value: Fp8Linear,
-    output_down: Fp8Linear,
-    output_up: Fp8Linear,
+    query_down: Projection,
+    query_up: Projection,
+    key_value: Projection,
+    output_down: Projection,
+    output_up: Projection,
     query_norm: Located,
     key_value_norm: Located,
     sink: Located,
@@ -143,7 +148,7 @@ struct CheckedIndexer {
 }
 
 struct IndexerQuery {
-    up: Fp8Linear,
+    up: Projection,
     head_weight: Located,
     rotary: TailRotaryGeometry,
     hadamard: HadamardFp4Geometry,
@@ -325,98 +330,4 @@ fn add_execution(measurements: &mut crate::observability::ExecutionMeasurements,
         started.elapsed().as_nanos(),
         &mut measurements.measurement_saturated,
     );
-}
-
-/// Runs `linear.calls` block-scaled FP8 products over consecutive row blocks
-/// of the stored weight and scales. Call `i` reads weight bytes
-/// `[i * weight_bytes, (i + 1) * weight_bytes)`, the scale rows that start at
-/// `i * scale_bytes` (aligned because every block holds a whole number of
-/// 128-row scale blocks), input bytes `[i * input_bytes, (i + 1) * input_bytes)`
-/// and writes `out_features` F32 values at output offset `i * output_bytes`.
-/// Each call is timed on its own; the caller synchronizes once afterwards.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "explicit borrowed stores keep the backend borrow disjoint from the views"
-)]
-fn fp8_calls<B: BlockScaledFp8LinearBackend>(
-    memory: &mut B,
-    weights: &DeviceStore<B::Allocation>,
-    group: WeightGroupId,
-    device: atlas_backend::DeviceId,
-    linear: &Fp8Linear,
-    input: (&B::Allocation, u64),
-    activation_scales: Option<(&B::Allocation, u64)>,
-    output: &mut B::Allocation,
-    operation: usize,
-    measurements: &mut crate::observability::ExecutionMeasurements,
-) -> Result<(), RuntimeError> {
-    let g = linear.geometry;
-    let (weight_total, scale_total) = match (
-        g.weight_bytes().checked_mul(linear.calls),
-        g.scale_bytes().checked_mul(linear.calls),
-    ) {
-        (Some(w), Some(s)) => (w, s),
-        _ => return Err(contract(operation)),
-    };
-    let weight = match weight_span(
-        weights,
-        group,
-        linear.weight,
-        weight_total,
-        device,
-        operation,
-    ) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let scale = match weight_span(weights, group, linear.scale, scale_total, device, operation) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    for call in 0..linear.calls {
-        let x = match view(input, call * g.input_bytes(), g.input_bytes(), operation) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let w = match view(weight, call * g.weight_bytes(), g.weight_bytes(), operation) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let s = match view(scale, call * g.scale_bytes(), g.scale_bytes(), operation) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let out = match DeviceAllocationViewMut::new(
-            &mut *output,
-            call * g.output_bytes(),
-            g.output_bytes(),
-        ) {
-            Ok(v) => v,
-            Err(e) => return Err(backend(operation, NumericalExecutionOperation::Execute, e)),
-        };
-        let started = Instant::now();
-        let result = match activation_scales {
-            Some(scales) => {
-                let a = match view(
-                    scales,
-                    call * g.activation_scale_bytes(),
-                    g.activation_scale_bytes(),
-                    operation,
-                ) {
-                    Ok(v) => v,
-                    Err(e) => return Err(e),
-                };
-                memory.execute_block_scaled_fp8_linear_with_activation_scales_to_f32(
-                    x, a, w, s, g, out,
-                )
-            }
-            None => memory.execute_block_scaled_fp8_linear_to_f32(x, w, s, g, out),
-        };
-        add_execution(measurements, started);
-        match result {
-            Ok(()) => {}
-            Err(e) => return Err(backend(operation, NumericalExecutionOperation::Execute, e)),
-        }
-    }
-    Ok(())
 }

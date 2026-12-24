@@ -1,0 +1,150 @@
+use atlas_core::StoredDType;
+
+use super::{GgmlType, GgufError, GgufTensor};
+
+/// How an Atlas tensor is taken out of a GGUF tensor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GgufLayout {
+    /// The whole tensor. Plain types are read as stored; Q8_0 becomes
+    /// [`StoredDType::Q8Block32`], the same codes and scales in row order.
+    Whole,
+    /// An I32 tensor read as I64.
+    WidenedToI64,
+    /// The packed codes of matrix `index` of a stack of MXFP4 matrices, as an
+    /// I8 tensor of two codes per byte, low nibble first.
+    Mxfp4Codes { index: u64 },
+    /// The scale bytes (UE8M0) of matrix `index` of a stack of MXFP4 matrices.
+    Mxfp4Scales { index: u64 },
+}
+
+impl GgufLayout {
+    const fn describe(self) -> &'static str {
+        match self {
+            Self::Whole => "a whole plain or Q8_0 tensor",
+            Self::WidenedToI64 => "an I32 tensor widened to I64",
+            Self::Mxfp4Codes { .. } | Self::Mxfp4Scales { .. } => {
+                "one matrix of a stack of MXFP4 matrices"
+            }
+        }
+    }
+}
+
+/// One Atlas tensor served by a GGUF tensor.
+#[derive(Clone, Debug)]
+pub struct GgufView {
+    pub name: String,
+    pub source: String,
+    pub layout: GgufLayout,
+}
+
+/// How stored bytes become the bytes the index hands out.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SourceEncoding {
+    Plain,
+    /// Q8_0 blocks, `row_blocks` per row.
+    Q8Blocks {
+        row_blocks: u64,
+    },
+    I32,
+    Mxfp4Codes,
+    Mxfp4Scales,
+}
+
+pub(crate) struct ResolvedView {
+    pub(crate) dtype: StoredDType,
+    pub(crate) shape: Vec<u64>,
+    /// Stored bytes of the view, relative to the GGUF tensor.
+    pub(crate) offset: u64,
+    pub(crate) length: u64,
+    pub(crate) encoding: SourceEncoding,
+}
+
+pub(crate) fn resolve_view(
+    view: &GgufView,
+    tensor: &GgufTensor,
+) -> Result<ResolvedView, GgufError> {
+    let length = tensor.absolute_range.end - tensor.absolute_range.start;
+    let shape = tensor.shape();
+    let whole = |dtype, encoding| ResolvedView {
+        dtype,
+        shape: shape.to_vec(),
+        offset: 0,
+        length,
+        encoding,
+    };
+    let resolved = match (view.layout, tensor.ggml_type) {
+        (GgufLayout::Whole, GgmlType::Q8_0) => shape.last().map(|columns| {
+            whole(
+                StoredDType::Q8Block32,
+                SourceEncoding::Q8Blocks {
+                    row_blocks: columns / GgmlType::Q8_0.block_elements(),
+                },
+            )
+        }),
+        (GgufLayout::Whole, ggml_type) => {
+            plain_dtype(ggml_type).map(|dtype| whole(dtype, SourceEncoding::Plain))
+        }
+        (GgufLayout::WidenedToI64, GgmlType::I32) => {
+            Some(whole(StoredDType::I64, SourceEncoding::I32))
+        }
+        (GgufLayout::Mxfp4Codes { index }, GgmlType::Mxfp4) => {
+            mxfp4_matrix(shape, index, length, SourceEncoding::Mxfp4Codes)
+        }
+        (GgufLayout::Mxfp4Scales { index }, GgmlType::Mxfp4) => {
+            mxfp4_matrix(shape, index, length, SourceEncoding::Mxfp4Scales)
+        }
+        _ => None,
+    };
+    match resolved {
+        Some(value) => Ok(value),
+        None => Err(GgufError::ViewMismatch {
+            tensor: view.source.clone(),
+            ggml_type: tensor.ggml_type.name(),
+            shape: shape.to_vec(),
+            view: view.layout.describe(),
+        }),
+    }
+}
+
+fn mxfp4_matrix(
+    shape: &[u64],
+    index: u64,
+    length: u64,
+    encoding: SourceEncoding,
+) -> Option<ResolvedView> {
+    let (count, rows, columns) = match shape {
+        [count, rows, columns] if index < *count => (*count, *rows, *columns),
+        _ => return None,
+    };
+    let (dtype, width) = match encoding {
+        SourceEncoding::Mxfp4Codes => (StoredDType::I8, columns / 2),
+        _ => (
+            StoredDType::F8E8M0,
+            columns / GgmlType::Mxfp4.block_elements(),
+        ),
+    };
+    // The directory holds whole blocks per row, so the stack divides evenly.
+    let matrix = length / count;
+    Some(ResolvedView {
+        dtype,
+        shape: vec![rows, width],
+        offset: matrix * index,
+        length: matrix,
+        encoding,
+    })
+}
+
+const fn plain_dtype(ggml_type: GgmlType) -> Option<StoredDType> {
+    match ggml_type {
+        GgmlType::F32 => Some(StoredDType::F32),
+        GgmlType::F16 => Some(StoredDType::F16),
+        GgmlType::Bf16 => Some(StoredDType::Bf16),
+        GgmlType::F64 => Some(StoredDType::F64),
+        GgmlType::I8 => Some(StoredDType::I8),
+        GgmlType::I16 => Some(StoredDType::I16),
+        GgmlType::I32 => Some(StoredDType::I32),
+        GgmlType::I64 => Some(StoredDType::I64),
+        GgmlType::F8E4m3 => Some(StoredDType::F8E4M3),
+        _ => None,
+    }
+}

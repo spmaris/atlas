@@ -1,3 +1,7 @@
+mod gguf;
+
+pub use gguf::GgufConfiguration;
+
 use serde::Deserialize;
 
 use atlas_model_api::{DeepSeekScoringFunction, ModelError};
@@ -50,6 +54,10 @@ pub struct DeepSeekV4FlashConfig {
     rope_theta: f64,
     compress_rope_theta: f64,
     rope_scaling: RopeScalingConfig,
+    /// The weights come from a GGUF file, whose tensor types replace the
+    /// quantization configuration.
+    #[serde(skip)]
+    typed_by_tensors: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -162,7 +170,7 @@ impl DeepSeekV4FlashConfig {
             }
             Some(_) | None => {}
         }
-        if self.quantization_config.is_none() {
+        if self.quantization_config.is_none() && !self.typed_by_tensors {
             return Err(ModelError::MissingExpertQuantizationConfig);
         }
         match self.validate_attention_and_streams() {
@@ -390,6 +398,12 @@ impl DeepSeekV4FlashConfig {
     #[must_use]
     pub const fn expert_dtype(&self) -> DeepSeekExpertDType {
         self.expert_dtype
+    }
+    /// Whether tensor types, not a quantization configuration, say how the
+    /// weights are stored, as in a GGUF file.
+    #[must_use]
+    pub const fn typed_by_tensors(&self) -> bool {
+        self.typed_by_tensors
     }
     #[must_use]
     pub const fn scale_format(&self) -> Option<DeepSeekScaleFormat> {

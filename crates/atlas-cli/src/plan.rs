@@ -17,6 +17,7 @@ use atlas_runtime::{HostStoreCapacity, Runtime, RuntimeDeviceCapacity};
 use crate::{
     cli::{self, ModelChoice},
     error::CliError,
+    gguf_model,
 };
 
 pub(crate) fn run(
@@ -67,6 +68,12 @@ pub(crate) fn run(
                 return Err(error);
             }
             emit_qwen4_capacity(&config, path, &int8)
+        }
+        ModelChoice::Deepseek if gguf_model::is_gguf(path) => {
+            match gguf_model::load_deepseek_v4(path, config_path) {
+                Ok((index, plan)) => emit_runtime(inspection_runtime(plan, index)),
+                Err(error) => Err(error),
+            }
         }
         ModelChoice::Deepseek => {
             let config = match config_path {

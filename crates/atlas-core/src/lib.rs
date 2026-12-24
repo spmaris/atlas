@@ -32,7 +32,7 @@ mod weight_group;
 
 pub use attention::{AttentionPlan, AttentionPlanError, DENSE_ATTENTION_ROLES, DenseAttentionPlan};
 pub use block_scaled_fp8::{BlockScaledFp8Error, BlockScaledFp8Pair, Fp8BlockEdge};
-pub use dtype::StoredDType;
+pub use dtype::{Q8_BLOCK_BYTES, Q8_BLOCK_COLUMNS, StoredDType};
 pub use engram::EngramPlan;
 pub use error::PlanError;
 pub use expert::{ExpertPlan, ExpertPlanError, RoutingWeightPlacement, RoutingWeightSource};

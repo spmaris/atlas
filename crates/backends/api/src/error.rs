@@ -106,6 +106,8 @@ pub enum BackendError {
     LinearGeometryOverflow,
     #[error("linear execution does not support {stored_dtype:?} weights")]
     UnsupportedLinearDType { stored_dtype: StoredDType },
+    #[error("a row of {columns} columns ends inside a 32-column quantized block")]
+    PartialQuantizedBlock { columns: u64 },
     #[error("linear execution takes no row scales with {stored_dtype:?} weights")]
     UnexpectedLinearRowScales { stored_dtype: StoredDType },
     #[error("linear {span:?} span offset {offset} is not aligned to {alignment}")]

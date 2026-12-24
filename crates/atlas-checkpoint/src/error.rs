@@ -1,11 +1,13 @@
 use std::{collections::TryReserveError, io, path::PathBuf};
 
-use crate::ShardId;
+use crate::{ShardId, gguf::GgufError};
 
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum CheckpointError {
+    #[error(transparent)]
+    Gguf(GgufError),
     #[error("checkpoint I/O failed for {path}")]
     Io {
         path: PathBuf,
@@ -92,6 +94,16 @@ pub enum CheckpointError {
         length: u64,
         tensor_bytes: u64,
     },
+    #[error(
+        "checkpoint tensor {tensor} is stored in blocks; {length} bytes at offset {offset} are not whole rows of it"
+    )]
+    PayloadRangeSplitsBlock {
+        tensor: String,
+        offset: u64,
+        length: u64,
+    },
+    #[error("checkpoint tensors {codes} and {scales} are not the two halves of one stored matrix")]
+    NotASharedPair { codes: String, scales: String },
     #[error("checkpoint tensor {tensor} payload length {length} cannot be represented in memory")]
     PayloadLengthConversion { tensor: String, length: u64 },
     #[error("checkpoint tensor {tensor} payload read offset overflowed from {offset} by {read}")]

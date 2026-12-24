@@ -18,6 +18,7 @@ mod journal;
 mod linear_embedding;
 mod numerical_execution;
 mod routing_readback;
+mod stored_row;
 
 pub use journal::{
     AllocationSerial, DeviceMemoryEvent, DeviceMemoryOutcome, ReferenceEvent, ReferenceFaultPlan,

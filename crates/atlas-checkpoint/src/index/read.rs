@@ -2,6 +2,7 @@ use std::time::Instant;
 
 use crate::{
     CheckpointError,
+    gguf::SourceEncoding,
     payload::OwnedTensorPayload,
     payload_buffer::{PayloadBuffer, PayloadReadTiming, obtain_payload_buffer},
     payload_read::{PayloadSpan, ShardFiles, read_payload_into},
@@ -77,6 +78,9 @@ impl CheckpointIndex {
                 });
             }
         };
+        if indexed.encoding != SourceEncoding::Plain {
+            return self.read_encoded_into(indexed, expected_byte_len, window, recycled);
+        }
         let absolute_range = indexed.location.absolute_range.clone();
         let indexed_byte_len = match payload_range_length(logical_name, &absolute_range) {
             Ok(value) => value,

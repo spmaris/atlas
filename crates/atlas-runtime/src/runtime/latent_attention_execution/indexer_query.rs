@@ -10,11 +10,12 @@
 
 use super::compressor_work::{float_view, row_view};
 use super::indexer_work::{executed, synchronized};
+use super::projection::projection_calls;
 use super::*;
 use atlas_core::{IndexerGeometry, TensorRole};
 
-type Fp8Maker<'a> =
-    &'a dyn Fn(TensorRole, TensorRole, u64, u64, u64) -> Result<Fp8Linear, RuntimeError>;
+type ProjectionMaker<'a> =
+    &'a dyn Fn(TensorRole, TensorRole, u64, u64, u64) -> Result<Projection, RuntimeError>;
 type FloatMaker<'a> = &'a dyn Fn(TensorRole, u64) -> Result<Located, RuntimeError>;
 type RotaryMaker<'a> = &'a dyn Fn(u64, u64, bool, u64) -> Result<TailRotaryGeometry, RuntimeError>;
 type GeometryError<'a> = &'a dyn Fn(BackendError) -> RuntimeError;
@@ -26,8 +27,8 @@ pub(super) fn indexer_query_of(
         IndexerGeometry,
         IndexerNumerics,
     ),
-    (fp8, float_width, rotary_wide, geometry_error): (
-        Fp8Maker<'_>,
+    (projection, matrix, rotary_wide, geometry_error): (
+        ProjectionMaker<'_>,
         FloatMaker<'_>,
         RotaryMaker<'_>,
         GeometryError<'_>,
@@ -39,7 +40,7 @@ pub(super) fn indexer_query_of(
         Some(v) => v,
         None => return Err(contract(operation)),
     };
-    let up = match fp8(
+    let up = match projection(
         TensorRole::IndexerQueryUpWeight,
         TensorRole::IndexerQueryUpScale,
         plan.query_rank(),
@@ -53,7 +54,7 @@ pub(super) fn indexer_query_of(
         Some(v) => v,
         None => return Err(contract(operation)),
     };
-    let head_weight = match float_width(TensorRole::IndexerHeadWeight, elements) {
+    let head_weight = match matrix(TensorRole::IndexerHeadWeight, elements) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
@@ -198,7 +199,7 @@ where
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 };
-                match fp8_calls(
+                match projection_calls(
                     &mut this.device_memory,
                     &this.weights.device_store,
                     c.group,

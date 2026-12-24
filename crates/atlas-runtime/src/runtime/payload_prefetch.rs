@@ -22,12 +22,12 @@ use std::{
 
 use atlas_core::WeightGroupId;
 
-use super::payload_readers::{PayloadRead, ReadJob};
+use super::payload_readers::{Companion, PayloadRead, PayloadReply, ReadJob};
 use super::payload_source::PayloadSource;
 use super::*;
 
 struct InFlight {
-    results: Receiver<(usize, PayloadRead)>,
+    results: Receiver<PayloadReply>,
     groups: Vec<(WeightGroupId, Range<usize>)>,
     slots: Vec<Option<PayloadRead>>,
     arrived: Vec<bool>,
@@ -35,7 +35,7 @@ struct InFlight {
 
 impl InFlight {
     fn new(
-        results: Receiver<(usize, PayloadRead)>,
+        results: Receiver<PayloadReply>,
         selected: Vec<(WeightGroupId, usize)>,
         reads: usize,
     ) -> Self {
@@ -54,9 +54,9 @@ impl InFlight {
         }
     }
 
-    fn store(&mut self, index: usize, read: PayloadRead) {
+    fn store(&mut self, index: usize, read: Option<PayloadRead>) {
         if let (Some(slot), Some(seen)) = (self.slots.get_mut(index), self.arrived.get_mut(index)) {
-            *slot = Some(read);
+            *slot = read;
             *seen = true;
         }
     }
@@ -223,7 +223,17 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 None => break,
             };
             selected.push((*group, expected.tensors.len()));
-            for tensor in &expected.tensors {
+            let mut members = expected.tensors.iter();
+            while let Some(tensor) = members.next() {
+                let companion = if tensor.shares_range_with_next {
+                    members.next().map(|next| Companion {
+                        name: next.logical_name.clone(),
+                        byte_len: next.byte_len,
+                        buffer: None,
+                    })
+                } else {
+                    None
+                };
                 tasks.push(ReadJob {
                     name: tensor.logical_name.clone(),
                     tensor_byte_len: tensor.tensor_byte_len,
@@ -231,6 +241,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     byte_len: tensor.byte_len,
                     shape: tensor.shape.clone(),
                     buffer: None,
+                    companion,
                 });
             }
         }
@@ -241,11 +252,15 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         // Buffers are taken here, on the calling thread, and moved into the
         // jobs; a read that fails returns none, which only costs a later fresh
         // allocation.
-        let reads = tasks.len();
+        let reads = tasks.iter().map(ReadJob::payload_count).sum();
         let jobs: Vec<ReadJob> = tasks
             .into_iter()
             .map(|job| ReadJob {
                 buffer: self.payloads.pool.take(job.byte_len),
+                companion: job.companion.map(|companion| Companion {
+                    buffer: self.payloads.pool.take(companion.byte_len),
+                    ..companion
+                }),
                 ..job
             })
             .collect();
@@ -259,7 +274,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             }
             Err(returned) => {
                 for job in returned {
-                    if let Some(buffer) = job.buffer {
+                    let companion = job.companion.and_then(|companion| companion.buffer);
+                    for buffer in [job.buffer, companion].into_iter().flatten() {
                         self.payloads.pool.give(buffer);
                     }
                 }
