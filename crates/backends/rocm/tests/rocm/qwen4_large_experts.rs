@@ -93,6 +93,7 @@ fn run(
     let bytes = ok(large_routed_scratch_bytes(top_k, hidden).ok_or("scratch size"));
     // Filled with non-zero bytes: nothing may be read before it is written.
     let mut scratch = upload(gpu, &vec![0xA5; bytes as usize]);
+    let _count = expert_launch_count();
     let before = gpu.large_experts_engaged();
     {
         let inputs: Vec<_> = xs.iter().map(|x| view(x, hidden * 4)).collect();

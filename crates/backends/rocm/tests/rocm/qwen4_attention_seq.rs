@@ -316,13 +316,17 @@ fn rocm_attention_beside_the_indexer_append_matches_finished_calls() {
     let _count = early_gate_count();
     let _launches = sequence_launches();
     const ATTEMPTS: usize = 8;
+    const MAX_ATTEMPTS: usize = 64;
     let mut gpu = open_gpu();
     for sequence in [false, true] {
         let single = chain(&mut gpu, sequence, Calls::Single);
         // Launches of other test threads can come between the two and restore the full wait, so only one attempt has
-        // to overlap them; every attempt must match.
+        // to overlap them; every attempt must match. More than `ATTEMPTS` run only while none has overlapped.
         let mut overlapped = false;
-        for attempt in 0..ATTEMPTS {
+        for attempt in 0..MAX_ATTEMPTS {
+            if overlapped && attempt >= ATTEMPTS {
+                break;
+            }
             let before = gpu.flow_early_gates_engaged();
             let batched = chain(&mut gpu, sequence, Calls::Batched);
             overlapped |= gpu.flow_early_gates_engaged() > before;

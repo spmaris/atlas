@@ -115,6 +115,7 @@ fn run(
         .collect();
     let bytes = ok(large_routed_scratch_bytes(TOP_K, HIDDEN).ok_or("scratch size"));
     let mut scratch = upload(gpu, &vec![0xA5; bytes as usize]);
+    let _count = expert_launch_count();
     let before = (gpu.large_experts_engaged(), gpu.fast_experts_engaged());
     {
         let inputs: Vec<_> = xs.iter().map(|x| view(x, HIDDEN * 4)).collect();

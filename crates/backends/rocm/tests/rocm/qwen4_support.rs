@@ -51,6 +51,16 @@ pub fn sequence_launches() -> std::sync::MutexGuard<'static, ()> {
     }
 }
 
+/// Held by the tests that launch large routed experts: `large_experts_engaged` and `fast_experts_engaged` count per
+/// process, so another such test would add to the counts.
+pub fn expert_launch_count() -> std::sync::MutexGuard<'static, ()> {
+    static COUNT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    match COUNT.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
 pub fn open_cpu() -> ReferenceDeviceMemory {
     ReferenceDeviceMemory::with_reported_capacity(1 << 30)
 }
