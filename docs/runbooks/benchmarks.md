@@ -25,8 +25,9 @@ atlas-cli bench --checkpoint <dir> --backend cpu|rocm --output report.json \
 - Logging defaults to `warn`, as for chat; `--log-level info` shows per-run lines.
 - By default linear arithmetic is fast and not bit-exact: int8 grouped linears
   over 17 or more inputs of a prompt chunk round activations to int8 per 32
-  columns, and a 4-bit pack runs in the parallel order. Prompt chunks of 17 or
-  more rows run the 4-bit routed experts in F16 matrix instructions, and
+  columns, and a 4-bit pack runs in the parallel order. The shared expert's down
+  product runs in F16 matrix instructions over the same 17 or more rows. Prompt
+  chunks of 17 or more rows run the 4-bit routed experts in F16 matrix instructions, and
   smaller chunks run them exactly. Prompt chunks of 4 or more tokens run the
   gated DeltaNet recurrence in fused operations with a different summation
   order; calls of 1 to 3 tokens run it exactly, and so do calls that keep the

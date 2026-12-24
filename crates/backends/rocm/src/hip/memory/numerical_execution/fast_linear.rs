@@ -4,8 +4,9 @@ use super::*;
 use atlas_core::LinearArithmetic;
 
 /// Quantised inputs, block scales and output pointers of one launch of 512
-/// inputs by 4096 columns; the native kernel asserts the same figure.
-const FAST_LINEAR_SCRATCH_BYTES: u64 = 2_375_680;
+/// inputs by 4096 columns; the native kernel asserts the same figure. The fast
+/// shared-expert tail uses the same scratch and needs less.
+pub(super) const FAST_LINEAR_SCRATCH_BYTES: u64 = 2_375_680;
 
 /// Fewest inputs the fast kernel takes; smaller calls stay exact.
 pub(super) const FAST_LINEAR_MIN_INPUTS: usize = 17;
@@ -23,7 +24,7 @@ impl LinearArithmeticBackend for RocmDeviceMemory {
 impl RocmDeviceMemory {
     /// The scratch, allocated on the first call and freed with the backend.
     /// `None` when the device cannot hold it; the caller then computes exactly.
-    fn fast_linear_scratch(&mut self) -> Option<*mut c_void> {
+    pub(super) fn fast_linear_scratch(&mut self) -> Option<*mut c_void> {
         if self.fast_scratch.is_none() {
             match self.allocate_device_bytes(FAST_LINEAR_SCRATCH_BYTES) {
                 Ok(allocation) => self.fast_scratch = Some(allocation),

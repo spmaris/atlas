@@ -442,6 +442,18 @@ impl GluLinearGatedAddBackend for RocmDeviceMemory {
             ys.push(destination(output)?);
         }
         offsets[4] = y_offsets;
+        if self.try_fast_glu_linear_gated_add_rows(
+            &pointers,
+            &offsets,
+            &ys,
+            &weights,
+            row_scales.as_ref(),
+            input_features,
+            output_features,
+            precision,
+        )? {
+            return Ok(());
+        }
         let w = source(&weights)?;
         let (scales, scales_offset) = scales_source(row_scales.as_ref())?;
         // Covers the per-token fallback and the batch's activations.

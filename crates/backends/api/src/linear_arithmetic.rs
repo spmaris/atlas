@@ -20,8 +20,10 @@ use atlas_core::LinearArithmetic;
 /// 3 tokens, its calls with snapshots and its calls over several streams stay
 /// exact. `Fast` may also compute grouped attention, at every call size, from
 /// F16 copies of its operands; a token's bits then do not depend on the other
-/// tokens of the call. A backend without a fast kernel accepts the setting and
-/// computes precisely.
+/// tokens of the call. `Fast` may also compute the shared expert's tail
+/// (`execute_glu_linear_gated_add_rows`) over 17 or more tokens with F16
+/// activations in a different summation order. A backend without a fast kernel
+/// accepts the setting and computes precisely.
 pub trait LinearArithmeticBackend: DeviceMemoryBackend {
     fn set_linear_arithmetic(&mut self, arithmetic: LinearArithmetic);
 

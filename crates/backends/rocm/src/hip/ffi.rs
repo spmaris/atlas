@@ -165,6 +165,29 @@ unsafe extern "C" {
         scratch: *mut c_void,
         scratch_bytes: u64,
     ) -> i32;
+    pub(crate) fn atlas_hip_fast_glu_linear_gated_add_rows_v1(
+        gates: *const *const c_void,
+        gate_offsets: *const u64,
+        ups: *const *const c_void,
+        up_offsets: *const u64,
+        weights: *const c_void,
+        weight_offset: u64,
+        scales: *const c_void,
+        scales_offset: u64,
+        columns: u64,
+        rows: u64,
+        bf16_rounding: u32,
+        bases: *const *const c_void,
+        base_offsets: *const u64,
+        logits: *const *const c_void,
+        logit_offsets: *const u64,
+        outputs: *const *mut c_void,
+        output_offsets: *const u64,
+        used: u32,
+        scratch: *mut c_void,
+        scratch_bytes: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_fast_glu_engaged_v1() -> u64;
     pub(crate) fn atlas_hip_glu_linear_gated_add_v1(
         gate: *const c_void,
         gate_offset: u64,

@@ -65,6 +65,12 @@ int32_t atlas_hip_sequential_linear_group_rows_v1(const AtlasHipLinearSegmentV1*
  * defined in atlas_qwen4_fast_linear.hip. `scratch` is device memory of at least 2375680 bytes, reused by
  * successive calls. Returns -1 without launching for a group it does not serve. */
 int32_t atlas_hip_fast_linear_group_rows_v1(const AtlasHipLinearSegmentV1* segments, uint32_t count, const void* const* inputs, const uint64_t* input_offsets, uint32_t used, uint64_t columns, uint32_t dtype, uint32_t bf16_rounding, void* scratch, uint64_t scratch_bytes);
+/* The fast (inexact) shared-expert tail (GLU, int8 down product, gated add) over many tokens, with F16 activations;
+ * defined in atlas_qwen4_fast_glu.hip. `scratch` is device memory of at least 2107392 bytes, reused by successive
+ * calls. Returns -1 without launching for a call it does not serve. */
+int32_t atlas_hip_fast_glu_linear_gated_add_rows_v1(const void* const* gates, const uint64_t* gate_offsets, const void* const* ups, const uint64_t* up_offsets, const void* weights, uint64_t weight_offset, const void* scales, uint64_t scales_offset, uint64_t columns, uint64_t rows, uint32_t bf16_rounding, const void* const* bases, const uint64_t* base_offsets, const void* const* logits, const uint64_t* logit_offsets, void* const* outputs, const uint64_t* output_offsets, uint32_t used, void* scratch, uint64_t scratch_bytes);
+/* Calls of it launched so far; read by tests to prove the path ran. */
+uint64_t atlas_hip_fast_glu_engaged_v1(void);
 /* `atlas_hip_sequential_linear_group_v1` that also routes `logits` into `selection` (top_k u32 ids, then top_k f32
  * weights) in the same launch, which must not depend on the group's outputs; defined in atlas_qwen4_linear_routed.hip.
  * Returns -1 without launching when the group has no parallel-order kernel. */

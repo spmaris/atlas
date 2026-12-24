@@ -46,6 +46,7 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_qwen4_linear_rows16.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_linear_rows_chunk.inc".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_fast_linear.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_fast_glu.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_fast_int8.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_fast_mix.inc".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_rows.hip".to_owned(),
@@ -124,6 +125,7 @@ fn main() {
         .file("native/atlas_qwen4_linear_routed.hip")
         .file("native/atlas_qwen4_linear_rows.hip")
         .file("native/atlas_qwen4_linear_rows16.hip")
+        .file("native/atlas_qwen4_fast_glu.hip")
         .file("native/atlas_qwen4_fast_linear.hip")
         .file("native/atlas_qwen4_rows.hip")
         .file("native/atlas_qwen4_e2m1.hip")
