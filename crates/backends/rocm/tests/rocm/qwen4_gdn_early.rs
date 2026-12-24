@@ -9,7 +9,8 @@ use atlas_testkit::ok;
 
 const COLUMNS: u64 = 64;
 const STEPS: u64 = 5;
-const ATTEMPTS: usize = 20;
+/// Attempts to get every GDN after the first early. More than one runs only while none has.
+const MAX_ATTEMPTS: usize = 64;
 
 fn pack(values: &[f32], dtype: StoredDType) -> Vec<u8> {
     if dtype == StoredDType::F32 {
@@ -208,7 +209,7 @@ fn rocm_qwen4_gdn_early_gate_is_bit_identical_to_the_full_wait() {
                 // group may go out ordered after the uploads).
                 let mut most = 0;
                 let mut early = Vec::new();
-                for _ in 0..ATTEMPTS {
+                for _ in 0..MAX_ATTEMPTS {
                     let before = gpu.flow_early_gates_engaged();
                     early = steps(&mut gpu, shape, precision, Mode::Early(rows));
                     let engaged = gpu.flow_early_gates_engaged() - before;
