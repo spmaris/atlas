@@ -1,12 +1,13 @@
 //! Four real Qwen4 sequences decoded together on ROCm equal each decoded
 //! alone, logits bit for bit. Ignored: needs ROCm and the checkpoints
-//! (`ATLAS_QWEN4_Q4_ROOT` for the pack, `ATLAS_QWEN4_ROOT` for BF16). Run in release.
+//! (`ATLAS_QWEN4_Q4_ROOT` for the pack, `ATLAS_QWEN4_STOCK_ROOT` for the pack with
+//! int8 shared experts, `ATLAS_QWEN4_ROOT` for BF16). Run in release.
 
 use std::{path::PathBuf, sync::Mutex};
 
 use atlas_backend_rocm::RocmDeviceMemory;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
-use atlas_core::Summation;
+use atlas_core::{LinearArithmetic, Summation};
 use atlas_models::{ModelAdapter, qwen4::Qwen4Adapter, qwen4::Qwen4Config};
 use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, EmbeddingSource, HostStoreCapacity,
@@ -40,8 +41,9 @@ pub(super) fn runtime(root: &std::path::Path, summation: Summation) -> Runtime<R
     let plan = ok(Qwen4Adapter.build_plan(&config, &checkpoint));
     let device = device();
     let sizing = cli_sizing(&plan, &device);
-    // The single-sequence sizing holds one state; the other three come from the weights.
-    let streams = 1024 << 20;
+    // The single-sequence sizing holds one state; the other three come from the weights,
+    // which must still leave room for every packed expert.
+    let streams = 512 << 20;
     let capacity = ok(RuntimeDeviceCapacity::new(
         DeviceStoreCapacity::new(sizing.device_weights - streams),
         ActivationStoreCapacity::new(sizing.activation),
@@ -62,6 +64,10 @@ pub(super) fn runtime(root: &std::path::Path, summation: Summation) -> Runtime<R
             rest: true,
         });
     ok(runtime.preload_required_weights());
+    // As the CLI does: only with resident experts do several rows share an expert launch.
+    if runtime.plan().holds_packed_experts() {
+        ok(runtime.preload_routed_weights());
+    }
     runtime
 }
 
@@ -99,4 +105,37 @@ fn qwen4_rocm_real_bf16_streams_equal_each_alone() {
         &root("ATLAS_QWEN4_ROOT", "Qwen4-35B-A3B-OBLITERATED"),
         Summation::Sequential,
     );
+}
+
+/// Only int8 shared experts join the routed experts of a step's streams in one
+/// overlap. The prompts leave 40 and 16 rows to read, more than that path
+/// takes, so with two streams every merged call belongs to a decode step.
+#[test]
+#[ignore = "needs ROCm and the q4d8 pack (ATLAS_QWEN4_STOCK_ROOT); release"]
+fn qwen4_rocm_real_int8_pack_streams_run_merged_experts() {
+    const STEPS: usize = 22;
+    let _device = DEVICE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let pack = root("ATLAS_QWEN4_STOCK_ROOT", "Qwen4-35B-A3B-q4d8");
+    let mut rt = runtime(&pack, Summation::Parallel);
+    for arithmetic in [LinearArithmetic::Precise, LinearArithmetic::Fast] {
+        rt.set_linear_arithmetic(arithmetic);
+        for (lengths, steps) in [
+            (&[41, 17][..], &[STEPS, STEPS][..]),
+            (&[3, 41, 17, 9], &[6, 6, 2, 6]),
+        ] {
+            let before = rt.device_memory().routed_moe_rows_engaged();
+            check_streams(&mut rt, lengths, steps);
+            let merged = rt.device_memory().routed_moe_rows_engaged() - before;
+            let streams = lengths.len();
+            println!("{streams} streams, {arithmetic:?}: {merged} merged expert calls");
+            if streams == 2 {
+                assert!(
+                    merged >= STEPS as u64,
+                    "{merged} merged calls in {STEPS} steps"
+                );
+            }
+        }
+    }
 }

@@ -8,6 +8,10 @@ use atlas_core::LinearArithmetic;
 /// shared-expert tail uses the same scratch and needs less.
 pub(super) const FAST_LINEAR_SCRATCH_BYTES: u64 = 2_375_680;
 
+unsafe extern "C" {
+    fn atlas_hip_fast_linear_engaged_v1() -> u64;
+}
+
 /// Fewest inputs the fast kernel takes; smaller calls stay exact.
 pub(super) const FAST_LINEAR_MIN_INPUTS: usize = 17;
 
@@ -87,5 +91,12 @@ impl RocmDeviceMemory {
             Ok(()) => Ok(true),
             Err(error) => Err(error),
         }
+    }
+
+    /// Groups so far in the process that ran the fast int8 linear.
+    #[must_use]
+    pub fn fast_linear_engaged(&self) -> u64 {
+        // SAFETY: a process-wide counter read without arguments.
+        unsafe { atlas_hip_fast_linear_engaged_v1() }
     }
 }

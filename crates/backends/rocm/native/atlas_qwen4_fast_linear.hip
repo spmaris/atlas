@@ -5,6 +5,8 @@
 #include "atlas_qwen4_common.h"
 #include "atlas_qwen4_fast_int8.h"
 
+#include <atomic>
+
 #pragma clang fp contract(off)
 
 namespace {
@@ -150,6 +152,8 @@ int32_t launch_fast_mul(FastMul& a) {
     const dim3 grid(static_cast<uint32_t>(atlas_ceil_div(a.used, NB * 16u)), blocks);
     return ATLAS_HIP_FLOW((fast_mul<RB, NB>), grid, dim3(kMulThreads), 0, nullptr, a);
 }
+
+std::atomic<uint64_t> fast_linear_engaged{0};
 }  // namespace
 
 // Returns -1, before launching anything, when it does not serve the call.
@@ -231,5 +235,10 @@ extern "C" int32_t atlas_hip_fast_linear_group_rows_v1(const AtlasHipLinearSegme
                                                           : launch_fast_mul<1u, 2u>(mul);
         if (status != 0) return status;
     }
+    fast_linear_engaged.fetch_add(1u, std::memory_order_relaxed);
     return 0;
+}
+
+extern "C" uint64_t atlas_hip_fast_linear_engaged_v1(void) {
+    return fast_linear_engaged.load(std::memory_order_relaxed);
 }

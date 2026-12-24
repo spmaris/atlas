@@ -7,6 +7,7 @@ use atlas_core::{LinearArithmetic, Summation, TokenId, TokenPosition};
 use atlas_runtime::Runtime;
 use atlas_testkit::ok;
 
+use super::qwen4_fast_calls::FastCalls;
 use super::qwen4_quality::{env_path, kl, load_corpus, log_softmax, q4_root};
 use super::qwen4_streams_real::{DEVICE, runtime};
 
@@ -24,6 +25,7 @@ const SCORED: usize = 448;
 const LONG_PROMPT: usize = 2112;
 
 fn reply(rt: &mut Runtime<RocmDeviceMemory>, tokens: &[TokenId], arm: Arm) -> Vec<Vec<f32>> {
+    let calls = FastCalls::so_far(rt);
     let mut state = ok(rt.new_qwen4_state(tokens.len() as u64));
     rt.set_linear_arithmetic(match arm {
         Arm::Precise => LinearArithmetic::Precise,
@@ -44,6 +46,10 @@ fn reply(rt: &mut Runtime<RocmDeviceMemory>, tokens: &[TokenId], arm: Arm) -> Ve
         })
         .collect();
     ok(rt.release_qwen4_state(state));
+    match arm {
+        Arm::Precise => calls.since(rt).assert_none_ran(),
+        Arm::FastPrompt | Arm::Fast => calls.since(rt).assert_all_ran(),
+    }
     logits
 }
 

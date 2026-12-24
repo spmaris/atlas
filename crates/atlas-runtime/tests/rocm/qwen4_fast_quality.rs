@@ -24,6 +24,7 @@ use atlas_runtime::{
 };
 use atlas_testkit::ok;
 
+use super::qwen4_fast_calls::FastCalls;
 use super::qwen4_profile::{cli_sizing, device};
 use super::qwen4_quality::{
     Metrics, NpyRows, SEQ_LEN, Series, argmax, env_path, kl, load_corpus, log_softmax, q4_root,
@@ -41,6 +42,7 @@ fn run_after_chunk(
     arithmetic: LinearArithmetic,
 ) -> (Vec<Vec<f32>>, Duration) {
     runtime.set_linear_arithmetic(arithmetic);
+    let calls = FastCalls::so_far(runtime);
     let ids: Vec<TokenId> = tokens
         .iter()
         .map(|token| TokenId::new(u64::from(*token)))
@@ -59,6 +61,12 @@ fn run_after_chunk(
         .collect();
     let wall = started.elapsed();
     ok(runtime.release_qwen4_state(state));
+    match arithmetic {
+        LinearArithmetic::Precise => calls.since(runtime).assert_none_ran(),
+        // Fewer rows keep the exact linears and experts.
+        LinearArithmetic::Fast if prompt < 17 => {}
+        LinearArithmetic::Fast => calls.since(runtime).assert_all_ran(),
+    }
     runtime.set_linear_arithmetic(LinearArithmetic::Precise);
     (logits, wall)
 }

@@ -49,6 +49,15 @@ fn prompts(directory: &Path) -> Vec<Prompt> {
     all
 }
 
+/// The directory of reference rows. Without it these tests check nothing, so
+/// they fail instead of returning.
+fn reference() -> String {
+    match std::env::var("ATLAS_QWEN4_DRAFT_REF") {
+        Ok(directory) => directory,
+        Err(error) => panic!("ATLAS_QWEN4_DRAFT_REF must name the reference rows: {error}"),
+    }
+}
+
 /// Head logits for rows `0..rows` of `prompt` in calls of `calls` rows each
 /// (cycled), only each call's last row having logits; and the mean time of a
 /// call.
@@ -89,9 +98,7 @@ fn head(
 #[test]
 #[ignore = "needs ROCm, the stock pack and reference rows; release"]
 fn qwen4_rocm_real_draft_head_agrees_with_the_reference() {
-    let Ok(reference) = std::env::var("ATLAS_QWEN4_DRAFT_REF") else {
-        return;
-    };
+    let reference = reference();
     let _device = DEVICE.lock().unwrap_or_else(PoisonError::into_inner);
     let pack: PathBuf = root("ATLAS_QWEN4_STOCK_ROOT", "Qwen4-35B-A3B-q4d8");
     let mut rt = runtime(&pack, atlas_core::Summation::Parallel);
@@ -152,13 +159,10 @@ fn used() -> u64 {
 #[test]
 #[ignore = "needs ROCm, the stock pack and reference rows; release"]
 fn qwen4_rocm_real_draft_head_follows_the_trunk() {
-    let Ok(reference) = std::env::var("ATLAS_QWEN4_DRAFT_REF") else {
-        return;
-    };
+    let reference = reference();
     let _device = DEVICE.lock().unwrap_or_else(PoisonError::into_inner);
     let pack: PathBuf = root("ATLAS_QWEN4_STOCK_ROOT", "Qwen4-35B-A3B-q4d8");
     let mut rt = runtime(&pack, atlas_core::Summation::Parallel);
-    ok(rt.preload_routed_weights());
     let before = used();
     let summary = ok(rt.enable_qwen4_draft());
     println!(
@@ -210,9 +214,7 @@ fn qwen4_rocm_real_draft_head_follows_the_trunk() {
 #[test]
 #[ignore = "needs ROCm, the stock pack and reference rows; release"]
 fn qwen4_rocm_real_draft_top_equals_the_host_top1_of_the_logits() {
-    let Ok(reference) = std::env::var("ATLAS_QWEN4_DRAFT_REF") else {
-        return;
-    };
+    let reference = reference();
     let _device = DEVICE.lock().unwrap_or_else(PoisonError::into_inner);
     let pack: PathBuf = root("ATLAS_QWEN4_STOCK_ROOT", "Qwen4-35B-A3B-q4d8");
     let mut rt = runtime(&pack, atlas_core::Summation::Parallel);

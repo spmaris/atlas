@@ -1,6 +1,7 @@
 #include "atlas_hip_bridge.h"
 #include "atlas_qwen4_common.h"
 
+#include <atomic>
 #include <type_traits>
 
 #pragma clang fp contract(off)
@@ -788,3 +789,5 @@ extern "C" int32_t atlas_hip_gated_delta_net_v1(
                                              bf16_rounding, conv_state, conv_state_offset, recurrent,
                                              recurrent_offset, &output, &output_offset, 1u);
 }
+
+extern "C" uint64_t atlas_hip_gdn_fused_engaged_v1(void) { return gdn_fused_engaged.load(std::memory_order_relaxed); }

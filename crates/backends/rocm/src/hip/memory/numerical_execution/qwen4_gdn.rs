@@ -419,3 +419,16 @@ impl RocmDeviceMemory {
         status(Primitive::GatedDeltaNet, Stage::Execute, value)
     }
 }
+
+unsafe extern "C" {
+    fn atlas_hip_gdn_fused_engaged_v1() -> u64;
+}
+
+impl RocmDeviceMemory {
+    /// Launches so far in the process of the chunk recurrence in fused operations.
+    #[must_use]
+    pub fn fused_recurrences_engaged(&self) -> u64 {
+        // SAFETY: a process-wide counter read without arguments.
+        unsafe { atlas_hip_gdn_fused_engaged_v1() }
+    }
+}

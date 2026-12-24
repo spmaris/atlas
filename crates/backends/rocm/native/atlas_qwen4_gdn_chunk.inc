@@ -192,6 +192,8 @@ struct GdnViews {
     const uint64_t* output_offsets;
 };
 
+std::atomic<uint64_t> gdn_fused_engaged{0};
+
 // The stages of `count` <= kGdnChunkRows tokens.
 int32_t launch_gdn_chunk(const GdnShape& shape, const GdnChunk& w, const GdnViews& v, float* scratch, uint32_t count) {
     GdnScratch s = {};
@@ -233,6 +235,7 @@ int32_t launch_gdn_chunk(const GdnShape& shape, const GdnChunk& w, const GdnView
                              : ATLAS_HIP_FLOW(gdn_chunk_recurrence, columns, dim3(kGdnColumns), 0, nullptr, shape, s,
                                               count, w.bf16, w.recurrent);
     if (status != 0) return status;
+    if (w.fused) gdn_fused_engaged.fetch_add(1u, std::memory_order_relaxed);
     for (uint32_t start = 0; start < count; start += kGdnChunkTable) {
         const uint32_t group = count - start < kGdnChunkTable ? count - start : kGdnChunkTable;
         GdnOutRows rows = {};
