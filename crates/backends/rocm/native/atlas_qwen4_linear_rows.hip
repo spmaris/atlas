@@ -386,10 +386,14 @@ int32_t linear_group_rows_batch(const AtlasHipLinearSegmentV1* segments, uint32_
     // 2.6 times slower on the wave kernel, which leaves them one to eight blocks).
     // Three or more inputs of int8 rows of 2048 columns take the lane kernel, which loads each weight once for all
     // inputs and reads the inputs as scalars.
+    // Inside an overlap region two inputs take it too: it has the `FlowJoin` without which the launch that opens the
+    // side lane goes out ordered and waits for the main lane. Outside a region two inputs stay on the team kernel,
+    // which is faster there for large matrices.
+    const uint32_t lane_inputs = atlas_flow_region().open ? 2u : 3u;
     const bool split = ATLAS_Q4_ROWS_WIDE && used > 8u;
     // More than eight inputs of int8 rows of 4096 columns take the split lane kernel too: the wave kernel leaves
     // the card short of blocks there.
-    const bool lane = wave && dtype == 3u && used >= 3u &&
+    const bool lane = wave && dtype == 3u && used >= lane_inputs &&
                       (((used <= 8u || split) && columns == 2048u) || (split && columns == 4096u));
     const bool pair = used >= 2u && used <= (dtype == 3u ? kFewInt8Max : kFewMax) && wave && !lane;
     const uint64_t rows_per_block =

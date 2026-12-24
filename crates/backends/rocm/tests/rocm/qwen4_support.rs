@@ -41,8 +41,8 @@ pub fn early_gate_count() -> std::sync::MutexGuard<'static, ()> {
     }
 }
 
-/// Held by the tests that launch grouped attention sequences: the launch profile is per process, so another such test
-/// would add to the counts `qwen4_attention_heads` reads.
+/// Held by the tests that launch grouped attention sequences or read launch counts: the launch profile is per
+/// process, so another such test would add to or clear the counts.
 pub fn sequence_launches() -> std::sync::MutexGuard<'static, ()> {
     static LAUNCHES: std::sync::Mutex<()> = std::sync::Mutex::new(());
     match LAUNCHES.lock() {

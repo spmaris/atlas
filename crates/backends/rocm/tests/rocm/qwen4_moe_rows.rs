@@ -1,6 +1,7 @@
 //! The merged sparse-MoE step of a few rows, whose routed experts and shared expert overlap on the device, against
 //! the same step as separate calls that each wait for everything before them. Several steps run back to back through
 //! the same scratch buffers, so a launch that starts before its inputs are written, or outlives its step, changes bits.
+use super::qwen4_attention_heads::launches;
 use super::qwen4_int8::{PRECISIONS, SUMMATIONS, int8};
 use super::qwen4_support::*;
 use atlas_backend::*;
@@ -378,6 +379,49 @@ fn rocm_merged_moe_rows_decline_other_row_counts_untouched() {
         for y in &ys {
             let values = read_f32(&mut gpu, y, hidden as usize);
             assert!(values.iter().all(|v| v.to_bits() == 0));
+        }
+    }
+}
+
+/// Two rows open the side lane with the shared gate and up: that launch takes the lane kernel, which can wait for
+/// the other lane unordered, and each row still has the bits it has alone. The launch counts are per process, so a
+/// launch of the same kernel by a test running beside this one is counted too.
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_merged_moe_two_rows_take_the_lane_kernel_and_equal_each_row_alone() {
+    let _launches = sequence_launches();
+    let mut gpu = open_gpu();
+    let hidden = 2048;
+    let layer = layer(&mut gpu, hidden);
+    let xs = inputs(&mut gpu, hidden, 2);
+    let mut scratch = buffers(&mut gpu, hidden, 2);
+    let mut single = buffers(&mut gpu, hidden, 1);
+    for summation in SUMMATIONS {
+        gpu.set_summation(summation);
+        for precision in PRECISIONS {
+            let name = format!("{precision:?} {summation:?}");
+            let mut ys: Vec<Vec<_>> = (0..STEPS)
+                .map(|_| (0..2).map(|_| zeros(&mut gpu, hidden * 4)).collect())
+                .collect();
+            let ((), count) = launches("lane_linear_group_rows", || {
+                for (x, y) in xs.iter().zip(&mut ys) {
+                    assert!(merged(&mut gpu, &layer, x, precision, &mut scratch, y));
+                }
+            });
+            assert!(count >= STEPS as u64, "{name}: {count} lane launches");
+            let got = bits(&mut gpu, &ys, hidden);
+            let mut alone: Vec<Vec<_>> = (0..STEPS)
+                .map(|_| (0..2).map(|_| zeros(&mut gpu, hidden * 4)).collect())
+                .collect();
+            for (x, y) in xs.iter().zip(&mut alone) {
+                for (x, y) in x.chunks(1).zip(y.chunks_mut(1)) {
+                    separate(&mut gpu, &layer, x, precision, &mut single, y);
+                }
+            }
+            for (k, (g, w)) in got.iter().zip(&bits(&mut gpu, &alone, hidden)).enumerate() {
+                let wrong = g.iter().zip(w).filter(|(g, w)| g != w).count();
+                assert_eq!(wrong, 0, "{name}: output {k}");
+            }
         }
     }
 }
