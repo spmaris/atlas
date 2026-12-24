@@ -1,4 +1,4 @@
-use atlas_backend::{LARGE_ROUTED_ROWS, large_routed_scratch_bytes};
+use atlas_backend::{FAST_LARGE_ROUTED_ROWS, large_routed_scratch_bytes};
 use atlas_core::{AttentionPlan, ModelPlan, Operation};
 
 use super::{generation_kv_bytes, plan_is_qwen4_kind};
@@ -252,7 +252,8 @@ pub(super) fn qwen4_state_bytes_with(
 }
 
 /// Device bytes of the grouped routed experts' scratch, which the pool keeps
-/// once prompt chunks of `chunk` rows are large enough to use it.
+/// once prompt chunks of `chunk` rows are large enough to use it in either
+/// arithmetic.
 fn large_experts_bytes(plan: &ModelPlan, chunk: u64) -> Result<u64, GenerationError> {
     let hidden = plan
         .operations()
@@ -266,7 +267,7 @@ fn large_experts_bytes(plan: &ModelPlan, chunk: u64) -> Result<u64, GenerationEr
         .map(|routed| routed.max_active())
         .max();
     match (hidden, top_k) {
-        (Some(hidden), Some(top_k)) if chunk >= LARGE_ROUTED_ROWS as u64 => {
+        (Some(hidden), Some(top_k)) if chunk >= FAST_LARGE_ROUTED_ROWS as u64 => {
             large_routed_scratch_bytes(top_k, hidden).ok_or(GenerationError::AccountingOverflow {
                 quantity: "Qwen4 expert scratch bytes",
             })

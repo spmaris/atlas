@@ -7,10 +7,10 @@
 
 use std::path::PathBuf;
 
-use atlas_backend::LARGE_ROUTED_ROWS;
+use atlas_backend::{FAST_LARGE_ROUTED_ROWS, LARGE_ROUTED_ROWS};
 use atlas_backend_rocm::RocmDeviceMemory;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
-use atlas_core::{ExecutionTraceId, Summation, TokenId};
+use atlas_core::{ExecutionTraceId, LinearArithmetic, Summation, TokenId};
 use atlas_models::{ModelAdapter, qwen4::Qwen4Adapter, qwen4::Qwen4Config};
 use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, EmbeddingSource, GenerationOutcome,
@@ -134,6 +134,21 @@ fn qwen4_rocm_chunked_prompt_equals_token_by_token() {
             }
         }
     }
+    // Fast arithmetic groups from 17 rows, by the chunk alone: 64 chunks of 17
+    // and a rest of 11, then two of 512 and a rest of 75. Decode adds nothing.
+    runtime.set_linear_arithmetic(LinearArithmetic::Fast);
+    let mut launches = |chunk| {
+        ok(runtime.set_prompt_chunk(chunk));
+        let before = counter.fast_experts_engaged();
+        generate(&mut runtime, &prompt);
+        counter.fast_experts_engaged() - before
+    };
+    let [below, least, most] = [FAST_LARGE_ROUTED_ROWS as u64 - 1, 17, 512].map(&mut launches);
+    println!("fast expert calls: {below} at 16 rows, {least} at 17, {most} at 512");
+    assert_eq!(below, 0, "fast kernels below their limit");
+    assert!(most > 0, "the fast kernels did not run");
+    assert_eq!(least * 3, most * 64, "calls of the fast kernels");
+    runtime.set_linear_arithmetic(LinearArithmetic::Precise);
     ok(runtime.drop_retained_sequence());
     check_chunk_scratch(&mut runtime, &prompt, 512);
 }

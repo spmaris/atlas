@@ -10,7 +10,8 @@ use atlas_core::LinearArithmetic;
 /// per-block int8 activations. Bits then differ from `Precise`, and those of a
 /// grouped linear depend on how many inputs share a call. `Fast` may also
 /// compute large calls of the routed experts (`execute_routed_experts_rows`
-/// with [`LARGE_ROUTED_ROWS`](crate::LARGE_ROUTED_ROWS) rows or more) with F16
+/// with its large scratch, which callers give from
+/// [`FAST_LARGE_ROUTED_ROWS`](crate::FAST_LARGE_ROUTED_ROWS) rows) with F16
 /// activations in a different summation order. Smaller calls stay exact, so a
 /// token's expert bits can depend on how many rows share its call. `Fast` may
 /// also run the recurrence of `GatedDeltaNetExecutionBackend` in fused

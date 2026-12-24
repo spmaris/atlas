@@ -116,8 +116,9 @@ pub use overlapped_compressor_pool::{
 };
 pub use packed_f4::{PackedF4ExecutionBackend, PackedF4Geometry};
 pub use packed_routed_experts::{
-    LARGE_ROUTED_ROWS, MAX_LARGE_ROUTED_ROWS, MAX_PACKED_ROUTED_EXPERTS, PackedExpertTable,
-    PackedExpertViews, PackedMatrixViews, PackedRoutedExpertsBackend, large_routed_scratch_bytes,
+    FAST_LARGE_ROUTED_ROWS, LARGE_ROUTED_ROWS, MAX_LARGE_ROUTED_ROWS, MAX_PACKED_ROUTED_EXPERTS,
+    PackedExpertTable, PackedExpertViews, PackedMatrixViews, PackedRoutedExpertsBackend,
+    large_routed_rows, large_routed_scratch_bytes,
 };
 pub use prefix_attention::{PrefixAttentionExecutionBackend, PrefixAttentionGeometry};
 pub use quantization::{

@@ -97,8 +97,8 @@ int32_t atlas_hip_packed_routed_experts_rows_v1(const void* const* inputs, const
 int32_t atlas_hip_qwen4_expert_table_v1(const AtlasHipPackedExpertV1* experts, uint32_t count, uint64_t hidden, uint64_t intermediate, uint32_t top_k, void* table, uint64_t table_offset, uint64_t table_bytes, uint32_t* flags);
 /* Calls of the entry below that ran the large kernels. */
 uint64_t atlas_hip_qwen4_large_experts_engaged_v1(void);
-uint64_t atlas_hip_qwen4_wmma_experts_engaged_v1(void);
-int32_t atlas_hip_qwen4_routed_experts_rows_v1(const void* logits, uint64_t logits_offset, uint32_t candidates, uint32_t top_k, const void* table, uint64_t table_offset, uint32_t flags, void* selection, uint64_t selection_offset, const void* const* inputs, const uint64_t* input_offsets, uint32_t rows, uint64_t hidden, uint64_t intermediate, uint32_t bf16_rounding, void* const* activations, const uint64_t* activation_offsets, void* const* outputs, const uint64_t* output_offsets, void* scratch, uint64_t scratch_offset, void* fast_scratch, uint64_t fast_scratch_bytes);
+uint64_t atlas_hip_qwen4_fast_experts_engaged_v1(void);
+int32_t atlas_hip_qwen4_routed_experts_rows_v1(const void* logits, uint64_t logits_offset, uint32_t candidates, uint32_t top_k, const void* table, uint64_t table_offset, uint32_t flags, void* selection, uint64_t selection_offset, const void* const* inputs, const uint64_t* input_offsets, uint32_t rows, uint64_t hidden, uint64_t intermediate, uint32_t bf16_rounding, void* const* activations, const uint64_t* activation_offsets, void* const* outputs, const uint64_t* output_offsets, void* scratch, uint64_t scratch_offset, uint64_t scratch_bytes, uint32_t fast);
 /* The operands of `atlas_hip_qwen4_routed_experts_rows_v1` but its large scratch, field for argument. */
 typedef struct AtlasHipRoutedRowsV1 {
     const void* logits;

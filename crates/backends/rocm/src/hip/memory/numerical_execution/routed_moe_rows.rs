@@ -224,6 +224,13 @@ impl RocmDeviceMemory {
         unsafe { ffi::atlas_hip_qwen4_large_experts_engaged_v1() }
     }
 
+    /// Those of them that ran the fast kernels.
+    #[must_use]
+    pub fn fast_experts_engaged(&self) -> u64 {
+        // SAFETY: a process-wide counter read without arguments.
+        unsafe { ffi::atlas_hip_qwen4_fast_experts_engaged_v1() }
+    }
+
     /// Merged MoE steps launched in this process so far, for tests that must prove the path ran.
     #[doc(hidden)]
     #[must_use]

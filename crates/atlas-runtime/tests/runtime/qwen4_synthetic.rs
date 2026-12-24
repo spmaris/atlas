@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use atlas_backend::{DeviceMemoryOperation, LARGE_ROUTED_ROWS, large_routed_scratch_bytes};
+use atlas_backend::{DeviceMemoryOperation, FAST_LARGE_ROUTED_ROWS, large_routed_scratch_bytes};
 use atlas_backend_cpu::{
     DeviceMemoryOutcome, ReferenceDeviceMemory, ReferenceFaultPlan, ReferenceMemoryProbe,
     ReleaseKind,
@@ -321,7 +321,7 @@ fn a_request_beyond_the_context_limit_is_refused() {
 /// What a reservation holds for the grouped experts, at any row count, once
 /// the default prompt chunk is large enough to use them.
 fn large_experts_bytes(plan: &ModelPlan) -> u64 {
-    if PROMPT_CHUNK_ROWS < LARGE_ROUTED_ROWS as u64 {
+    if PROMPT_CHUNK_ROWS < FAST_LARGE_ROUTED_ROWS as u64 {
         return 0;
     }
     let operations = plan.operations();

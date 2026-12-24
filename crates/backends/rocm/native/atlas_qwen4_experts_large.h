@@ -62,11 +62,8 @@ __global__ __launch_bounds__(kLargeUpload) void large_pointers(FlowGate gate, La
 }
 
 // A stable counting sort of the slots by expert, then the group table. One block: thread t owns the experts
-// t, t + 256, ... and scans every key for each of them. With `Tiles` the table is the fast kernels' instead:
-// `tiles` of up to 16 slots of one expert, (expert | slots << 16, first position), and in `groups` the items of
-// one or two of an expert's tiles, (expert | tiles << 16, first tile), the two-tile items first.
-template <bool Tiles>
-__global__ __launch_bounds__(256) void large_group(FlowGate gate, LargeArgs a, uint2* tiles) {
+// t, t + 256, ... and scans every key for each of them.
+__global__ __launch_bounds__(256) void large_group(FlowGate gate, LargeArgs a) {
     atlas_flow_wait(gate);
     __shared__ __attribute__((aligned(16))) uint32_t key[kLargeSlots];
     __shared__ uint32_t first[kCandidatesMax + 1u];
@@ -90,24 +87,7 @@ __global__ __launch_bounds__(256) void large_group(FlowGate gate, LargeArgs a, u
         first[e] = n;
     }
     __syncthreads();
-    if (Tiles && t == 0u) {
-        uint32_t start = 0u, pairs = 0u, singles = 0u, packed = 0u;
-        for (uint32_t e = 0; e < a.candidates; ++e) {
-            const uint32_t n = first[e];
-            first[e] = start;
-            before[0][e] = pairs;
-            before[1][e] = singles;
-            before[2][e] = packed;
-            start += n;
-            pairs += (n + 15u) / 32u;
-            singles += (n % 32u) != 0u && (n % 32u) <= 16u ? 1u : 0u;
-            packed += (n + 15u) / 16u;
-        }
-        first[a.candidates] = start;
-        total[0] = pairs;
-        a.count[0] = pairs + singles;
-        a.count[1] = packed;
-    } else if (t == 0u) {
+    if (t == 0u) {
         uint32_t start = 0u, eights = 0u, fours = 0u, twos = 0u, ones = 0u;
         for (uint32_t e = 0; e < a.candidates; ++e) {
             const uint32_t n = first[e];
@@ -140,19 +120,6 @@ __global__ __launch_bounds__(256) void large_group(FlowGate gate, LargeArgs a, u
             if (v.y == e) a.order[at++] = 4u * q + 1u;
             if (v.z == e) a.order[at++] = 4u * q + 2u;
             if (v.w == e) a.order[at++] = 4u * q + 3u;
-        }
-        if constexpr (Tiles) {
-            const uint32_t tile = before[2][e];
-            for (uint32_t k = 0; k < (n + 15u) / 16u; ++k) {
-                const uint32_t left = n - 16u * k;
-                tiles[tile + k] = make_uint2(e | ((left < 16u ? left : 16u) << 16), start + 16u * k);
-            }
-            const uint32_t pairs = (n + 15u) / 32u;
-            for (uint32_t i = 0; i < pairs; ++i) a.groups[before[0][e] + i] = make_uint2(e | (2u << 16), tile + 2u * i);
-            if ((n % 32u) != 0u && (n % 32u) <= 16u) {
-                a.groups[total[0] + before[1][e]] = make_uint2(e | (1u << 16), tile + 2u * pairs);
-            }
-            continue;
         }
         for (uint32_t g = 0; g < n / 8u; ++g) a.groups[before[0][e] + g] = make_uint2(e | (8u << 16), start + 8u * g);
         uint32_t base = total[0];
@@ -343,8 +310,8 @@ void large_layout(const AtlasHipRoutedRowsV1& x, unsigned char* scratch, LargeAr
     a.bf16 = x.bf16_rounding;
 }
 
-int32_t launch_large_pointers(const AtlasHipRoutedRowsV1& x, const LargeArgs& a) {
-    uint64_t* table = reinterpret_cast<uint64_t*>(const_cast<float**>(a.inputs));
+// Fills `table`: the inputs of all tokens, then their activation scratches, then their outputs.
+int32_t launch_large_pointers(const AtlasHipRoutedRowsV1& x, uint64_t* table) {
     for (uint32_t first = 0; first < x.rows; first += kLargeUpload) {
         const uint32_t count = x.rows - first < kLargeUpload ? x.rows - first : kLargeUpload;
         LargePointers from = {};
@@ -363,7 +330,7 @@ int32_t launch_large_pointers(const AtlasHipRoutedRowsV1& x, const LargeArgs& a)
 
 // Grouping, gate-up, down and the per-token sum of a routed step; each waits for the one before it.
 int32_t launch_large(const LargeArgs& a, uint32_t rows) {
-    int32_t status = ATLAS_HIP_FLOW((large_group<false>), dim3(1), dim3(256), 0, nullptr, a, nullptr);
+    int32_t status = ATLAS_HIP_FLOW(large_group, dim3(1), dim3(256), 0, nullptr, a);
     if (status != 0) return status;
     const uint32_t bound = large_group_bound(a.slots, a.candidates);
     const dim3 up(bound, static_cast<uint32_t>(a.intermediate / kLargeThreads));

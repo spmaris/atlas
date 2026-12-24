@@ -2,8 +2,8 @@
 //! backend can run the parts that do not need each other at the same time.
 
 use atlas_backend::{
-    DeviceAllocationView, LARGE_ROUTED_ROWS, MAX_LARGE_ROUTED_ROWS, ModelBackend,
-    PackedExpertTable, RoutedMoeRows, RoutedMoeRowsMut, StoredMatrix, large_routed_scratch_bytes,
+    DeviceAllocationView, MAX_LARGE_ROUTED_ROWS, ModelBackend, PackedExpertTable, RoutedMoeRows,
+    RoutedMoeRowsMut, StoredMatrix, large_routed_rows, large_routed_scratch_bytes,
 };
 use atlas_core::{Operation, StoredDType, TensorRole, WeightGroupId};
 
@@ -257,7 +257,8 @@ impl<B: ModelBackend> Kernels<'_, B> {
         hidden: u64,
         taken: &mut Vec<B::Allocation>,
     ) -> Result<Option<B::Allocation>, RuntimeError> {
-        if !(LARGE_ROUTED_ROWS..=MAX_LARGE_ROUTED_ROWS).contains(&rows) || hidden == 0 {
+        let least = large_routed_rows(self.memory.linear_arithmetic());
+        if !(least..=MAX_LARGE_ROUTED_ROWS).contains(&rows) || hidden == 0 {
             return Ok(None);
         }
         let Some(bytes) = large_routed_scratch_bytes(top_k, hidden) else {

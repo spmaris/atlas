@@ -6,16 +6,27 @@ use crate::{
     BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
     DeviceMemoryBackend, E2M1_BLOCK, NumericalOperand, RoutedMoeRows, RoutedMoeRowsMut,
 };
-use atlas_core::ActivationPrecision;
+use atlas_core::{ActivationPrecision, LinearArithmetic};
 
 /// Most experts one fused call accepts.
 pub const MAX_PACKED_ROUTED_EXPERTS: usize = 16;
 
 /// Rows from which `execute_routed_experts_rows` is worth giving its large
-/// scratch.
+/// scratch in `LinearArithmetic::Precise`.
 pub const LARGE_ROUTED_ROWS: usize = 64;
+/// The same in `LinearArithmetic::Fast`, whose kernels win from fewer rows.
+pub const FAST_LARGE_ROUTED_ROWS: usize = 17;
 /// Most rows `execute_routed_experts_rows` takes that scratch with.
 pub const MAX_LARGE_ROUTED_ROWS: usize = 512;
+
+/// Rows from which a call in `arithmetic` is worth its large scratch.
+#[must_use]
+pub const fn large_routed_rows(arithmetic: LinearArithmetic) -> usize {
+    match arithmetic {
+        LinearArithmetic::Precise => LARGE_ROUTED_ROWS,
+        LinearArithmetic::Fast => FAST_LARGE_ROUTED_ROWS,
+    }
+}
 
 /// Bytes of the large scratch of `execute_routed_experts_rows` for `top_k`
 /// experts of width `hidden`, whatever the row count: per slot one output
@@ -167,7 +178,10 @@ pub trait PackedRoutedExpertsBackend: DeviceMemoryBackend {
     /// and as many weights; `activations[n]` takes `top_k * intermediate`
     /// F32 values. With `scratch`, `large_routed_scratch_bytes` long and at
     /// most `MAX_LARGE_ROUTED_ROWS` rows, the backend may run the experts
-    /// grouped by expert across the rows, with the same bits.
+    /// grouped by expert across the rows, with the same bits; in
+    /// `LinearArithmetic::Fast` with BF16 activations it may then use fast
+    /// kernels, whose bits differ but do not depend on the other rows, and
+    /// leave `activations` as they were.
     #[allow(
         clippy::too_many_arguments,
         reason = "the operation is the explicit geometry plus its operand views"

@@ -1,8 +1,9 @@
-//! The routed experts of a large call in `LinearArithmetic::Fast`: against the
-//! host formula, identical bits whatever else the chunk holds, NaN and infinity
-//! confined to their token, guard bytes, and the exact bits under `Precise`.
+//! The routed experts of a large call in `LinearArithmetic::Fast`: as close to
+//! the unrounded host formula as the exact kernels, identical bits whatever else
+//! the chunk holds, NaN and infinity confined to their token, guard bytes, and
+//! the exact bits under `Precise`.
 
-use super::qwen4_moe_rows::{Allocation, Stored, packed, packed_views};
+use super::qwen4_moe_rows::{Allocation, Stored, packed, packed_views, store};
 use super::qwen4_support::*;
 use atlas_backend::*;
 use atlas_backend_rocm::RocmDeviceMemory;
@@ -10,14 +11,14 @@ use atlas_core::{ActivationPrecision, LinearArithmetic};
 use atlas_testkit::ok;
 
 const CANDIDATES: usize = 256;
-const HIDDEN: u64 = 512;
+const HIDDEN: u64 = 1024;
 const INTER: u64 = 512;
 const TOP_K: usize = 8;
 const GUARD: u64 = 256;
 const FILL: u8 = 0xab;
 
 /// One token: its input and router logits. It takes expert 0 and seven of the
-/// experts 1 to 40, so the slots of an expert depend on the rest of the chunk.
+/// experts 1 to `spread`, so the slots of an expert depend on the rest of the chunk.
 #[derive(Clone)]
 struct Token {
     x: Vec<f32>,
@@ -25,10 +26,14 @@ struct Token {
 }
 
 fn token(seed: usize) -> Token {
+    token_among(40, seed)
+}
+
+fn token_among(spread: usize, seed: usize) -> Token {
     let mut logits: Vec<f32> = lcg(900 + seed as u64, CANDIDATES, 0.125);
     logits[0] = 6.0;
     for e in 1..TOP_K {
-        logits[1 + (seed * 7 + e * 29) % 40] = 5.0 + e as f32 / 16.0;
+        logits[1 + (seed * 7 + e * 29) % spread] = 5.0 + e as f32 / 16.0;
     }
     Token {
         x: lcg(500 + seed as u64, HIDDEN as usize, 1.0),
@@ -42,7 +47,7 @@ struct Model {
 }
 
 fn model(gpu: &mut RocmDeviceMemory) -> Model {
-    let experts: Vec<[[Stored; 3]; 2]> = (0..CANDIDATES as u64)
+    let experts = (0..CANDIDATES as u64)
         .map(|e| {
             [
                 packed(gpu, 1000 + 10 * e, 2 * INTER, HIDDEN),
@@ -50,6 +55,10 @@ fn model(gpu: &mut RocmDeviceMemory) -> Model {
             ]
         })
         .collect();
+    with_table(gpu, experts)
+}
+
+fn with_table(gpu: &mut RocmDeviceMemory, experts: Vec<[[Stored; 3]; 2]>) -> Model {
     let views: Vec<_> = experts
         .iter()
         .map(|[gate_up, down]| PackedExpertViews {
@@ -65,7 +74,6 @@ fn model(gpu: &mut RocmDeviceMemory) -> Model {
 struct Run {
     ids: Vec<u32>,
     weights: Vec<f32>,
-    activations: Vec<Vec<f32>>,
     outputs: Vec<Vec<f32>>,
 }
 
@@ -152,13 +160,13 @@ fn run(
     );
     let chosen = read_f32(gpu, &selection, rows * TOP_K * 2);
     let (ids, weights) = chosen.split_at(rows * TOP_K);
+    // The fast kernels leave the activation buffers alone; the exact ones fill them.
+    for a in &activations {
+        guarded(gpu, a, TOP_K as u64 * INTER);
+    }
     let result = Run {
         ids: bits(ids),
         weights: weights.to_vec(),
-        activations: activations
-            .iter()
-            .map(|a| guarded(gpu, a, TOP_K as u64 * INTER))
-            .collect(),
         outputs: outputs.iter().map(|y| guarded(gpu, y, HIDDEN)).collect(),
     };
     for mut a in [scores, selection, scratch]
@@ -194,89 +202,129 @@ fn e4m3(byte: u8) -> f64 {
     }
 }
 
-/// Row `row` of the matrix times `x`, and the sum of the absolute terms.
-fn dot(m: &(Vec<u8>, Vec<u8>, f32), row: usize, x: &[f32]) -> (f64, f64) {
+/// Row `row` of the matrix times `x`.
+fn dot(m: &(Vec<u8>, Vec<u8>, f32), row: usize, x: &[f64]) -> f64 {
     const E2M1: [f64; 8] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
     let cols = x.len();
     let codes = &m.0[row * cols / 2..(row + 1) * cols / 2];
-    let mut sum = (0.0, 0.0);
+    let mut sum = 0.0;
     for (b, block) in codes.as_chunks::<8>().0.iter().enumerate() {
         let scale = e4m3(m.1[row * cols / 16 + b]) * f64::from(m.2);
         for k in 0..16 {
             let nibble = (block[k / 2] >> (4 * (k % 2))) & 0xF;
             let sign = if nibble & 8 != 0 { -1.0 } else { 1.0 };
-            let term = scale * sign * E2M1[usize::from(nibble & 7)] * f64::from(x[b * 16 + k]);
-            sum.0 += term;
-            sum.1 += term.abs();
+            sum += scale * sign * E2M1[usize::from(nibble & 7)] * x[b * 16 + k];
         }
     }
     sum
 }
 
-fn check_formula(
+/// The routed sum of token `t` in double precision, without any rounding, for
+/// the experts and weights the device chose.
+fn formula(
     gpu: &mut RocmDeviceMemory,
     model: &Model,
-    tokens: &[Token],
+    token: &Token,
     got: &Run,
-    bf16: bool,
-) {
-    // BF16 rounding moves a value by at most 2^-8 of itself; F32 activations
-    // lose 2^-11 of themselves on the way into the F16 product.
-    let rounding = if bf16 { 1.0 / 64.0 } else { 0.0 };
-    let order_and_f16 = 1e-3;
-    for t in [0, 13, tokens.len() - 1] {
-        let mut want = vec![(0.0_f64, 0.0_f64); HIDDEN as usize];
-        for slot in 0..TOP_K {
-            let at = t * TOP_K + slot;
-            let [gate_up, down] = &model.experts[got.ids[at] as usize];
-            let (gate_up, down) = (matrix(gpu, gate_up), matrix(gpu, down));
-            let activations = &got.activations[t][slot * INTER as usize..][..INTER as usize];
-            for (r, got) in activations.iter().enumerate() {
-                let (g, gs) = dot(&gate_up, r, &tokens[t].x);
-                let (u, us) = dot(&gate_up, r + INTER as usize, &tokens[t].x);
-                let silu = g / (1.0 + (-g).exp());
-                let value = silu * u;
-                let size = gs * u.abs() + silu.abs() * us;
-                let close = order_and_f16 * size + rounding * value.abs() + 1e-9;
-                assert!(
-                    (f64::from(*got) - value).abs() <= close,
-                    "token {t} slot {slot} activation {r}: {got} instead of {value}"
-                );
-            }
-            let weight = f64::from(got.weights[at]);
-            for (r, (sum, size)) in want.iter_mut().enumerate() {
-                let (d, ds) = dot(&down, r, activations);
-                *sum += weight * d;
-                *size += weight.abs() * ds;
-            }
-        }
-        for (r, (g, (value, size))) in got.outputs[t].iter().zip(&want).enumerate() {
-            let close = order_and_f16 * size + rounding * value.abs() + 1e-9;
-            assert!(
-                (f64::from(*g) - value).abs() <= close,
-                "token {t} output {r}: {g} instead of {value}"
-            );
+    t: usize,
+) -> Vec<f64> {
+    let x: Vec<f64> = token.x.iter().map(|v| f64::from(*v)).collect();
+    let mut want = vec![0.0_f64; HIDDEN as usize];
+    for at in t * TOP_K..(t + 1) * TOP_K {
+        let [gate_up, down] = &model.experts[got.ids[at] as usize];
+        let (gate_up, down) = (matrix(gpu, gate_up), matrix(gpu, down));
+        let activations: Vec<f64> = (0..INTER as usize)
+            .map(|r| {
+                let g = dot(&gate_up, r, &x);
+                g / (1.0 + (-g).exp()) * dot(&gate_up, r + INTER as usize, &x)
+            })
+            .collect();
+        for (r, sum) in want.iter_mut().enumerate() {
+            *sum += f64::from(got.weights[at]) * dot(&down, r, &activations);
         }
     }
+    want
 }
 
 #[test]
 #[ignore = "requires accessible ROCm ordinal and /dev/kfd"]
-fn qwen4_fast_experts_match_the_formula() {
+fn qwen4_fast_experts_are_as_close_to_the_formula_as_the_exact_ones() {
     let mut gpu = open_gpu();
     let model = model(&mut gpu);
-    gpu.set_linear_arithmetic(LinearArithmetic::Fast);
     let tokens: Vec<_> = (0..80).map(token).collect();
-    for precision in [ActivationPrecision::Bf16, ActivationPrecision::F32] {
-        let got = run(&mut gpu, &model, &tokens, precision, true);
-        let bf16 = precision == ActivationPrecision::Bf16;
-        check_formula(&mut gpu, &model, &tokens, &got, bf16);
+    let precision = ActivationPrecision::Bf16;
+    let exact = run(&mut gpu, &model, &tokens, precision, false);
+    gpu.set_linear_arithmetic(LinearArithmetic::Fast);
+    let fast = run(&mut gpu, &model, &tokens, precision, true);
+    assert_eq!(fast.ids, exact.ids);
+    for t in [0, 13, 41, tokens.len() - 1] {
+        let want = formula(&mut gpu, &model, &tokens[t], &fast, t);
+        let error = |got: &[f32]| {
+            let off: f64 = got
+                .iter()
+                .zip(&want)
+                .map(|(g, w)| (f64::from(*g) - w).powi(2))
+                .sum();
+            (off / want.iter().map(|w| w * w).sum::<f64>()).sqrt()
+        };
+        let (fast, exact) = (error(&fast.outputs[t]), error(&exact.outputs[t]));
+        println!("token {t}: relative error fast {fast:.5}, exact {exact:.5}");
+        // BF16 rounding of the activations and of every partial sum is nearly all of it.
+        assert!(exact < 0.02, "token {t}: the formula does not fit, {exact}");
+        assert!(fast <= 1.1 * exact, "token {t}: {fast} against {exact}");
     }
 }
 
-/// Activations and output of token `n` of `run`.
-fn row(run: &Run, n: usize) -> (Vec<u32>, Vec<u32>) {
-    (bits(&run.activations[n]), bits(&run.outputs[n]))
+/// The fast kernels keep contributions as BF16, so F32 activations stay exact.
+#[test]
+#[ignore = "requires accessible ROCm ordinal and /dev/kfd"]
+fn qwen4_experts_with_f32_activations_stay_exact() {
+    let mut gpu = open_gpu();
+    let model = model(&mut gpu);
+    let tokens: Vec<_> = (0..MIN_ROWS).map(token).collect();
+    let exact = run(&mut gpu, &model, &tokens, ActivationPrecision::F32, false);
+    gpu.set_linear_arithmetic(LinearArithmetic::Fast);
+    let fast = run(&mut gpu, &model, &tokens, ActivationPrecision::F32, false);
+    for n in 0..tokens.len() {
+        assert!(row(&fast, n) == row(&exact, n), "token {n} changed");
+    }
+}
+
+/// A NaN block scale (0x7F) must reach the same outputs as with the exact kernels.
+#[test]
+#[ignore = "requires accessible ROCm ordinal and /dev/kfd"]
+fn qwen4_fast_experts_carry_a_nan_scale_like_the_exact_ones() {
+    let mut gpu = open_gpu();
+    let mut experts = model(&mut gpu).experts;
+    // Expert 9, row 5 of `down`: one output of every token that chose it.
+    let mut scales = matrix(&mut gpu, &experts[9][1]).1;
+    scales[5 * INTER as usize / 16 + 3] = 0x7F;
+    experts[9][1][1] = store(&mut gpu, &scales);
+    let model = with_table(&mut gpu, experts);
+    let tokens: Vec<_> = (0..MIN_ROWS).map(token).collect();
+    let precision = ActivationPrecision::Bf16;
+    let exact = run(&mut gpu, &model, &tokens, precision, false);
+    gpu.set_linear_arithmetic(LinearArithmetic::Fast);
+    let fast = run(&mut gpu, &model, &tokens, precision, true);
+    let mut hit = 0;
+    for n in 0..tokens.len() {
+        let chose = exact.ids[n * TOP_K..][..TOP_K].contains(&9);
+        hit += usize::from(chose);
+        for (r, (f, e)) in fast.outputs[n].iter().zip(&exact.outputs[n]).enumerate() {
+            assert_eq!(
+                e.is_nan(),
+                chose && r == 5,
+                "exact token {n} output {r}: {e}"
+            );
+            assert_eq!(f.is_nan(), e.is_nan(), "fast token {n} output {r}: {f}");
+        }
+    }
+    assert!(hit > 0 && hit < tokens.len(), "expert 9 chosen {hit} times");
+}
+
+/// The output of token `n` of `run`.
+fn row(run: &Run, n: usize) -> Vec<u32> {
+    bits(&run.outputs[n])
 }
 
 #[test]
@@ -286,31 +334,40 @@ fn qwen4_fast_experts_bits_do_not_depend_on_the_chunk() {
     let model = model(&mut gpu);
     gpu.set_linear_arithmetic(LinearArithmetic::Fast);
     let precision = ActivationPrecision::Bf16;
-    let base: Vec<_> = (0..MIN_ROWS).map(token).collect();
-    let alone = run(&mut gpu, &model, &base, precision, true);
-    let again = run(&mut gpu, &model, &base, precision, true);
-    // Odd sizes, and the most rows: every expert gets another number of slots,
-    // and the base tokens other positions, among other tokens.
-    for rows in [65, 201, MAX_LARGE_ROUTED_ROWS] {
-        let mut tokens: Vec<_> = (0..rows).map(|n| token(1000 + n)).collect();
-        let place = |n: usize| (n * 7 + 3) % rows;
-        for (n, t) in base.iter().enumerate() {
-            tokens[place(n)] = t.clone();
+    // Three routings, like three layers: few busy experts, more, and nearly all.
+    for spread in [40, 120, 255] {
+        let token = |seed| token_among(spread, seed);
+        let base: Vec<_> = (0..MIN_ROWS).map(token).collect();
+        let alone = run(&mut gpu, &model, &base, precision, true);
+        // Odd sizes, and the most rows: every expert gets another number of
+        // slots, and the base tokens other positions, among other tokens. No
+        // size is a multiple of 11, so `place` never names a row twice.
+        for rows in [
+            MIN_ROWS,
+            MIN_ROWS + 1,
+            63,
+            64,
+            129,
+            201,
+            MAX_LARGE_ROUTED_ROWS,
+        ] {
+            let mut tokens: Vec<_> = (0..rows).map(|n| token(1000 + n)).collect();
+            let place = |n: usize| (n * 11 + 3) % rows;
+            for (n, t) in base.iter().enumerate() {
+                tokens[place(n)] = t.clone();
+            }
+            let mixed = run(&mut gpu, &model, &tokens, precision, true);
+            for n in 0..base.len() {
+                assert!(
+                    row(&mixed, place(n)) == row(&alone, n),
+                    "token {n} changed among {rows} rows, spread {spread}"
+                );
+            }
         }
-        let mixed = run(&mut gpu, &model, &tokens, precision, true);
-        for n in 0..base.len() {
-            assert!(
-                row(&mixed, place(n)) == row(&alone, n),
-                "token {n} changed among {rows} rows"
-            );
-        }
-    }
-    for n in 0..base.len() {
-        assert!(row(&again, n) == row(&alone, n), "token {n} changed");
     }
 }
 
-const MIN_ROWS: usize = LARGE_ROUTED_ROWS;
+const MIN_ROWS: usize = FAST_LARGE_ROUTED_ROWS;
 
 #[test]
 #[ignore = "requires accessible ROCm ordinal and /dev/kfd"]

@@ -355,7 +355,7 @@ impl PackedRoutedExpertsBackend for RocmDeviceMemory {
             y_offsets.push(output.offset());
             ys.push(destination(output)?);
         }
-        let (large, large_offset) = match scratch {
+        let (large, large_offset, large_bytes) = match scratch {
             Some(mut scratch) => {
                 if rows > atlas_backend::MAX_LARGE_ROUTED_ROWS {
                     return Err(geometry(NumericalGeometryFailure::SegmentCount));
@@ -364,16 +364,11 @@ impl PackedRoutedExpertsBackend for RocmDeviceMemory {
                     .ok_or_else(overflow)?;
                 check_mut(device, &scratch, bytes, NumericalOperand::State)?;
                 let offset = scratch.offset();
-                (destination(&mut scratch)?, offset)
+                (destination(&mut scratch)?, offset, bytes)
             }
-            None => (std::ptr::null_mut(), 0),
+            None => (std::ptr::null_mut(), 0, 0),
         };
-        let (fast, fast_bytes) = match large.is_null() {
-            false if self.linear_arithmetic == atlas_core::LinearArithmetic::Fast => self
-                .fast_experts_scratch(top_k, hidden.max(intermediate), candidates)
-                .unwrap_or((std::ptr::null_mut(), 0)),
-            _ => (std::ptr::null_mut(), 0),
-        };
+        let fast = self.linear_arithmetic == atlas_core::LinearArithmetic::Fast;
         let (scores, experts) = (source(&logits)?, source(&table_view)?);
         let selection_offset = selection.offset();
         let picked = destination(&mut selection)?;
@@ -381,8 +376,8 @@ impl PackedRoutedExpertsBackend for RocmDeviceMemory {
         // SAFETY: the logits, expert table, selection and large scratch, every input, activation
         // scratch and output are validated on the bound device at their exact lengths; the
         // scratches, activations and outputs are distinct exclusive borrows; the pointer and offset vectors outlive the
-        // call (the launches copy them into their arguments) and every owner survives the launches. The fast
-        // scratch is the backend's own allocation of the passed size, or null.
+        // call (the launches copy them into their arguments) and every owner survives the launches. The large
+        // scratch holds the passed bytes from its offset, or is null.
         let value = unsafe {
             ffi::atlas_hip_qwen4_routed_experts_rows_v1(
                 scores,
@@ -408,8 +403,8 @@ impl PackedRoutedExpertsBackend for RocmDeviceMemory {
                 y_offsets.as_ptr(),
                 large,
                 large_offset,
-                fast,
-                fast_bytes,
+                large_bytes,
+                u32::from(fast),
             )
         };
         status(Primitive::PackedRoutedExperts, Stage::Execute, value)

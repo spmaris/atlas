@@ -129,8 +129,6 @@ pub struct RocmDeviceMemory {
     fast_scratch: Option<RocmAllocation>,
     /// The fast hyper-connection mix's scratch, likewise within that reserve.
     fast_mix_scratch: Option<RocmAllocation>,
-    /// The fast routed experts' scratch, likewise within that reserve.
-    fast_experts_scratch: Option<RocmAllocation>,
     /// The split attention's part records, likewise within that reserve.
     split_attention_scratch: numerical_execution::SplitAttentionScratch,
     /// The fast attention's scratch, likewise within that reserve.
@@ -158,7 +156,6 @@ impl RocmDeviceMemory {
             attention_sums: atlas_core::AttentionSums::Ordered,
             fast_scratch: None,
             fast_mix_scratch: None,
-            fast_experts_scratch: None,
             split_attention_scratch: numerical_execution::SplitAttentionScratch::Unrequested,
             fast_attention_scratch: None,
             async_readback: async_readback::AsyncReadbackState::new(ordinal),
