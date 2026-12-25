@@ -5,6 +5,7 @@ mod deepseek_adapter_forward;
 mod deepseek_gguf;
 mod deepseek_reuse;
 mod deepseek_reuse_real;
+mod deepseek_v41;
 mod forward_hyper_connection;
 mod forward_latent_attention;
 mod forward_synthetic;

@@ -1,10 +1,8 @@
-use crate::quantization::bf16_round;
+use crate::quantization::{bf16_round, fake_quantize_fp4_block, fp4_round_scale};
 use atlas_backend::{IndexerNumerics, OverlappedCompressorPoolGeometry};
 
-const FP4_MAX: f32 = 6.0;
 const FP4_BLOCK: usize = 32;
 const DOT_BLOCK: usize = 128;
-const E2M1: [f32; 8] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
 
 fn bf(numerics: IndexerNumerics, x: f32) -> f32 {
     match numerics {
@@ -61,31 +59,6 @@ pub(crate) fn reference_overlapped_pool(
     out
 }
 
-fn fp4_round_scale(amax: f32) -> f32 {
-    let bits = (amax * (1.0_f32 / FP4_MAX)).to_bits();
-    let exponent = ((bits >> 23) & 0xFF) as i32;
-    let mantissa = bits & 0x007F_FFFF;
-    let log2_ceil = exponent - 127 + i32::from(mantissa != 0);
-    f32::from_bits(((log2_ceil + 127) as u32) << 23)
-}
-
-fn round_to_e2m1(value: f32) -> f32 {
-    let magnitude = value.abs().min(FP4_MAX);
-    let mut code = 7_usize;
-    for k in 0..7_usize {
-        let midpoint = (E2M1[k] + E2M1[k + 1]) * 0.5;
-        if magnitude < midpoint {
-            code = k;
-            break;
-        }
-        if magnitude == midpoint {
-            code = if k % 2 == 0 { k } else { k + 1 };
-            break;
-        }
-    }
-    E2M1[code].copysign(value)
-}
-
 pub(crate) fn reference_hadamard_fp4(
     x: &mut [f32],
     row_len: usize,
@@ -109,12 +82,7 @@ pub(crate) fn reference_hadamard_fp4(
         }
         if numerics == IndexerNumerics::UpstreamQat {
             for block in row.chunks_mut(FP4_BLOCK) {
-                let amax = block.iter().fold(0.0_f32, |acc, v| acc.max(v.abs()));
-                let block_scale = fp4_round_scale(amax.max(FP4_MAX * f32::MIN_POSITIVE));
-                for element in block.iter_mut() {
-                    let clamped = (*element / block_scale).clamp(-FP4_MAX, FP4_MAX);
-                    *element = bf16_round(round_to_e2m1(clamped) * block_scale);
-                }
+                fake_quantize_fp4_block(block, fp4_round_scale(block));
             }
         }
     }

@@ -1,0 +1,415 @@
+//! DeepSeek-V4.1 layers on any backend, each fed with the inputs the reference
+//! had. With the quantisers on, one value rounded the other way changes later
+//! choices, so whole runs only agree where every sum is exact.
+
+use std::collections::BTreeMap;
+
+use atlas_backend::{BackendError, ModelBackend};
+use atlas_core::{
+    ActivationId, DynamicBlockFp8Ue8m0Policy, ExecutionContext, ExecutionTraceId, KvCacheId,
+    KvQuantizationSpan, ModelPlan, Operation, OperationKind, OutputRounding, QuantizedInputPolicy,
+    StoredDType, TokenId, TokenPosition, WeightGroup, WeightGroupKind,
+};
+use atlas_oracle::config::NumericsMode;
+use atlas_oracle::deepseek_v41::PositionTrace;
+use atlas_runtime::{
+    ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, KvCacheGeometry, KvCacheRole,
+    KvCacheStoreCapacity, OperationInput, Runtime, RuntimeDeviceCapacity, SchedulerAction,
+    SchedulerActionOutcome, TokenExecution,
+};
+use atlas_testkit::{
+    deepseek_v41_engine_fixture::EngineTiny, deepseek_v41_tiny_fixture::TINY_TOKENS,
+    latent_fixture::f32_values, ok,
+};
+use serde_json::Value;
+
+/// Reads bytes of a device allocation.
+pub type Read<B> = fn(
+    &B,
+    &<B as atlas_backend::DeviceMemoryBackend>::Allocation,
+    u64,
+    u64,
+) -> Result<Vec<u8>, BackendError>;
+
+pub struct Device<B: ModelBackend> {
+    pub open: fn() -> B,
+    pub read: Read<B>,
+}
+
+/// One compared output: what it is, the engine's values, the reference's.
+pub struct Compared {
+    pub label: String,
+    pub engine: Vec<f32>,
+    pub reference: Vec<f32>,
+}
+
+impl Compared {
+    pub fn mismatches(&self) -> usize {
+        assert_eq!(self.engine.len(), self.reference.len(), "{}", self.label);
+        self.engine
+            .iter()
+            .zip(&self.reference)
+            .filter(|(a, b)| a.to_bits() != b.to_bits())
+            .count()
+    }
+
+    /// Norm of the difference over the norm of the reference.
+    pub fn relative_error(&self) -> f64 {
+        let norm =
+            |values: &mut dyn Iterator<Item = f64>| values.map(|v| v * v).sum::<f64>().sqrt();
+        let pairs = self.engine.iter().zip(&self.reference);
+        let error = norm(&mut pairs.map(|(a, b)| f64::from(*a) - f64::from(*b)));
+        error / norm(&mut self.reference.iter().map(|value| f64::from(*value)))
+    }
+}
+
+pub fn assert_bit_equal(compared: &[Compared]) {
+    assert!(!compared.is_empty());
+    for one in compared {
+        assert_eq!(one.mismatches(), 0, "{}", one.label);
+        assert!(one.reference.iter().any(|value| *value != 0.0));
+    }
+}
+
+/// Prints how far the engine is off and bounds the worst output.
+pub fn assert_close(name: &str, compared: &[Compared], limit: f64) {
+    assert!(!compared.is_empty());
+    let mismatches: usize = compared.iter().map(Compared::mismatches).sum();
+    let values: usize = compared.iter().map(|one| one.engine.len()).sum();
+    let mut worst = (0.0, "");
+    for one in compared {
+        let error = one.relative_error();
+        assert!(error.is_finite(), "{}", one.label);
+        if error > worst.0 {
+            worst = (error, one.label.as_str());
+        }
+    }
+    println!(
+        "{name}: {mismatches} of {values} values differ, worst relative error {:.2e} ({})",
+        worst.0, worst.1
+    );
+    assert!(
+        worst.0 <= limit,
+        "{name}: {} is off by {:e}",
+        worst.1,
+        worst.0
+    );
+}
+
+pub fn runtime<B: ModelBackend>(tiny: &EngineTiny, plan: ModelPlan, memory: B) -> Runtime<B> {
+    let capacity = ok(ok(RuntimeDeviceCapacity::new(
+        DeviceStoreCapacity::new(1 << 26),
+        ActivationStoreCapacity::new(1 << 22),
+    ))
+    .with_kv_caches(KvCacheStoreCapacity::new(1 << 22)));
+    ok(Runtime::new(
+        plan,
+        tiny.index(),
+        HostStoreCapacity::new(1 << 26),
+        capacity,
+        memory,
+    ))
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Site {
+    Attention,
+    Experts,
+}
+
+/// The engine with an embedding table that holds the reference's sublayer
+/// inputs, and a plan of nothing but the sublayers.
+pub struct Fed<B: ModelBackend> {
+    pub runtime: Runtime<B>,
+    read: Read<B>,
+    tokens: BTreeMap<(Site, usize, usize), u64>,
+    pub positions: Vec<PositionTrace>,
+}
+
+impl<B: ModelBackend> Fed<B> {
+    /// `config` with quantisers on, over all of `TINY_TOKENS`. `keep` picks the
+    /// attention layers of the plan.
+    pub fn new(config: &Value, device: &Device<B>, keep: impl Fn(u32) -> bool) -> Self {
+        Self::with_policy(config, device, keep, |policy| policy)
+    }
+
+    /// [`Self::new`] with an edited policy; the reference keeps its own.
+    pub fn with_policy(
+        config: &Value,
+        device: &Device<B>,
+        keep: impl Fn(u32) -> bool,
+        edit: impl Fn(QuantizedInputPolicy) -> QuantizedInputPolicy,
+    ) -> Self {
+        let mode = NumericsMode::UpstreamQat;
+        let reference = EngineTiny::new(config.clone()).oracle_run(mode);
+        let mut tokens = BTreeMap::new();
+        let mut rows = Vec::new();
+        for (position, trace) in reference.iter().enumerate() {
+            for (layer, trace) in trace.layers.iter().enumerate() {
+                for (site, input) in [
+                    (Site::Attention, &trace.attention_input),
+                    (Site::Experts, &trace.moe_input),
+                ] {
+                    tokens.insert((site, layer, position), rows.len() as u64);
+                    rows.push(input.clone());
+                }
+            }
+        }
+        let tiny = EngineTiny::with_embeddings(config.clone(), &rows);
+        let plan = sublayers(&tiny.plan(mode), keep);
+        let policy = edit(plan.quantized_input_policy());
+        let plan = plan.with_quantized_input_policy(policy);
+        Self {
+            runtime: runtime(&tiny, plan, (device.open)()),
+            read: device.read,
+            tokens,
+            positions: reference,
+        }
+    }
+
+    pub fn operation(&self, wanted: impl Fn(&OperationKind) -> bool) -> usize {
+        let operations = self.runtime.plan().operations();
+        match operations.iter().position(|one| wanted(one.kind())) {
+            Some(index) => index,
+            None => panic!("the plan lacks the operation"),
+        }
+    }
+
+    fn context(&self, site: Site, layer: usize, position: usize) -> ExecutionContext {
+        ExecutionContext::new(
+            ExecutionTraceId::new(41),
+            TokenId::new(self.tokens[&(site, layer, position)]),
+            TokenPosition::new(position as u64),
+        )
+    }
+
+    fn input(&mut self, execution: ExecutionContext) -> ActivationId {
+        let input = OperationInput::Token { execution };
+        let mut output = None;
+        for action in ok(self.runtime.next_actions(0, Some(input), None)) {
+            if let SchedulerActionOutcome::Executed { activation, .. } =
+                ok(self.runtime.execute_embedding_scheduler_action(action))
+            {
+                output = Some(activation);
+            }
+        }
+        match output {
+            Some(activation) => activation,
+            None => panic!("the embedding published nothing"),
+        }
+    }
+
+    pub fn take(&mut self, id: ActivationId) -> Vec<f32> {
+        let Some(activation) = self.runtime.activation_store().activation(id) else {
+            panic!("activation {id:?} is not resident");
+        };
+        let span = activation.span();
+        let allocation = activation.allocations()[span.allocation_index()].allocation();
+        let memory = self.runtime.device_memory();
+        let bytes = ok((self.read)(
+            memory,
+            allocation,
+            span.offset(),
+            span.length(),
+        ));
+        ok(self.runtime.evict_activation(id));
+        f32_values(&bytes)
+    }
+
+    /// Runs the window-only attention of `layer` at every position in turn.
+    pub fn window_attention(&mut self, layer: usize) -> Vec<Compared> {
+        let kind = OperationKind::Attention {
+            layer: layer as u32,
+        };
+        let operation = self.operation(|one| *one == kind);
+        let window = self.window_cache(layer);
+        (0..self.positions.len())
+            .map(|position| {
+                let execution = self.context(Site::Attention, layer, position);
+                let activation = self.input(execution);
+                let input = OperationInput::ActivationWithKvCache {
+                    execution,
+                    activation,
+                    kv_cache: window,
+                };
+                let mut output = None;
+                for action in ok(self.runtime.next_actions(operation, Some(input), None)) {
+                    output = match ok(self.runtime.execute_attention_scheduler_action(action)) {
+                        SchedulerActionOutcome::Executed { activation, .. } => Some(activation),
+                        _ => None,
+                    };
+                }
+                ok(self.runtime.evict_activation(activation));
+                let Some(output) = output else {
+                    panic!("the attention published nothing");
+                };
+                Compared {
+                    label: format!("layer {layer} attention at {position}"),
+                    engine: self.take(output),
+                    reference: self.positions[position].layers[layer]
+                        .attention
+                        .output
+                        .clone(),
+                }
+            })
+            .collect()
+    }
+
+    pub fn window_cache(&mut self, layer: usize) -> KvCacheId {
+        let kind = OperationKind::Attention {
+            layer: layer as u32,
+        };
+        let operation = self.operation(|one| *one == kind);
+        let head_dimension = match self.runtime.plan().operations()[operation].attention() {
+            Some(atlas_core::AttentionPlan::LatentSink(plan)) => plan.head_dimension(),
+            _ => panic!("not a latent attention"),
+        };
+        ok(self.runtime.create_kv_cache(KvCacheGeometry::new(
+            layer as u32,
+            KvCacheRole::KeyValue,
+            self.positions.len() as u64,
+            1,
+            head_dimension,
+            StoredDType::F32,
+        )))
+    }
+
+    /// Routes and runs the experts of `layer` at every position.
+    pub fn experts(&mut self, layer: usize) -> Vec<Compared> {
+        let kind = OperationKind::Routing {
+            layer: layer as u32,
+        };
+        let router = self.operation(|one| *one == kind);
+        let mut compared = Vec::new();
+        for position in 0..self.positions.len() {
+            let execution = self.context(Site::Experts, layer, position);
+            let activation = self.input(execution);
+            let mut token = TokenExecution::new(execution);
+            self.prepare_router(router, execution, activation);
+            let (decision, outcome) =
+                ok(token.route_and_execute(&mut self.runtime, router, router + 1, activation));
+            ok(self.runtime.evict_activation(activation));
+            let SchedulerActionOutcome::Executed { activation, .. } = outcome else {
+                panic!("the experts published nothing");
+            };
+            let expected = self.positions[position].layers[layer].moe.clone();
+            let (mut ids, mut weights) = (Vec::new(), Vec::new());
+            for selection in decision.selections() {
+                let group = self.runtime.plan().weight_group(selection.group());
+                match group.map(WeightGroup::kind) {
+                    Some(WeightGroupKind::Expert { expert, .. }) => ids.push(*expert as usize),
+                    other => panic!("selected {other:?}"),
+                }
+                weights.extend(selection.normalized_weight());
+            }
+            assert_eq!(ids, expected.expert_ids, "layer {layer} at {position}");
+            compared.push(Compared {
+                label: format!("layer {layer} expert weights at {position}"),
+                engine: weights,
+                reference: expected.expert_weights,
+            });
+            compared.push(Compared {
+                label: format!("layer {layer} experts at {position}"),
+                engine: self.take(activation),
+                reference: expected.output,
+            });
+        }
+        compared
+    }
+
+    fn prepare_router(&mut self, router: usize, execution: ExecutionContext, input: ActivationId) {
+        let input = OperationInput::Activation {
+            execution,
+            activation: input,
+        };
+        for action in ok(self.runtime.next_actions(router, Some(input), None)) {
+            if !matches!(action, SchedulerAction::Execute { .. }) {
+                ok(self.runtime.execute_scheduler_action(action));
+            }
+        }
+    }
+}
+
+/// The embedding, the attention of the layers `keep` picks, and all experts.
+fn sublayers(plan: &ModelPlan, keep: impl Fn(u32) -> bool) -> ModelPlan {
+    let operations: Vec<Operation> = plan
+        .operations()
+        .iter()
+        .filter(|operation| match operation.kind() {
+            OperationKind::Embedding
+            | OperationKind::Routing { .. }
+            | OperationKind::SparseExperts { .. } => true,
+            OperationKind::Attention { layer } => keep(*layer),
+            _ => false,
+        })
+        .cloned()
+        .collect();
+    ok(ModelPlan::new(
+        "sublayers",
+        plan.tensors().cloned().collect(),
+        plan.weight_groups().cloned().collect(),
+        operations,
+    ))
+    .with_quantized_input_policy(plan.quantized_input_policy())
+}
+
+trait OracleRun {
+    fn oracle_run(&self, mode: NumericsMode) -> Vec<PositionTrace>;
+}
+
+impl OracleRun for EngineTiny {
+    /// All of `TINY_TOKENS` as one chunk.
+    fn oracle_run(&self, mode: NumericsMode) -> Vec<PositionTrace> {
+        let model = self.oracle(mode);
+        ok(model.forward(&mut model.new_state(), &TINY_TOKENS))
+    }
+}
+
+/// Window-only layers 0 and 1, then the experts of every layer.
+pub fn window_and_experts<B: ModelBackend>(config: &Value, device: &Device<B>) -> Vec<Compared> {
+    let mut fed = Fed::new(config, device, |layer| layer < 2);
+    let mut compared = Vec::new();
+    for layer in 0..2 {
+        compared.extend(fed.window_attention(layer));
+    }
+    for layer in 0..10 {
+        compared.extend(fed.experts(layer));
+    }
+    compared
+}
+
+/// The window attention under each policy that lacks one part of the
+/// reference's numerics must differ from the reference. (The group width shows
+/// only where values underflow, so the backend tests cover it.)
+pub fn every_policy_part_shows<B: ModelBackend>(config: &Value, device: &Device<B>) {
+    let policy = |kv_block, span, output_down: bool| {
+        let policy = ok(DynamicBlockFp8Ue8m0Policy::new(
+            32,
+            kv_block,
+            OutputRounding::Bf16,
+        ))
+        .with_kv_span(span);
+        QuantizedInputPolicy::DynamicBlockFp8Ue8m0(if output_down {
+            policy.with_quantized_output_down_input()
+        } else {
+            policy
+        })
+    };
+    let mismatches = |policy| {
+        let mut fed = Fed::with_policy(config, device, |layer| layer == 0, |_| policy);
+        let compared = fed.window_attention(0);
+        compared.iter().map(Compared::mismatches).sum::<usize>()
+    };
+    let whole = KvQuantizationSpan::WholeRow;
+    assert_eq!(mismatches(policy(32, whole, true)), 0);
+    for (name, broken) in [
+        (
+            "rotary tail left out",
+            policy(16, KvQuantizationSpan::NonRotary, true),
+        ),
+        ("plain output-down input", policy(32, whole, false)),
+        ("no quantisers", QuantizedInputPolicy::NoneF32),
+    ] {
+        assert!(mismatches(broken) > 0, "{name} changes nothing");
+    }
+}

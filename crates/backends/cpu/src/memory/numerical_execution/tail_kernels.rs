@@ -203,10 +203,6 @@ impl KvFakeQuantizationExecutionBackend for ReferenceDeviceMemory {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
-        let block = match device_length_to_usize(g.block()) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
         let serial = span.allocation_mut().serial;
         let offset = span.offset();
         match self.numerical_begin(
@@ -221,7 +217,7 @@ impl KvFakeQuantizationExecutionBackend for ReferenceDeviceMemory {
         }
         match destination(&mut span) {
             Ok(bytes) => {
-                let y = crate::quantization::reference_fake_quantization(&f32_vec(bytes), block);
+                let y = crate::quantization::reference_fake_quantization(g, &f32_vec(bytes));
                 put_all(bytes, &y);
             }
             Err(e) => return Err(e),

@@ -3,13 +3,13 @@ use crate::{
     BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
     DeviceMemoryBackend, NumericalGeometryFailure, NumericalOperand, NumericalPrimitive,
 };
-
-const BLOCK: u64 = 128;
+use atlas_core::Fp8BlockEdge;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BlockScaledFp8Geometry {
     in_features: u64,
     out_features: u64,
+    block_edge: Fp8BlockEdge,
     scale_rows: u64,
     scale_columns: u64,
     weight_bytes: u64,
@@ -19,7 +19,17 @@ pub struct BlockScaledFp8Geometry {
 }
 
 impl BlockScaledFp8Geometry {
+    /// A product whose weights share one scale per 128x128 block.
     pub fn new(in_features: u64, out_features: u64) -> Result<Self, BackendError> {
+        Self::with_block_edge(in_features, out_features, Fp8BlockEdge::Edge128)
+    }
+
+    /// [`Self::new`] with an explicit edge of the scale blocks.
+    pub fn with_block_edge(
+        in_features: u64,
+        out_features: u64,
+        block_edge: Fp8BlockEdge,
+    ) -> Result<Self, BackendError> {
         let primitive = NumericalPrimitive::BlockScaledFp8Linear;
         if in_features == 0 || out_features == 0 {
             return Err(invalid(primitive, NumericalGeometryFailure::ZeroDimension));
@@ -37,14 +47,16 @@ impl BlockScaledFp8Geometry {
             Some(value) => value,
             None => return Err(overflow()),
         };
-        let scale_rows = out_features.div_ceil(BLOCK);
-        let scale_columns = in_features.div_ceil(BLOCK);
+        let edge = u64::from(block_edge.get());
+        let scale_rows = out_features.div_ceil(edge);
+        let scale_columns = in_features.div_ceil(edge);
         // Both factors are at most the weight element count, so this cannot
         // overflow once `weight_bytes` did not.
         let scale_bytes = scale_rows * scale_columns;
         Ok(Self {
             in_features,
             out_features,
+            block_edge,
             scale_rows,
             scale_columns,
             weight_bytes,
@@ -60,6 +72,12 @@ impl BlockScaledFp8Geometry {
     #[must_use]
     pub const fn out_features(self) -> u64 {
         self.out_features
+    }
+    /// Edge of the square blocks that share one weight scale, which is also the
+    /// number of input values that share one activation scale.
+    #[must_use]
+    pub const fn block_edge(self) -> Fp8BlockEdge {
+        self.block_edge
     }
     #[must_use]
     pub const fn scale_rows(self) -> u64 {
@@ -136,7 +154,8 @@ impl BlockScaledFp8Geometry {
 }
 
 /// Bias-free single-token block-scaled FP8 matrix-vector product with F32
-/// activations. For each output row, each 128-wide k-block forms an F32
+/// activations. For each output row, each k-block as
+/// wide as the geometry's block edge forms an F32
 /// partial sum in ascending k from `x[k] * decode(w[row, k])`; the partial is
 /// then multiplied by the UE8M0 scale of its block and added to the row
 /// accumulator, blocks ascending. Plain F32 multiplication and addition, never
@@ -151,7 +170,7 @@ pub trait BlockScaledFp8LinearBackend: DeviceMemoryBackend {
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
     /// The same product for a quantized activation: `input` holds E4M3-decoded
-    /// values and `activation_scales` one F32 scale per 128-wide K block. Each
+    /// values and `activation_scales` one F32 scale per K block. Each
     /// block partial is multiplied by `activation_scale * weight_scale` (that
     /// product first, as the reference kernel's `Scale_C`) and added to the row
     /// accumulator.

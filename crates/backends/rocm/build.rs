@@ -16,6 +16,7 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_exp_fast.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_exp_fast_table.inc".to_owned(),
         "cargo:rerun-if-changed=native/atlas_hip_block_dot.h".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_hip_fp4.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_hip_launch.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_hip_flow.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_hip_profile.h".to_owned(),

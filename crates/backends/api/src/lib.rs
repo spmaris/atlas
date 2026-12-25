@@ -123,8 +123,8 @@ pub use packed_routed_experts::{
 pub use prefix_attention::{PrefixAttentionExecutionBackend, PrefixAttentionGeometry};
 pub use quantization::{
     ActivationQuantizationExecutionBackend, ActivationQuantizationGeometry,
-    Bf16RoundingExecutionBackend, Bf16RoundingGeometry, KvFakeQuantizationExecutionBackend,
-    KvFakeQuantizationGeometry,
+    Bf16RoundingExecutionBackend, Bf16RoundingGeometry, FakeQuantizationFormat, Fp4Scale,
+    KvFakeQuantizationExecutionBackend, KvFakeQuantizationGeometry,
 };
 pub use qwen4_indexer::{
     GroupedAttentionSelection, Qwen4IndexerAppendRow, Qwen4IndexerGeometry, Qwen4IndexerKeys,

@@ -1,5 +1,6 @@
 #include "atlas_hip_bf16.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_fp4.h"
 #include "atlas_hip_helpers.h"
 #include "atlas_hip_launch.h"
 #include <hip/hip_runtime.h>
@@ -97,6 +98,28 @@ __global__ void kv_fake_quant(float* x, uint64_t elements, uint64_t block) {
     }
 }
 
+// Scale kinds of the FP4 block formats, as `atlas_hip_fp4_fake_quant_v1` takes them.
+constexpr uint32_t kFp4ScalePowerOfTwo = 0u;
+constexpr uint32_t kFp4ScaleE4m3 = 1u;
+// Smallest positive E4M3 value, 2^-9: the floor of an E4M3 scale.
+constexpr float kE4m3MinPositive = 0.001953125f;
+
+__device__ float fp4_block_scale(float amax, uint32_t kind) {
+    if (kind == kFp4ScalePowerOfTwo) return atlas_fp4_round_scale(amax);
+    const float floored = fmaxf(amax, __fmul_rn(kAtlasFp4Max, kE4m3MinPositive));
+    return atlas_decode_e4m3(encode_e4m3(__fdiv_rn(floored, kAtlasFp4Max)));
+}
+
+__global__ void fp4_fake_quant(float* x, uint64_t elements, uint64_t block, uint32_t kind) {
+    const uint64_t index = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (index >= elements / block) return;
+    float* span = x + index * block;
+    float amax = 0.0f;
+    for (uint64_t i = 0; i < block; ++i) amax = fmaxf(amax, fabsf(span[i]));
+    const float scale = fp4_block_scale(amax, kind);
+    for (uint64_t i = 0; i < block; ++i) span[i] = atlas_fp4_fake_quantise(span[i], scale);
+}
+
 __global__ void bf16_round(FlowGate gate, float* x, uint64_t elements) {
     atlas_flow_wait(gate);
     const uint64_t index = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -145,6 +168,18 @@ extern "C" int32_t atlas_hip_kv_fake_quant_v1(void* span, uint64_t offset, uint6
     if (!grid_of(elements / block, threads, &grid)) return static_cast<int32_t>(hipErrorInvalidConfiguration);
     return ATLAS_HIP_LAUNCH(kv_fake_quant, dim3(grid), dim3(threads), 0, nullptr, atlas_float_at(span, offset), elements,
                        block);
+}
+
+extern "C" int32_t atlas_hip_fp4_fake_quant_v1(void* span, uint64_t offset, uint64_t elements, uint64_t block,
+                                               uint32_t scale_kind) {
+    if (!valid_blocks(elements, block) || !valid_span(span, offset, elements) || scale_kind > kFp4ScaleE4m3) {
+        return static_cast<int32_t>(hipErrorInvalidValue);
+    }
+    constexpr uint32_t threads = 64u;
+    uint32_t grid = 0u;
+    if (!grid_of(elements / block, threads, &grid)) return static_cast<int32_t>(hipErrorInvalidConfiguration);
+    return ATLAS_HIP_LAUNCH(fp4_fake_quant, dim3(grid), dim3(threads), 0, nullptr, atlas_float_at(span, offset), elements,
+                       block, scale_kind);
 }
 
 extern "C" int32_t atlas_hip_bf16_round_v1(void* span, uint64_t offset, uint64_t elements) {

@@ -93,6 +93,28 @@ pub fn run_fake_quant<B: QuantizationBackend>(b: &mut B, x: &[f32], block: u64) 
     values
 }
 
+pub fn run_fp4_fake_quant<B: QuantizationBackend>(
+    b: &mut B,
+    x: &[f32],
+    block: u64,
+    scale: Fp4Scale,
+) -> Vec<f32> {
+    let g = ok(KvFakeQuantizationGeometry::with_format(
+        x.len() as u64,
+        block,
+        FakeQuantizationFormat::Fp4(scale),
+    ));
+    let mut span = upload(b, &bytes(x));
+    ok(b.execute_kv_fake_quantization(
+        ok(DeviceAllocationViewMut::new(&mut span, 0, g.bytes())),
+        g,
+    ));
+    ok(b.wait());
+    let values = read(b, &span);
+    release(b, vec![span]);
+    values
+}
+
 pub fn run_round<B: QuantizationBackend>(b: &mut B, x: &[f32]) -> Vec<f32> {
     let g = ok(Bf16RoundingGeometry::new(x.len() as u64));
     let mut span = upload(b, &bytes(x));
@@ -113,6 +135,18 @@ pub fn run_fp8<B: QuantizationBackend>(
     rows: u64,
 ) -> Vec<f32> {
     let g = ok(BlockScaledFp8Geometry::new(cols, rows));
+    run_fp8_blocks(b, x, act_scales, codes, weight_scales, g)
+}
+
+/// [`run_fp8`] for any scale block edge.
+pub fn run_fp8_blocks<B: QuantizationBackend>(
+    b: &mut B,
+    x: &[f32],
+    act_scales: Option<&[f32]>,
+    codes: &[u8],
+    weight_scales: &[u8],
+    g: BlockScaledFp8Geometry,
+) -> Vec<f32> {
     let input = upload(b, &bytes(x));
     let weights = upload(b, codes);
     let scales = upload(b, weight_scales);

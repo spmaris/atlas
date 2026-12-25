@@ -1,6 +1,7 @@
 //! Execution of one stored projection, FP8 pair or dense matrix.
 
 use atlas_backend::LinearExecutionBackend;
+use atlas_core::Fp8BlockEdge;
 
 use super::*;
 
@@ -61,7 +62,7 @@ pub(super) fn stored_projection(
 /// of the stored weight and scales. Call `i` reads weight bytes
 /// `[i * weight_bytes, (i + 1) * weight_bytes)`, the scale rows that start at
 /// `i * scale_bytes` (aligned because every block holds a whole number of
-/// 128-row scale blocks; a dense matrix has none), input bytes `[i * input_bytes, (i + 1) * input_bytes)`
+/// rows of scale blocks; a dense matrix has none), input bytes `[i * input_bytes, (i + 1) * input_bytes)`
 /// and writes `out_features` F32 values at output offset `i * output_bytes`.
 /// Each call is timed on its own; the caller synchronizes once afterwards.
 #[allow(
@@ -155,6 +156,10 @@ pub(super) fn projection_calls<B: BlockScaledFp8LinearBackend + LinearExecutionB
             (Some(s), Some(a)) => memory
                 .execute_block_scaled_fp8_linear_with_activation_scales_to_f32(x, a, w, s, g, out),
             (Some(s), None) => memory.execute_block_scaled_fp8_linear_to_f32(x, w, s, g, out),
+            // Dense products take one activation scale per 128 columns.
+            (None, Some(_)) if g.block_edge() != Fp8BlockEdge::Edge128 => {
+                return Err(contract(operation));
+            }
             (None, Some(a)) => memory.execute_linear_with_activation_scales_to_f32(
                 x,
                 a,

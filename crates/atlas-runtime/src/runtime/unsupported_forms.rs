@@ -5,10 +5,7 @@
 use std::collections::BTreeSet;
 
 use atlas_backend::DeviceMemoryBackend;
-use atlas_core::{
-    AttentionCompression, AttentionPlan, Fp8BlockEdge, ModelPlan, Operation, PreMixTiming,
-    StoredDType,
-};
+use atlas_core::{AttentionCompression, AttentionPlan, ModelPlan, Operation, PreMixTiming};
 
 use super::Runtime;
 use crate::RuntimeError;
@@ -18,16 +15,15 @@ pub(super) fn unsupported_operations(plan: &ModelPlan) -> BTreeSet<usize> {
     plan.walk_operations()
         .iter()
         .enumerate()
-        .filter(|(_, operation)| has_unsupported_form(plan, operation))
+        .filter(|(_, operation)| has_unsupported_form(operation))
         .map(|(index, _)| index)
         .collect()
 }
 
-fn has_unsupported_form(plan: &ModelPlan, operation: &Operation) -> bool {
+fn has_unsupported_form(operation: &Operation) -> bool {
     let attention = match operation.attention() {
         Some(AttentionPlan::LatentSink(latent)) => {
             matches!(latent.compression(), AttentionCompression::Shared { .. })
-                || !latent.normalizes_query_heads()
         }
         _ => false,
     };
@@ -37,18 +33,6 @@ fn has_unsupported_form(plan: &ModelPlan, operation: &Operation) -> bool {
             .is_some_and(|streams| streams.pre_mix_timing() == PreMixTiming::PreviousSublayer)
         || operation.carried_stream_collapse().is_some()
         || operation.engram().is_some()
-        || operation
-            .required_weight_groups()
-            .filter_map(|group| plan.weight_group(group))
-            .flat_map(|group| group.tensors())
-            .filter_map(|tensor| plan.tensor(tensor))
-            .any(|tensor| {
-                let executed = Fp8BlockEdge::Edge128.get();
-                tensor.stored_dtype() == StoredDType::F8E4M3
-                    && tensor.quantization().is_some_and(|quantization| {
-                        quantization.block_size() != [executed, executed]
-                    })
-            })
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {

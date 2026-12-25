@@ -7,11 +7,13 @@ use std::time::Instant;
 use atlas_backend::{
     ActivationQuantizationExecutionBackend, ActivationQuantizationGeometry, BackendError,
     Bf16RoundingExecutionBackend, Bf16RoundingGeometry, DeviceAllocationView,
-    DeviceAllocationViewMut, DeviceMemoryBackend, NumericalExecutionOperation,
+    DeviceAllocationViewMut, DeviceMemoryBackend, KvFakeQuantizationGeometry,
+    NumericalExecutionOperation,
 };
 use atlas_core::{
-    AttentionPlan, DynamicBlockFp8Ue8m0Policy, KvQuantizationSpan, ModelPlan, OperationKind,
-    OutputRounding, QuantizedInputPolicy,
+    AttentionPlan, DynamicBlockFp8Ue8m0Policy, Fp8BlockEdge, KvQuantizationSpan,
+    LatentSinkAttentionPlan, ModelPlan, Operation, OperationKind, OutputRounding,
+    QuantizedInputPolicy, StoredDType,
 };
 
 use super::Runtime;
@@ -22,6 +24,9 @@ pub(crate) struct QatMode {
     /// scale block, which the activation-scaled FP8 product requires).
     pub(crate) activation_block: u64,
     pub(crate) kv_block: u64,
+    pub(crate) kv_span: KvQuantizationSpan,
+    /// The input of the grouped output-down projection is quantized too.
+    pub(crate) output_down_input: bool,
     pub(crate) bf16: bool,
 }
 
@@ -30,7 +35,43 @@ impl QatMode {
         Self {
             activation_block: u64::from(policy.activation_block()),
             kv_block: u64::from(policy.kv_non_rope_block()),
+            kv_span: policy.kv_span(),
+            output_down_input: policy.quantizes_output_down_input(),
             bf16: policy.output_rounding() == OutputRounding::Bf16,
+        }
+    }
+
+    /// How many leading values of a window row are quantized.
+    pub(crate) const fn quantized_row_width(self, attention: LatentSinkAttentionPlan) -> u64 {
+        match self.kv_span {
+            KvQuantizationSpan::NonRotary => attention
+                .head_dimension()
+                .saturating_sub(attention.rotary_dimensions()),
+            KvQuantizationSpan::WholeRow => attention.head_dimension(),
+        }
+    }
+
+    /// What `mode` quantizes in place: the leading values of a rotated window
+    /// row, and the rotated attention output if it feeds a quantized projection.
+    pub(crate) fn fake_quantizations(
+        mode: Option<Self>,
+        attention: LatentSinkAttentionPlan,
+    ) -> Result<[Option<KvFakeQuantizationGeometry>; 2], BackendError> {
+        let mode = match mode {
+            Some(mode) => mode,
+            None => return Ok([None, None]),
+        };
+        let width = mode.quantized_row_width(attention);
+        let row = match KvFakeQuantizationGeometry::new(width, mode.kv_block) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        if !mode.output_down_input {
+            return Ok([Some(row), None]);
+        }
+        match KvFakeQuantizationGeometry::new(attention.query_width(), mode.activation_block) {
+            Ok(output) => Ok([Some(row), Some(output)]),
+            Err(error) => Err(error),
         }
     }
 
@@ -44,16 +85,18 @@ impl QatMode {
 
 /// Whether the runtime executes `policy` over every operation of `plan`.
 ///
-/// The activation-scaled FP8 product ties the activation block to the 128-wide
-/// weight scale block. Operations whose QAT arithmetic is not defined (the
+/// The activation-scaled FP8 product ties the activation block to the edge of
+/// the weight scale blocks, so every FP8 matrix must have that edge. Operations whose QAT arithmetic is not defined (the
 /// dense single-token attention and the plain residual add) are refused rather
 /// than executed unquantized under a quantizing policy. Every quantized width
 /// must be a whole number of blocks.
 pub(crate) fn policy_is_executable(plan: &ModelPlan, policy: DynamicBlockFp8Ue8m0Policy) -> bool {
     let mode = QatMode::new(policy);
-    if mode.activation_block != 128
-        || policy.kv_span() != KvQuantizationSpan::NonRotary
-        || policy.quantizes_output_down_input()
+    let edges = [Fp8BlockEdge::Edge32, Fp8BlockEdge::Edge128];
+    if !edges
+        .iter()
+        .any(|edge| edge.get() == policy.activation_block())
+        || !scale_blocks_match(plan, policy.activation_block())
     {
         return false;
     }
@@ -63,13 +106,12 @@ pub(crate) fn policy_is_executable(plan: &ModelPlan, policy: DynamicBlockFp8Ue8m
             OperationKind::Residual { .. } => return false,
             OperationKind::Attention { .. } => match operation.attention() {
                 Some(AttentionPlan::LatentSink(attention)) => {
-                    let nope = attention
-                        .head_dimension()
-                        .saturating_sub(attention.rotary_dimensions());
                     if !whole(attention.hidden_size(), mode.activation_block)
                         || !whole(attention.query_rank(), mode.activation_block)
                         || !whole(attention.latent_width(), mode.activation_block)
-                        || !whole(nope, mode.kv_block)
+                        || !whole(mode.quantized_row_width(attention), mode.kv_block)
+                        || (mode.output_down_input
+                            && !whole(attention.query_width(), mode.activation_block))
                     {
                         return false;
                     }
@@ -90,6 +132,20 @@ pub(crate) fn policy_is_executable(plan: &ModelPlan, policy: DynamicBlockFp8Ue8m
         }
     }
     true
+}
+
+/// Whether every executed FP8 matrix is scaled in blocks of `edge`.
+fn scale_blocks_match(plan: &ModelPlan, edge: u32) -> bool {
+    plan.operations()
+        .iter()
+        .filter(|operation| operation.engram().is_none())
+        .flat_map(Operation::required_weight_groups)
+        .filter_map(|group| plan.weight_group(group))
+        .flat_map(|group| group.tensors())
+        .filter_map(|tensor| plan.tensor(tensor))
+        .filter(|tensor| tensor.stored_dtype() == StoredDType::F8E4M3)
+        .filter_map(|tensor| tensor.quantization())
+        .all(|quantization| quantization.block_size() == [edge, edge])
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {

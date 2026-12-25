@@ -216,7 +216,23 @@ impl KvFakeQuantizationExecutionBackend for RocmDeviceMemory {
         // SAFETY: checked geometry proves the exact F32 span on the bound device;
         // the view is a unique exclusive borrow of the staged output. The owner
         // survives launch and sync.
-        let value = unsafe { ffi::atlas_hip_kv_fake_quant_v1(y, offset, g.elements(), g.block()) };
+        let value = unsafe {
+            match g.format() {
+                FakeQuantizationFormat::Fp8 => {
+                    ffi::atlas_hip_kv_fake_quant_v1(y, offset, g.elements(), g.block())
+                }
+                FakeQuantizationFormat::Fp4(scale) => ffi::atlas_hip_fp4_fake_quant_v1(
+                    y,
+                    offset,
+                    g.elements(),
+                    g.block(),
+                    match scale {
+                        Fp4Scale::PowerOfTwo => 0,
+                        Fp4Scale::E4m3 => 1,
+                    },
+                ),
+            }
+        };
         status(Primitive::KvFakeQuantization, Stage::Execute, value)
     }
 }

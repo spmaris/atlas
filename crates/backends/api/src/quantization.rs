@@ -119,20 +119,58 @@ pub trait ActivationQuantizationExecutionBackend: DeviceMemoryBackend {
     ) -> Result<(), BackendError>;
 }
 
-/// `block`: the KV non-RoPE features. Values are rounded to BF16 as the
-/// reference's fused in-place kernel does.
+/// How the scale of an FP4 block follows from its largest magnitude `amax`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Fp4Scale {
+    /// The smallest power of two not below `max(amax, 6 * 2^-126) * (1 / 6)`.
+    PowerOfTwo,
+    /// `max(amax, 6 * 2^-9) / 6` rounded to the nearest E4M3 value, ties to the
+    /// even code. It is not a power of two in general.
+    E4m3,
+}
+
+/// The number format a block is rounded to and back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FakeQuantizationFormat {
+    /// E4M3 with the smallest power-of-two scale not below `amax / 448`.
+    Fp8,
+    /// E2M1: `round(clamp(x / scale, -6, 6)) * scale`, ties to the even code.
+    Fp4(Fp4Scale),
+}
+
+/// Quantize-dequantize in place: every `block` consecutive values share one
+/// scale. Values are rounded to BF16 as the reference's fused in-place kernel
+/// does.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct KvFakeQuantizationGeometry {
     elements: u64,
     block: u64,
+    format: FakeQuantizationFormat,
 }
 
 impl KvFakeQuantizationGeometry {
+    /// Blocks quantized to FP8.
     pub fn new(elements: u64, block: u64) -> Result<Self, BackendError> {
+        Self::with_format(elements, block, FakeQuantizationFormat::Fp8)
+    }
+
+    pub fn with_format(
+        elements: u64,
+        block: u64,
+        format: FakeQuantizationFormat,
+    ) -> Result<Self, BackendError> {
         match blocks_of(elements, block, NumericalPrimitive::KvFakeQuantization) {
-            Ok(_) => Ok(Self { elements, block }),
+            Ok(_) => Ok(Self {
+                elements,
+                block,
+                format,
+            }),
             Err(error) => Err(error),
         }
+    }
+    #[must_use]
+    pub const fn format(self) -> FakeQuantizationFormat {
+        self.format
     }
     #[must_use]
     pub const fn elements(self) -> u64 {

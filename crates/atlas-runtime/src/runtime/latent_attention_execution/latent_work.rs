@@ -149,7 +149,8 @@ where
                 )
             }
             LatentWork::OutputDown(id) => {
-                // The reference einsum has no activation quantization, in either mode.
+                // The reference einsum takes plain values. A policy that quantizes them
+                // has done so in place, scales included, when the output was rotated.
                 let input = match span(id, plan.query_width()) {
                     Ok(v) => v,
                     Err(e) => return Err(e),

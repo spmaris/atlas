@@ -133,6 +133,7 @@ impl ReferenceDeviceMemory {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
+        let edge = g.block_edge().get() as usize;
         let serial = output.allocation_mut().serial;
         let offset = output.offset();
         match self.numerical_begin(
@@ -152,14 +153,14 @@ impl ReferenceDeviceMemory {
         for row in 0..rows {
             let mut accumulator = 0_f32;
             for block in 0..scale_columns {
-                let low = block * 128;
-                let high = (low + 128).min(columns);
+                let low = block * edge;
+                let high = (low + edge).min(columns);
                 let mut partial = 0_f32;
                 for k in low..high {
                     partial +=
                         f32_at(x, k) * crate::block_scaled_fp8::decode_e4m3(w[row * columns + k]);
                 }
-                let scale = crate::packed_f4::decode_ue8m0(s[(row / 128) * scale_columns + block]);
+                let scale = crate::packed_f4::decode_ue8m0(s[(row / edge) * scale_columns + block]);
                 accumulator += match activation {
                     Some(activation) => partial * (f32_at(activation, block) * scale),
                     None => partial * scale,

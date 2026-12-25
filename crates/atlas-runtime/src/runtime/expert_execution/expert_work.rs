@@ -1,4 +1,5 @@
 use super::*;
+use atlas_core::{Fp8BlockEdge, TensorSpec};
 
 impl<B> Runtime<B>
 where
@@ -259,7 +260,7 @@ where
                         Ok(v) => v,
                         Err(e) => return Err(e),
                     };
-                    let geometry = match BlockScaledFp8Geometry::new(columns, rows) {
+                    let geometry = match fp8_geometry(spec, columns, rows) {
                         Ok(v) => v,
                         Err(e) => return Err(backend(op, Phase::Execute, e)),
                     };
@@ -396,4 +397,18 @@ where
             }
         }
     }
+}
+
+/// The product over the FP8 matrix `spec` in the scale blocks it declares.
+fn fp8_geometry(
+    spec: &TensorSpec,
+    columns: u64,
+    rows: u64,
+) -> Result<BlockScaledFp8Geometry, BackendError> {
+    let small = [Fp8BlockEdge::Edge32.get(); 2];
+    let edge = match spec.quantization() {
+        Some(quantization) if quantization.block_size() == small => Fp8BlockEdge::Edge32,
+        _ => Fp8BlockEdge::Edge128,
+    };
+    BlockScaledFp8Geometry::with_block_edge(columns, rows, edge)
 }

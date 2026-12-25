@@ -354,7 +354,16 @@ pub fn write_checkpoint(directory: &Path, json: &serde_json::Value) -> Result<()
         Ok(config) => config,
         Err(error) => return Err(error.to_string()),
     };
-    let shards = tiny_shards(&config);
+    write_shards(directory, json, &config, &tiny_shards(&config))
+}
+
+/// Writes `shards` with their index, the config and the token classes.
+pub fn write_shards(
+    directory: &Path,
+    json: &serde_json::Value,
+    config: &DeepSeekV41Config,
+    shards: &[Vec<TensorSpec>],
+) -> Result<(), String> {
     let mut weight_map = serde_json::Map::new();
     let mut total_size = 0;
     for (index, specs) in shards.iter().enumerate() {

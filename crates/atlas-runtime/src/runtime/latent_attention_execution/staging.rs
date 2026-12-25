@@ -158,10 +158,15 @@ where
             }
         }
         retire!(QUANTIZED_SLOT, 1);
-        let q1 = step!(LatentWork::HeadNorm(q0), 3);
-        retire!(2);
+        let q1 = if c.plan.normalizes_query_heads() {
+            let normalized = step!(LatentWork::HeadNorm(q0), 3);
+            retire!(2);
+            normalized
+        } else {
+            q0
+        };
         let q2 = step!(LatentWork::QueryRotary(q1), 4);
-        retire!(3);
+        retire!(2, 3);
         let kva_input = if quantized {
             step!(LatentWork::Quantize(c.input, hidden), QUANTIZED_SLOT)
         } else {

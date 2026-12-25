@@ -1,9 +1,9 @@
 use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_checkpoint::CheckpointIndex;
 use atlas_core::{
-    AttentionPlan, CarriedCollapsePlan, DynamicBlockFp8Ue8m0Policy, ExecutionContext,
-    ExecutionTraceId, KvQuantizationSpan, ModelPlan, Operation, OperationKind, OutputRounding,
-    PreMixTiming, QuantizedInputPolicy, TokenId, TokenPosition,
+    CarriedCollapsePlan, DynamicBlockFp8Ue8m0Policy, ExecutionContext, ExecutionTraceId,
+    KvQuantizationSpan, ModelPlan, Operation, OperationKind, OutputRounding, PreMixTiming,
+    QuantizedInputPolicy, TokenId, TokenPosition,
 };
 use atlas_models::{ModelAdapter, deepseek_v41::DeepSeekV41Adapter};
 use atlas_runtime::{
@@ -60,19 +60,6 @@ fn edited(plan: &ModelPlan, edit: impl Fn(&Operation) -> Operation) -> ModelPlan
         plan.operations().iter().map(edit).collect(),
     ))
     .with_residual_streams(plan.residual_streams())
-}
-
-fn without_query_head_normalization(operation: &Operation) -> Operation {
-    match (operation.kind(), operation.attention()) {
-        (OperationKind::Attention { layer }, Some(AttentionPlan::LatentSink(latent))) => {
-            let Some(group) = operation.required_weight_groups().next() else {
-                panic!("attention without a weight group");
-            };
-            let plan = AttentionPlan::LatentSink(latent.without_query_head_normalization());
-            Operation::with_attention(*layer, group, plan)
-        }
-        _ => operation.clone(),
-    }
 }
 
 fn with_delayed_pre_mix(operation: &Operation) -> Operation {
@@ -140,10 +127,6 @@ fn a_plan_with_one_unexecutable_form_is_refused() {
     let original = tiny.plan(&tiny.index());
     ok(runtime(edited(&original, Operation::clone), tiny.index()).generate(request()));
 
-    let plain_queries = edited(&original, without_query_head_normalization);
-    let attention = indices(&plain_queries, |operation| operation.attention().is_some());
-    assert_operations_refused(&mut runtime(plain_queries, tiny.index()), &attention);
-
     let delayed = edited(&original, with_delayed_pre_mix);
     let streams = indices(&delayed, |operation| {
         operation.hyper_connection().is_some() || operation.carried_stream_collapse().is_some()
@@ -161,17 +144,19 @@ fn a_shared_attention_plan_is_inspectable_but_never_run() {
         generation_state_bytes(&plan, 16),
         Err(GenerationError::SharedCompressedRows { layer: 2 })
     ));
-    // All but the operations whose form an executed model already has.
+    // All but the operations whose form is executed.
     let refused = indices(&plan, |operation| {
         !matches!(
             operation.kind(),
             OperationKind::Embedding
+                | OperationKind::Attention { layer: 0 | 1 }
                 | OperationKind::Routing { .. }
+                | OperationKind::SparseExperts { .. }
                 | OperationKind::FinalNormalization
                 | OperationKind::LanguageModelHead
         )
     });
-    assert_eq!(refused.len(), 40 * 6 + 2 + 1);
+    assert_eq!(refused.len(), 40 * 5 - 2 + 2 + 1);
     assert_operations_refused(&mut runtime(plan, index), &refused);
 }
 
@@ -192,7 +177,7 @@ fn a_prompt_with_an_excluded_token_is_refused() {
 }
 
 #[test]
-fn a_policy_with_an_unexecuted_part_is_refused() {
+fn a_policy_that_does_not_fit_the_weights_is_refused() {
     let tiny = adapter_fixture::adapter_tiny_window_only(SEED);
     let executed = ok(DynamicBlockFp8Ue8m0Policy::new(
         128,
@@ -211,10 +196,16 @@ fn a_policy_with_an_unexecuted_part_is_refused() {
         open(plan, index).map(|_| ())
     };
     ok(with(executed));
+    ok(with(executed.with_kv_span(KvQuantizationSpan::WholeRow)));
+    // The checkpoint's weights are scaled in blocks of 128, and no FP8 product
+    // takes activation groups of another width.
     for policy in [
         blocks_of_32,
-        executed.with_kv_span(KvQuantizationSpan::WholeRow),
-        executed.with_quantized_output_down_input(),
+        ok(DynamicBlockFp8Ue8m0Policy::new(
+            64,
+            64,
+            OutputRounding::Bf16,
+        )),
     ] {
         assert!(matches!(
             with(policy),

@@ -1,6 +1,7 @@
 #include "atlas_hip_bf16.h"
 #include "atlas_hip_block_dot.h"
 #include "atlas_hip_bridge.h"
+#include "atlas_hip_fp4.h"
 #include "atlas_hip_helpers.h"
 #include "atlas_hip_launch.h"
 #include <hip/hip_runtime.h>
@@ -15,38 +16,8 @@
 namespace {
 constexpr uint32_t kMaxRow = 1024u;
 constexpr uint32_t kFp4Block = 32u;
-constexpr float kFp4Max = 6.0f;
-// 1 / 6 rounded to f32, the constant `fp4_round_scale` multiplies by.
-constexpr float kFp4MaxInv = 1.0f / 6.0f;
-constexpr float kE2m1[8] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
 
 __device__ float bf(uint32_t qat, float x) { return qat != 0u ? atlas_bf16_round(x) : x; }
-
-// The power of two at or above `amax / 6`, built from the exponent bits.
-__device__ float fp4_round_scale(float amax) {
-    const uint32_t bits = __float_as_uint(__fmul_rn(amax, kFp4MaxInv));
-    const int32_t exponent = static_cast<int32_t>((bits >> 23u) & 0xFFu);
-    const int32_t log2_ceil = exponent - 127 + ((bits & 0x007FFFFFu) != 0u ? 1 : 0);
-    return __uint_as_float(static_cast<uint32_t>(log2_ceil + 127) << 23u);
-}
-
-// Nearest E2M1 value, ties to the even code, sign kept.
-__device__ float round_to_e2m1(float value) {
-    const float magnitude = fminf(fabsf(value), kFp4Max);
-    uint32_t code = 7u;
-    for (uint32_t k = 0u; k < 7u; ++k) {
-        const float midpoint = __fmul_rn(__fadd_rn(kE2m1[k], kE2m1[k + 1u]), 0.5f);
-        if (magnitude < midpoint) {
-            code = k;
-            break;
-        }
-        if (magnitude == midpoint) {
-            code = (k % 2u == 0u) ? k : k + 1u;
-            break;
-        }
-    }
-    return copysignf(kE2m1[code], value);
-}
 
 // One workgroup per row, one thread per element. Each butterfly stage reads the
 // partner into a register, synchronizes, then writes, which is the sequential
@@ -76,11 +47,7 @@ __global__ void hadamard_fp4(float* x, uint32_t row_len, float scale, uint32_t q
     const uint32_t first = i - i % kFp4Block;
     float amax = 0.0f;
     for (uint32_t k = 0u; k < kFp4Block; ++k) amax = fmaxf(amax, fabsf(row[first + k]));
-    const float block_scale = fp4_round_scale(fmaxf(amax, __fmul_rn(kFp4Max, 1.17549435e-38f)));
-    float clamped = __fdiv_rn(rotated, block_scale);
-    if (clamped < -kFp4Max) clamped = -kFp4Max;
-    if (clamped > kFp4Max) clamped = kFp4Max;
-    source[i] = atlas_bf16_round(__fmul_rn(round_to_e2m1(clamped), block_scale));
+    source[i] = atlas_fp4_fake_quantise(rotated, atlas_fp4_round_scale(amax));
 }
 
 constexpr uint32_t kScoreThreads = 64u;

@@ -7,7 +7,8 @@
 //!  0 qa  = FP8(x, query_down)             [q_rank]
 //!  1 qr  = RMS(qa, query_norm)            [q_rank]       retire qa
 //!  2 q0  = FP8(qr, query_up)              [heads * head] retire qr
-//!  3 q1  = weightless per-head RMS(q0)    [heads * head] retire q0
+//!  3 q1  = weightless per-head RMS(q0)    [heads * head] retire q0 (only if the
+//!                                          plan normalizes the query heads)
 //!  4 q2  = tail rotary(q1)                [heads * head] retire q1
 //!  5 kva = FP8(x, key_value)              [head]
 //!  6 kv0 = RMS(kva, key_value_norm)       [head]         retire kva
@@ -114,6 +115,7 @@ struct CheckedLatentAttention {
     attention: SinkAttentionGeometry,
     qat: Option<QatMode>,
     kv_fake: Option<KvFakeQuantizationGeometry>,
+    output_fake: Option<KvFakeQuantizationGeometry>,
     compressor: Option<CheckedCompressor>,
     indexer: Option<CheckedIndexer>,
 }

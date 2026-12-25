@@ -155,7 +155,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                    out_features: u64,
                    calls: u64|
          -> Result<Projection, RuntimeError> {
-            let call = match BlockScaledFp8Geometry::new(in_features, out_features / calls) {
+            let call = match BlockScaledFp8Geometry::with_block_edge(
+                in_features,
+                out_features / calls,
+                plan.block_edge(),
+            ) {
                 Ok(v) => v,
                 Err(e) => return Err(geometry_error(e)),
             };
@@ -171,9 +175,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let query = plan.query_width();
         let groups_count = plan.output_groups();
         // Grouped output-down rows align with scale rows only when the rank is
-        // a whole number of 128-wide blocks. The plan guarantees it; the runtime
+        // a whole number of scale blocks. The plan guarantees it; the runtime
         // refuses to rely on that silently.
-        if !plan.output_rank().is_multiple_of(128) {
+        if !(plan.output_rank()).is_multiple_of(u64::from(plan.block_edge().get())) {
             return Err(contract(operation));
         }
         let query_down = match fp8(
@@ -443,16 +447,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 Ok(v) => v,
                 Err(e) => return Err(geometry_error(e)),
             };
-        // The reference fake-quantizes the non-RoPE features of the key/value row.
-        let kv_fake = match qat {
-            Some(mode) => match KvFakeQuantizationGeometry::new(
-                plan.head_dimension() - plan.rotary_dimensions(),
-                mode.kv_block,
-            ) {
-                Ok(v) => Some(v),
-                Err(e) => return Err(geometry_error(e)),
-            },
-            None => None,
+        let [kv_fake, output_fake] = match QatMode::fake_quantizations(qat, plan) {
+            Ok(v) => v,
+            Err(e) => return Err(geometry_error(e)),
         };
         match row_span(
             &self.activation_store,
@@ -483,6 +480,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             attention,
             qat,
             kv_fake,
+            output_fake,
             compressor,
             indexer,
         })

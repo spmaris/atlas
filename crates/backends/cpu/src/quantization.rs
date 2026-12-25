@@ -1,3 +1,5 @@
+use atlas_backend::{FakeQuantizationFormat, Fp4Scale, KvFakeQuantizationGeometry};
+
 const FP8_MAX: f32 = 448.0;
 /// `1 / 448` as the f32 constant the quantization kernel multiplies by.
 const FP8_MAX_INV: f32 = 1.0 / FP8_MAX;
@@ -5,6 +7,11 @@ const FP8_MAX_INV: f32 = 1.0 / FP8_MAX;
 const AMAX_FLOOR: f32 = 1e-4;
 /// Smallest normal E4M3 magnitude, `2^-6`.
 const E4M3_MIN_NORMAL: f32 = 1.0 / 64.0;
+
+const FP4_MAX: f32 = 6.0;
+/// Smallest positive E4M3 value, `2^-9`: the floor of an E4M3 scale.
+const E4M3_MIN_POSITIVE: f32 = 1.0 / 512.0;
+const E2M1: [f32; 8] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
 
 /// Round-to-nearest-even F32 to BF16 and back to F32. NaN stays a quiet NaN
 /// (payload high bits kept), overflow rounds to infinity, signed zero and
@@ -95,7 +102,24 @@ pub(crate) fn reference_activation_quantization(x: &[f32], block: usize) -> Vec<
     values
 }
 
-pub(crate) fn reference_fake_quantization(x: &[f32], block: usize) -> Vec<f32> {
+pub(crate) fn reference_fake_quantization(g: KvFakeQuantizationGeometry, x: &[f32]) -> Vec<f32> {
+    let block = g.block() as usize;
+    let scale_format = match g.format() {
+        FakeQuantizationFormat::Fp8 => return fake_quantize_fp8(x, block),
+        FakeQuantizationFormat::Fp4(scale) => scale,
+    };
+    let mut out = x.to_vec();
+    for chunk in out.chunks_mut(block) {
+        let scale = match scale_format {
+            Fp4Scale::PowerOfTwo => fp4_round_scale(chunk),
+            Fp4Scale::E4m3 => fp4_e4m3_scale(chunk),
+        };
+        fake_quantize_fp4_block(chunk, scale);
+    }
+    out
+}
+
+fn fake_quantize_fp8(x: &[f32], block: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(x.len());
     for chunk in x.chunks(block) {
         let scale = block_scale(chunk);
@@ -106,4 +130,50 @@ pub(crate) fn reference_fake_quantization(x: &[f32], block: usize) -> Vec<f32> {
         );
     }
     out
+}
+
+fn largest_magnitude(block: &[f32]) -> f32 {
+    block.iter().fold(0.0_f32, |acc, v| acc.max(v.abs()))
+}
+
+/// The smallest power of two not below a sixth of the block's largest
+/// magnitude, built from the exponent bits.
+pub(crate) fn fp4_round_scale(block: &[f32]) -> f32 {
+    let amax = largest_magnitude(block).max(FP4_MAX * f32::MIN_POSITIVE);
+    let bits = (amax * (1.0_f32 / FP4_MAX)).to_bits();
+    let exponent = ((bits >> 23) & 0xFF) as i32;
+    let mantissa = bits & 0x007F_FFFF;
+    let log2_ceil = exponent - 127 + i32::from(mantissa != 0);
+    f32::from_bits(((log2_ceil + 127) as u32) << 23)
+}
+
+/// A sixth of the block's largest magnitude, rounded to the nearest E4M3 value.
+fn fp4_e4m3_scale(block: &[f32]) -> f32 {
+    let amax = largest_magnitude(block).max(FP4_MAX * E4M3_MIN_POSITIVE);
+    e4m3_decode(e4m3_encode(amax / FP4_MAX))
+}
+
+/// Rounds one block to E2M1 in units of `scale` and back, to BF16.
+pub(crate) fn fake_quantize_fp4_block(block: &mut [f32], scale: f32) {
+    for element in block {
+        let clamped = (*element / scale).clamp(-FP4_MAX, FP4_MAX);
+        *element = bf16_round(round_to_e2m1(clamped) * scale);
+    }
+}
+
+fn round_to_e2m1(value: f32) -> f32 {
+    let magnitude = value.abs().min(FP4_MAX);
+    let mut code = 7_usize;
+    for k in 0..7_usize {
+        let midpoint = (E2M1[k] + E2M1[k + 1]) * 0.5;
+        if magnitude < midpoint {
+            code = k;
+            break;
+        }
+        if magnitude == midpoint {
+            code = if k % 2 == 0 { k } else { k + 1 };
+            break;
+        }
+    }
+    E2M1[code].copysign(value)
 }

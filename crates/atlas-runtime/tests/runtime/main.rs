@@ -5,6 +5,8 @@ mod deepseek_adapter_forward;
 mod deepseek_gguf;
 mod deepseek_gguf_cases;
 mod deepseek_reuse;
+mod deepseek_v41;
+mod deepseek_v41_cases;
 mod embedding_source;
 mod execution_context;
 mod forward_hyper_connection;

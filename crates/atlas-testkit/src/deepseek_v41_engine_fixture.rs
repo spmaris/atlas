@@ -1,0 +1,181 @@
+//! Tiny DeepSeek-V4.1 checkpoints that the engine opens through its adapter and
+//! the reference opens directly. None has Engram layers.
+
+use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
+use atlas_core::{ModelPlan, QuantizedInputPolicy};
+use atlas_models::{
+    ModelAdapter,
+    deepseek_v41::{DeepSeekV41Adapter, DeepSeekV41Config as AdapterConfig},
+};
+use atlas_oracle::config::NumericsMode;
+use atlas_oracle::deepseek_v41::{DeepSeekV41Config, DeepSeekV41Model};
+use atlas_oracle::formats::f32_to_bf16_bits;
+use atlas_oracle::safetensors::INDEX_FILE;
+use serde_json::{Value, json};
+
+use crate::deepseek_v41_fixture::official_config;
+use crate::deepseek_v41_tiny_fixture::{
+    tiny_config_json, tiny_shards, tiny_token_classes, write_shards,
+};
+use crate::ok;
+
+/// The tiny model without its Engram layers. Its 160 values per stream make the
+/// engine sum in more than one partial, so results differ from the reference in
+/// the last bits.
+pub fn wide_config() -> Value {
+    let mut config = tiny_config_json();
+    config["engram_layer_ids"] = json!([]);
+    config["engram_num_embeddings"] = json!([]);
+    config
+}
+
+/// The same layers in sizes for which the engine's 128-wide partial sums and
+/// the reference's straight sums add the same numbers in the same order: all
+/// four streams together have 128 values, an output group has 32.
+pub fn exact_config() -> Value {
+    let mut config = wide_config();
+    for (field, value) in [
+        ("dim", 32),
+        ("moe_inter_dim", 64),
+        ("n_heads", 2),
+        ("head_dim", 32),
+        ("rope_head_dim", 16),
+        ("index_head_dim", 32),
+    ] {
+        config[field] = value.into();
+    }
+    config
+}
+
+/// The released `config.json` form of a reference config.
+fn released_config(config: &Value) -> Value {
+    let mut released = official_config();
+    released["image_token_id"] = json!(config["vocab_size"].as_u64().map(|size| size - 1));
+    released["pad_token_id"] = config["engram_pad_id"].clone();
+    let text = &mut released["text_config"];
+    for (field, source) in [
+        ("vocab_size", "vocab_size"),
+        ("hidden_size", "dim"),
+        ("moe_intermediate_size", "moe_inter_dim"),
+        ("num_hidden_layers", "n_layers"),
+        ("num_nextn_predict_layers", "n_mtp_layers"),
+        ("num_attention_heads", "n_heads"),
+        ("head_dim", "head_dim"),
+        ("qk_rope_head_dim", "rope_head_dim"),
+        ("q_lora_rank", "q_lora_rank"),
+        ("o_lora_rank", "o_lora_rank"),
+        ("o_groups", "o_groups"),
+        ("swiglu_limit", "swiglu_limit"),
+        ("rms_norm_eps", "norm_eps"),
+        ("n_routed_experts", "n_routed_experts"),
+        ("num_experts_per_tok", "n_activated_experts"),
+        ("routed_scaling_factor", "route_scale"),
+        ("sliding_window", "window_size"),
+        ("compress_ratios", "compress_ratios"),
+        ("kv_source_layer_ids", "kv_source_layers"),
+        ("index_source_layer_ids", "index_source_layers"),
+        ("index_n_heads", "index_n_heads"),
+        ("index_head_dim", "index_head_dim"),
+        ("index_topk", "index_topk"),
+        ("candidate_source_layer_id", "candidate_source_layer"),
+        ("candidate_topk_blocks", "candidate_topk_blocks"),
+        ("candidate_block_size", "candidate_block_size"),
+        ("hc_mult", "hc_mult"),
+        ("hc_sinkhorn_iters", "hc_sinkhorn_iters"),
+        ("hc_eps", "hc_eps"),
+        ("engram_layer_ids", "engram_layer_ids"),
+        ("engram_num_embeddings", "engram_num_embeddings"),
+        ("engram_vocab_size", "engram_vocab_size"),
+        ("engram_n_heads", "engram_n_heads"),
+        ("engram_head_dim", "engram_head_dim"),
+        ("engram_pad_token_id", "engram_pad_id"),
+        (
+            "engram_compressed_vocab_size",
+            "engram_compressed_vocab_size",
+        ),
+    ] {
+        text[field] = config[source].clone();
+    }
+    released
+}
+
+pub struct EngineTiny {
+    directory: tempfile::TempDir,
+    config: Value,
+}
+
+impl EngineTiny {
+    pub fn new(config: Value) -> Self {
+        Self::write(config, None)
+    }
+
+    /// A checkpoint whose token `n` embeds as `rows[n]`, with every layer as in
+    /// `config`: feeding token `n` hands an operation exactly that input. The
+    /// rows must hold BF16 values.
+    pub fn with_embeddings(mut config: Value, rows: &[Vec<f32>]) -> Self {
+        config["vocab_size"] = rows.len().into();
+        let bytes = rows
+            .iter()
+            .flatten()
+            .flat_map(|value| {
+                let bits = f32_to_bf16_bits(*value);
+                assert_eq!(
+                    f32::from_bits(u32::from(bits) << 16).to_bits(),
+                    value.to_bits()
+                );
+                bits.to_le_bytes()
+            })
+            .collect();
+        Self::write(config, Some(bytes))
+    }
+
+    fn write(config: Value, embedding: Option<Vec<u8>>) -> Self {
+        let directory = ok(tempfile::tempdir());
+        let parsed = ok(DeepSeekV41Config::from_json(&config));
+        let mut shards = tiny_shards(&parsed);
+        if let Some(bytes) = embedding {
+            for spec in shards.iter_mut().flatten() {
+                if spec.name == "embed.weight" {
+                    assert_eq!(spec.bytes.len(), bytes.len());
+                    spec.bytes.clone_from(&bytes);
+                }
+            }
+        }
+        ok(write_shards(directory.path(), &config, &parsed, &shards));
+        Self { directory, config }
+    }
+
+    pub fn index(&self) -> CheckpointIndex {
+        ok(CheckpointIndex::open(CheckpointSource::Manifest(
+            self.directory.path().join(INDEX_FILE),
+        )))
+    }
+
+    fn adapter_config(&self) -> AdapterConfig {
+        ok(serde_json::from_value(released_config(&self.config)))
+    }
+
+    /// The adapter's plan, with the reference's activation numerics for
+    /// `UpstreamQat`.
+    pub fn plan(&self, mode: NumericsMode) -> ModelPlan {
+        let config = self.adapter_config();
+        let plan = ok(DeepSeekV41Adapter.build_plan(&config, &self.index()));
+        match mode {
+            NumericsMode::F32 => plan,
+            NumericsMode::UpstreamQat => plan.with_quantized_input_policy(
+                QuantizedInputPolicy::DynamicBlockFp8Ue8m0(ok(config.quantized_input_policy())),
+            ),
+        }
+    }
+
+    pub fn oracle(&self, mode: NumericsMode) -> DeepSeekV41Model {
+        let config = ok(DeepSeekV41Config::from_json(&self.config));
+        let classes = tiny_token_classes(config.vocab_size);
+        ok(DeepSeekV41Model::load(
+            self.directory.path(),
+            config,
+            &classes,
+            mode,
+        ))
+    }
+}

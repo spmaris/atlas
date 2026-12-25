@@ -1050,6 +1050,7 @@ unsafe extern "C" {
         weight_offset: u64,
         scales: *const c_void,
         scale_offset: u64,
+        block_edge: u64,
         columns: u64,
         rows: u64,
         output: *mut c_void,
@@ -1064,6 +1065,7 @@ unsafe extern "C" {
         weight_offset: u64,
         scales: *const c_void,
         scale_offset: u64,
+        block_edge: u64,
         columns: u64,
         rows: u64,
         output: *mut c_void,
@@ -1097,6 +1099,13 @@ unsafe extern "C" {
         offset: u64,
         elements: u64,
         block: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_fp4_fake_quant_v1(
+        span: *mut c_void,
+        offset: u64,
+        elements: u64,
+        block: u64,
+        scale_kind: u32,
     ) -> i32;
     pub(crate) fn atlas_hip_bf16_round_v1(span: *mut c_void, offset: u64, elements: u64) -> i32;
     pub(crate) fn atlas_hip_packed_f4_v1(

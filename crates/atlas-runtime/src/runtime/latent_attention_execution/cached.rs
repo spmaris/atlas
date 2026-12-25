@@ -61,8 +61,13 @@ where
                 }
             }
         }
-        // `kv[..., :-rope_dim]` is fake-quantized after the rotation and its rounding.
-        if let (LatentWork::KeyValueRotary(_), Some(geometry)) = (work, c.kv_fake) {
+        // Both rows are fake-quantized after their rotation and its rounding.
+        let fake = match work {
+            LatentWork::KeyValueRotary(_) => c.kv_fake,
+            LatentWork::OutputRotary(_) => c.output_fake,
+            _ => None,
+        };
+        if let Some(geometry) = fake {
             let span = match DeviceAllocationViewMut::new(output, offset, geometry.bytes()) {
                 Ok(v) => v,
                 Err(e) => return Err(execution_error(e)),
