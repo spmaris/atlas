@@ -80,6 +80,13 @@ pub enum OperationInput {
         left: ActivationId,
         right: ActivationId,
     },
+    /// The streams with the coefficients of the previous sublayer, whose `pre`
+    /// entries mix them: a delayed stream mix or a carried collapse.
+    StreamsWithCarriedMix {
+        execution: ExecutionContext,
+        streams: ActivationId,
+        coefficients: ActivationId,
+    },
     StreamCombine {
         execution: ExecutionContext,
         streams: ActivationId,
@@ -103,6 +110,7 @@ impl OperationInput {
             | Self::ActivationWithKvCache { execution, .. }
             | Self::ActivationWithKvCaches { execution, .. }
             | Self::Residual { execution, .. }
+            | Self::StreamsWithCarriedMix { execution, .. }
             | Self::StreamCombine { execution, .. } => execution,
         }
     }
@@ -225,7 +233,7 @@ impl Scheduler {
             (OperationKind::FinalNormalization, OperationInput::Activation { .. }) => {}
             (
                 OperationKind::StreamMix { .. } | OperationKind::StreamCollapse,
-                OperationInput::Activation { .. },
+                OperationInput::Activation { .. } | OperationInput::StreamsWithCarriedMix { .. },
             ) => {}
             (OperationKind::StreamCombine { .. }, OperationInput::StreamCombine { .. }) => {}
             (kind, provided) => {

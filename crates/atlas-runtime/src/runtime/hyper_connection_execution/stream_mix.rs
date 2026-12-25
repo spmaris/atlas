@@ -28,12 +28,9 @@ where
             (Some(plan), [group], false) => (plan, *group),
             _ => return Err(contract()),
         };
-        let (execution, streams_id) = match input {
-            OperationInput::Activation {
-                execution,
-                activation,
-            } => (execution, activation),
-            _ => return Err(contract()),
+        let (execution, streams_id, pre_mix) = match self.pre_mix_of(operation, plan, input) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
         };
         let kind = match self.plan.operations().get(operation) {
             Some(op) => op.kind().clone(),
@@ -79,6 +76,7 @@ where
             }
         };
         for result in [
+            self.check_carried_mix(operation, pre_mix, geometry),
             stream_rows_view(&self.activation_store, operation, streams_id, rows, hidden)
                 .map(|_| ()),
             stream_weight_view(
@@ -176,11 +174,11 @@ where
             Err(error) => return Err(error),
         }
 
-        let y = match self.publish_hyper_connection_mix(
+        let y = match self.publish_mixed_row(
             operation,
             execution,
             streams_id,
-            coefficients,
+            (pre_mix, coefficients),
             geometry,
             exec_ns,
             sync_ns,
@@ -232,7 +230,7 @@ where
         }
     }
 
-    fn roll_back_stream_mix(
+    pub(super) fn roll_back_stream_mix(
         &mut self,
         committed: &[ActivationId],
         primary: RuntimeError,
@@ -291,7 +289,7 @@ where
     }
 
     #[allow(clippy::too_many_arguments, reason = "explicit operation context")]
-    fn publish_hyper_connection_mix(
+    pub(super) fn publish_hyper_connection_mix(
         &mut self,
         operation: usize,
         execution: ExecutionContext,

@@ -17,7 +17,9 @@ impl Fp8BlockEdge {
         }
     }
 
-    const fn from_block(block: [u32; 2]) -> Option<Self> {
+    /// The edge of a square block size; `None` for any other block.
+    #[must_use]
+    pub const fn from_block(block: [u32; 2]) -> Option<Self> {
         match block {
             [32, 32] => Some(Self::Edge32),
             [128, 128] => Some(Self::Edge128),

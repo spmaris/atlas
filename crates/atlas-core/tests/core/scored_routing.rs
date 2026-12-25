@@ -717,3 +717,30 @@ fn hashed_rows_validate_without_any_router_scores() {
         })
     );
 }
+
+#[test]
+fn a_sum_epsilon_makes_vanishing_scores_weigh_nothing_instead_of_failing() {
+    let epsilon = ok(SumEpsilon::new(1e-20));
+    let with = |normalization| scored(3, 2, RoutingScore::SqrtSoftplus, false, normalization, 1.5);
+    let plain = with(RoutingWeightNormalization::Sum);
+    let guarded = with(RoutingWeightNormalization::SumWithEpsilon(epsilon));
+    // softplus underflows to zero below about -104.
+    let vanishing = [-200.0, -300.0, -400.0];
+    assert_eq!(
+        RoutingDecision::from_scored(&plain, &vanishing, None),
+        Err(RoutingError::NonFiniteWeight { rank: 0 })
+    );
+    let decision = ok(RoutingDecision::from_scored(&guarded, &vanishing, None));
+    let zero = Some(0.0_f32.to_bits());
+    assert!(selections(&decision).iter().all(|e| weight_bits(e) == zero));
+    ok(decision.validate_scored(guarded.candidates(), &guarded));
+    // Ordinary scores do not notice it.
+    let logits = [0.5, -1.0, 2.0];
+    assert_eq!(
+        ok(RoutingDecision::from_scored(&plain, &logits, None)),
+        ok(RoutingDecision::from_scored(&guarded, &logits, None))
+    );
+    for value in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(SumEpsilon::new(value), Err(RoutingError::SumEpsilon));
+    }
+}

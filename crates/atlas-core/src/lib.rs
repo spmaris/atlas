@@ -70,7 +70,7 @@ pub use routing::{
     RoutingPlan,
 };
 pub use scored_routing::{
-    HashedRoutingPlan, RoutingScore, RoutingWeightNormalization, ScoredRoutingPlan,
+    HashedRoutingPlan, RoutingScore, RoutingWeightNormalization, ScoredRoutingPlan, SumEpsilon,
 };
 pub use tensor::{
     LogicalElementKind, PackedElementOrder, PackedTensorLayout, QuantizationMetadata, TensorSpec,

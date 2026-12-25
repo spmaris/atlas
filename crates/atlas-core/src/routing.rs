@@ -20,6 +20,8 @@ pub enum RoutingError {
     PlanContract,
     #[error("routing weight scale must be finite and positive")]
     Scale,
+    #[error("routing weight sum epsilon must be finite and positive")]
+    SumEpsilon,
     #[error("router weight group member with role {role:?} is missing, repeated or unexpected")]
     RouterTensorRole { role: TensorRole },
     #[error("router tensor with role {role:?} has the wrong shape or carries quantization")]

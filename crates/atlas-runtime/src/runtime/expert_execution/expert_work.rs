@@ -260,9 +260,9 @@ where
                         Ok(v) => v,
                         Err(e) => return Err(e),
                     };
-                    let geometry = match fp8_geometry(spec, columns, rows) {
+                    let geometry = match fp8_geometry(op, spec, columns, rows) {
                         Ok(v) => v,
-                        Err(e) => return Err(backend(op, Phase::Execute, e)),
+                        Err(e) => return Err(e),
                     };
                     match activation_scales {
                         Some(a) => self
@@ -401,14 +401,20 @@ where
 
 /// The product over the FP8 matrix `spec` in the scale blocks it declares.
 fn fp8_geometry(
+    op: usize,
     spec: &TensorSpec,
     columns: u64,
     rows: u64,
-) -> Result<BlockScaledFp8Geometry, BackendError> {
-    let small = [Fp8BlockEdge::Edge32.get(); 2];
-    let edge = match spec.quantization() {
-        Some(quantization) if quantization.block_size() == small => Fp8BlockEdge::Edge32,
-        _ => Fp8BlockEdge::Edge128,
+) -> Result<BlockScaledFp8Geometry, RuntimeError> {
+    let block = spec
+        .quantization()
+        .map(|quantization| quantization.block_size());
+    let edge = match block.and_then(Fp8BlockEdge::from_block) {
+        Some(value) => value,
+        None => return Err(contract(op)),
     };
-    BlockScaledFp8Geometry::with_block_edge(columns, rows, edge)
+    match BlockScaledFp8Geometry::with_block_edge(columns, rows, edge) {
+        Ok(value) => Ok(value),
+        Err(e) => Err(backend(op, Phase::Execute, e)),
+    }
 }

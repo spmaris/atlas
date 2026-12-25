@@ -10,7 +10,8 @@ extern "C" {
 int32_t atlas_hip_expert_pointwise_v1(uint32_t kind,const void* input,uint64_t input_offset,const void* right,uint64_t right_offset,uint64_t features,float scalar,void* output,uint64_t output_offset);
 int32_t atlas_hip_expert_gated_product_v1(const void* gate,uint64_t gate_offset,const void* up,uint64_t up_offset,uint64_t features,float limit,uint32_t has_scale,float scale,void* output,uint64_t output_offset);
 int32_t atlas_hip_packed_f4_v1(const void* input,uint64_t input_offset,const void* weights,uint64_t weight_offset,const void* scales,uint64_t scale_offset,uint64_t columns,uint64_t rows,void* output,uint64_t output_offset);
-/* FP8 E4M3 weights [rows, columns] with UE8M0 128x128 block scales; F32 in/out. Checked by safe Rust. */
+/* FP8 E4M3 weights [rows, columns] with one UE8M0 scale per square block of `block_edge` (32 or 128); F32 in/out.
+ * Checked by safe Rust. */
 int32_t atlas_hip_block_scaled_fp8_linear_v1(const void* input,uint64_t input_offset,const void* weights,uint64_t weight_offset,const void* scales,uint64_t scale_offset,uint64_t block_edge,uint64_t columns,uint64_t rows,void* output,uint64_t output_offset);
 
 /* QAT activation numerics. F32 spans checked by safe Rust and re-checked here.
@@ -22,7 +23,7 @@ int32_t atlas_hip_kv_fake_quant_v1(void* span,uint64_t offset,uint64_t elements,
 int32_t atlas_hip_fp4_fake_quant_v1(void* span,uint64_t offset,uint64_t elements,uint64_t block,uint32_t scale_kind);
 int32_t atlas_hip_bf16_round_v1(void* span,uint64_t offset,uint64_t elements);
 /* The same FP8 and FP4 products over a quantized activation: `activation_scales` holds one F32 scale
- * per 128-column K block (FP8) or per `activation_block` columns (FP4). */
+ * per `block_edge` columns (FP8) or per `activation_block` columns (FP4). */
 int32_t atlas_hip_block_scaled_fp8_linear_scaled_v1(const void* input,uint64_t input_offset,const void* activation_scales,uint64_t activation_scale_offset,const void* weights,uint64_t weight_offset,const void* scales,uint64_t scale_offset,uint64_t block_edge,uint64_t columns,uint64_t rows,void* output,uint64_t output_offset);
 int32_t atlas_hip_packed_f4_scaled_v1(const void* input,uint64_t input_offset,const void* activation_scales,uint64_t activation_scale_offset,uint64_t activation_block,const void* weights,uint64_t weight_offset,const void* scales,uint64_t scale_offset,uint64_t columns,uint64_t rows,void* output,uint64_t output_offset);
 

@@ -11,11 +11,11 @@ use atlas_core::{
     StoredDType, TokenId, TokenPosition, WeightGroup, WeightGroupKind,
 };
 use atlas_oracle::config::NumericsMode;
-use atlas_oracle::deepseek_v41::PositionTrace;
+use atlas_oracle::deepseek_v41::{DeepSeekV41Model, PositionTrace};
 use atlas_runtime::{
-    ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, KvCacheGeometry, KvCacheRole,
-    KvCacheStoreCapacity, OperationInput, Runtime, RuntimeDeviceCapacity, SchedulerAction,
-    SchedulerActionOutcome, TokenExecution,
+    ActivationStoreCapacity, DeviceStoreCapacity, GenerationRequest, HostStoreCapacity,
+    KvCacheGeometry, KvCacheRole, KvCacheStoreCapacity, OperationInput, Runtime,
+    RuntimeDeviceCapacity, SchedulerAction, SchedulerActionOutcome, TokenExecution, logits_digest,
 };
 use atlas_testkit::{
     deepseek_v41_engine_fixture::EngineTiny, deepseek_v41_tiny_fixture::TINY_TOKENS,
@@ -412,4 +412,110 @@ pub fn every_policy_part_shows<B: ModelBackend>(config: &Value, device: &Device<
     ] {
         assert!(mismatches(broken) > 0, "{name} changes nothing");
     }
+}
+
+/// The logits step at one position: the engine's choice against the
+/// reference's full row, for the same tokens before it.
+pub struct Step {
+    pub position: usize,
+    pub token: u64,
+    pub logit: f32,
+    pub digest: Option<u64>,
+    pub reference: Vec<f32>,
+}
+
+impl Step {
+    fn best(&self) -> usize {
+        let mut best = 0;
+        for (index, logit) in self.reference.iter().enumerate() {
+            if *logit > self.reference[best] {
+                best = index;
+            }
+        }
+        best
+    }
+
+    pub fn is_exact(&self) -> bool {
+        self.token == self.best() as u64
+            && self.logit.to_bits() == self.reference[self.best()].to_bits()
+            && self.digest == Some(logits_digest(&self.reference))
+    }
+}
+
+/// Generates `count` tokens after the first `prompt` of `TINY_TOKENS`, then has
+/// the reference evaluate the same tokens one by one after the prompt.
+pub fn generated<B: ModelBackend>(
+    runtime: &mut Runtime<B>,
+    reference: &DeepSeekV41Model,
+    prompt: usize,
+    count: usize,
+) -> Vec<Step> {
+    let tokens = TINY_TOKENS[..prompt]
+        .iter()
+        .map(|token| TokenId::new(u64::from(*token)))
+        .collect();
+    let request = GenerationRequest::from_prompt(ExecutionTraceId::new(42), tokens, count as u64);
+    let outcome = ok(runtime.generate(request.with_logits_digests(true)));
+    assert_eq!(runtime.activation_store().resident_bytes(), 0);
+    let mut state = reference.new_state();
+    let mut positions = ok(reference.forward(&mut state, &TINY_TOKENS[..prompt]));
+    for token in &outcome.tokens()[..count - 1] {
+        positions.extend(ok(reference.forward(&mut state, &[token.value() as u32])));
+    }
+    outcome
+        .steps()
+        .iter()
+        .zip(positions.split_off(prompt - 1))
+        .map(|(step, trace)| Step {
+            position: step.position().value() as usize,
+            token: step.selected_token().value(),
+            logit: step.selected_logit(),
+            digest: step.logits_digest(),
+            reference: trace.logits,
+        })
+        .collect()
+}
+
+pub fn assert_exact_steps(steps: &[Step]) {
+    for step in steps {
+        assert!(step.is_exact(), "position {}", step.position);
+    }
+    let tokens: std::collections::BTreeSet<u64> = steps.iter().map(|step| step.token).collect();
+    assert!(tokens.len() > 1, "every position selects {tokens:?}");
+}
+
+/// Bounds the error of the chosen logit by a share of the largest one.
+pub fn assert_near_steps(name: &str, steps: &[Step], limit: f32) {
+    let exact = steps.iter().filter(|step| step.is_exact()).count();
+    let mut worst = 0.0_f32;
+    for step in steps {
+        let scale = (step.reference.iter()).fold(0.0_f32, |top, logit| top.max(logit.abs()));
+        let error = (step.logit - step.reference[step.token as usize]).abs() / scale;
+        assert_eq!(step.token, step.best() as u64, "position {}", step.position);
+        worst = worst.max(error);
+    }
+    println!(
+        "{name}: {exact} of {} steps exact, worst logit error {worst:.2e}",
+        steps.len()
+    );
+    assert!(worst <= limit, "{name}: {worst:e}");
+}
+
+/// Runs the first `layers` layers with a short, a window-long and a longer
+/// prompt.
+pub fn runs<B: ModelBackend>(
+    config: &Value,
+    layers: u32,
+    mode: NumericsMode,
+    device: &Device<B>,
+) -> Vec<Step> {
+    let tiny = EngineTiny::new(config.clone());
+    [1, 8, 30]
+        .into_iter()
+        .flat_map(|prompt| {
+            let (plan, reference) = tiny.first_layers(layers, mode);
+            let mut runtime = runtime(&tiny, plan, (device.open)());
+            generated(&mut runtime, &reference, prompt, 12)
+        })
+        .collect()
 }

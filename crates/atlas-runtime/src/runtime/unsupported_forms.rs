@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use atlas_backend::DeviceMemoryBackend;
-use atlas_core::{AttentionCompression, AttentionPlan, ModelPlan, Operation, PreMixTiming};
+use atlas_core::{AttentionCompression, AttentionPlan, ModelPlan, Operation};
 
 use super::Runtime;
 use crate::RuntimeError;
@@ -27,12 +27,7 @@ fn has_unsupported_form(operation: &Operation) -> bool {
         }
         _ => false,
     };
-    attention
-        || operation
-            .hyper_connection()
-            .is_some_and(|streams| streams.pre_mix_timing() == PreMixTiming::PreviousSublayer)
-        || operation.carried_stream_collapse().is_some()
-        || operation.engram().is_some()
+    attention || operation.engram().is_some()
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {

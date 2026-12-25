@@ -18,6 +18,28 @@ pub enum RoutingScore {
 pub enum RoutingWeightNormalization {
     Sum,
     None,
+    /// The sum plus an epsilon, which only shows if every selected score is
+    /// (almost) zero: the weights are then zero instead of undefined.
+    SumWithEpsilon(SumEpsilon),
+}
+
+/// A finite positive addend of a sum of routing scores, kept as bits so plans
+/// stay `Eq`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SumEpsilon(u32);
+
+impl SumEpsilon {
+    pub fn new(value: f32) -> Result<Self, RoutingError> {
+        if !value.is_finite() || value <= 0. {
+            return Err(RoutingError::SumEpsilon);
+        }
+        Ok(Self(value.to_bits()))
+    }
+
+    #[must_use]
+    pub const fn get(self) -> f32 {
+        f32::from_bits(self.0)
+    }
 }
 
 fn validate_geometry(
@@ -96,11 +118,17 @@ fn final_weights(
     scale: f32,
 ) -> Vec<f32> {
     let mut weights = selected_scores.to_vec();
-    if normalization == RoutingWeightNormalization::Sum {
+    let epsilon = match normalization {
+        RoutingWeightNormalization::None => None,
+        RoutingWeightNormalization::Sum => Some(0.0),
+        RoutingWeightNormalization::SumWithEpsilon(epsilon) => Some(epsilon.get()),
+    };
+    if let Some(epsilon) = epsilon {
         let mut total = 0.0_f32;
         for w in &weights {
             total += w;
         }
+        total += epsilon;
         for w in &mut weights {
             *w /= total;
         }

@@ -1,9 +1,8 @@
 use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_checkpoint::CheckpointIndex;
 use atlas_core::{
-    CarriedCollapsePlan, DynamicBlockFp8Ue8m0Policy, ExecutionContext, ExecutionTraceId,
-    KvQuantizationSpan, ModelPlan, Operation, OperationKind, OutputRounding, PreMixTiming,
-    QuantizedInputPolicy, TokenId, TokenPosition,
+    DynamicBlockFp8Ue8m0Policy, ExecutionContext, ExecutionTraceId, KvQuantizationSpan, ModelPlan,
+    Operation, OperationKind, OutputRounding, QuantizedInputPolicy, TokenId, TokenPosition,
 };
 use atlas_models::{ModelAdapter, deepseek_v41::DeepSeekV41Adapter};
 use atlas_runtime::{
@@ -51,39 +50,6 @@ fn context() -> ExecutionContext {
     ExecutionContext::new(ExecutionTraceId::new(1), TOKEN, TokenPosition::new(0))
 }
 
-/// `plan` with every operation passed through `edit`.
-fn edited(plan: &ModelPlan, edit: impl Fn(&Operation) -> Operation) -> ModelPlan {
-    ok(ModelPlan::new(
-        "edited",
-        plan.tensors().cloned().collect(),
-        plan.weight_groups().cloned().collect(),
-        plan.operations().iter().map(edit).collect(),
-    ))
-    .with_residual_streams(plan.residual_streams())
-}
-
-fn with_delayed_pre_mix(operation: &Operation) -> Operation {
-    let streams = operation
-        .hyper_connection()
-        .map(|plan| plan.with_pre_mix_timing(PreMixTiming::PreviousSublayer));
-    let group = operation.required_weight_groups().next();
-    match (operation.kind(), streams, group) {
-        (OperationKind::StreamMix { layer, site }, Some(streams), Some(group)) => {
-            Operation::with_stream_mix(*layer, *site, group, streams)
-        }
-        (OperationKind::StreamCombine { layer, site }, Some(streams), _) => {
-            Operation::with_stream_combine(*layer, *site, streams)
-        }
-        (OperationKind::StreamCollapse, _, _) => match operation.stream_collapse() {
-            Some(collapse) => Operation::with_carried_stream_collapse(ok(
-                CarriedCollapsePlan::new(collapse.streams(), collapse.hidden()),
-            )),
-            None => panic!("collapse without a plan"),
-        },
-        _ => operation.clone(),
-    }
-}
-
 fn assert_refused(result: Result<(), RuntimeError>, index: usize, plan: &ModelPlan) {
     match result {
         Err(RuntimeError::UnsupportedOperation { operation, kind }) => {
@@ -122,19 +88,6 @@ fn indices(plan: &ModelPlan, changed: impl Fn(&Operation) -> bool) -> Vec<usize>
 }
 
 #[test]
-fn a_plan_with_one_unexecutable_form_is_refused() {
-    let tiny = adapter_fixture::adapter_tiny_window_only(SEED);
-    let original = tiny.plan(&tiny.index());
-    ok(runtime(edited(&original, Operation::clone), tiny.index()).generate(request()));
-
-    let delayed = edited(&original, with_delayed_pre_mix);
-    let streams = indices(&delayed, |operation| {
-        operation.hyper_connection().is_some() || operation.carried_stream_collapse().is_some()
-    });
-    assert_operations_refused(&mut runtime(delayed, tiny.index()), &streams);
-}
-
-#[test]
 fn a_shared_attention_plan_is_inspectable_but_never_run() {
     let layout = Layout::reduced();
     let checkpoint = layout.write(&[]);
@@ -144,19 +97,11 @@ fn a_shared_attention_plan_is_inspectable_but_never_run() {
         generation_state_bytes(&plan, 16),
         Err(GenerationError::SharedCompressedRows { layer: 2 })
     ));
-    // All but the operations whose form is executed.
-    let refused = indices(&plan, |operation| {
-        !matches!(
-            operation.kind(),
-            OperationKind::Embedding
-                | OperationKind::Attention { layer: 0 | 1 }
-                | OperationKind::Routing { .. }
-                | OperationKind::SparseExperts { .. }
-                | OperationKind::FinalNormalization
-                | OperationKind::LanguageModelHead
-        )
+    let refused = indices(&plan, |operation| match operation.kind() {
+        OperationKind::Attention { layer } => *layer >= 2,
+        _ => operation.engram().is_some(),
     });
-    assert_eq!(refused.len(), 40 * 5 - 2 + 2 + 1);
+    assert_eq!(refused.len(), 38 + 2);
     assert_operations_refused(&mut runtime(plan, index), &refused);
 }
 

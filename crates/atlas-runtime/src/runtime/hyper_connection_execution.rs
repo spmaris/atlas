@@ -15,7 +15,7 @@ use atlas_backend::{
     StreamCollapseGeometry,
 };
 use atlas_core::{
-    ActivationId, ExecutionContext, HyperConnectionPlan, OperationKind, StoredDType,
+    ActivationId, ExecutionContext, HyperConnectionPlan, OperationKind, PreMixTiming, StoredDType,
     StreamCollapsePlan, TensorId, TensorRole, WeightGroupId, WeightGroupKind,
 };
 
@@ -27,10 +27,22 @@ use crate::{
     DeviceActivationSpan, DeviceActivationStore, DeviceStore, OperationInput, Runtime,
     RuntimeError, SchedulerAction, SchedulerActionOutcome, StagedDeviceActivation, TierState,
 };
+mod carried_mix;
 mod mix_execution;
 mod stream_collapse;
 mod stream_combine;
 mod stream_mix;
+
+/// Whose `pre` coefficients mix the streams into a sublayer input.
+#[derive(Clone, Copy)]
+enum PreMix {
+    /// The coefficients the operation computes itself.
+    Own,
+    /// Stream 0 alone: the first sublayer of a stack with a delayed mix.
+    StackStart,
+    /// The coefficients of the previous sublayer.
+    Carried(ActivationId),
+}
 
 struct StreamWeights {
     hc_fn: TensorId,

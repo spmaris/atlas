@@ -15,6 +15,11 @@ where
         saturated: &mut bool,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
         let contract = || RuntimeError::StreamContract { operation };
+        if let Some(operation_plan) = self.plan.operations().get(operation)
+            && operation_plan.carried_stream_collapse().is_some()
+        {
+            return self.execute_carried_collapse(operation, input, exec_ns, sync_ns, saturated);
+        }
         let StreamOperation {
             collapse: plan,
             groups,

@@ -115,7 +115,8 @@ int32_t launch(const void* input, uint64_t input_offset, const void* activation_
                uint64_t rows, void* output, uint64_t output_offset) {
     const uint64_t max_size = static_cast<uint64_t>(std::numeric_limits<size_t>::max());
     if (input == nullptr || weights == nullptr || scales == nullptr || output == nullptr ||
-        columns == 0u || rows == 0u || (block_edge != 32u && block_edge != 128u) || input_offset > max_size || weight_offset > max_size ||
+        columns == 0u || rows == 0u || (block_edge != 32u && block_edge != 128u) ||
+        input_offset > max_size || weight_offset > max_size ||
         scale_offset > max_size || output_offset > max_size || activation_scale_offset > max_size ||
         columns > UINT64_MAX / rows) {
         return static_cast<int32_t>(hipErrorInvalidValue);

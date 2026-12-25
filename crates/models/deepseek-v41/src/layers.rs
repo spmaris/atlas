@@ -1,7 +1,8 @@
 use atlas_core::{
     EngramPlan, ExpertPlan, HyperConnectionPlan, HyperConnectionSite, Operation, OperationKind,
     PlanError, PreMixTiming, RoutingPlan, RoutingScore, RoutingWeightNormalization,
-    RoutingWeightPlacement, RoutingWeightSource, ScoredRoutingPlan, TensorRole, WeightGroupKind,
+    RoutingWeightPlacement, RoutingWeightSource, ScoredRoutingPlan, SumEpsilon, TensorRole,
+    WeightGroupKind,
 };
 use atlas_model_api::ModelError;
 
@@ -10,6 +11,10 @@ use crate::{
     config::TextConfig,
     declare::{Declaration, Declared, bf16, f32, fp8},
 };
+
+/// Added to the sum of the selected scores (`Gate.forward` of the reference; not
+/// a config field).
+const ROUTING_SUM_EPSILON: f32 = 1e-20;
 
 const PROJECTIONS: [(&str, [TensorRole; 2]); 3] = [
     (
@@ -199,13 +204,22 @@ fn append_experts(
         Err(error) => return Err(error),
     };
     let top_k = config.num_experts_per_tok as usize;
+    let normalization = match SumEpsilon::new(ROUTING_SUM_EPSILON) {
+        Ok(value) => RoutingWeightNormalization::SumWithEpsilon(value),
+        Err(source) => {
+            return Err(ModelError::Plan(PlanError::Routing {
+                operation: operations.len(),
+                source,
+            }));
+        }
+    };
     let routing = match ScoredRoutingPlan::new(
         hidden,
         candidates.clone(),
         top_k,
         RoutingScore::SqrtSoftplus,
         true,
-        RoutingWeightNormalization::Sum,
+        normalization,
         config.routed_scaling_factor,
     ) {
         Ok(value) => RoutingPlan::Scored(value),

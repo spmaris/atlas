@@ -164,18 +164,12 @@ where
                     index += 1;
                 }
                 OperationKind::StreamMix { .. } => {
-                    let streams = match (slots[0], slots[1], slots[2], slots[3]) {
-                        (Some(value), None, None, None) => value,
-                        _ => return Err(RuntimeError::ForwardContract),
+                    // Slot 1 holds the mix a previous sublayer left behind, if any.
+                    let input = match streams_input(execution, slots) {
+                        Ok(value) => value,
+                        Err(error) => return Err(error),
                     };
-                    let outcome = match self.run_stream_operation(
-                        index,
-                        OperationInput::Activation {
-                            execution,
-                            activation: streams,
-                        },
-                        token,
-                    ) {
+                    let outcome = match self.run_stream_operation(index, input, token) {
                         Ok(value) => value,
                         Err(error) => return Err(error),
                     };
@@ -185,11 +179,16 @@ where
                             coefficients,
                             ..
                         } => {
-                            slots[1] = Some(coefficients);
                             slots[2] = Some(mixed);
+                            slots[3] = Some(coefficients);
                         }
                         _ => return Err(RuntimeError::ForwardContract),
                     }
+                    match self.retire_forward_slot(slots, 1, token) {
+                        Ok(()) => {}
+                        Err(error) => return Err(error),
+                    }
+                    slots[1] = slots[3].take();
                     index += 1;
                 }
                 OperationKind::StreamCombine { .. } => {
@@ -219,7 +218,17 @@ where
                     }
                     // Every input is retired at its last use; each activation
                     // owns exactly one slot, so a failure is drained once.
-                    for slot_index in [2, 1, 0] {
+                    // A delayed mix keeps the coefficients for the next sublayer.
+                    let carries = self
+                        .plan
+                        .operations()
+                        .get(index)
+                        .and_then(|operation| operation.hyper_connection())
+                        .is_some_and(|plan| {
+                            plan.pre_mix_timing() == PreMixTiming::PreviousSublayer
+                        });
+                    let retired: &[usize] = if carries { &[2, 0] } else { &[2, 1, 0] };
+                    for &slot_index in retired {
                         match self.retire_forward_slot(slots, slot_index, token) {
                             Ok(()) => {}
                             Err(error) => return Err(error),
@@ -229,32 +238,28 @@ where
                     index += 1;
                 }
                 OperationKind::StreamCollapse => {
-                    let streams = match (slots[0], slots[1], slots[2], slots[3]) {
-                        (Some(value), None, None, None) => value,
-                        _ => return Err(RuntimeError::ForwardContract),
+                    // Slot 1 holds the mix a previous sublayer left behind, if any.
+                    let input = match streams_input(execution, slots) {
+                        Ok(value) => value,
+                        Err(error) => return Err(error),
                     };
-                    let outcome = match self.run_stream_operation(
-                        index,
-                        OperationInput::Activation {
-                            execution,
-                            activation: streams,
-                        },
-                        token,
-                    ) {
+                    let outcome = match self.run_stream_operation(index, input, token) {
                         Ok(value) => value,
                         Err(error) => return Err(error),
                     };
                     match outcome {
                         SchedulerActionOutcome::Executed { activation, .. } => {
-                            slots[1] = Some(activation);
+                            slots[2] = Some(activation);
                         }
                         _ => return Err(RuntimeError::ForwardContract),
                     }
-                    match self.retire_forward_slot(slots, 0, token) {
-                        Ok(()) => {}
-                        Err(error) => return Err(error),
+                    for slot_index in [1, 0] {
+                        match self.retire_forward_slot(slots, slot_index, token) {
+                            Ok(()) => {}
+                            Err(error) => return Err(error),
+                        }
                     }
-                    slots[0] = slots[1].take();
+                    slots[0] = slots[2].take();
                     index += 1;
                 }
                 OperationKind::Routing { layer } => {
@@ -430,5 +435,27 @@ where
             }
         }
         Err(RuntimeError::ForwardContract)
+    }
+}
+
+/// The input of a stream mix or collapse: the streams in slot 0, with the mix
+/// carried in slot 1 if a previous sublayer left one.
+fn streams_input(
+    execution: ExecutionContext,
+    slots: &[Option<ActivationId>; 4],
+) -> Result<OperationInput, RuntimeError> {
+    match (slots[0], slots[1], slots[2], slots[3]) {
+        (Some(activation), None, None, None) => Ok(OperationInput::Activation {
+            execution,
+            activation,
+        }),
+        (Some(streams), Some(coefficients), None, None) => {
+            Ok(OperationInput::StreamsWithCarriedMix {
+                execution,
+                streams,
+                coefficients,
+            })
+        }
+        _ => Err(RuntimeError::ForwardContract),
     }
 }

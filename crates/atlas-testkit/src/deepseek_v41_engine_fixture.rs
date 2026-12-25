@@ -2,7 +2,7 @@
 //! the reference opens directly. None has Engram layers.
 
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
-use atlas_core::{ModelPlan, QuantizedInputPolicy};
+use atlas_core::{ModelPlan, Operation, OperationKind, QuantizedInputPolicy};
 use atlas_models::{
     ModelAdapter,
     deepseek_v41::{DeepSeekV41Adapter, DeepSeekV41Config as AdapterConfig},
@@ -99,6 +99,17 @@ fn released_config(config: &Value) -> Value {
     released
 }
 
+fn operation_layer(operation: &Operation) -> Option<u32> {
+    match operation.kind() {
+        OperationKind::Attention { layer }
+        | OperationKind::Routing { layer }
+        | OperationKind::SparseExperts { layer }
+        | OperationKind::StreamMix { layer, .. }
+        | OperationKind::StreamCombine { layer, .. } => Some(*layer),
+        _ => None,
+    }
+}
+
 pub struct EngineTiny {
     directory: tempfile::TempDir,
     config: Value,
@@ -155,6 +166,37 @@ impl EngineTiny {
         ok(serde_json::from_value(released_config(&self.config)))
     }
 
+    /// The checkpoint cut after its first `layers` layers, for the engine and
+    /// for the reference.
+    pub fn first_layers(&self, layers: u32, mode: NumericsMode) -> (ModelPlan, DeepSeekV41Model) {
+        let mut config = self.config.clone();
+        config["n_layers"] = layers.into();
+        for sources in ["kv_source_layers", "index_source_layers"] {
+            if let Some(list) = config[sources].as_array_mut() {
+                list.retain(|layer| layer.as_u64() < Some(layers.into()));
+            }
+        }
+        if config["candidate_source_layer"].as_u64() >= Some(layers.into()) {
+            config["candidate_source_layer"] = json!(-1);
+        }
+        let plan = self.plan(mode);
+        let operations = plan
+            .operations()
+            .iter()
+            .filter(|operation| operation_layer(operation).is_none_or(|layer| layer < layers))
+            .cloned()
+            .collect();
+        let cut = ok(ModelPlan::new(
+            "first-layers",
+            plan.tensors().cloned().collect(),
+            plan.weight_groups().cloned().collect(),
+            operations,
+        ))
+        .with_residual_streams(plan.residual_streams())
+        .with_quantized_input_policy(plan.quantized_input_policy());
+        (cut, self.load(&config, mode))
+    }
+
     /// The adapter's plan, with the reference's activation numerics for
     /// `UpstreamQat`.
     pub fn plan(&self, mode: NumericsMode) -> ModelPlan {
@@ -169,7 +211,11 @@ impl EngineTiny {
     }
 
     pub fn oracle(&self, mode: NumericsMode) -> DeepSeekV41Model {
-        let config = ok(DeepSeekV41Config::from_json(&self.config));
+        self.load(&self.config, mode)
+    }
+
+    fn load(&self, config: &Value, mode: NumericsMode) -> DeepSeekV41Model {
+        let config = ok(DeepSeekV41Config::from_json(config));
         let classes = tiny_token_classes(config.vocab_size);
         ok(DeepSeekV41Model::load(
             self.directory.path(),

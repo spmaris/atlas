@@ -27,8 +27,8 @@ use atlas_backend::{
 };
 use atlas_core::{
     ActivationId, AttentionPlan, ExecutionContext, KvCacheId, NormalizationPlan, OperationKind,
-    RmsNormalizationPlan, StoredDType, TensorId, TensorRole, TokenId, TokenPosition, WeightGroupId,
-    WeightGroupKind,
+    PreMixTiming, RmsNormalizationPlan, StoredDType, TensorId, TensorRole, TokenId, TokenPosition,
+    WeightGroupId, WeightGroupKind,
 };
 
 use super::quantization_execution::{Timing, round_bf16_in_place};

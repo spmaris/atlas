@@ -86,10 +86,11 @@ impl QatMode {
 /// Whether the runtime executes `policy` over every operation of `plan`.
 ///
 /// The activation-scaled FP8 product ties the activation block to the edge of
-/// the weight scale blocks, so every FP8 matrix must have that edge. Operations whose QAT arithmetic is not defined (the
-/// dense single-token attention and the plain residual add) are refused rather
-/// than executed unquantized under a quantizing policy. Every quantized width
-/// must be a whole number of blocks.
+/// the weight scale blocks, so every FP8 matrix must have that edge.
+/// Operations whose QAT arithmetic is not defined (the dense single-token
+/// attention and the plain residual add) are refused rather than executed
+/// unquantized under a quantizing policy. Every quantized width must be a whole
+/// number of blocks.
 pub(crate) fn policy_is_executable(plan: &ModelPlan, policy: DynamicBlockFp8Ue8m0Policy) -> bool {
     let mode = QatMode::new(policy);
     let edges = [Fp8BlockEdge::Edge32, Fp8BlockEdge::Edge128];

@@ -1,5 +1,6 @@
 use atlas_backend::{DeviceDiscovery, DeviceId, DeviceSelection, select_device};
 use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
+use atlas_oracle::config::NumericsMode::{F32, UpstreamQat};
 use atlas_testkit::deepseek_v41_engine_fixture::{exact_config, wide_config};
 use atlas_testkit::ok;
 
@@ -30,4 +31,14 @@ fn rocm_deepseek_v41_quantized_window_attention_and_experts() {
     cases::every_policy_part_shows(&exact_config(), &ROCM);
     let wide = cases::window_and_experts(&wide_config(), &ROCM);
     cases::assert_close("rocm, 160 wide", &wide, 1e-2);
+}
+
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_deepseek_v41_window_only_layers_with_carried_mixes() {
+    cases::assert_exact_steps(&cases::runs(&exact_config(), 2, UpstreamQat, &ROCM));
+    for config in [exact_config(), wide_config()] {
+        let steps = cases::runs(&config, 2, F32, &ROCM);
+        cases::assert_near_steps("rocm, 2 layers", &steps, 1e-4);
+    }
 }
