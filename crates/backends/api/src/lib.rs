@@ -42,6 +42,7 @@ mod quantization;
 mod qwen4_indexer;
 mod qwen4_rows;
 mod readback;
+mod recurrence_arithmetic;
 mod rotary;
 mod rounded_elementwise;
 mod routed_moe_rows;
@@ -133,6 +134,7 @@ pub use qwen4_indexer::{
 };
 pub use qwen4_rows::Qwen4RowsBackend;
 pub use readback::BoundedF32ReadbackBackend;
+pub use recurrence_arithmetic::RecurrenceArithmeticBackend;
 pub use rotary::{RotaryExecutionBackend, RotaryParameters};
 pub use rounded_elementwise::RoundedElementwiseExecutionBackend;
 pub use routed_moe_rows::{MAX_ROUTED_MOE_ROWS, RoutedMoeRows, RoutedMoeRowsMut, StoredMatrix};

@@ -602,6 +602,7 @@ unsafe extern "C" {
         recurrent_offset: u64,
         output: *mut c_void,
         output_offset: u64,
+        fused: u32,
     ) -> i32;
     pub(crate) fn atlas_hip_gated_delta_net_rows_snap_v1(
         qkv: *const *const c_void,
@@ -641,6 +642,7 @@ unsafe extern "C" {
         snap_recurrents: *const *mut c_void,
         snap_recurrent_offsets: *const u64,
         used: u32,
+        fused: u32,
     ) -> i32;
     pub(crate) fn atlas_hip_gated_delta_net_chunk_v1(
         qkv: *const *const c_void,
@@ -714,6 +716,7 @@ unsafe extern "C" {
         outputs: *const *mut c_void,
         output_offsets: *const u64,
         used: u32,
+        fused: u32,
     ) -> i32;
     pub(crate) fn atlas_hip_grouped_attention_v1(
         gated_query: *const c_void,

@@ -2,7 +2,7 @@
 //! of a batch equals the same sequence decoded alone, logits bit for bit.
 
 use atlas_backend::ModelBackend;
-use atlas_core::{AttentionSums, LinearArithmetic, TokenId, TokenPosition};
+use atlas_core::{AttentionSums, LinearArithmetic, RecurrenceArithmetic, TokenId, TokenPosition};
 use atlas_runtime::{
     GenerationError, PROMPT_CHUNK_ROWS, Qwen4Streams, Runtime, RuntimeError, StreamToken,
 };
@@ -377,6 +377,9 @@ pub fn check_precise_after_prompt<B: ModelBackend>(rt: &mut Runtime<B>) {
         // Decode steps split their attention sums.
         let sums = rt.device_memory().attention_sums();
         assert_eq!(sums, AttentionSums::Split, "after {after}");
+        // The recurrence is fused in prompts and decode steps alike.
+        let recurrence = rt.device_memory().recurrence_arithmetic();
+        assert_eq!(recurrence, RecurrenceArithmetic::Fused, "after {after}");
     };
     precise(rt, "the request");
     let tokens = prompt(3, 21);

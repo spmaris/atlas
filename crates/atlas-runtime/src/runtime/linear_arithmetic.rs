@@ -1,11 +1,12 @@
 //! Exact or fast arithmetic. Fast linear kernels apply only while a prompt is
 //! read, split attention sums only outside one. In a decode step the linear
-//! kernels are `Precise` and a split follows from the token's own key count, so
-//! decode bits never depend on how many sequences share a step.
+//! kernels are `Precise` and a split follows from the token's own key count. The
+//! fused recurrence gives a token the same bits in every call, so it applies to
+//! prompts and decode steps alike. Decode bits thus never depend on how many sequences share a step.
 
 use super::*;
 use atlas_backend::ModelBackend;
-use atlas_core::{AttentionSums, LinearArithmetic};
+use atlas_core::{AttentionSums, LinearArithmetic, RecurrenceArithmetic};
 
 impl<B: ModelBackend> Runtime<B> {
     #[must_use]
@@ -14,11 +15,16 @@ impl<B: ModelBackend> Runtime<B> {
         self
     }
 
-    /// The arithmetic of later prompt reads and of the attention sums of later
-    /// decode steps. Switch only between token streams, not within one.
+    /// The arithmetic of later prompt reads, of the attention sums of later
+    /// decode steps and of the recurrence of both. Switch only between token streams, not within one.
     pub fn set_linear_arithmetic(&mut self, arithmetic: LinearArithmetic) {
         self.linear_arithmetic = arithmetic;
         self.device_memory.set_attention_sums(self.decode_sums());
+        self.device_memory
+            .set_recurrence_arithmetic(match arithmetic {
+                LinearArithmetic::Precise => RecurrenceArithmetic::Ordered,
+                LinearArithmetic::Fast => RecurrenceArithmetic::Fused,
+            });
     }
 
     fn decode_sums(&self) -> AttentionSums {

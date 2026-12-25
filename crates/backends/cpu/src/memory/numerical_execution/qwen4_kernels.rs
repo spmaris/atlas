@@ -11,6 +11,7 @@ mod linear;
 mod linear_arithmetic;
 mod ngram;
 mod packed_routed_experts;
+mod recurrence_arithmetic;
 mod summation;
 
 fn rounding(precision: atlas_core::ActivationPrecision) -> Rounding {

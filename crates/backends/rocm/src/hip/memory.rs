@@ -123,6 +123,7 @@ pub struct RocmDeviceMemory {
     /// Order of long reductions in the Qwen4 kernels (`SummationOrderBackend`).
     summation: atlas_core::Summation,
     linear_arithmetic: atlas_core::LinearArithmetic,
+    recurrence_arithmetic: atlas_core::RecurrenceArithmetic,
     attention_sums: atlas_core::AttentionSums,
     /// The fast linear kernel's scratch, within the activation reserve of the
     /// device budget.
@@ -153,6 +154,7 @@ impl RocmDeviceMemory {
             scratch: None,
             summation: atlas_core::Summation::Sequential,
             linear_arithmetic: atlas_core::LinearArithmetic::Precise,
+            recurrence_arithmetic: atlas_core::RecurrenceArithmetic::Ordered,
             attention_sums: atlas_core::AttentionSums::Ordered,
             fast_scratch: None,
             fast_mix_scratch: None,

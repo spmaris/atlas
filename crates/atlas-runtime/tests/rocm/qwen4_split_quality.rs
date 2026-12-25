@@ -1,4 +1,4 @@
-//! What fast mode's split attention sums cost a reply past 2048 keys, which `qwen4_fast_quality.rs`
+//! What fast decode (split attention sums, fused recurrence) costs a reply past 2048 keys, which `qwen4_fast_quality.rs`
 //! does not reach. Ignored: needs ROCm, a Qwen4 pack and the texts of `ATLAS_QWEN4_EVAL_CORPUS`; run
 //! in release with `--nocapture`.
 
@@ -15,7 +15,7 @@ use super::qwen4_streams_real::{DEVICE, runtime};
 #[derive(Clone, Copy, Debug)]
 enum Arm {
     Precise,
-    /// The prompt fast, every later token with ordered sums: the decode of before the split.
+    /// The prompt fast, every later token precise.
     FastPrompt,
     Fast,
 }
@@ -48,7 +48,8 @@ fn reply(rt: &mut Runtime<RocmDeviceMemory>, tokens: &[TokenId], arm: Arm) -> Ve
     ok(rt.release_qwen4_state(state));
     match arm {
         Arm::Precise => calls.since(rt).assert_none_ran(),
-        Arm::FastPrompt | Arm::Fast => calls.since(rt).assert_all_ran(),
+        Arm::FastPrompt => calls.since(rt).assert_only_prompt_ran(),
+        Arm::Fast => calls.since(rt).assert_all_ran(),
     }
     logits
 }

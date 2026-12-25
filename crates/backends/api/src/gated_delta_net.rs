@@ -173,9 +173,12 @@ pub struct GatedDeltaNetState<'a, A: DeviceAllocation> {
 /// One-token Gated DeltaNet mixer between the input projections and the output
 /// projection: causal depthwise conv with SiLU, per-head L2-normalised q/k,
 /// the delta-rule state update and a gated per-head RMS norm. Plain left to
-/// right F32 sums, no fused multiply-add, except where
-/// `execute_gated_delta_net_rows` allows otherwise.
-pub trait GatedDeltaNetExecutionBackend: DeviceMemoryBackend {
+/// right F32 sums, no fused multiply-add. Under `RecurrenceArithmetic::Fused` the
+/// state update may instead use fused operations and another summation order, the
+/// same in every method, so all of them stay bit-equal to one another.
+pub trait GatedDeltaNetExecutionBackend:
+    crate::RecurrenceArithmeticBackend + DeviceMemoryBackend
+{
     /// Advances `state` by one token and writes `[value_width]` gated head
     /// outputs, the input of the output projection.
     fn execute_gated_delta_net(
@@ -189,9 +192,7 @@ pub trait GatedDeltaNetExecutionBackend: DeviceMemoryBackend {
 
     /// Advances `state` by the tokens of `inputs` in order, writing each
     /// token's head outputs to the matching `outputs` entry; bit-equal to one
-    /// `execute_gated_delta_net` per token, which the default makes. Under
-    /// `LinearArithmetic::Fast` a backend may instead use fused operations and
-    /// another summation order, so its bits can then differ.
+    /// `execute_gated_delta_net` per token, which the default makes.
     fn execute_gated_delta_net_rows(
         &mut self,
         inputs: &[GatedDeltaNetInputs<'_, Self::Allocation>],
@@ -218,7 +219,7 @@ pub trait GatedDeltaNetExecutionBackend: DeviceMemoryBackend {
     /// `execute_gated_delta_net_rows` that also leaves, in `snapshots[n]` where
     /// it is `Some`, the conv tail and recurrent state as they stand after row
     /// `n`; one entry per row. The outputs and the final `state` are bit-equal
-    /// to one `execute_gated_delta_net` per row, under any arithmetic. The
+    /// to one `execute_gated_delta_net` per row. The
     /// default runs one call per row and copies the state out.
     fn execute_gated_delta_net_rows_snapshots(
         &mut self,

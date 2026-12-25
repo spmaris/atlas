@@ -101,6 +101,7 @@ pub struct ReferenceDeviceMemory {
     execute_linear_calls: u64,
     summation: Summation,
     linear_arithmetic: LinearArithmetic,
+    recurrence_arithmetic: atlas_core::RecurrenceArithmetic,
     attention_sums: atlas_core::AttentionSums,
 }
 
@@ -143,6 +144,7 @@ impl ReferenceDeviceMemory {
             execute_linear_calls: 0,
             summation: Summation::Sequential,
             linear_arithmetic: LinearArithmetic::Precise,
+            recurrence_arithmetic: atlas_core::RecurrenceArithmetic::Ordered,
             attention_sums: atlas_core::AttentionSums::Ordered,
         }
     }

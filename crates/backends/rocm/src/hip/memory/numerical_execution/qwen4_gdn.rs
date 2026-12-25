@@ -1,5 +1,6 @@
 use super::*;
 use atlas_backend::implementer::qwen4::validate_gated_delta_net;
+use atlas_core::RecurrenceArithmetic;
 
 /// As the kernels' `kGdnChunkMin` and `kGdnChunkRows`.
 const GDN_CHUNK_MIN: u32 = 4;
@@ -99,6 +100,7 @@ impl GatedDeltaNetExecutionBackend for RocmDeviceMemory {
                 recurrent_offset,
                 targets.2,
                 output_offset,
+                u32::from(self.fused_recurrence()),
             )
         };
         status(Primitive::GatedDeltaNet, Stage::Execute, value)
@@ -228,13 +230,28 @@ impl GatedDeltaNetExecutionBackend for RocmDeviceMemory {
                 outs.as_ptr(),
                 out_offsets.as_ptr(),
                 used,
+                u32::from(self.fused_recurrence()),
             )
         };
         status(Primitive::GatedDeltaNet, Stage::Execute, value)
     }
 }
 
+impl RecurrenceArithmeticBackend for RocmDeviceMemory {
+    fn set_recurrence_arithmetic(&mut self, arithmetic: RecurrenceArithmetic) {
+        self.recurrence_arithmetic = arithmetic;
+    }
+
+    fn recurrence_arithmetic(&self) -> RecurrenceArithmetic {
+        self.recurrence_arithmetic
+    }
+}
+
 impl RocmDeviceMemory {
+    fn fused_recurrence(&self) -> bool {
+        self.recurrence_arithmetic == RecurrenceArithmetic::Fused
+    }
+
     /// One rows launch; `snapshots` is empty (no snapshots) or has one entry per row.
     fn gated_delta_net_rows(
         &mut self,
@@ -320,7 +337,7 @@ impl RocmDeviceMemory {
         } else {
             None
         };
-        let fused = self.linear_arithmetic == atlas_core::LinearArithmetic::Fast;
+        let fused = self.fused_recurrence();
         // SAFETY: every row is validated as the one-token call validates it, so each
         // activation, parameter, state, snapshot and output span is on the bound
         // device; the outputs, the state and the snapshots are unique exclusive
@@ -413,6 +430,7 @@ impl RocmDeviceMemory {
                     pointers(&snaps[1]),
                     offsets(&snap_offsets[1]),
                     used,
+                    u32::from(fused),
                 )
             }
         };
@@ -422,6 +440,7 @@ impl RocmDeviceMemory {
 
 unsafe extern "C" {
     fn atlas_hip_gdn_fused_engaged_v1() -> u64;
+    fn atlas_hip_gdn_fused_steps_engaged_v1() -> u64;
 }
 
 impl RocmDeviceMemory {
@@ -430,5 +449,13 @@ impl RocmDeviceMemory {
     pub fn fused_recurrences_engaged(&self) -> u64 {
         // SAFETY: a process-wide counter read without arguments.
         unsafe { atlas_hip_gdn_fused_engaged_v1() }
+    }
+
+    /// As `fused_recurrences_engaged`, of the launches that take a token of each
+    /// stream or a few tokens of one.
+    #[must_use]
+    pub fn fused_recurrence_steps_engaged(&self) -> u64 {
+        // SAFETY: a process-wide counter read without arguments.
+        unsafe { atlas_hip_gdn_fused_steps_engaged_v1() }
     }
 }

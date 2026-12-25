@@ -21,6 +21,8 @@ static_assert(2u * kCachedDim + kMaxDim <= kGdnWideThreads - kGdnGateLanes, "gat
 // Stream counts for which the streams form runs faster with atlas_q4_threads per block than with the wide block.
 constexpr uint32_t kGdnNarrowFirst = 4u;
 constexpr uint32_t kGdnNarrowLast = 12u;
+// The fused form stays faster with the narrow block at every larger count.
+constexpr uint32_t kGdnFusedNarrowLast = kGdnRowsMax;
 
 // Per-token activations and outputs of up to kGdnRowsMax consecutive tokens, walked in order.
 struct GdnRows {
@@ -50,6 +52,8 @@ __device__ inline float softplus(float x) {
     return x > 20.0f ? x : static_cast<float>(log1p(static_cast<double>(atlas_exp_rounded(x))));
 }
 
+#include "atlas_qwen4_gdn_chunk.inc"
+
 // One workgroup per key head. It owns that head's q/k conv channels and the v channels of the
 // `repeat` value heads that share it, so every conv-tail and recurrent-state element has exactly
 // one writer and no scratch buffer is needed. Value column `j` of one head is one thread: its
@@ -59,8 +63,9 @@ __device__ inline float softplus(float x) {
 // uncached loop is dead (overwritten by the update of the same element) and its reload is the value
 // already in the register. The tokens of `rows` run one after another; a cached column stays in registers
 // between them and is stored once at the end. Snapshots of `snaps` are extra stores of values each thread
-// owns (its channels' tails, its state column), so they need no barrier and change nothing else.
-template <bool Cached, bool Snap>
+// owns (its channels' tails, its state column), so they need no barrier and change nothing else. `Fused` (with
+// `Cached`) runs the recurrence as `gdn_fused_step`, the operations of the fused chunk stages.
+template <bool Cached, bool Snap, bool Fused>
 __device__ __forceinline__ void gated_delta_net_body(const GdnRows rows, const GdnStates states, const GdnSnaps snaps,
                                 const unsigned char* conv, const unsigned char* a_log, const unsigned char* dt_bias,
                                 const unsigned char* norm, uint64_t key_heads, uint64_t value_heads,
@@ -193,7 +198,9 @@ __device__ __forceinline__ void gated_delta_net_body(const GdnRows rows, const G
         const float decay = head_decay[local];
         float kv = 0.0f;
         float result = 0.0f;
-        if constexpr (Cached) {
+        if constexpr (Cached && Fused) {
+            result = gdn_fused_step(column, gdn_spread(k), gdn_spread(q), v[threadIdx.x], beta, decay);
+        } else if constexpr (Cached) {
 #pragma unroll
             for (uint32_t i = 0; i < kCachedDim; ++i) {
                 column[i] = __fmul_rn(column[i], decay);
@@ -265,14 +272,14 @@ __device__ __forceinline__ void gated_delta_net_body(const GdnRows rows, const G
     }
 }
 
-template <bool Cached>
+template <bool Cached, bool Fused>
 __global__ __launch_bounds__(kGdnWideThreads) void gated_delta_net(
     FlowGate gate, const GdnRows rows, const GdnStates states, const unsigned char* conv, const unsigned char* a_log,
     const unsigned char* dt_bias, const unsigned char* norm, uint64_t key_heads, uint64_t value_heads,
     uint64_t key_dim, uint64_t value_dim, uint64_t kernel, float l2_epsilon, float norm_epsilon, float query_scale,
     uint32_t dtype, uint32_t bf16, float* conv_state, float* recurrent) {
     atlas_flow_wait(gate);
-    gated_delta_net_body<Cached, false>(rows, states, GdnSnaps{}, conv, a_log, dt_bias, norm, key_heads, value_heads,
+    gated_delta_net_body<Cached, false, Fused>(rows, states, GdnSnaps{}, conv, a_log, dt_bias, norm, key_heads, value_heads,
                                         key_dim, value_dim, kernel, l2_epsilon, norm_epsilon, query_scale, dtype, bf16,
                                         conv_state, recurrent);
     atlas_flow_done(gate);
@@ -280,21 +287,21 @@ __global__ __launch_bounds__(kGdnWideThreads) void gated_delta_net(
 
 // `gated_delta_net` for a rows launch that also stores snapshots: a kernel of its own, so launches without
 // snapshots keep the plain kernel's arguments and code.
-template <bool Cached>
+template <bool Cached, bool Fused>
 __global__ __launch_bounds__(kGdnWideThreads) void gated_delta_net_snap(
     FlowGate gate, const GdnRows rows, const GdnSnaps snaps, const unsigned char* conv, const unsigned char* a_log,
     const unsigned char* dt_bias, const unsigned char* norm, uint64_t key_heads, uint64_t value_heads,
     uint64_t key_dim, uint64_t value_dim, uint64_t kernel, float l2_epsilon, float norm_epsilon, float query_scale,
     uint32_t dtype, uint32_t bf16, float* conv_state, float* recurrent) {
     atlas_flow_wait(gate);
-    gated_delta_net_body<Cached, true>(rows, GdnStates{}, snaps, conv, a_log, dt_bias, norm, key_heads, value_heads,
+    gated_delta_net_body<Cached, true, Fused>(rows, GdnStates{}, snaps, conv, a_log, dt_bias, norm, key_heads, value_heads,
                                        key_dim, value_dim, kernel, l2_epsilon, norm_epsilon, query_scale, dtype, bf16,
                                        conv_state, recurrent);
     atlas_flow_done(gate);
 }
 // Early copy of `gated_delta_net`: loads the state column and the conv tail
-// on the early gate, before the full gate; every operation and its order match `gated_delta_net`.
-template <bool Cached>
+// on the early gate, before the full gate; every operation and its order match `gated_delta_net<Cached, Fused>`.
+template <bool Cached, bool Fused>
 __device__ __forceinline__ void gated_delta_net_early_body(const GdnRows rows, const GdnStates states,
                                 const unsigned char* conv, const unsigned char* a_log, const unsigned char* dt_bias,
                                 const unsigned char* norm, uint64_t key_heads, uint64_t value_heads,
@@ -450,7 +457,9 @@ __device__ __forceinline__ void gated_delta_net_early_body(const GdnRows rows, c
         const float decay = head_decay[local];
         float kv = 0.0f;
         float result = 0.0f;
-        if constexpr (Cached) {
+        if constexpr (Cached && Fused) {
+            result = gdn_fused_step(column, gdn_spread(k), gdn_spread(q), v[threadIdx.x], beta, decay);
+        } else if constexpr (Cached) {
 #pragma unroll
             for (uint32_t i = 0; i < kCachedDim; ++i) {
                 column[i] = __fmul_rn(column[i], decay);
@@ -512,19 +521,18 @@ __device__ __forceinline__ void gated_delta_net_early_body(const GdnRows rows, c
     }
 }
 
-template <bool Cached>
+template <bool Cached, bool Fused>
 __global__ __launch_bounds__(kGdnWideThreads) void gated_delta_net_early(
     FlowGate gate, const GdnRows rows, const GdnStates states, const unsigned char* conv, const unsigned char* a_log,
     const unsigned char* dt_bias, const unsigned char* norm, uint64_t key_heads, uint64_t value_heads,
     uint64_t key_dim, uint64_t value_dim, uint64_t kernel, float l2_epsilon, float norm_epsilon, float query_scale,
     uint32_t dtype, uint32_t bf16, float* conv_state, float* recurrent) {
-    gated_delta_net_early_body<Cached>(rows, states, conv, a_log, dt_bias, norm, key_heads, value_heads, key_dim, value_dim,
+    gated_delta_net_early_body<Cached, Fused>(rows, states, conv, a_log, dt_bias, norm, key_heads, value_heads, key_dim, value_dim,
                                  kernel, l2_epsilon, norm_epsilon, query_scale, dtype, bf16, conv_state, recurrent,
                                  gate);
     atlas_flow_done(gate);
 }
 
-#include "atlas_qwen4_gdn_chunk.inc"
 }  // namespace
 
 namespace {
@@ -596,9 +604,16 @@ int32_t gdn_rows(
         }
         return 0;
     }
-    const auto run = key_dim == kCachedDim ? gated_delta_net<true> : gated_delta_net<false>;
-    const auto run_early = key_dim == kCachedDim ? gated_delta_net_early<true> : gated_delta_net_early<false>;
-    const auto run_snap = key_dim == kCachedDim ? gated_delta_net_snap<true> : gated_delta_net_snap<false>;
+    const bool cached = key_dim == kCachedDim;
+    // The fused step shares k and q over whole rows of 16 lanes.
+    const bool in_fused = fused != 0u && cached && value_dim == kCachedDim;
+    const auto run = !cached ? gated_delta_net<false, false> : in_fused ? gated_delta_net<true, true> : gated_delta_net<true, false>;
+    const auto run_early = !cached    ? gated_delta_net_early<false, false>
+                           : in_fused ? gated_delta_net_early<true, true>
+                                      : gated_delta_net_early<true, false>;
+    const auto run_snap = !cached    ? gated_delta_net_snap<false, false>
+                          : in_fused ? gated_delta_net_snap<true, true>
+                                     : gated_delta_net_snap<true, false>;
     const uint32_t threads = key_dim == kCachedDim ? kGdnWideThreads : atlas_q4_threads;
     for (uint32_t start = 0; start < used; start += kGdnRowsMax) {
         GdnRows rows = {};
@@ -638,6 +653,7 @@ int32_t gdn_rows(
         }
 #undef ATLAS_GDN_ROWS_ARGS
         if (status != 0) return status;
+        if (in_fused) gdn_fused_steps_engaged.fetch_add(1u, std::memory_order_relaxed);
     }
     return 0;
 }
@@ -645,7 +661,7 @@ int32_t gdn_rows(
 
 // `atlas_hip_gated_delta_net_rows_v1` that also stores the state after row n to `snap_convs[n]` and
 // `snap_recurrents[n]` where those are non-null; null arrays store nothing. Both arrays are null or neither, and
-// per row both entries are null or neither.
+// per row both entries are null or neither. `fused` runs the recurrence in the fused operations of the chunk stages.
 extern "C" int32_t atlas_hip_gated_delta_net_rows_snap_v1(
     const void* const* qkv, const uint64_t* qkv_offsets, const void* const* z, const uint64_t* z_offsets,
     const void* const* beta, const uint64_t* beta_offsets, const void* const* alpha, const uint64_t* alpha_offsets,
@@ -655,12 +671,13 @@ extern "C" int32_t atlas_hip_gated_delta_net_rows_snap_v1(
     uint32_t dtype, uint32_t bf16_rounding, void* conv_state, uint64_t conv_state_offset, void* recurrent,
     uint64_t recurrent_offset, void* const* outputs, const uint64_t* output_offsets, void* const* snap_convs,
     const uint64_t* snap_conv_offsets, void* const* snap_recurrents, const uint64_t* snap_recurrent_offsets,
-    uint32_t used) {
+    uint32_t used, uint32_t fused) {
+    if (fused > 1u) return atlas_q4_invalid();
     return gdn_rows(qkv, qkv_offsets, z, z_offsets, beta, beta_offsets, alpha, alpha_offsets, conv, conv_offset,
                     a_log, a_log_offset, dt_bias, dt_bias_offset, norm, norm_offset, key_heads, value_heads, key_dim,
                     value_dim, kernel, l2_epsilon, norm_epsilon, query_scale, dtype, bf16_rounding, conv_state,
                     conv_state_offset, recurrent, recurrent_offset, outputs, output_offsets, snap_convs,
-                    snap_conv_offsets, snap_recurrents, snap_recurrent_offsets, used, nullptr, 0u, 0u);
+                    snap_conv_offsets, snap_recurrents, snap_recurrent_offsets, used, nullptr, 0u, fused);
 }
 
 // `atlas_hip_gated_delta_net_rows_v1` with `scratch_bytes` of device scratch for the chunk stages: up to
@@ -690,12 +707,12 @@ extern "C" int32_t atlas_hip_gated_delta_net_rows_v1(
     uint64_t dt_bias_offset, const void* norm, uint64_t norm_offset, uint64_t key_heads, uint64_t value_heads,
     uint64_t key_dim, uint64_t value_dim, uint64_t kernel, float l2_epsilon, float norm_epsilon, float query_scale,
     uint32_t dtype, uint32_t bf16_rounding, void* conv_state, uint64_t conv_state_offset, void* recurrent,
-    uint64_t recurrent_offset, void* const* outputs, const uint64_t* output_offsets, uint32_t used) {
+    uint64_t recurrent_offset, void* const* outputs, const uint64_t* output_offsets, uint32_t used, uint32_t fused) {
     return atlas_hip_gated_delta_net_rows_snap_v1(
         qkv, qkv_offsets, z, z_offsets, beta, beta_offsets, alpha, alpha_offsets, conv, conv_offset, a_log,
         a_log_offset, dt_bias, dt_bias_offset, norm, norm_offset, key_heads, value_heads, key_dim, value_dim, kernel,
         l2_epsilon, norm_epsilon, query_scale, dtype, bf16_rounding, conv_state, conv_state_offset, recurrent,
-        recurrent_offset, outputs, output_offsets, nullptr, nullptr, nullptr, nullptr, used);
+        recurrent_offset, outputs, output_offsets, nullptr, nullptr, nullptr, nullptr, used, fused);
 }
 
 extern "C" int32_t atlas_hip_gated_delta_net_streams_v1(
@@ -706,7 +723,7 @@ extern "C" int32_t atlas_hip_gated_delta_net_streams_v1(
     uint64_t key_dim, uint64_t value_dim, uint64_t kernel, float l2_epsilon, float norm_epsilon, float query_scale,
     uint32_t dtype, uint32_t bf16_rounding, void* const* conv_states, const uint64_t* conv_state_offsets,
     void* const* recurrents, const uint64_t* recurrent_offsets, void* const* outputs, const uint64_t* output_offsets,
-    uint32_t used) {
+    uint32_t used, uint32_t fused) {
     const uint64_t element = dtype == 2u ? 2u : 4u;
     if ((dtype != 1u && dtype != 2u) || bf16_rounding > 1u || key_heads == 0u || value_heads == 0u ||
         value_heads % key_heads != 0u || key_dim == 0u || key_dim > kMaxDim || value_dim == 0u ||
@@ -715,7 +732,7 @@ extern "C" int32_t atlas_hip_gated_delta_net_streams_v1(
         value_heads > UINT64_MAX / (value_dim * key_dim) || used == 0u || qkv == nullptr || qkv_offsets == nullptr ||
         z == nullptr || z_offsets == nullptr || beta == nullptr || beta_offsets == nullptr || alpha == nullptr ||
         alpha_offsets == nullptr || outputs == nullptr || output_offsets == nullptr || conv_states == nullptr ||
-        conv_state_offsets == nullptr || recurrents == nullptr || recurrent_offsets == nullptr) {
+        conv_state_offsets == nullptr || recurrents == nullptr || recurrent_offsets == nullptr || fused > 1u) {
         return atlas_q4_invalid();
     }
     const uint64_t key_width = key_heads * key_dim;
@@ -738,14 +755,19 @@ extern "C" int32_t atlas_hip_gated_delta_net_streams_v1(
             return atlas_q4_invalid();
         }
     }
-    const auto run = key_dim == kCachedDim ? gated_delta_net<true> : gated_delta_net<false>;
-    const auto run_early = key_dim == kCachedDim ? gated_delta_net_early<true> : gated_delta_net_early<false>;
+    const bool cached = key_dim == kCachedDim;
+    // The fused step shares k and q over whole rows of 16 lanes.
+    const bool in_fused = fused != 0u && cached && value_dim == kCachedDim;
+    const auto run = !cached ? gated_delta_net<false, false> : in_fused ? gated_delta_net<true, true> : gated_delta_net<true, false>;
+    const auto run_early = !cached    ? gated_delta_net_early<false, false>
+                           : in_fused ? gated_delta_net_early<true, true>
+                                      : gated_delta_net_early<true, false>;
     for (uint32_t start = 0; start < used; start += kGdnRowsMax) {
         GdnRows rows = {};
         GdnStates states = {};
         rows.count = used - start < kGdnRowsMax ? used - start : kGdnRowsMax;
         states.count = rows.count;
-        const bool narrow = rows.count >= kGdnNarrowFirst && rows.count <= kGdnNarrowLast;
+        const bool narrow = rows.count >= kGdnNarrowFirst && rows.count <= (fused != 0u ? kGdnFusedNarrowLast : kGdnNarrowLast);
         const uint32_t threads = key_dim == kCachedDim && !narrow ? kGdnWideThreads : atlas_q4_threads;
         for (uint32_t r = 0; r < rows.count; ++r) {
             const uint32_t n = start + r;
@@ -770,6 +792,7 @@ extern "C" int32_t atlas_hip_gated_delta_net_streams_v1(
                                    : ATLAS_HIP_FLOW(run, grid, dim3(threads), 0, nullptr, ATLAS_GDN_STREAMS_ARGS);
 #undef ATLAS_GDN_STREAMS_ARGS
         if (status != 0) return status;
+        if (in_fused) gdn_fused_steps_engaged.fetch_add(1u, std::memory_order_relaxed);
     }
     return 0;
 }
@@ -781,13 +804,15 @@ extern "C" int32_t atlas_hip_gated_delta_net_v1(
     uint64_t key_heads, uint64_t value_heads, uint64_t key_dim, uint64_t value_dim, uint64_t kernel,
     float l2_epsilon, float norm_epsilon, float query_scale, uint32_t dtype, uint32_t bf16_rounding,
     void* conv_state, uint64_t conv_state_offset, void* recurrent, uint64_t recurrent_offset, void* output,
-    uint64_t output_offset) {
+    uint64_t output_offset, uint32_t fused) {
     return atlas_hip_gated_delta_net_rows_v1(&qkv, &qkv_offset, &z, &z_offset, &beta, &beta_offset, &alpha,
                                              &alpha_offset, conv, conv_offset, a_log, a_log_offset, dt_bias,
                                              dt_bias_offset, norm, norm_offset, key_heads, value_heads, key_dim,
                                              value_dim, kernel, l2_epsilon, norm_epsilon, query_scale, dtype,
                                              bf16_rounding, conv_state, conv_state_offset, recurrent,
-                                             recurrent_offset, &output, &output_offset, 1u);
+                                             recurrent_offset, &output, &output_offset, 1u, fused);
 }
 
 extern "C" uint64_t atlas_hip_gdn_fused_engaged_v1(void) { return gdn_fused_engaged.load(std::memory_order_relaxed); }
+
+extern "C" uint64_t atlas_hip_gdn_fused_steps_engaged_v1(void) { return gdn_fused_steps_engaged.load(std::memory_order_relaxed); }

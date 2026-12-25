@@ -193,6 +193,7 @@ struct GdnViews {
 };
 
 std::atomic<uint64_t> gdn_fused_engaged{0};
+std::atomic<uint64_t> gdn_fused_steps_engaged{0};
 
 // The stages of `count` <= kGdnChunkRows tokens.
 int32_t launch_gdn_chunk(const GdnShape& shape, const GdnChunk& w, const GdnViews& v, float* scratch, uint32_t count) {

@@ -33,6 +33,16 @@ pub enum AttentionSums {
     Split,
 }
 
+/// Operations of the gated DeltaNet recurrence. `Ordered` is bit-equal to the CPU
+/// reference; `Fused` may use fused multiply-adds and another summation order, the
+/// same for every token however many tokens or streams share its call.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RecurrenceArithmetic {
+    #[default]
+    Ordered,
+    Fused,
+}
+
 /// Precision every intermediate activation is rounded to between operations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ActivationPrecision {

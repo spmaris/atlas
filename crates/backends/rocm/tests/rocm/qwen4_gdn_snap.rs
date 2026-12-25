@@ -4,7 +4,7 @@
 
 use super::qwen4_support::*;
 use atlas_backend::*;
-use atlas_core::{ActivationPrecision, StoredDType};
+use atlas_core::{ActivationPrecision, RecurrenceArithmetic, StoredDType};
 use atlas_testkit::ok;
 
 type Shape = (u64, u64, u64, u64, u64);
@@ -142,6 +142,13 @@ fn same(name: &str, got: &[f32], want: &[f32]) {
 #[ignore = "requires an accessible ROCm device and /dev/kfd"]
 fn rocm_gated_delta_net_row_snapshots_equal_the_state_after_each_row() {
     let mut gpu = open_gpu();
+    for arithmetic in [RecurrenceArithmetic::Ordered, RecurrenceArithmetic::Fused] {
+        gpu.set_recurrence_arithmetic(arithmetic);
+        check_snapshots(&mut gpu);
+    }
+}
+
+fn check_snapshots(gpu: &mut atlas_backend_rocm::RocmDeviceMemory) {
     // Uncached key dims, then the cached key_dim 128.
     let shapes = [
         (2, 4, 8, 12, 4),
@@ -152,15 +159,15 @@ fn rocm_gated_delta_net_row_snapshots_equal_the_state_after_each_row() {
     for shape in shapes {
         for dtype in [StoredDType::Bf16, StoredDType::F32] {
             for tokens in [2u64, 4, 19] {
-                let got = run(&mut gpu, shape, dtype, tokens, true);
-                let want = run(&mut gpu, shape, dtype, tokens, false);
+                let got = run(gpu, shape, dtype, tokens, true);
+                let want = run(gpu, shape, dtype, tokens, false);
                 let live = want.len();
                 assert_eq!(got.len(), live + 2 * (tokens as usize - 1));
                 for (k, (g, w)) in got.iter().zip(&want).enumerate() {
                     same(&format!("{shape:?} {dtype:?} x{tokens} [{k}]"), g, w);
                 }
                 for k in 0..tokens - 1 {
-                    let alone = run(&mut gpu, shape, dtype, k + 1, false);
+                    let alone = run(gpu, shape, dtype, k + 1, false);
                     let at = live + 2 * k as usize;
                     let name = format!("{shape:?} {dtype:?} x{tokens} snapshot {k}");
                     same(&format!("{name} conv"), &got[at], &alone[alone.len() - 2]);

@@ -1,11 +1,14 @@
-//! Which fast prompt kernels ran, so that a quality figure cannot come from a run that missed one.
+//! Which fast kernels ran, so that a quality figure cannot come from a run that missed one.
 
 use atlas_backend_rocm::RocmDeviceMemory;
 use atlas_runtime::Runtime;
 
-/// Calls per fast prompt kernel, from process-wide counters: only one test may use the device.
+/// Calls per fast kernel, from process-wide counters: only one test may use the device.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct FastCalls([(&'static str, u64); 5]);
+pub(super) struct FastCalls([(&'static str, u64); 6]);
+
+/// The one of them that decode steps use; the others read prompts.
+const DECODE: &str = "decode recurrence";
 
 impl FastCalls {
     pub(super) fn so_far(rt: &Runtime<RocmDeviceMemory>) -> Self {
@@ -16,6 +19,7 @@ impl FastCalls {
             ("recurrence", memory.fused_recurrences_engaged()),
             ("shared expert", memory.fast_glu_engaged()),
             ("routed experts", memory.fast_experts_engaged()),
+            (DECODE, memory.fused_recurrence_steps_engaged()),
         ])
     }
 
@@ -30,6 +34,14 @@ impl FastCalls {
 
     pub(super) fn assert_all_ran(self) {
         assert!(self.0.iter().all(|(_, n)| *n > 0), "fast arm: {self:?}");
+    }
+
+    /// A fast prompt with a precise decode.
+    pub(super) fn assert_only_prompt_ran(self) {
+        assert!(
+            self.0.iter().all(|(name, n)| (*n > 0) != (*name == DECODE)),
+            "fast prompt arm: {self:?}"
+        );
     }
 
     pub(super) fn assert_none_ran(self) {

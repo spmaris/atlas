@@ -1,12 +1,12 @@
-//! The chunk stages of the gated DeltaNet in `LinearArithmetic::Fast`: against
-//! the host formula, the same bits wherever a chunk is split, NaN and infinity
+//! The gated DeltaNet in `RecurrenceArithmetic::Fused`: against the host formula,
+//! the same bits wherever a chunk is split and for a stream alone or among others, NaN and infinity
 //! confined to their key head and to the tokens after them, guard bytes, and the
-//! exact bits under `Precise`.
+//! exact bits under `Ordered`.
 
 use super::qwen4_support::*;
 use atlas_backend::*;
 use atlas_backend_rocm::RocmDeviceMemory;
-use atlas_core::{ActivationPrecision, LinearArithmetic, StoredDType};
+use atlas_core::{ActivationPrecision, RecurrenceArithmetic, StoredDType};
 use atlas_testkit::ok;
 
 const KEY_HEADS: usize = 4;
@@ -262,8 +262,8 @@ fn rocm_fast_gated_delta_net_matches_the_host_formula() {
     let mut gpu = open_gpu();
     let (layer, tokens) = (layer(), tokens(150));
     let (outputs, state) = host(&layer, &tokens);
-    for arithmetic in [LinearArithmetic::Fast, LinearArithmetic::Precise] {
-        gpu.set_linear_arithmetic(arithmetic);
+    for arithmetic in [RecurrenceArithmetic::Fused, RecurrenceArithmetic::Ordered] {
+        gpu.set_recurrence_arithmetic(arithmetic);
         let got = run(&mut gpu, &layer, &tokens, &[150], ActivationPrecision::F32);
         for (t, (g, w)) in got.outputs.iter().zip(&outputs).enumerate() {
             let error = relative_rms(g, w);
@@ -282,14 +282,19 @@ fn rocm_fast_gated_delta_net_does_not_depend_on_the_chunk_split() {
     let mut gpu = open_gpu();
     let (layer, tokens) = (layer(), tokens(600));
     let bf16 = ActivationPrecision::Bf16;
-    gpu.set_linear_arithmetic(LinearArithmetic::Fast);
+    gpu.set_recurrence_arithmetic(RecurrenceArithmetic::Fused);
     let whole = run(&mut gpu, &layer, &tokens, &[600], bf16);
-    for calls in [&[512, 88][..], &[37, 4, 5, 6, 7, 541], &[128, 129, 343]] {
+    for calls in [
+        &[512, 88][..],
+        &[37, 4, 5, 6, 7, 541],
+        &[1, 2, 3, 1, 593],
+        &[1; 600],
+    ] {
         let split = run(&mut gpu, &layer, &tokens, calls, bf16);
         assert_same(&format!("{calls:?}"), &split, &whole);
     }
     // The fused operations did run: their state is not the exact one.
-    gpu.set_linear_arithmetic(LinearArithmetic::Precise);
+    gpu.set_recurrence_arithmetic(RecurrenceArithmetic::Ordered);
     let precise = run(&mut gpu, &layer, &tokens, &[600], bf16);
     assert_ne!(bits(&precise.state), bits(&whole.state));
     let single = run(&mut gpu, &layer, &tokens, &[1; 600], bf16);
@@ -304,7 +309,7 @@ fn rocm_fast_gated_delta_net_confines_non_finite_values() {
     const AT: usize = 70;
     let mut gpu = open_gpu();
     let layer = layer();
-    gpu.set_linear_arithmetic(LinearArithmetic::Fast);
+    gpu.set_recurrence_arithmetic(RecurrenceArithmetic::Fused);
     let clean = run(
         &mut gpu,
         &layer,
@@ -350,4 +355,100 @@ fn rocm_fast_gated_delta_net_confines_non_finite_values() {
         );
         assert_same("next stream", &after, &clean);
     }
+}
+
+/// One token of each of `streams`, all in one call: outputs, conv tails and states.
+fn run_streams(gpu: &mut RocmDeviceMemory, layer: &Layer, streams: &[usize]) -> Vec<Run> {
+    let geometry = ok(GatedDeltaNetGeometry::new(
+        KEY_HEADS as u64,
+        VALUE_HEADS as u64,
+        DIM as u64,
+        DIM as u64,
+        KERNEL as u64,
+        EPSILON,
+        EPSILON,
+        ActivationPrecision::Bf16,
+        StoredDType::F32,
+    ));
+    let parameters = [&layer.conv, &layer.a_log, &layer.dt_bias, &layer.norm]
+        .map(|p| upload(gpu, &f32_bytes(p)));
+    let [conv, a_log, dt_bias, norm] = &parameters;
+    let weights = GatedDeltaNetWeights {
+        conv: view(conv, layer.conv.len() as u64 * 4),
+        a_log: view(a_log, layer.a_log.len() as u64 * 4),
+        dt_bias: view(dt_bias, layer.dt_bias.len() as u64 * 4),
+        norm: view(norm, layer.norm.len() as u64 * 4),
+    };
+    let all = tokens(40);
+    let (mut inputs, mut outputs, mut tails, mut recurrents) = (vec![], vec![], vec![], vec![]);
+    for &n in streams {
+        let token = &all[n];
+        let scale = 1.0 + n as f32 / 8.0;
+        let scaled = |values: &[f32]| -> Vec<f32> { values.iter().map(|x| x * scale).collect() };
+        inputs.push(
+            [&token.qkv, &token.z, &token.beta, &token.alpha].map(|x| upload(gpu, &f32_bytes(x))),
+        );
+        outputs.push(with_guards(gpu, &vec![0.0; WIDTH]));
+        tails.push(with_guards(gpu, &scaled(&layer.tail)));
+        recurrents.push(with_guards(gpu, &scaled(&layer.state)));
+    }
+    {
+        let views: Vec<_> = inputs
+            .iter()
+            .map(|[qkv, z, beta, alpha]| GatedDeltaNetInputs {
+                qkv: view(qkv, CHANNELS as u64 * 4),
+                z: view(z, WIDTH as u64 * 4),
+                beta: view(beta, VALUE_HEADS as u64 * 4),
+                alpha: view(alpha, VALUE_HEADS as u64 * 4),
+            })
+            .collect();
+        let guarded_view =
+            |a, count: usize| ok(DeviceAllocationViewMut::new(a, GUARD, count as u64 * 4));
+        let mut states: Vec<_> = tails
+            .iter_mut()
+            .zip(recurrents.iter_mut())
+            .map(|(tail, state)| GatedDeltaNetState {
+                conv: guarded_view(tail, layer.tail.len()),
+                recurrent: guarded_view(state, layer.state.len()),
+            })
+            .collect();
+        let mut targets: Vec<_> = outputs.iter_mut().map(|o| guarded_view(o, WIDTH)).collect();
+        ok(gpu.execute_gated_delta_net_streams(
+            &views,
+            &weights,
+            geometry,
+            &mut states,
+            &mut targets,
+        ));
+    }
+    (0..streams.len())
+        .map(|n| Run {
+            outputs: vec![guarded(gpu, &outputs[n], WIDTH)],
+            tail: guarded(gpu, &tails[n], layer.tail.len()),
+            state: guarded(gpu, &recurrents[n], layer.state.len()),
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_fused_gated_delta_net_streams_equal_each_alone() {
+    // One-stream calls engage the early gate.
+    let _count = early_gate_count();
+    let mut gpu = open_gpu();
+    let layer = layer();
+    gpu.set_recurrence_arithmetic(RecurrenceArithmetic::Fused);
+    let alone: Vec<Run> = (0..33)
+        .flat_map(|n| run_streams(&mut gpu, &layer, &[n]))
+        .collect();
+    for count in [2usize, 3, 4, 12, 13, 16, 17, 32, 33] {
+        let streams: Vec<usize> = (0..count).rev().collect();
+        let together = run_streams(&mut gpu, &layer, &streams);
+        for (n, got) in streams.iter().zip(&together) {
+            assert_same(&format!("{count} streams, stream {n}"), got, &alone[*n]);
+        }
+    }
+    gpu.set_recurrence_arithmetic(RecurrenceArithmetic::Ordered);
+    let ordered = run_streams(&mut gpu, &layer, &[5]);
+    assert_ne!(bits(&ordered[0].state), bits(&alone[5].state));
 }

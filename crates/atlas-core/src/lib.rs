@@ -58,8 +58,8 @@ pub use ngram_embedding::{NgramEmbeddingPlan, NgramPlanError};
 pub use normalization::{NormalizationPlan, NormalizationPlanError, RmsNormalizationPlan};
 pub use numerics::{
     ActivationPrecision, AttentionSums, DynamicBlockFp8Ue8m0Policy, KvQuantizationSpan,
-    LinearArithmetic, NumericsPolicyError, OutputRounding, QuantizedInputPolicy, SUMMATION_GROUP,
-    SUMMATION_LANES, Summation,
+    LinearArithmetic, NumericsPolicyError, OutputRounding, QuantizedInputPolicy,
+    RecurrenceArithmetic, SUMMATION_GROUP, SUMMATION_LANES, Summation,
 };
 pub use plan::{
     ModelPlan, Operation, OperationKind, PlanExclusion, PlanExclusionReason, RoutedWeightGroups,

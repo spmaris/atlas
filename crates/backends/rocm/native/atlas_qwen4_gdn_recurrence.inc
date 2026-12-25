@@ -188,3 +188,28 @@ __global__ __launch_bounds__(kGdnColumns) void gdn_chunk_recurrence_fused(FlowGa
     gdn_move_column<true>(state, column);
     atlas_flow_done(gate);
 }
+
+// One token of `gdn_chunk_recurrence_fused`, operation for operation, for the launches that hold q and k in LDS.
+// Returns the token's unrounded output of this column.
+__device__ __forceinline__ float gdn_fused_step(float* column, const GdnSpread& k, const GdnSpread& q, float v,
+                                                float beta, float decay) {
+    float ks[kGdnParts] = {}, qs[kGdnParts] = {};
+    gdn_each<kCachedDim>([&](auto index) {
+        constexpr uint32_t i = decltype(index)::value, lane = i / kGdnParts, part = i % kGdnParts;
+        ks[part] = gdn_share_fma<lane>(ks[part], k.at[part], column[i]);
+        qs[part] = gdn_share_fma<lane>(qs[part], q.at[part], column[i]);
+    });
+    const float delta = __fmul_rn(__fmaf_rn(-decay, gdn_sum8(ks), v), beta);
+    float kq = 0.0f;
+    gdn_each<kGdnParts>([&](auto part) { kq = __fmaf_rn(k.at[part], q.at[part], kq); });
+    float shared[kGdnShare];
+    gdn_each<kGdnShare>([&](auto lane) { shared[lane] = gdn_share<decltype(lane)::value>(kq); });
+    kq = gdn_sum8(shared) + gdn_sum8(shared + 8);
+    gdn_each<kGdnShare>([&](auto index) {
+        constexpr uint32_t lane = decltype(index)::value;
+        float* rows = column + lane * kGdnParts;
+        gdn_each<kGdnParts>([&](auto part) { rows[part] = __fmul_rn(rows[part], decay); });
+        gdn_each<kGdnParts>([&](auto part) { rows[part] = gdn_share_fma<lane>(rows[part], k.at[part], delta); });
+    });
+    return __fmaf_rn(decay, gdn_sum8(qs), __fmul_rn(delta, kq));
+}

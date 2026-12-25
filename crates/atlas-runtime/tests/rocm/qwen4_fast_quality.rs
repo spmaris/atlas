@@ -1,6 +1,6 @@
 //! What fast arithmetic costs a reply: each sequence's first `P` tokens are read
 //! as one prompt chunk, precisely and then fast, and every later token runs alone
-//! (exact but for fast mode's split attention sums) and is scored against the
+//! (exact but for fast mode's split attention sums and fused recurrence) and is scored against the
 //! BF16 reference. Both in parallel summation order. Ignored by default, as
 //! `qwen4_quality.rs`, whose helpers and environment it shares; run with
 //! `--nocapture`.
