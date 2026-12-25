@@ -1,7 +1,6 @@
 //! Execution of one stored projection, FP8 pair or dense matrix.
 
 use atlas_backend::LinearExecutionBackend;
-use atlas_core::Fp8BlockEdge;
 
 use super::*;
 
@@ -156,14 +155,11 @@ pub(super) fn projection_calls<B: BlockScaledFp8LinearBackend + LinearExecutionB
             (Some(s), Some(a)) => memory
                 .execute_block_scaled_fp8_linear_with_activation_scales_to_f32(x, a, w, s, g, out),
             (Some(s), None) => memory.execute_block_scaled_fp8_linear_to_f32(x, w, s, g, out),
-            // Dense products take one activation scale per 128 columns.
-            (None, Some(_)) if g.block_edge() != Fp8BlockEdge::Edge128 => {
-                return Err(contract(operation));
-            }
             (None, Some(a)) => memory.execute_linear_with_activation_scales_to_f32(
                 x,
                 a,
                 w,
+                u64::from(g.block_edge().get()),
                 columns,
                 rows,
                 linear.dtype,

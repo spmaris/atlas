@@ -194,7 +194,7 @@ pub fn tiny_streams_service(root: &Path, context_rows: u64, streams: u64, queue:
     let launch: Launch = Box::new(move |jobs: &mut JobLoop<'_>| {
         let target = crate::chat::build::Target {
             family: ModelFamily::Qwen4,
-            checkpoint: &checkpoint,
+            files: checkpoint.as_path().into(),
             tokenizer: &tokenizer(),
             backend: crate::chat::args::ChatBackend::Cpu,
             select: 0,

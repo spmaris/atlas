@@ -7,6 +7,8 @@ mod deepseek_gguf_cases;
 mod deepseek_reuse;
 mod deepseek_v41;
 mod deepseek_v41_cases;
+mod deepseek_v41_gguf;
+mod deepseek_v41_gguf_cases;
 mod embedding_source;
 mod engram_generation;
 mod execution_context;
@@ -50,3 +52,5 @@ mod unsupported_forms;
 mod weight_eviction_generation;
 mod window_only_generation;
 mod window_only_prompt;
+
+use deepseek_v41_cases as cases;

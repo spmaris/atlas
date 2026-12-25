@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use atlas_backend::{BackendError, ModelBackend};
+use atlas_checkpoint::CheckpointIndex;
 use atlas_core::{
     ActivationId, DynamicBlockFp8Ue8m0Policy, ExecutionContext, ExecutionTraceId, KvCacheId,
     KvQuantizationSpan, ModelPlan, Operation, OperationKind, OutputRounding, QuantizedInputPolicy,
@@ -98,6 +99,15 @@ pub fn assert_close(name: &str, compared: &[Compared], limit: f64) {
 }
 
 pub fn runtime<B: ModelBackend>(tiny: &EngineTiny, plan: ModelPlan, memory: B) -> Runtime<B> {
+    runtime_of(tiny.index(), plan, tiny.token_classes(), memory)
+}
+
+pub fn runtime_of<B: ModelBackend>(
+    index: CheckpointIndex,
+    plan: ModelPlan,
+    classes: Vec<u32>,
+    memory: B,
+) -> Runtime<B> {
     let capacity = ok(ok(RuntimeDeviceCapacity::new(
         DeviceStoreCapacity::new(1 << 26),
         ActivationStoreCapacity::new(1 << 22),
@@ -105,12 +115,12 @@ pub fn runtime<B: ModelBackend>(tiny: &EngineTiny, plan: ModelPlan, memory: B) -
     .with_kv_caches(KvCacheStoreCapacity::new(1 << 22)));
     let runtime = ok(Runtime::new(
         plan,
-        tiny.index(),
+        index,
         HostStoreCapacity::new(1 << 26),
         capacity,
         memory,
     ));
-    ok(runtime.with_token_classes(tiny.token_classes()))
+    ok(runtime.with_token_classes(classes))
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -707,6 +717,11 @@ pub fn prompt_equals_single_tokens<B: ModelBackend>(
     device: &Device<B>,
 ) {
     let tiny = EngineTiny::new(config.clone());
+    prompt_equals_single_tokens_in(|| runtime(&tiny, tiny.plan(mode), (device.open)()));
+}
+
+/// The same for the runtimes that `open` makes.
+pub fn prompt_equals_single_tokens_in<B: ModelBackend>(open: impl Fn() -> Runtime<B>) {
     let prompt = |length: usize| {
         let tokens = TINY_TOKENS[..length]
             .iter()
@@ -715,8 +730,8 @@ pub fn prompt_equals_single_tokens<B: ModelBackend>(
         GenerationRequest::from_prompt(ExecutionTraceId::new(43), tokens, 1)
             .with_logits_digests(true)
     };
-    let mut stepped = runtime(&tiny, tiny.plan(mode), (device.open)()).with_sequence_reuse(64);
-    let mut fresh = runtime(&tiny, tiny.plan(mode), (device.open)());
+    let mut stepped = open().with_sequence_reuse(64);
+    let mut fresh = open();
     for length in 1..=TINY_TOKENS.len() {
         let step = ok(stepped.generate(prompt(length)));
         assert_eq!(step.reused_prompt_tokens(), length as u64 - 1);
@@ -741,7 +756,12 @@ pub fn reuse_equals_fresh_runs<B: ModelBackend>(
     device: &Device<B>,
 ) {
     let tiny = EngineTiny::new(config.clone());
-    let mut kept = runtime(&tiny, tiny.plan(mode), (device.open)()).with_sequence_reuse(64);
+    reuse_equals_fresh_runs_in(|| runtime(&tiny, tiny.plan(mode), (device.open)()));
+}
+
+/// The same for the runtimes that `open` makes.
+pub fn reuse_equals_fresh_runs_in<B: ModelBackend>(open: impl Fn() -> Runtime<B>) {
+    let mut kept = open().with_sequence_reuse(64);
     for (shared, changed) in [(30, 0), (17, 5), (12, 9), (21, 1), (3, 20)] {
         let mut tokens: Vec<TokenId> = TINY_TOKENS[..shared]
             .iter()
@@ -754,7 +774,7 @@ pub fn reuse_equals_fresh_runs<B: ModelBackend>(
         };
         ok(kept.poison_retained_caches(shared as u64));
         let again = ok(kept.generate(request(&tokens)));
-        let mut fresh = runtime(&tiny, tiny.plan(mode), (device.open)());
+        let mut fresh = open();
         let whole = ok(fresh.generate(request(&tokens)));
         for (a, b) in again.steps().iter().zip(whole.steps()) {
             assert_eq!(a.logits_digest(), b.logits_digest(), "{shared} + {changed}");

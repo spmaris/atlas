@@ -29,7 +29,7 @@ fn hashed(buckets: Vec<u64>, multipliers: Vec<i64>) -> Result<EngramPlan, NgramP
         2,
         1e-20,
         TABLE,
-        TABLE_SCALE,
+        Some(TABLE_SCALE),
     )
 }
 
@@ -141,7 +141,7 @@ fn geometry_is_validated() {
             2,
             epsilon,
             TABLE,
-            TABLE_SCALE,
+            Some(TABLE_SCALE),
         )
         .err()
     };

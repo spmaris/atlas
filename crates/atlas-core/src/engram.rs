@@ -15,8 +15,8 @@ const ROW_SCALE_BLOCK: u32 = 32;
 ///
 /// The tokens are hashed as classes of a compressed vocabulary. Every pair of
 /// n-gram size and head owns one bucket range of the table, in that order. The
-/// table and its scales are plan tensors addressed by row and belong to no
-/// weight group, so they are never made resident.
+/// table and its scales, if it needs any, are plan tensors addressed by row and
+/// belong to no weight group, so they are never made resident.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EngramPlan {
     streams: u32,
@@ -31,7 +31,7 @@ pub struct EngramPlan {
     pad_token: u32,
     epsilon_bits: u32,
     table: TensorId,
-    table_scale: TensorId,
+    table_scale: Option<TensorId>,
 }
 
 impl EngramPlan {
@@ -51,7 +51,7 @@ impl EngramPlan {
         pad_token: u32,
         epsilon: f32,
         table: TensorId,
-        table_scale: TensorId,
+        table_scale: Option<TensorId>,
     ) -> Result<Self, NgramPlanError> {
         let ranges = u64::from(ngram_size.saturating_sub(1)) * u64::from(heads);
         let rows = buckets
@@ -158,8 +158,9 @@ impl EngramPlan {
     pub const fn table(&self) -> TensorId {
         self.table
     }
+    /// The E8M0 scales of an E4M3 table. A table read as F32 has none.
     #[must_use]
-    pub const fn table_scale(&self) -> TensorId {
+    pub const fn table_scale(&self) -> Option<TensorId> {
         self.table_scale
     }
     /// Values looked up per token.
@@ -173,29 +174,34 @@ impl EngramPlan {
         groups: &BTreeMap<WeightGroupId, WeightGroup>,
         tensors: &BTreeMap<TensorId, TensorSpec>,
     ) -> Result<(), NgramPlanError> {
-        let table_ok = match tensors.get(&self.table) {
-            Some(spec) => {
+        let shape = [self.table_rows, self.row_width];
+        let table_ok = match (tensors.get(&self.table), self.table_scale) {
+            (Some(spec), Some(scale)) => {
                 spec.stored_dtype() == StoredDType::F8E4M3
                     && spec.packed_layout().is_none()
-                    && spec.shape() == [self.table_rows, self.row_width]
+                    && spec.shape() == shape
                     && spec.quantization().is_some_and(|quantization| {
                         quantization.block_size() == [1, ROW_SCALE_BLOCK]
-                            && quantization.scale() == Some(self.table_scale)
+                            && quantization.scale() == Some(scale)
                     })
             }
-            None => false,
+            (Some(spec), None) => {
+                spec.stored_dtype() == StoredDType::F32 && is_lone_matrix(spec, shape)
+            }
+            (None, _) => false,
         };
-        let scale_ok = match tensors.get(&self.table_scale) {
+        let scale_shape = [self.table_rows, self.row_width / u64::from(ROW_SCALE_BLOCK)];
+        let scale_ok = |scale| match tensors.get(&scale) {
             Some(spec) => {
                 spec.stored_dtype() == StoredDType::F8E8M0
                     && spec.packed_layout().is_none()
                     && spec.quantization().is_none()
-                    && spec.shape()
-                        == [self.table_rows, self.row_width / u64::from(ROW_SCALE_BLOCK)]
+                    && spec.shape() == scale_shape
             }
             None => false,
         };
-        for (tensor, valid) in [(self.table, table_ok), (self.table_scale, scale_ok)] {
+        let scale = self.table_scale.map(|scale| (scale, scale_ok(scale)));
+        for (tensor, valid) in std::iter::once((self.table, table_ok)).chain(scale) {
             let grouped = groups
                 .values()
                 .any(|group| group.tensors().any(|member| member == tensor));
@@ -226,17 +232,29 @@ impl EngramPlan {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        let scale = match find(TensorRole::EngramKeyValueScale) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let holds = |role| group.members().any(|member| member.role() == role);
         let outputs = (u64::from(self.streams) + 1) * self.hidden;
-        match BlockScaledFp8Pair::new(&weight, &scale) {
-            Ok(pair)
-                if pair.out_features() == outputs && pair.in_features() == self.embed_dim() => {}
-            _ => return Err(role_error(TensorRole::EngramKeyValueWeight)),
+        // A projection stored without a companion has no scale role.
+        let scaled = holds(TensorRole::EngramKeyValueScale)
+            || !is_lone_matrix(&weight, [outputs, self.embed_dim()]);
+        if scaled {
+            let scale = match find(TensorRole::EngramKeyValueScale) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
+            match BlockScaledFp8Pair::new(&weight, &scale) {
+                Ok(pair)
+                    if pair.out_features() == outputs && pair.in_features() == self.embed_dim() => {
+                }
+                _ => return Err(role_error(TensorRole::EngramKeyValueWeight)),
+            }
         }
-        for role in [TensorRole::EngramQueryWeight, TensorRole::EngramKeyWeight] {
+        let gate: &[TensorRole] = if holds(TensorRole::EngramGateWeight) {
+            &[TensorRole::EngramGateWeight]
+        } else {
+            &[TensorRole::EngramQueryWeight, TensorRole::EngramKeyWeight]
+        };
+        for role in gate.iter().copied() {
             let spec = match find(role) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
@@ -252,14 +270,19 @@ impl EngramPlan {
         match group.members().find(|member| {
             !matches!(
                 member.role(),
-                TensorRole::EngramKeyValueWeight
-                    | TensorRole::EngramKeyValueScale
-                    | TensorRole::EngramQueryWeight
-                    | TensorRole::EngramKeyWeight
-            )
+                TensorRole::EngramKeyValueWeight | TensorRole::EngramKeyValueScale
+            ) && !gate.contains(&member.role())
         }) {
             Some(member) => Err(role_error(member.role())),
             None => Ok(()),
         }
     }
+}
+
+/// Whether `spec` is a matrix of `shape` that is read without a companion.
+fn is_lone_matrix(spec: &TensorSpec, shape: [u64; 2]) -> bool {
+    spec.stored_dtype().is_lone_matrix()
+        && spec.packed_layout().is_none()
+        && spec.quantization().is_none()
+        && spec.shape() == shape
 }

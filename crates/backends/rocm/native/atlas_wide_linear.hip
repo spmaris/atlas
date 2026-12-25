@@ -45,14 +45,16 @@ __device__ inline float q8_partial(const float* x, const unsigned char* codes, c
     return partial;
 }
 
+// Partials of `Block` columns from zero, added in block order. With 128 columns this is the
+// accumulation of `linear_to_f32`; 32 columns serve activations scaled in groups of 32.
+template <uint64_t Block>
 __global__ void wide_linear_to_f32(const float* input, const float* activation_scales,
                                    const unsigned char* weights, uint64_t columns, uint64_t rows,
                                    uint64_t blocks, uint64_t stride, uint32_t dtype, bool vector,
                                    float* output) {
-    // The accumulation of `linear_to_f32`: 128-column partials from zero, added in block order.
     atlas_row_block_dot(rows, blocks, [&](uint64_t row, uint64_t block) {
-        const uint64_t start = block * ATLAS_DOT_BLOCK;
-        const uint64_t end = columns - start < ATLAS_DOT_BLOCK ? columns : start + ATLAS_DOT_BLOCK;
+        const uint64_t start = block * Block;
+        const uint64_t end = columns - start < Block ? columns : start + Block;
         const unsigned char* w = weights + row * stride;
         float partial = 0.0f;
         if (dtype == 3u) {
@@ -74,15 +76,15 @@ __global__ void wide_linear_to_f32(const float* input, const float* activation_s
 
 extern "C" int32_t atlas_hip_wide_linear_to_f32_v1(
     const void* input, uint64_t input_offset, const void* activation_scales,
-    uint64_t activation_scales_offset, const void* weights, uint64_t weight_offset,
+    uint64_t activation_scales_offset, uint64_t activation_block, const void* weights, uint64_t weight_offset,
     uint64_t columns, uint64_t rows, uint32_t dtype, void* output, uint64_t output_offset) {
     const uint64_t max_size = static_cast<uint64_t>(std::numeric_limits<size_t>::max());
     if (input == nullptr || weights == nullptr || output == nullptr || columns == 0 || rows == 0 ||
-        dtype < 1u || dtype > 3u || (dtype == 3u && columns % kQ8Columns != 0u) || input_offset > max_size ||
+        (activation_block != 32u && activation_block != 128u) || dtype < 1u || dtype > 3u || (dtype == 3u && columns % kQ8Columns != 0u) || input_offset > max_size ||
         activation_scales_offset > max_size || weight_offset > max_size || output_offset > max_size) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
-    const uint64_t blocks = atlas_ceil_div(columns, ATLAS_DOT_BLOCK);
+    const uint64_t blocks = atlas_ceil_div(columns, activation_block);
     const uint64_t grid = atlas_ceil_div(rows, atlas_rows_per_group(blocks));
     if (grid > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max())) {
         return static_cast<int32_t>(hipErrorInvalidConfiguration);
@@ -97,6 +99,11 @@ extern "C" int32_t atlas_hip_wide_linear_to_f32_v1(
     // 16-byte loads need every row and the input to start on 16 bytes.
     const bool vector = reinterpret_cast<uintptr_t>(x) % 16u == 0u && reinterpret_cast<uintptr_t>(w) % 16u == 0u &&
                         stride % 16u == 0u;
-    return ATLAS_HIP_LAUNCH(wide_linear_to_f32, dim3(static_cast<uint32_t>(grid)), dim3(ATLAS_DOT_THREADS), 0,
-                            nullptr, x, a, w, columns, rows, blocks, stride, dtype, vector, y);
+    if (activation_block == 32u) {
+        return ATLAS_HIP_LAUNCH(wide_linear_to_f32<32u>, dim3(static_cast<uint32_t>(grid)),
+                                dim3(ATLAS_DOT_THREADS), 0, nullptr, x, a, w, columns, rows, blocks, stride,
+                                dtype, vector, y);
+    }
+    return ATLAS_HIP_LAUNCH(wide_linear_to_f32<128u>, dim3(static_cast<uint32_t>(grid)), dim3(ATLAS_DOT_THREADS),
+                            0, nullptr, x, a, w, columns, rows, blocks, stride, dtype, vector, y);
 }

@@ -4,7 +4,7 @@ use atlas_testkit::deepseek_v41_engine_fixture::{exact_config, wide_config, with
 
 use super::deepseek_v41_cases::{self as cases, Device};
 
-const CPU: Device<ReferenceDeviceMemory> = Device {
+pub const CPU: Device<ReferenceDeviceMemory> = Device {
     open: || ReferenceDeviceMemory::with_reported_capacity(1 << 28),
     read: |memory, allocation, offset, length| {
         memory.read_allocation_bytes(allocation, offset, length)

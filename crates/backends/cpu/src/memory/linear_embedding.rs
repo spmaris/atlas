@@ -8,7 +8,7 @@ impl ReferenceDeviceMemory {
     fn linear_to_f32(
         &mut self,
         input: &DeviceAllocationView<'_, ReferenceAllocation>,
-        activation_scales: Option<&DeviceAllocationView<'_, ReferenceAllocation>>,
+        activation_scales: Option<(&DeviceAllocationView<'_, ReferenceAllocation>, u64)>,
         weights: &DeviceAllocationView<'_, ReferenceAllocation>,
         input_features: u64,
         output_features: u64,
@@ -24,8 +24,8 @@ impl ReferenceDeviceMemory {
             Err(error) => return Err(error),
         }
         let scale_data = match activation_scales {
-            Some(scales) => {
-                match geometry.validate_activation_scales(self.device.id(), scales) {
+            Some((scales, block)) => {
+                match geometry.validate_activation_scales(self.device.id(), scales, block) {
                     Ok(()) => {}
                     Err(error) => return Err(error),
                 }
@@ -43,6 +43,13 @@ impl ReferenceDeviceMemory {
                 }
             }
             None => None,
+        };
+        let block_columns = match activation_scales {
+            Some((_, block)) => match device_length_to_usize(block) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            },
+            None => LINEAR_ACCUMULATION_BLOCK,
         };
         let row_bytes = match device_length_to_usize(geometry.weight_bytes() / output_features) {
             Ok(value) => value,
@@ -122,13 +129,13 @@ impl ReferenceDeviceMemory {
                 Ok(()) => {}
                 Err(error) => return Err(error),
             }
-            // Blocked accumulation: every 128-column block is summed
+            // Blocked accumulation: every block of columns is summed
             // sequentially from zero and the block partials are then summed in
             // order, exactly as the independent oracle (and the HIP kernel) do.
             let mut sum = 0_f32;
             for (block, (xs, ws)) in x
-                .chunks(LINEAR_ACCUMULATION_BLOCK)
-                .zip(row_values.chunks(LINEAR_ACCUMULATION_BLOCK))
+                .chunks(block_columns)
+                .zip(row_values.chunks(block_columns))
                 .enumerate()
             {
                 let mut partial = 0_f32;
@@ -178,6 +185,7 @@ impl LinearExecutionBackend for ReferenceDeviceMemory {
         input: DeviceAllocationView<'_, Self::Allocation>,
         activation_scales: DeviceAllocationView<'_, Self::Allocation>,
         weights: DeviceAllocationView<'_, Self::Allocation>,
+        activation_block: u64,
         input_features: u64,
         output_features: u64,
         dtype: StoredDType,
@@ -185,7 +193,7 @@ impl LinearExecutionBackend for ReferenceDeviceMemory {
     ) -> Result<(), BackendError> {
         self.linear_to_f32(
             &input,
-            Some(&activation_scales),
+            Some((&activation_scales, activation_block)),
             &weights,
             input_features,
             output_features,

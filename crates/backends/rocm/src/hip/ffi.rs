@@ -1322,6 +1322,7 @@ unsafe extern "C" {
         input_offset: u64,
         activation_scales: *const c_void,
         activation_scales_offset: u64,
+        activation_block: u64,
         weights: *const c_void,
         weight_offset: u64,
         columns: u64,

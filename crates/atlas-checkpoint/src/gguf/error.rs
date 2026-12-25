@@ -92,6 +92,12 @@ pub enum GgufError {
     },
     #[error("the split GGUF files hold {actual} tensors, split.tensors.count says {expected}")]
     SplitTensorCount { expected: u64, actual: u64 },
+    #[error(
+        "{path} is missing, and the replacement file {replacement} does not hold all of its tensors"
+    )]
+    MissingPart { path: PathBuf, replacement: PathBuf },
+    #[error("{path} holds no tensors, so it cannot replace any")]
+    EmptyReplacement { path: PathBuf },
     #[error("GGUF tensor {tensor} is unknown")]
     UnknownTensor { tensor: String },
     #[error(

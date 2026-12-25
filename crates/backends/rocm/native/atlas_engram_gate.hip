@@ -30,7 +30,7 @@ __device__ float inverse_rms(const float* x, uint64_t n, float eps) {
     return __fdiv_rn(1.0f, sqrtf(__fadd_rn(mean, eps)));
 }
 
-// One block per stream.
+// One block per stream. Without key values the query weight already is the product of both.
 __global__ void engram_gate(const float* streams, const float* projected, GateWeight query, GateWeight key,
                             uint64_t stream_count, uint64_t hidden, float eps, float width_scale, float* output) {
     const uint64_t first = static_cast<uint64_t>(blockIdx.x) * hidden;
@@ -38,7 +38,8 @@ __global__ void engram_gate(const float* streams, const float* projected, GateWe
     const float* k = projected + first;
     const float* value = projected + stream_count * hidden;
     const float total = atlas_block_dot(hidden, [=](uint64_t i) {
-        const float weight = __fmul_rn(query.at(first + i), key.at(first + i));
+        const float weight = key.values == nullptr ? query.at(first + i)
+                                                   : __fmul_rn(query.at(first + i), key.at(first + i));
         return __fmul_rn(__fmul_rn(h[i], weight), k[i]);
     });
     const float stream_norm = inverse_rms(h, hidden, eps);
@@ -69,13 +70,13 @@ extern "C" int32_t atlas_hip_engram_gate_v1(
     const uint64_t element = bf16_weights != 0u ? 2u : 4u;
     if (flat > UINT64_MAX - hidden || !span(streams, streams_offset, flat, 4u) ||
         !span(projected, projected_offset, flat + hidden, 4u) || !span(query, query_offset, flat, element) ||
-        !span(key, key_offset, flat, element) || !span(output, output_offset, flat, 4u)) {
+        (key != nullptr && !span(key, key_offset, flat, element)) || !span(output, output_offset, flat, 4u)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
     if (stream_count > UINT32_MAX) return static_cast<int32_t>(hipErrorInvalidConfiguration);
     const float width_scale = static_cast<float>(std::pow(static_cast<double>(hidden), -0.5));
     const GateWeight q{atlas_bytes_at(query, query_offset), bf16_weights};
-    const GateWeight k{atlas_bytes_at(key, key_offset), bf16_weights};
+    const GateWeight k{key == nullptr ? nullptr : atlas_bytes_at(key, key_offset), bf16_weights};
     return ATLAS_HIP_LAUNCH(engram_gate, dim3(static_cast<uint32_t>(stream_count)), dim3(kThreads), 0, nullptr,
         atlas_input_at(streams, streams_offset), atlas_input_at(projected, projected_offset), q, k,
         stream_count, hidden, eps, width_scale, atlas_output_at(output, output_offset));

@@ -76,18 +76,18 @@ fn filled<B: DeviceMemoryBackend>(backend: &mut B, bytes: &[u8]) -> B::Allocatio
     allocation
 }
 
-/// Partial sums of 128 columns, scaled, added in order.
-fn product(x: &[f32], weights: &[f32], scales: Option<&[f32]>) -> Vec<f32> {
+/// Partial sums of `block` columns, scaled, added in order.
+fn product(x: &[f32], weights: &[f32], block: usize, scales: Option<&[f32]>) -> Vec<f32> {
     weights
         .chunks_exact(x.len())
         .map(|row| {
             let mut sum = 0.0_f32;
-            for (block, (x, w)) in x.chunks(128).zip(row.chunks(128)).enumerate() {
+            for (at, (x, w)) in x.chunks(block).zip(row.chunks(block)).enumerate() {
                 let mut partial = 0.0_f32;
                 for (x, w) in x.iter().zip(w) {
                     partial += x * w;
                 }
-                sum += scales.map_or(partial, |scales| partial * scales[block]);
+                sum += scales.map_or(partial, |scales| partial * scales[at]);
             }
             sum
         })
@@ -119,7 +119,7 @@ pub fn matrix_products_follow_the_formula<B: LinearExecutionBackend>(
             .flat_map(|v| ((v.to_bits() >> 16) as u16).to_le_bytes())
             .collect();
         let x: Vec<f32> = (0..columns).map(|_| random.value()).collect();
-        let scales: Vec<f32> = (0..columns.div_ceil(128)).map(|_| random.value()).collect();
+        let scales: Vec<f32> = (0..columns.div_ceil(32)).map(|_| random.value()).collect();
         for (dtype, weights, values) in [
             (
                 StoredDType::Q8Block32,
@@ -129,7 +129,11 @@ pub fn matrix_products_follow_the_formula<B: LinearExecutionBackend>(
             (StoredDType::F32, bytes(&decoded), &decoded),
             (StoredDType::Bf16, bf16, &truncated),
         ] {
-            for scaled in [None, Some(&scales[..])] {
+            for (block, scaled) in [
+                (128, None),
+                (128, Some(&scales[..columns.div_ceil(128)])),
+                (32, Some(&scales[..])),
+            ] {
                 let input = filled(backend, &bytes(&x));
                 let weight = filled(backend, &weights);
                 let factors = filled(backend, &bytes(&scales));
@@ -157,6 +161,7 @@ pub fn matrix_products_follow_the_formula<B: LinearExecutionBackend>(
                             scales.len() as u64 * 4,
                         )),
                         weight_view,
+                        block as u64,
                         columns_u64,
                         rows_u64,
                         dtype,
@@ -166,8 +171,8 @@ pub fn matrix_products_follow_the_formula<B: LinearExecutionBackend>(
                 ok(backend.wait());
                 assert_eq!(
                     ok(read(backend, &output, length)),
-                    bytes(&product(&x, values, scaled)),
-                    "{dtype:?} {rows}x{columns} scaled={}",
+                    bytes(&product(&x, values, block, scaled)),
+                    "{dtype:?} {rows}x{columns} block={block} scaled={}",
                     scaled.is_some()
                 );
                 for mut allocation in [input, weight, factors, output] {

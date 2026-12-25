@@ -127,16 +127,26 @@ one generation request and are released when it ends.
 The rest of Atlas sees one `CheckpointIndex`, whichever format is on disk.
 
 * **Safetensors:** the published checkpoint of any supported family.
-* **GGUF:** DeepSeek V4 files as llama.cpp's converter writes them, in one file
-  or split. `atlas-checkpoint` parses the format; the model adapter maps GGUF
+* **GGUF:** DeepSeek V4 and V4.1 files as llama.cpp's converter writes them, in
+  one file or split. `atlas-checkpoint` parses the format; the model adapter maps GGUF
   tensor names to the published ones and reads the settings from the metadata.
   Settings that are missing come from a `config.json` beside the file, and
   Atlas reports which. `tokenizer.json` must lie beside the file, because GGUF
   only names the pre-tokenizer rule and does not contain it.
 
-DeepSeek V4.1 GGUF files do not run. Only the table of their tensor names is
-prepared, in the V4.1 adapter; the plan has no place yet for their Engram tables
-and gates.
+DeepSeek V4.1 files differ from the published checkpoint in two places:
+
+* The Engram tables of all layers are joined, in layer order, in one matrix,
+  `per_layer_token_embd`. The scales lie inside its rows, so a row is one disk
+  read instead of two. The reader thread decodes a row to F32.
+* `engram_gate` holds the product of the published query and key weights in F32.
+  The product of two BF16 values is exact in F32, so nothing is lost.
+
+The table may also come in a file of its own: `--ple <file>` names it, and the
+part that it replaces may then be absent. A table file renamed to that missing
+part works without the option. The file lists the class of every token and the
+constants of the row hash. Atlas derives both itself and refuses a file that
+disagrees, because a wrong hash would only show as bad text.
 
 Nothing is rounded again when a GGUF file is read:
 
@@ -144,6 +154,7 @@ Nothing is rounded again when a GGUF file is read:
 | --- | --- | --- |
 | MXFP4 | routed experts | splits the blocks into the FP4 codes and scales of the published checkpoint |
 | Q8_0 | matrices, embedding, head | keeps codes and scales, grouped per row; the kernels multiply `code * scale` |
+| Q8_0, Q5_K, BF16, F32 | Engram table | decodes each row to F32, exactly, when read |
 | Q8_0 | hyper-connection matrices, compressor position tables | decodes to F32, exactly, when read; they are small and the kernels take only F32 |
 | BF16, F32 | matrices, norms, router | as stored |
 | I32 | hash routing table | widens to I64 |
@@ -161,7 +172,8 @@ Results against the safetensors checkpoint:
 * A GGUF file with **BF16** matrices gives identical logits: every published FP8
   value fits BF16.
 * A GGUF file with **Q8_0** matrices does not. Q8_0 is a different rounding of
-  those weights, so logits differ and generated text can differ.
+  those weights, so logits differ and generated text can differ. The same holds
+  for an Engram table in Q8_0 or Q5_K.
 
 ### Synchronisation
 
@@ -181,7 +193,7 @@ that wait first.
 | `atlas-models` | Facade re-exporting the model crates under `crates/models/` | model crates |
 | `atlas-model-api` | Adapter trait, tensor resolution, shared error type | core, checkpoint |
 | `atlas-model-deepseek-v4` | DeepSeek V4 Flash adapter; builds the plan | core, checkpoint, model-api |
-| `atlas-model-deepseek-v41` | DeepSeek V4.1 Flash adapter; builds the text plan, which no backend runs yet | core, checkpoint, model-api |
+| `atlas-model-deepseek-v41` | DeepSeek V4.1 Flash adapter; builds the text plan | core, checkpoint, model-api |
 | `atlas-model-qwen4` | Qwen4 config, tensor inventory, weight groups | core, checkpoint, model-api |
 | `atlas-model-synthetic` | Synthetic MoE adapter for tests | core, checkpoint, model-api |
 | `atlas-backend` | Backend-neutral traits and types | core |

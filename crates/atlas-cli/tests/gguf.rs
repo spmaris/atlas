@@ -3,7 +3,11 @@
 use std::{path::Path, process::Command};
 
 use atlas_testkit::{
-    deepseek_adapter_fixture::adapter_tiny, deepseek_gguf_fixture::DenseStorage, ok,
+    deepseek_adapter_fixture::adapter_tiny,
+    deepseek_gguf_fixture::DenseStorage,
+    deepseek_v41_engine_fixture::{EngineTiny, exact_config, with_engram},
+    deepseek_v41_gguf_fixture::{GgufForm, TablePlace, TableStorage, V41Gguf},
+    ok,
 };
 
 fn run(arguments: &[&str], checkpoint: &Path) -> (bool, String, String) {
@@ -57,4 +61,70 @@ fn bench_asks_for_the_tokenizer_beside_the_file() {
     );
     assert!(!done);
     assert!(errors.contains("tokenizer.json"), "{errors}");
+}
+
+fn v41(place: TablePlace) -> V41Gguf {
+    let mut config = with_engram(exact_config());
+    config["engram_head_dim"] = 256.into();
+    EngineTiny::new(config).as_gguf(GgufForm {
+        dense: DenseStorage::Q8_0,
+        table: TableStorage::Q5K,
+        place,
+    })
+}
+
+const PLAN_V41: [&str; 3] = ["plan", "--model", "deepseek-v41"];
+
+#[test]
+fn v41_files_are_planned_with_the_table_as_a_part_or_apart() {
+    let whole = v41(TablePlace::SameFile);
+    let (done, plan, errors) = run(&PLAN_V41, &whole.path);
+    assert!(done, "{errors}");
+    let renamed = v41(TablePlace::RenamedToLastPart);
+    let (done, other, errors) = run(&PLAN_V41, &renamed.path);
+    assert!(done, "{errors}");
+    assert_eq!(other, plan);
+
+    let apart = v41(TablePlace::Apart);
+    let table = apart.root().join("tables.gguf_file");
+    let table = table.to_string_lossy();
+    let (done, other, errors) = run(&[&PLAN_V41[..], &["--ple", &table]].concat(), &apart.path);
+    assert!(done, "{errors}");
+    assert_eq!(other, plan);
+    let (done, listing, errors) = run(&["inspect-checkpoint", "--ple", &table], &apart.path);
+    assert!(done, "{errors}");
+    assert!(listing.contains("type=Q5_K"), "{listing}");
+}
+
+#[test]
+fn a_missing_or_wrong_v41_table_is_named() {
+    let apart = v41(TablePlace::Apart);
+    let (done, _, errors) = run(&PLAN_V41, &apart.path);
+    assert!(!done);
+    assert!(errors.contains("tiny-00004-of-00004.gguf"), "{errors}");
+
+    let absent = apart.root().join("absent.gguf_file");
+    let absent = absent.to_string_lossy();
+    let (done, _, errors) = run(&[&PLAN_V41[..], &["--ple", &absent]].concat(), &apart.path);
+    assert!(!done);
+    assert!(errors.contains("absent.gguf_file"), "{errors}");
+
+    // A part of the model itself is not a table file.
+    let part = apart.root().join("tiny-00002-of-00004.gguf");
+    let part = part.to_string_lossy();
+    let (done, _, errors) = run(&[&PLAN_V41[..], &["--ple", &part]].concat(), &apart.path);
+    assert!(!done);
+    assert!(errors.contains("tiny-00002-of-00004.gguf"), "{errors}");
+}
+
+#[test]
+fn only_v41_files_take_a_separate_table() {
+    let tiny = adapter_tiny(5).as_gguf(DenseStorage::Bf16, 1);
+    let table = tiny.path.to_string_lossy().into_owned();
+    let (done, _, errors) = run(
+        &["plan", "--model", "deepseek", "--ple", &table],
+        &tiny.path,
+    );
+    assert!(!done);
+    assert!(errors.contains("--ple"), "{errors}");
 }

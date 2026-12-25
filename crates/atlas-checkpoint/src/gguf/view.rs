@@ -12,6 +12,10 @@ pub enum GgufLayout {
     /// F32 with the values it stands for: for small parameters that the kernels
     /// take only in F32.
     WholeInF32,
+    /// `count` consecutive rows of a matrix from row `first`, decoded to F32 as
+    /// ggml does: one of several tables that the file joins. Takes the types of
+    /// [`GgmlType::decodes_to_f32`].
+    RowsInF32 { first: u64, count: u64 },
     /// An I32 tensor read as I64.
     WidenedToI64,
     /// The packed codes of matrix `index` of a stack of MXFP4 matrices, as an
@@ -25,6 +29,7 @@ impl GgufLayout {
     const fn describe(self) -> &'static str {
         match self {
             Self::Whole | Self::WholeInF32 => "a whole plain or Q8_0 tensor",
+            Self::RowsInF32 { .. } => "rows of an F32, BF16, Q8_0 or Q5_K matrix",
             Self::WidenedToI64 => "an I32 tensor widened to I64",
             Self::Mxfp4Codes { .. } | Self::Mxfp4Scales { .. } => {
                 "one matrix of a stack of MXFP4 matrices"
@@ -51,6 +56,10 @@ pub(crate) enum SourceEncoding {
     },
     /// Q8_0 blocks decoded to F32.
     Q8Values,
+    /// Q5_K blocks decoded to F32.
+    Q5KValues,
+    /// BF16 values widened to F32.
+    Bf16Values,
     I32,
     Mxfp4Codes,
     Mxfp4Scales,
@@ -93,6 +102,8 @@ pub(crate) fn resolve_view(
         (GgufLayout::Whole | GgufLayout::WholeInF32, ggml_type) => {
             plain_dtype(ggml_type).map(|dtype| whole(dtype, SourceEncoding::Plain))
         }
+        (GgufLayout::RowsInF32 { first, count }, ggml_type) => f32_encoding(ggml_type)
+            .and_then(|encoding| rows_of(whole(StoredDType::F32, encoding), first, count)),
         (GgufLayout::WidenedToI64, GgmlType::I32) => {
             Some(whole(StoredDType::I64, SourceEncoding::I32))
         }
@@ -113,6 +124,44 @@ pub(crate) fn resolve_view(
             view: view.layout.describe(),
         }),
     }
+}
+
+/// How rows of `ggml_type` become F32 values.
+const fn f32_encoding(ggml_type: GgmlType) -> Option<SourceEncoding> {
+    match ggml_type {
+        GgmlType::F32 => Some(SourceEncoding::Plain),
+        GgmlType::Bf16 => Some(SourceEncoding::Bf16Values),
+        GgmlType::Q8_0 => Some(SourceEncoding::Q8Values),
+        GgmlType::Q5K => Some(SourceEncoding::Q5KValues),
+        _ => None,
+    }
+}
+
+impl GgmlType {
+    /// Whether [`GgufLayout::RowsInF32`] can read this type.
+    #[must_use]
+    pub const fn decodes_to_f32(self) -> bool {
+        f32_encoding(self).is_some()
+    }
+}
+
+/// Rows `first..first + count` of a whole matrix.
+fn rows_of(matrix: ResolvedView, first: u64, count: u64) -> Option<ResolvedView> {
+    let [rows, columns] = matrix.shape[..] else {
+        return None;
+    };
+    match first.checked_add(count) {
+        Some(end) if count != 0 && end <= rows => {}
+        _ => return None,
+    }
+    // The directory holds whole rows, so the matrix divides evenly.
+    let row = matrix.length / rows;
+    Some(ResolvedView {
+        shape: vec![count, columns],
+        offset: row * first,
+        length: row * count,
+        ..matrix
+    })
 }
 
 fn mxfp4_matrix(

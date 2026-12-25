@@ -1,6 +1,6 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::PathBuf};
 
-use atlas_checkpoint::{GgufMetadata, GgufValue};
+use atlas_checkpoint::{Gguf, GgufMetadata, GgufValue};
 use thiserror::Error;
 
 /// Why the metadata of a GGUF file does not give a model configuration.
@@ -27,6 +27,16 @@ pub enum GgufSettingsError {
         key: String,
         value: String,
         config: String,
+    },
+    #[error("{path} holds no tensor {tensor}")]
+    MissingTensor { path: PathBuf, tensor: String },
+    #[error("tensor {tensor} of {path} has type {ggml_type} and shape {shape:?}; {expected}")]
+    TensorStorage {
+        path: PathBuf,
+        tensor: String,
+        ggml_type: &'static str,
+        shape: Vec<u64>,
+        expected: String,
     },
     #[error("GGUF tensor {tensor} has shape {shape:?}; {expected}")]
     TensorShape {
@@ -183,6 +193,20 @@ impl<'a> GgufSettings<'a> {
         })
     }
 
+    /// A list of counts, compared whole.
+    pub fn counts(
+        &mut self,
+        name: &str,
+        config: Option<Vec<u32>>,
+    ) -> Result<Option<Vec<u32>>, GgufSettingsError> {
+        self.layer_counts(name, usize::MAX, config)
+    }
+
+    /// Notes that the file lacks `key`, given in full.
+    pub fn note_missing(&mut self, key: &str) {
+        self.missing.insert(key.to_owned());
+    }
+
     /// One number that the format stores once or once per layer. Layers that
     /// differ are refused, because no adapter plans them.
     pub fn uniform_number(
@@ -215,6 +239,31 @@ impl<'a> GgufSettings<'a> {
             keys: self.missing.iter().cloned().collect(),
         }
     }
+}
+
+/// The vocabulary size, which only the embedding table shows for certain: some
+/// files leave the key out.
+pub fn gguf_vocabulary_size(gguf: &Gguf, embedding: &str) -> Result<u32, crate::ModelError> {
+    let tensor = match gguf.tensor(embedding) {
+        Some(value) => value,
+        None => {
+            return Err(crate::ModelError::MissingTensor {
+                name: embedding.to_owned(),
+            });
+        }
+    };
+    match tensor.shape() {
+        [rows, _] => u32::try_from(*rows).ok(),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        GgufSettingsError::TensorShape {
+            tensor: embedding.to_owned(),
+            shape: tensor.shape().to_vec(),
+            expected: "expected one row per vocabulary entry",
+        }
+        .into()
+    })
 }
 
 fn describe(value: &GgufValue) -> String {

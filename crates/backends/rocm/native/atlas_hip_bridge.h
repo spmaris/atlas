@@ -253,9 +253,10 @@ int32_t atlas_hip_linear_to_f32_v1(const void* input, uint64_t input_offset,
     uint32_t dtype, void* output, uint64_t output_offset);
 /* The same product with two extensions. dtype 3 = Q8Block32: a row is its int8 codes followed by
  * one F16 scale per 32 codes, and a weight is the exact F32 product of the two. A non-null
- * `activation_scales` holds one F32 per 128 columns that multiplies the partial sum of that block. */
+ * `activation_scales` holds one F32 per `activation_block` columns, 32 or 128, that multiplies the
+ * partial sum of that block. */
 int32_t atlas_hip_wide_linear_to_f32_v1(const void* input, uint64_t input_offset,
-    const void* activation_scales, uint64_t activation_scales_offset,
+    const void* activation_scales, uint64_t activation_scales_offset, uint64_t activation_block,
     const void* weights, uint64_t weight_offset, uint64_t columns, uint64_t rows,
     uint32_t dtype, void* output, uint64_t output_offset);
 

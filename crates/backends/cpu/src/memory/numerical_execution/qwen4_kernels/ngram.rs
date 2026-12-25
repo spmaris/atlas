@@ -121,17 +121,20 @@ impl NgramEmbeddingExecutionBackend for ReferenceDeviceMemory {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
-        let (streams, projected, query, key) = match (
+        let (streams, projected, mut weights) = match (
             read_f32(&inputs.streams),
             read_f32(&inputs.projected),
             read_f32_weights(&inputs.query_weight, g.weight_dtype()),
-            read_f32_weights(&inputs.key_weight, g.weight_dtype()),
         ) {
-            (Ok(a), Ok(b), Ok(c), Ok(d)) => (a, b, c, d),
-            (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (_, _, _, Err(e)) => {
-                return Err(e);
-            }
+            (Ok(a), Ok(b), Ok(c)) => (a, b, c),
+            (Err(e), ..) | (_, Err(e), _) | (_, _, Err(e)) => return Err(e),
         };
+        if let Some(key) = &inputs.key_weight {
+            match read_f32_weights(key, g.weight_dtype()) {
+                Ok(key) => weights.iter_mut().zip(key).for_each(|(w, k)| *w *= k),
+                Err(e) => return Err(e),
+            }
+        }
         let serial = output.allocation_mut().serial;
         let offset = output.offset();
         let bytes = output.length();
@@ -140,7 +143,7 @@ impl NgramEmbeddingExecutionBackend for ReferenceDeviceMemory {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
-        let out = reference_engram_gate(hidden, g.epsilon(), &streams, &projected, (&query, &key));
+        let out = reference_engram_gate(hidden, g.epsilon(), &streams, &projected, &weights);
         match write_f32(&mut output, &out) {
             Ok(()) => {}
             Err(e) => return Err(e),

@@ -19,6 +19,7 @@ use crate::{
 fn args() -> BenchArgs {
     BenchArgs {
         checkpoint: "/unused".into(),
+        ple: None,
         backend: ChatBackend::Cpu,
         select: 0,
         numerics: ChatNumerics::F32,

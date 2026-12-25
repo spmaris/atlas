@@ -5,7 +5,7 @@ use atlas_testkit::deepseek_v41_engine_fixture::{exact_config, wide_config, with
 use atlas_testkit::ok;
 
 #[path = "../runtime/deepseek_v41_cases.rs"]
-mod cases;
+pub mod cases;
 
 use cases::Device;
 
@@ -17,7 +17,7 @@ fn open() -> RocmDeviceMemory {
     ok(RocmDeviceMemory::open(device))
 }
 
-const ROCM: Device<RocmDeviceMemory> = Device {
+pub const ROCM: Device<RocmDeviceMemory> = Device {
     open,
     read: |memory, allocation, offset, length| {
         memory.read_allocation_bytes(allocation, offset, length)

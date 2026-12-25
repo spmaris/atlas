@@ -13,5 +13,5 @@ pub mod tensor_spec;
 pub use adapter::ModelAdapter;
 pub use error::ModelError;
 pub use gguf_names::{GgufName, GgufNames, GgufTensorMap};
-pub use gguf_settings::{GgufSettings, GgufSettingsError};
+pub use gguf_settings::{GgufSettings, GgufSettingsError, gguf_vocabulary_size};
 pub use scoring::DeepSeekScoringFunction;

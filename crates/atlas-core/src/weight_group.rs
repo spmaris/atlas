@@ -88,6 +88,8 @@ pub enum TensorRole {
     EngramKeyValueScale,
     EngramQueryWeight,
     EngramKeyWeight,
+    /// The product of the query and the key weight, stored as one tensor.
+    EngramGateWeight,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

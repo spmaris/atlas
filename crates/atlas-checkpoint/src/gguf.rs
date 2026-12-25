@@ -80,7 +80,14 @@ impl Gguf {
     /// Opens the file at `path`. If it is any part of a split set, all parts
     /// are opened from the same directory and checked against each other.
     pub fn open(path: &Path) -> Result<Self, CheckpointError> {
-        split::open(path)
+        split::open(path, None)
+    }
+
+    /// [`Self::open`] with the tensors of the file at `replacement` in place of
+    /// those of the same names. Parts of the set may be absent if they hold
+    /// nothing but replaced tensors.
+    pub fn open_with_replacement(path: &Path, replacement: &Path) -> Result<Self, CheckpointError> {
+        split::open(path, Some(replacement))
     }
 
     /// The metadata of the first part, which is where writers put it.
@@ -100,7 +107,16 @@ impl Gguf {
         self.tensors.get(name)
     }
 
-    /// The files in part order.
+    /// The file that holds the tensor `name`.
+    #[must_use]
+    pub fn tensor_path(&self, name: &str) -> Option<&Path> {
+        self.tensors
+            .get(name)
+            .and_then(|tensor| self.parts.get(tensor.part))
+            .map(|part| part.path.as_path())
+    }
+
+    /// The opened files in part order, a replacement last.
     pub fn paths(&self) -> impl ExactSizeIterator<Item = &Path> {
         self.parts.iter().map(|part| part.path.as_path())
     }

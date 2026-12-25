@@ -289,6 +289,7 @@ const fn is_projection(role: TensorRole) -> bool {
         TensorRole::CompressorKeyValueWeight
             | TensorRole::CompressorGateWeight
             | TensorRole::IndexerHeadWeight
+            | TensorRole::IndexerKeyWeight
             | TensorRole::IndexerCompressorKeyValueWeight
             | TensorRole::IndexerCompressorGateWeight
     )

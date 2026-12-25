@@ -1,4 +1,4 @@
-use std::{path::Path, time::Instant};
+use std::time::Instant;
 
 use atlas_backend::{
     BackendKind, DeviceDiscovery, DeviceId, DeviceInfo, DeviceSelection, ModelBackend,
@@ -28,7 +28,7 @@ use super::{
     stream_set::{RuntimeStreams, StreamSet},
     token_classes,
 };
-use crate::{error::CliError, model_family::ModelFamily};
+use crate::{error::CliError, gguf_model::ModelFiles, model_family::ModelFamily};
 
 /// Chat defers the device waits of a token to one barrier; the output equals per-launch waits.
 const CHAT_SYNCHRONIZATION: StageSynchronization = StageSynchronization::Deferred {
@@ -79,7 +79,7 @@ fn stats(outcome: &GenerationOutcome, generated_window: Option<(Instant, Instant
 
 pub struct Target<'a> {
     pub family: ModelFamily,
-    pub checkpoint: &'a Path,
+    pub files: ModelFiles<'a>,
     pub tokenizer: &'a Tokenizer,
     pub backend: ChatBackend,
     pub select: u32,
@@ -284,7 +284,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let family = match ModelFamily::detect(&args.checkpoint) {
+    let family = match ModelFamily::detect(args.files()) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
@@ -298,11 +298,11 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
             ));
         }
     }
-    let (tokenizer, stop_token) = match family.load_tokenizer(&args.checkpoint) {
+    let (tokenizer, stop_token) = match family.load_tokenizer(args.files()) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let context_rows = match family.context_rows(&args.checkpoint, args.context) {
+    let context_rows = match family.context_rows(args.files(), args.context) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
@@ -318,7 +318,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
     };
     let target = Target {
         family,
-        checkpoint: &args.checkpoint,
+        files: args.files(),
         tokenizer: &tokenizer,
         backend: args.backend,
         select: args.select,
@@ -349,7 +349,7 @@ pub fn run_streams_target(
 }
 
 fn run_mode(target: &Target<'_>, mode: Mode<'_, '_>) -> Result<(), CliError> {
-    let (checkpoint, plan) = match target.family.load_plan(target.checkpoint, target.numerics) {
+    let (checkpoint, plan) = match target.family.load_plan(target.files, target.numerics) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };

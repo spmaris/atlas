@@ -80,7 +80,7 @@ impl EngramGateGeometry {
     pub const fn projected_bytes(&self) -> u64 {
         self.projected_bytes
     }
-    /// Bytes of each of the two `[streams, hidden]` weights.
+    /// Bytes of each `[streams, hidden]` weight.
     #[must_use]
     pub const fn weight_bytes(&self) -> u64 {
         self.weight_bytes
@@ -118,19 +118,29 @@ impl EngramGateGeometry {
                     element,
                     NumericalOperand::Query,
                 ),
-                (&inputs.key_weight, weight, element, NumericalOperand::Key),
             ],
         ) {
-            Ok(()) => check_mut(device, output, self.stream_bytes, NumericalOperand::Output),
-            Err(error) => Err(error),
+            Ok(()) => {}
+            Err(error) => return Err(error),
         }
+        if let Some(key) = &inputs.key_weight {
+            let operand = NumericalOperand::Key;
+            match check_reads(device, &[(key, weight, element, operand)]) {
+                Ok(()) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        check_mut(device, output, self.stream_bytes, NumericalOperand::Output)
     }
 }
 
 /// `projected` holds one key row per stream, then the value row all share.
+///
+/// The gate multiplies the streams by the product of the query and the key
+/// weight. Without a `key_weight`, `query_weight` holds that product already.
 pub struct EngramGateInputs<'a, A: DeviceAllocation> {
     pub streams: DeviceAllocationView<'a, A>,
     pub projected: DeviceAllocationView<'a, A>,
     pub query_weight: DeviceAllocationView<'a, A>,
-    pub key_weight: DeviceAllocationView<'a, A>,
+    pub key_weight: Option<DeviceAllocationView<'a, A>>,
 }

@@ -170,6 +170,11 @@ impl EngineTiny {
         self.directory.path()
     }
 
+    /// The reference's form of the config.
+    pub(crate) const fn config(&self) -> &Value {
+        &self.config
+    }
+
     /// Replaces `config.json` by its released form, which the engine reads.
     pub fn write_released_config(&self) {
         let released = released_config(&self.config).to_string();

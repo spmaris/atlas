@@ -255,7 +255,7 @@ pub fn run(
         usize::try_from(args.streams).unwrap_or(usize::MAX)
     };
     let prompts = prompt_tokens(set, count, family, tokenizer)?;
-    let loaded = family.load_plan(&args.checkpoint, args.numerics)?;
+    let loaded = family.load_plan(args.files(), args.numerics)?;
     let host_available = capacity::available_host_bytes()?;
     match args.backend {
         ChatBackend::Cpu => {

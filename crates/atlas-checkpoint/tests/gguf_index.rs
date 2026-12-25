@@ -6,7 +6,10 @@ use atlas_checkpoint::{
 };
 use atlas_core::StoredDType;
 use atlas_testkit::{
-    gguf_writer::{BF16, GgufWriter, I32, MXFP4, Q8_0, dequantize_q8_0, mxfp4_blocks},
+    gguf_writer::{
+        BF16, GgufWriter, I32, MXFP4, Q5_K, Q8_0, dequantize_q5_k, dequantize_q8_0, mxfp4_blocks,
+        quantize_q5_k,
+    },
     ok,
 };
 
@@ -21,6 +24,22 @@ const ROWS: usize = 64;
 const COLUMNS: usize = 256;
 const CODES: usize = ROWS * COLUMNS / 2;
 const SCALES: usize = ROWS * COLUMNS / 32;
+
+const TABLE_ROWS: usize = 5;
+
+fn table() -> Vec<u8> {
+    let values: Vec<f32> = (0..TABLE_ROWS * 256)
+        .map(|at| (at * 37 % 101) as f32 / 50.0 - 1.0)
+        .collect();
+    quantize_q5_k(&values)
+}
+
+fn f32_bytes(values: &[f32]) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
 
 fn view(name: &str, source: &str, layout: GgufLayout) -> GgufView {
     GgufView {
@@ -37,6 +56,7 @@ fn open(views: &[GgufView]) -> (tempfile::TempDir, Result<CheckpointIndex, Check
     let bytes = GgufWriter::default()
         .tensor("plain", BF16, &[4, 5], pattern(40, 7))
         .tensor("q8", Q8_0, &[3, 64], (0..204).collect())
+        .tensor("q5", Q5_K, &[TABLE_ROWS as u64, 256], table())
         .tensor(
             "exps",
             MXFP4,
@@ -158,6 +178,61 @@ fn views_have_atlas_names_types_and_bytes() {
     };
     let (payload, _) = ok(index.read_tensor_payload_range_into("atlas.q8", 204, request, None));
     assert_eq!((payload.bytes(), payload.shape()), (&row[..], &[1, 64][..]));
+}
+
+/// Two tables joined in one matrix, each read row by row as F32.
+#[test]
+fn views_of_rows_are_decoded_and_start_at_their_first_row() {
+    let plain: Vec<f32> = pattern(40, 7)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| f32::from_bits(u32::from(u16::from_le_bytes(*b)) << 16))
+        .collect();
+    let q8: Vec<u8> = (0..204).collect();
+    for (source, values, rows, columns, stored_row) in [
+        ("q5", dequantize_q5_k(&table()), TABLE_ROWS, 256, 176),
+        ("q8", dequantize_q8_0(&q8), 3, 64, 68),
+        ("plain", plain, 4, 5, 10),
+    ] {
+        let part = |first: usize, count: usize| GgufLayout::RowsInF32 {
+            first: first as u64,
+            count: count as u64,
+        };
+        let (_directory, index) = open(&[
+            view("a", source, part(0, 1)),
+            view("b", source, part(1, rows - 1)),
+        ]);
+        let index = ok(index);
+        for (name, first, count) in [("a", 0, 1), ("b", 1, rows - 1)] {
+            let Some(tensor) = index.tensor_by_name(name) else {
+                panic!("{name} is not indexed");
+            };
+            let shape = [count as u64, columns as u64];
+            assert_eq!(
+                (tensor.dtype(), tensor.shape()),
+                (StoredDType::F32, &shape[..])
+            );
+            let row_bytes = columns as u64 * 4;
+            assert_eq!(tensor.stored_length(row_bytes), stored_row);
+            for row in 0..count {
+                let found = ok(index.read_tensor_range_exact(
+                    name,
+                    count as u64 * row_bytes,
+                    row as u64 * row_bytes,
+                    row_bytes,
+                ));
+                let expected = &values[(first + row) * columns..][..columns];
+                assert_eq!(found, f32_bytes(expected), "{source} {name} row {row}");
+            }
+        }
+        for outside in [part(1, rows), part(rows + 1, 1), part(0, 0)] {
+            match open(&[view("t", source, outside)]).1 {
+                Err(CheckpointError::Gguf(GgufError::ViewMismatch { .. })) => {}
+                other => panic!("{source} {outside:?}: {:?}", other.map(|_| ())),
+            }
+        }
+    }
 }
 
 #[test]

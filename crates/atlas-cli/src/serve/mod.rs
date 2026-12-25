@@ -30,6 +30,7 @@ use crate::{
         build::{self, Target},
     },
     error::CliError,
+    gguf_model::ModelFiles,
     model_family::ModelFamily,
 };
 
@@ -120,7 +121,7 @@ pub(crate) fn serve_on(
 
 /// The service `args` asks for; its launch reads the weights.
 fn service(args: &ServeArgs) -> Result<Service, CliError> {
-    let family = match ModelFamily::detect(&args.checkpoint) {
+    let family = match ModelFamily::detect(args.files()) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
@@ -129,11 +130,11 @@ fn service(args: &ServeArgs) -> Result<Service, CliError> {
             family: family.description().name,
         });
     }
-    let (tokenizer, stop_token) = match family.load_tokenizer(&args.checkpoint) {
+    let (tokenizer, stop_token) = match family.load_tokenizer(args.files()) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let context_rows = match family.context_rows(&args.checkpoint, args.context) {
+    let context_rows = match family.context_rows(args.files(), args.context) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
@@ -146,7 +147,7 @@ fn service(args: &ServeArgs) -> Result<Service, CliError> {
         default_max_tokens: args.default_max_tokens,
         created: unix_seconds(),
     };
-    let checkpoint = args.checkpoint.clone();
+    let (checkpoint, ple) = (args.checkpoint.clone(), args.ple.clone());
     let (backend, select, numerics) = (args.backend, args.select, args.numerics);
     let summation = summation_of(args.parallel_sum);
     let arithmetic = arithmetic_of(args.precise);
@@ -154,7 +155,7 @@ fn service(args: &ServeArgs) -> Result<Service, CliError> {
     let launch: Launch = Box::new(move |jobs| {
         let target = Target {
             family,
-            checkpoint: &checkpoint,
+            files: ModelFiles::new(&checkpoint, ple.as_ref()),
             tokenizer: &tokenizer,
             backend,
             select,

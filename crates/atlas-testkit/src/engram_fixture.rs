@@ -287,7 +287,7 @@ impl EngramTiny {
             PAD_TOKEN,
             EPSILON,
             table,
-            table_scale,
+            Some(table_scale),
         ));
         Operation::with_engram(layer, group, plan)
     }

@@ -74,6 +74,7 @@ fn write_text(value: &str, out: &mut Vec<u8>) {
 
 pub const F32: u32 = 0;
 pub const Q8_0: u32 = 8;
+pub const Q5_K: u32 = 13;
 pub const I32: u32 = 26;
 pub const BF16: u32 = 30;
 pub const MXFP4: u32 = 39;
@@ -237,6 +238,103 @@ pub fn dequantize_q8_0(blocks: &[u8]) -> Vec<f32> {
                 .iter()
                 .map(|code| f32::from(i8::from_le_bytes([*code])) * scale),
         );
+    }
+    out
+}
+
+const Q5_K_BLOCK: usize = 176;
+
+/// ggml's `get_scale_min_k4`: the six-bit scale and minimum of group `j`.
+fn q5_k_scale_and_minimum(packed: &[u8], j: usize) -> (u8, u8) {
+    if j < 4 {
+        (packed[j] & 63, packed[j + 4] & 63)
+    } else {
+        (
+            (packed[j + 4] & 15) | ((packed[j - 4] >> 6) << 4),
+            (packed[j + 4] >> 4) | ((packed[j] >> 6) << 4),
+        )
+    }
+}
+
+/// ggml's `dequantize_row_q5_K`.
+#[must_use]
+pub fn dequantize_q5_k(blocks: &[u8]) -> Vec<f32> {
+    let mut out = Vec::new();
+    for block in blocks.as_chunks::<Q5_K_BLOCK>().0 {
+        let scale = f16_bits_to_f32(u16::from_le_bytes([block[0], block[1]]));
+        let minimum = f16_bits_to_f32(u16::from_le_bytes([block[2], block[3]]));
+        let (packed, high, low) = (&block[4..16], &block[16..48], &block[48..]);
+        for at in 0..256 {
+            let (group, l) = (at / 32, at % 32);
+            let (s, m) = q5_k_scale_and_minimum(packed, group);
+            let nibble = low[at / 64 * 32 + l] >> (4 * (group % 2)) & 15;
+            let code = nibble + 16 * (high[l] >> group & 1);
+            out.push(scale * f32::from(s) * f32::from(code) - minimum * f32::from(m));
+        }
+    }
+    out
+}
+
+/// Q5_K blocks near `values`: each group of 32 gets the scale and minimum of
+/// its range. ggml searches for better ones; only the format matters here.
+#[must_use]
+pub fn quantize_q5_k(values: &[f32]) -> Vec<u8> {
+    assert_eq!(values.len() % 256, 0);
+    let mut out = Vec::with_capacity(values.len() / 256 * Q5_K_BLOCK);
+    for block in values.as_chunks::<256>().0 {
+        let ranges: Vec<(f32, f32)> = block
+            .as_chunks::<32>()
+            .0
+            .iter()
+            .map(|group| {
+                let lowest = group.iter().fold(0.0_f32, |m, value| m.min(*value));
+                let highest = group.iter().fold(lowest, |m, value| m.max(*value));
+                ((highest - lowest) / 31.0, -lowest)
+            })
+            .collect();
+        let top = |pick: fn(&(f32, f32)) -> f32| ranges.iter().map(pick).fold(0.0, f32::max);
+        let factors = [
+            f32_to_f16_bits(top(|r| r.0) / 63.0),
+            f32_to_f16_bits(top(|r| r.1) / 63.0),
+        ];
+        let [scale, minimum] = factors.map(f16_bits_to_f32);
+        let six_bits = |value: f32, factor: f32| {
+            if factor == 0.0 {
+                0
+            } else {
+                (value / factor).round().clamp(0.0, 63.0) as u8
+            }
+        };
+        let (mut packed, mut high, mut low) = ([0_u8; 12], [0_u8; 32], [0_u8; 128]);
+        for (j, range) in ranges.iter().enumerate() {
+            let (s, m) = (six_bits(range.0, scale), six_bits(range.1, minimum));
+            if j < 4 {
+                packed[j] |= s;
+                packed[j + 4] |= m;
+            } else {
+                packed[j + 4] = (s & 15) | (m & 15) << 4;
+                packed[j - 4] |= (s >> 4) << 6;
+                packed[j] |= (m >> 4) << 6;
+            }
+            let (step, shift) = (scale * f32::from(s), minimum * f32::from(m));
+            for l in 0..32 {
+                let code = if step == 0.0 {
+                    0
+                } else {
+                    ((block[j * 32 + l] + shift) / step)
+                        .round()
+                        .clamp(0.0, 31.0) as u8
+                };
+                low[j / 2 * 32 + l] |= (code & 15) << (4 * (j % 2));
+                high[l] |= (code >> 4) << j;
+            }
+        }
+        for factor in factors {
+            out.extend(factor.to_le_bytes());
+        }
+        out.extend(packed);
+        out.extend(high);
+        out.extend(low);
     }
     out
 }

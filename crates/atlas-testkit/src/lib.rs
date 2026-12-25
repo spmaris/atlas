@@ -12,6 +12,7 @@ pub mod deepseek_gguf_fixture;
 pub mod deepseek_v41_chat_fixture;
 pub mod deepseek_v41_engine_fixture;
 pub mod deepseek_v41_fixture;
+pub mod deepseek_v41_gguf_fixture;
 pub mod deepseek_v41_tiny_fixture;
 pub mod dense_matrix_cases;
 pub mod engram_fixture;

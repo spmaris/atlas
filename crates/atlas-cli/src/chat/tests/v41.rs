@@ -10,10 +10,13 @@ use atlas_runtime::{
     KvCacheStoreCapacity, Runtime, RuntimeDeviceCapacity, TokenSelection,
 };
 use atlas_testkit::{
+    deepseek_gguf_fixture::DenseStorage,
     deepseek_v41_chat_fixture::{
         END_OF_SENTENCE, TOKEN_CLASSES, chat_checkpoint, chat_checkpoint_with_classes,
     },
     deepseek_v41_engine_fixture::EngineTiny,
+    deepseek_v41_gguf_fixture::{GgufForm, TablePlace, TableStorage, V41Gguf},
+    gguf_writer::MetaValue,
     ok,
 };
 use atlas_tokenizer::Tokenizer;
@@ -28,6 +31,7 @@ use crate::{
     },
     cli::Cli,
     error::CliError,
+    gguf_model::ModelFiles,
     model_family::ModelFamily,
 };
 
@@ -104,13 +108,13 @@ pub(crate) fn mode(numerics: ChatNumerics) -> NumericsMode {
 
 /// The turns of one chat over `PROMPTS`, and the prompt tokens of each turn.
 fn chat(
-    tiny: &EngineTiny,
+    files: ModelFiles<'_>,
     backend: ChatBackend,
     numerics: ChatNumerics,
     arithmetic: LinearArithmetic,
 ) -> Vec<(Vec<TokenId>, TurnStats)> {
-    let family = ok(ModelFamily::detect(tiny.root()));
-    let (tokenizer, stop_token) = ok(family.load_tokenizer(tiny.root()));
+    let family = ok(ModelFamily::detect(files));
+    let (tokenizer, stop_token) = ok(family.load_tokenizer(files));
     assert_eq!(stop_token, END_OF_SENTENCE);
     let settings = Settings {
         system: None,
@@ -124,7 +128,7 @@ fn chat(
     };
     let target = Target {
         family,
-        checkpoint: tiny.root(),
+        files,
         tokenizer: &tokenizer,
         backend,
         select: 0,
@@ -168,7 +172,7 @@ fn chat_equals_the_direct_runtime<B: ModelBackend + SummationOrderBackend>(
         // The fast kernels are for int8 weights, which this model has none of.
         (ChatNumerics::Qat, LinearArithmetic::Fast),
     ] {
-        let turns = chat(&tiny, backend, numerics, arithmetic);
+        let turns = chat(tiny.root().into(), backend, numerics, arithmetic);
         assert_eq!(turns.len(), PROMPTS.len());
         assert_eq!(turns[0].0, prompt(&tokenizer(&tiny), PROMPTS[0]));
         assert!(turns[1].1.reused_tokens > 0, "the second turn reuses none");
@@ -185,6 +189,72 @@ fn chat_equals_the_direct_runtime<B: ModelBackend + SummationOrderBackend>(
 #[test]
 fn a_chat_equals_the_direct_runtime() {
     chat_equals_the_direct_runtime(ChatBackend::Cpu, cpu_memory);
+}
+
+/// The chat checkpoint as a split GGUF file with its table apart, and
+/// `tokenizer.json` beside it. The published values survive in BF16.
+fn gguf(tiny: &EngineTiny, edit: impl FnOnce(&mut Vec<u32>)) -> V41Gguf {
+    let classes = ok(tokenizer(tiny).compressed_vocabulary());
+    let mut classes = classes.class_of_token().to_vec();
+    edit(&mut classes);
+    let form = GgufForm {
+        dense: DenseStorage::Bf16,
+        table: TableStorage::Dense(DenseStorage::Bf16),
+        place: TablePlace::Apart,
+    };
+    let file = tiny.as_gguf_with(form, |keys| {
+        let classes = classes.iter().map(|class| MetaValue::I32(*class as i32));
+        let map = MetaValue::Array(5, classes.collect());
+        assert!(
+            keys.insert("deepseek41.engram.token_map".to_owned(), map)
+                .is_some()
+        );
+    });
+    ok(std::fs::copy(
+        tiny.root().join("tokenizer.json"),
+        file.root().join("tokenizer.json"),
+    ));
+    file
+}
+
+/// With the quantisers and sizes whose sums are exact, the lossless GGUF chat
+/// has the bits of the safetensors chat.
+fn a_gguf_chat_equals_the_directory(backend: ChatBackend) {
+    let tiny = chat_checkpoint();
+    let file = gguf(&tiny, |_| {});
+    let run = |files| {
+        let turns = chat(files, backend, ChatNumerics::Qat, LinearArithmetic::Precise);
+        let turns = turns.iter().map(|(sent, turn)| (sent.clone(), steps(turn)));
+        turns.collect::<Vec<_>>()
+    };
+    let from_file = run(ModelFiles::new(&file.path, file.table.as_ref()));
+    assert_eq!(from_file.len(), PROMPTS.len());
+    assert_eq!(from_file, run(tiny.root().into()));
+}
+
+#[test]
+fn a_v41_gguf_chat_equals_the_directory() {
+    a_gguf_chat_equals_the_directory(ChatBackend::Cpu);
+}
+
+#[cfg(feature = "rocm")]
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_v41_gguf_chat_equals_the_directory() {
+    a_gguf_chat_equals_the_directory(ChatBackend::Rocm);
+}
+
+/// The tables are hashed over the classes that the file lists.
+#[test]
+fn a_v41_tokenizer_with_other_classes_than_the_file_is_refused() {
+    let tiny = chat_checkpoint();
+    let file = gguf(&tiny, |classes| classes.swap(65, 66));
+    let files = ModelFiles::new(&file.path, file.table.as_ref());
+    match ok(ModelFamily::detect(files)).load_tokenizer(files) {
+        Err(CliError::GgufTokenClasses { token }) => assert_eq!(token, 65),
+        Err(error) => panic!("unexpected {error:?}"),
+        Ok(_) => panic!("the tokenizer was accepted"),
+    }
 }
 
 #[cfg(feature = "rocm")]

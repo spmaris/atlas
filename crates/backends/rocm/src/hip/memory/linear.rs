@@ -4,6 +4,9 @@ use atlas_backend::{LinearExecutionBackend, LinearExecutionOperation, LinearGeom
 
 use super::*;
 
+/// Width of the partial sums of a product without activation scales.
+const ACCUMULATION_COLUMNS: u64 = 128;
+
 impl LinearExecutionBackend for RocmDeviceMemory {
     fn execute_linear_to_f32(
         &mut self,
@@ -86,6 +89,7 @@ impl LinearExecutionBackend for RocmDeviceMemory {
         input: DeviceAllocationView<'_, Self::Allocation>,
         activation_scales: DeviceAllocationView<'_, Self::Allocation>,
         weights: DeviceAllocationView<'_, Self::Allocation>,
+        activation_block: u64,
         columns: u64,
         rows: u64,
         dtype: StoredDType,
@@ -93,7 +97,7 @@ impl LinearExecutionBackend for RocmDeviceMemory {
     ) -> Result<(), BackendError> {
         self.launch_wide_linear(
             &input,
-            Some(&activation_scales),
+            Some((&activation_scales, activation_block)),
             &weights,
             [columns, rows],
             dtype,
@@ -119,7 +123,7 @@ impl RocmDeviceMemory {
     fn launch_wide_linear(
         &mut self,
         input: &DeviceAllocationView<'_, RocmAllocation>,
-        activation_scales: Option<&DeviceAllocationView<'_, RocmAllocation>>,
+        activation_scales: Option<(&DeviceAllocationView<'_, RocmAllocation>, u64)>,
         weights: &DeviceAllocationView<'_, RocmAllocation>,
         [columns, rows]: [u64; 2],
         dtype: StoredDType,
@@ -143,18 +147,18 @@ impl RocmDeviceMemory {
             Ok(()) => {}
             Err(error) => return Err(error),
         }
-        let (scales, scales_offset) = match activation_scales {
-            Some(view) => {
-                match geometry.validate_activation_scales(self.device.id(), view) {
+        let (scales, scales_offset, block) = match activation_scales {
+            Some((view, block)) => {
+                match geometry.validate_activation_scales(self.device.id(), view, block) {
                     Ok(()) => {}
                     Err(error) => return Err(error),
                 }
                 match live(view) {
-                    Ok(value) => value,
+                    Ok((scales, offset)) => (scales, offset, block),
                     Err(error) => return Err(error),
                 }
             }
-            None => (std::ptr::null_mut(), 0),
+            None => (std::ptr::null_mut(), 0, ACCUMULATION_COLUMNS),
         };
         let ((x, x_offset), (w, w_offset)) = match (live(input), live(weights)) {
             (Ok(x), Ok(w)) => (x, w),
@@ -178,6 +182,7 @@ impl RocmDeviceMemory {
                 x_offset,
                 scales,
                 scales_offset,
+                block,
                 w,
                 w_offset,
                 columns,

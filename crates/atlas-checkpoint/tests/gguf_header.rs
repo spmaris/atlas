@@ -413,3 +413,77 @@ fn incomplete_or_mixed_split_sets_are_refused() {
     }
     assert_refused!(part(0, 3, 2).build(), GgufError::SplitName { .. });
 }
+
+/// A file that is published apart from the set `write_split` writes: it calls
+/// itself the only part but names the tensor count of the set.
+fn lone_file(tensor: &str, value: u8) -> Vec<u8> {
+    part(0, 1, 2)
+        .tensor(tensor, F32, &[1], vec![value; 4])
+        .build()
+}
+
+#[test]
+fn a_replacement_file_takes_the_place_of_a_part_or_of_its_tensors() {
+    let fixture = Fixture::new();
+    let paths = write_split(&fixture);
+    let table = fixture.write("table.gguf_file", &lone_file("b", 9));
+    let source = |gguf: &Gguf, name| gguf.tensor_path(name).map(PathBuf::from);
+    // With all parts there, and with the part it replaces absent.
+    for absent in [false, true] {
+        if absent {
+            ok(fs::remove_file(&paths[2]));
+        }
+        let gguf = ok(Gguf::open_with_replacement(&paths[0], &table));
+        assert_eq!(gguf.tensors().count(), 2);
+        assert_eq!(source(&gguf, "a"), Some(paths[1].clone()));
+        assert_eq!(source(&gguf, "b"), Some(table.clone()));
+        assert_eq!(gguf.metadata().architecture(), Some("deepseek4"));
+    }
+    // The same file under the name of the part.
+    ok(fs::copy(&table, &paths[2]));
+    let gguf = ok(Gguf::open(&paths[0]));
+    assert_eq!(source(&gguf, "b"), Some(paths[2].clone()));
+}
+
+#[test]
+fn a_missing_or_wrong_replacement_names_its_file() {
+    let fixture = Fixture::new();
+    let paths = write_split(&fixture);
+    let table = fixture.write("table.gguf", &lone_file("b", 9));
+    let refused = |replacement: &PathBuf| match Gguf::open_with_replacement(&paths[0], replacement)
+    {
+        Ok(_) => panic!("a broken set was accepted"),
+        Err(error) => error,
+    };
+    let nowhere = fixture.directory.path().join("nowhere.gguf");
+    match refused(&nowhere) {
+        CheckpointError::Io { path, .. } => assert_eq!(path, nowhere),
+        other => panic!("{other:?}"),
+    }
+    let empty = fixture.write("empty.gguf", &part(0, 1, 2).build());
+    match refused(&empty) {
+        CheckpointError::Gguf(GgufError::EmptyReplacement { path }) => assert_eq!(path, empty),
+        other => panic!("{other:?}"),
+    }
+    // Part 2 is absent and the table does not hold its tensor.
+    ok(fs::remove_file(&paths[1]));
+    match refused(&table) {
+        CheckpointError::Gguf(GgufError::MissingPart { path, replacement }) => {
+            assert_eq!((path, replacement), (paths[1].clone(), table.clone()));
+        }
+        other => panic!("{other:?}"),
+    }
+    match Gguf::open(&paths[0]) {
+        Err(CheckpointError::Io { path, .. }) => assert_eq!(path, paths[1]),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    // A lone file of another set does not pass as a part.
+    let other = part(0, 1, 7).tensor("a", F32, &[1], vec![1; 4]).build();
+    fixture.write("m-00002-of-00003.gguf", &other);
+    match Gguf::open(&paths[0]) {
+        Err(CheckpointError::Gguf(GgufError::SplitMismatch { path, .. })) => {
+            assert_eq!(path, paths[1]);
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}

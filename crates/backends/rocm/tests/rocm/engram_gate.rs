@@ -10,6 +10,8 @@ struct Case {
     streams: usize,
     hidden: usize,
     dtype: StoredDType,
+    /// The product of the weights in one matrix, as GGUF files store it.
+    folded: bool,
     amplitude: f32,
 }
 
@@ -37,7 +39,7 @@ fn run<B: Dev + NgramEmbeddingExecutionBackend>(b: &mut B, case: &Case) -> Vec<f
             streams: view(&streams, g.stream_bytes()),
             projected: view(&projected, g.projected_bytes()),
             query_weight: view(&query, g.weight_bytes()),
-            key_weight: view(&key, g.weight_bytes()),
+            key_weight: (!case.folded).then(|| view(&key, g.weight_bytes())),
         },
         g,
         view_mut(&mut output, g.stream_bytes()),
@@ -53,15 +55,21 @@ fn rocm_engram_gate_matches_the_cpu_reference() {
     // The released shape, a width below one summation block, a ragged one, and
     // one with more blocks than a round of partials holds.
     for (streams, hidden) in [(4, 5120), (2, 32), (3, 1000), (1, 33_000)] {
-        for dtype in [StoredDType::Bf16, StoredDType::F32] {
+        for (dtype, folded) in [
+            (StoredDType::Bf16, false),
+            (StoredDType::F32, false),
+            (StoredDType::F32, true),
+        ] {
             for amplitude in [2.0, 0.0] {
                 let case = Case {
                     streams,
                     hidden,
                     dtype,
+                    folded,
                     amplitude,
                 };
-                let name = format!("{streams}x{hidden} {dtype:?} amplitude {amplitude}");
+                let name =
+                    format!("{streams}x{hidden} {dtype:?} folded={folded} amplitude {amplitude}");
                 let found = diff(&name, &run(&mut gpu, &case), &run(&mut cpu, &case));
                 // Only the gate's exponential may round differently.
                 assert!(found.max_ulp <= 4 || found.max_abs <= 1e-6, "{name}");

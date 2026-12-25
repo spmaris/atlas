@@ -100,14 +100,14 @@ fn gguf_name(name: &str) -> String {
     }
 }
 
-fn floats(values: &[f32]) -> Vec<u8> {
+pub(crate) fn floats(values: &[f32]) -> Vec<u8> {
     values
         .iter()
         .flat_map(|value| value.to_le_bytes())
         .collect()
 }
 
-fn bf16_values(bytes: &[u8]) -> Vec<f32> {
+pub(crate) fn bf16_values(bytes: &[u8]) -> Vec<f32> {
     bytes
         .as_chunks::<2>()
         .0
@@ -117,7 +117,7 @@ fn bf16_values(bytes: &[u8]) -> Vec<f32> {
 }
 
 /// `(GGUF type, bytes)` of a matrix with these values.
-fn matrix(values: &[f32], storage: DenseStorage) -> (u32, Vec<u8>) {
+pub(crate) fn matrix(values: &[f32], storage: DenseStorage) -> (u32, Vec<u8>) {
     match storage {
         DenseStorage::Bf16 => {
             let bytes = values.iter().flat_map(|value| {

@@ -55,7 +55,19 @@ pub enum CliError {
     )]
     TokenClassCount { tokenizer: u32, plan: u32 },
     #[error(
-        "GGUF file {path} has architecture {architecture:?}; Atlas runs only deepseek4 from GGUF"
+        "tokenizer.json gives token {token} another n-gram class than the GGUF file; it belongs to another model"
+    )]
+    GgufTokenClasses { token: usize },
+    #[error(
+        "--ple {path} names a separate n-gram table file, which only DeepSeek-V4.1 GGUF files have"
+    )]
+    SeparateTableUnsupported { path: PathBuf },
+    #[error(
+        "--ple {path} holds no tensor of the n-gram tables ({tensor}); give the table file published with the model"
+    )]
+    NotATableFile { path: PathBuf, tensor: &'static str },
+    #[error(
+        "GGUF file {path} has architecture {architecture:?}; Atlas runs only deepseek4 and deepseek41 from GGUF"
     )]
     UnsupportedGgufArchitecture {
         path: PathBuf,

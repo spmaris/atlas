@@ -276,19 +276,19 @@ where
                     }
                 } else {
                     match activation_scales {
-                        // Per 128 columns, as the reference scales its FP8 products.
-                        Some(a) if block == 128 => self
+                        // Per group, as the reference scales its FP8 products.
+                        Some(a) => self
                             .device_memory
                             .execute_linear_with_activation_scales_to_f32(
                                 x,
                                 a,
                                 w,
+                                block,
                                 columns,
                                 rows,
                                 spec.stored_dtype(),
                                 output,
                             ),
-                        Some(_) => return Err(contract(op)),
                         None => self.device_memory.execute_linear_to_f32(
                             x,
                             w,

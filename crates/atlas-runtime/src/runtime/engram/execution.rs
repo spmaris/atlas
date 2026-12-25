@@ -26,13 +26,19 @@ use crate::{
 struct GateWeights {
     group: WeightGroupId,
     projection: TensorId,
-    projection_scale: TensorId,
+    /// Absent if the projection is one dense matrix.
+    projection_scale: Option<TensorId>,
+    projection_dtype: StoredDType,
+    /// The product of both weights if `key` is absent.
     query: TensorId,
-    key: TensorId,
+    key: Option<TensorId>,
+    gate_dtype: StoredDType,
 }
 
 struct Shapes {
+    /// Widths of the projection, in either stored form.
     projection: BlockScaledFp8Geometry,
+    projection_bytes: u64,
     gate: EngramGateGeometry,
     /// Present if activations are quantized.
     quantized: Option<ActivationQuantizationGeometry>,
@@ -75,11 +81,11 @@ impl<B: ModelBackend> Runtime<B> {
         let Some(plan) = self.engram_plan(operation).cloned() else {
             return Err(contract());
         };
-        let (weights, dtype) = match self.engram_weights(operation) {
+        let weights = match self.engram_weights(operation) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        let shapes = match self.engram_shapes(operation, &plan, weights.projection, dtype) {
+        let shapes = match self.engram_shapes(operation, &plan, &weights) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
@@ -176,8 +182,7 @@ impl<B: ModelBackend> Runtime<B> {
         }
     }
 
-    /// The gate's tensors and the dtype its two weights share.
-    fn engram_weights(&self, operation: usize) -> Result<(GateWeights, StoredDType), RuntimeError> {
+    fn engram_weights(&self, operation: usize) -> Result<GateWeights, RuntimeError> {
         let contract = || RuntimeError::StreamContract { operation };
         let group = self
             .plan
@@ -193,46 +198,54 @@ impl<B: ModelBackend> Runtime<B> {
             let tensor = expected.tensors.iter().find(|tensor| tensor.role == role);
             tensor.map(|tensor| (tensor.id, tensor.stored_dtype))
         };
-        match (
-            find(TensorRole::EngramKeyValueWeight),
-            find(TensorRole::EngramKeyValueScale),
+        let Some((projection, projection_dtype)) = find(TensorRole::EngramKeyValueWeight) else {
+            return Err(contract());
+        };
+        let (query, key, gate_dtype) = match (
+            find(TensorRole::EngramGateWeight),
             find(TensorRole::EngramQueryWeight),
             find(TensorRole::EngramKeyWeight),
         ) {
-            (Some((projection, _)), Some((scale, _)), Some((query, dtype)), Some((key, other)))
-                if dtype == other =>
-            {
-                Ok((
-                    GateWeights {
-                        group,
-                        projection,
-                        projection_scale: scale,
-                        query,
-                        key,
-                    },
-                    dtype,
-                ))
+            (Some((product, dtype)), None, None) => (product, None, dtype),
+            (None, Some((query, dtype)), Some((key, other))) if dtype == other => {
+                (query, Some(key), dtype)
             }
-            _ => Err(contract()),
-        }
+            _ => return Err(contract()),
+        };
+        Ok(GateWeights {
+            group,
+            projection,
+            projection_scale: find(TensorRole::EngramKeyValueScale).map(|(scale, _)| scale),
+            projection_dtype,
+            query,
+            key,
+            gate_dtype,
+        })
     }
 
     fn engram_shapes(
         &self,
         operation: usize,
         plan: &EngramPlan,
-        projection: TensorId,
-        dtype: StoredDType,
+        weights: &GateWeights,
     ) -> Result<Shapes, RuntimeError> {
         let streams = u64::from(plan.streams());
         let hidden = plan.hidden_size();
-        let block = self
-            .plan
-            .tensor(projection)
-            .and_then(|tensor| tensor.quantization())
-            .map(|quantization| quantization.block_size());
+        let contract = || RuntimeError::StreamContract { operation };
+        let Some(tensor) = self.plan.tensor(weights.projection) else {
+            return Err(contract());
+        };
+        // A dense matrix has no scale blocks; its inputs are quantized in the
+        // groups of the policy.
+        let block = match (tensor.quantization(), self.qat_mode()) {
+            (Some(quantization), _) => Some(quantization.block_size()),
+            (None, Some(mode)) => u32::try_from(mode.activation_block)
+                .ok()
+                .map(|edge| [edge, edge]),
+            (None, None) => Some([Fp8BlockEdge::Edge32.get(); 2]),
+        };
         let Some(edge) = block.and_then(Fp8BlockEdge::from_block) else {
-            return Err(RuntimeError::StreamContract { operation });
+            return Err(contract());
         };
         let quantized = match self.qat_mode() {
             Some(mode) => {
@@ -243,14 +256,22 @@ impl<B: ModelBackend> Runtime<B> {
         };
         match (
             BlockScaledFp8Geometry::with_block_edge(plan.embed_dim(), (streams + 1) * hidden, edge),
-            EngramGateGeometry::new(streams, hidden, plan.epsilon(), dtype),
+            EngramGateGeometry::new(streams, hidden, plan.epsilon(), weights.gate_dtype),
             quantized,
         ) {
-            (Ok(projection), Ok(gate), Ok(quantized)) => Ok(Shapes {
-                projection,
-                gate,
-                quantized,
-            }),
+            (Ok(projection), Ok(gate), Ok(quantized)) => {
+                // One FP8 code is one byte, so these are also the elements.
+                let elements = projection.weight_bytes();
+                match weights.projection_dtype.storage_bits(elements) {
+                    Some(bits) => Ok(Shapes {
+                        projection,
+                        projection_bytes: bits / 8,
+                        gate,
+                        quantized,
+                    }),
+                    None => Err(contract()),
+                }
+            }
             (Err(source), ..) | (_, Err(source), _) | (_, _, Err(source)) => {
                 Err(Self::stream_failure(operation, Phase::Execute, source))
             }
@@ -337,10 +358,16 @@ impl<B: ModelBackend> Runtime<B> {
                 gate.streams(),
                 gate.hidden(),
             ),
-            weight(weights.projection, projection.weight_bytes(), 1),
-            weight(weights.projection_scale, projection.scale_bytes(), 1),
+            weight(weights.projection, shapes.projection_bytes, 1),
+            weights
+                .projection_scale
+                .map(|scale| weight(scale, projection.scale_bytes(), 1))
+                .transpose(),
             weight(weights.query, gate.weight_bytes(), alignment),
-            weight(weights.key, gate.weight_bytes(), alignment),
+            weights
+                .key
+                .map(|key| weight(key, gate.weight_bytes(), alignment))
+                .transpose(),
         );
         let (streams, codes, scales, query_weight, key_weight) = match views {
             (Ok(a), Ok(b), Ok(c), Ok(d), Ok(e)) => (a, b, c, d, e),
@@ -388,8 +415,9 @@ impl<B: ModelBackend> Runtime<B> {
             let output =
                 DeviceAllocationViewMut::new(&mut buffers.projected, 0, projection.output_bytes())
                     .map_err(NumericalFailure::Execute)?;
-            let projected = match quantized {
-                Some((values, activation_scales)) => memory
+            let (columns, rows_out) = (projection.in_features(), projection.out_features());
+            let projected = match (quantized, scales) {
+                (Some((values, activation_scales)), Some(scales)) => memory
                     .execute_block_scaled_fp8_linear_with_activation_scales_to_f32(
                         values,
                         activation_scales,
@@ -398,11 +426,30 @@ impl<B: ModelBackend> Runtime<B> {
                         projection,
                         output,
                     ),
-                None => memory.execute_block_scaled_fp8_linear_to_f32(
+                (None, Some(scales)) => memory.execute_block_scaled_fp8_linear_to_f32(
                     view(rows, row, input_bytes)?,
                     codes,
                     scales,
                     projection,
+                    output,
+                ),
+                (Some((values, activation_scales)), None) => memory
+                    .execute_linear_with_activation_scales_to_f32(
+                        values,
+                        activation_scales,
+                        codes,
+                        u64::from(projection.block_edge().get()),
+                        columns,
+                        rows_out,
+                        weights.projection_dtype,
+                        output,
+                    ),
+                (None, None) => memory.execute_linear_to_f32(
+                    view(rows, row, input_bytes)?,
+                    codes,
+                    columns,
+                    rows_out,
+                    weights.projection_dtype,
                     output,
                 ),
             };

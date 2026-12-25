@@ -19,9 +19,9 @@ cargo run --release -p atlas-cli --features rocm -- chat \
 # The capital of France is Paris.
 ```
 
-`--checkpoint` also takes a DeepSeek V4 GGUF file (the first part, if it is
-split) with `tokenizer.json` beside it, so Atlas and llama.cpp can share one
-file. See [checkpoint formats](docs/architecture.md#checkpoint-formats).
+`--checkpoint` also takes a DeepSeek V4 or V4.1 GGUF file (the first part, if
+it is split) with `tokenizer.json` beside it, so Atlas and llama.cpp can share
+one file. `--ple` names the n-gram table of V4.1 if it is a separate file. See [checkpoint formats](docs/architecture.md#checkpoint-formats).
 
 The checkpoint is about 149 GiB and the routed expert weights do not fit in
 device memory, so Atlas keeps them in three tiers (device memory, host memory
@@ -144,7 +144,7 @@ short sequences only.
 | `atlas-models` | Facade re-exporting the model crates under `crates/models/` |
 | `atlas-model-api` | Model adapter trait, tensor resolution and the shared error type |
 | `atlas-model-deepseek-v4` | DeepSeek V4 Flash adapter |
-| `atlas-model-deepseek-v41` | DeepSeek V4.1 Flash adapter; builds the text plan, which no backend runs yet |
+| `atlas-model-deepseek-v41` | DeepSeek V4.1 Flash adapter; builds the text plan |
 | `atlas-model-qwen4` | Qwen4 config, tensor inventory, weight groups and plan |
 | `atlas-model-synthetic` | Synthetic MoE adapter for tests |
 | `atlas-backend` | Backend-neutral traits and types |

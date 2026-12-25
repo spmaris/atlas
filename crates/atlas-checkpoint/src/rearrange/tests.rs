@@ -1,4 +1,4 @@
-use atlas_testkit::gguf_writer::{dequantize_q8_0, mxfp4_blocks};
+use atlas_testkit::gguf_writer::{dequantize_q5_k, dequantize_q8_0, mxfp4_blocks, quantize_q5_k};
 
 use super::*;
 
@@ -126,5 +126,91 @@ fn q8_values_are_those_of_ggmls_formula() {
             .flat_map(|value| value.to_le_bytes())
             .collect();
         assert_eq!(values[..], expected[..], "scale {scale:#06x}");
+    }
+}
+
+/// splitmix64, as in the script that made the digests below.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+}
+
+/// Blocks of random bits; infinite and undefined factors become finite.
+fn random_q5_k_blocks() -> Vec<u8> {
+    let mut random = Random(0x5eed_0005);
+    let mut blocks = Vec::new();
+    for _ in 0..1024 {
+        let mut block: Vec<u8> = (0..22).flat_map(|_| random.next().to_le_bytes()).collect();
+        for at in [1, 3] {
+            if block[at] >> 2 & 31 == 31 {
+                block[at] &= 0xBF;
+            }
+        }
+        blocks.extend(block);
+    }
+    blocks
+}
+
+/// Zeros of both signs, subnormal, smallest, unit and largest factors in all
+/// pairs, with scales and codes at their limits and in patterns.
+fn edge_q5_k_blocks() -> Vec<u8> {
+    const FACTORS: [u16; 10] = [
+        0x0000, 0x8000, 0x0001, 0x8001, 0x03FF, 0x0400, 0x3C00, 0xBC00, 0x7BFF, 0xFBFF,
+    ];
+    let mut blocks = Vec::new();
+    for scale in FACTORS {
+        for minimum in FACTORS {
+            for fill in [0x00, 0xFF, 0x55, 0xAA, 0x3F, 0xC0] {
+                blocks.extend(scale.to_le_bytes());
+                blocks.extend(minimum.to_le_bytes());
+                blocks.extend([fill; 172]);
+            }
+        }
+    }
+    blocks
+}
+
+fn digest(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |digest, byte| {
+        (digest ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The digests are those of the values that `dequantize_row_q5_K` of ggml's own
+/// library (llama.cpp ca6e2e46) gives for the same blocks.
+#[test]
+fn q5_k_values_are_bit_for_bit_those_of_ggmls_library() {
+    for (blocks, count, expected) in [
+        (random_q5_k_blocks(), 1024, 0x87ef_2b01_0f87_3730_u64),
+        (edge_q5_k_blocks(), 600, 0x419b_127a_0af4_e0e5),
+    ] {
+        assert_eq!(blocks.len(), count * Q5_K_BLOCK_BYTES);
+        let mut values = vec![0; count * Q5_K_COLUMNS * 4];
+        decode_q5_k_blocks(&blocks, &mut values);
+        assert_eq!(digest(&values), expected);
+        // The fixtures of other crates rely on the restated formula.
+        let restated: Vec<u8> = (dequantize_q5_k(&blocks).iter())
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        assert_eq!(digest(&restated), expected);
+    }
+}
+
+#[test]
+fn the_test_encoder_of_q5_k_stays_near_its_values() {
+    let mut random = Random(7);
+    let values: Vec<f32> = (0..1024)
+        .map(|_| (random.next() >> 40) as f32 / 8_388_608.0 - 1.0)
+        .collect();
+    let decoded = dequantize_q5_k(&quantize_q5_k(&values));
+    for (value, decoded) in values.iter().zip(&decoded) {
+        assert!((value - decoded).abs() < 0.06, "{value} became {decoded}");
     }
 }

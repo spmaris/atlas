@@ -15,7 +15,13 @@ use atlas_models::{
 use atlas_tokenizer::{ChatFormat, ChatRenderOptions, ThinkingMode, Tokenizer};
 use serde::Deserialize;
 
-use crate::{chat::args::ChatNumerics, chat::capacity, cli, error::CliError, gguf_model};
+use crate::{
+    chat::args::ChatNumerics,
+    chat::capacity,
+    cli,
+    error::CliError,
+    gguf_model::{self, ModelFiles},
+};
 
 #[cfg(test)]
 mod tests;
@@ -58,10 +64,15 @@ struct ConfigProbe {
 impl ModelFamily {
     /// Decides the family from the `model_type` of `<root>/config.json`, or from
     /// the architecture if `root` is a GGUF file.
-    pub fn detect(root: &Path) -> Result<Self, CliError> {
-        if gguf_model::is_gguf(root) {
-            return gguf_model::detect(root);
+    pub fn detect<'a>(files: impl Into<ModelFiles<'a>>) -> Result<Self, CliError> {
+        let files = files.into();
+        if gguf_model::is_gguf(files.checkpoint) {
+            return gguf_model::detect(files);
         }
+        let root = match files.without_tables() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
         let path = root.join("config.json");
         let probe = match cli::read_config::<ConfigProbe>(&path) {
             Ok(value) => value,
@@ -120,9 +131,21 @@ impl ModelFamily {
         }
     }
 
-    pub fn context_rows(self, root: &Path, requested: Option<u64>) -> Result<u64, CliError> {
+    pub fn context_rows<'a>(
+        self,
+        files: impl Into<ModelFiles<'a>>,
+        requested: Option<u64>,
+    ) -> Result<u64, CliError> {
+        let files = files.into();
+        let root = files.checkpoint;
         let limit = match self {
             Self::DeepSeekV4 => None,
+            Self::DeepSeekV41 if gguf_model::is_gguf(root) => {
+                match gguf_model::deepseek_v41_context(files) {
+                    Ok(value) => Some(value),
+                    Err(error) => return Err(error),
+                }
+            }
             Self::DeepSeekV41 => {
                 match cli::read_config::<DeepSeekV41Config>(&root.join("config.json")) {
                     Ok(config) => Some(config.max_context()),
@@ -145,7 +168,12 @@ impl ModelFamily {
     }
 
     /// The tokenizer and the id of the token that closes a reply.
-    pub fn load_tokenizer(self, root: &Path) -> Result<(Tokenizer, u32), CliError> {
+    pub fn load_tokenizer<'a>(
+        self,
+        files: impl Into<ModelFiles<'a>>,
+    ) -> Result<(Tokenizer, u32), CliError> {
+        let files = files.into();
+        let root = files.checkpoint;
         let description = self.description();
         let path = gguf_model::companion_directory(root).join(description.tokenizer_file);
         if gguf_model::is_gguf(root) && !path.is_file() {
@@ -155,6 +183,12 @@ impl ModelFamily {
             Ok(value) => value,
             Err(source) => return Err(CliError::Tokenizer(source)),
         };
+        if self == Self::DeepSeekV41 && gguf_model::is_gguf(root) {
+            match gguf_model::check_token_classes(files, &tokenizer) {
+                Ok(()) => {}
+                Err(error) => return Err(error),
+            }
+        }
         let stop_text = match description.chat_format.stop_tokens().first() {
             Some(value) => *value,
             None => return Err(CliError::MissingStopToken),
@@ -167,14 +201,16 @@ impl ModelFamily {
 
     /// Builds the plan from `<root>/config.json` and the checkpoint index, or
     /// from the GGUF file `root`.
-    pub fn load_plan(
+    pub fn load_plan<'a>(
         self,
-        root: &Path,
+        files: impl Into<ModelFiles<'a>>,
         numerics: ChatNumerics,
     ) -> Result<(CheckpointIndex, ModelPlan), CliError> {
+        let files = files.into();
+        let root = files.checkpoint;
         let config_path = root.join("config.json");
         let (checkpoint, plan) = match self {
-            Self::DeepSeekV41 => return load_deepseek_v41(root, numerics),
+            Self::DeepSeekV41 => return load_deepseek_v41(files, numerics),
             Self::DeepSeekV4 if gguf_model::is_gguf(root) => {
                 match gguf_model::load_deepseek_v4(root, None) {
                     Ok(value) => value,
@@ -240,11 +276,10 @@ fn open_index(root: &Path) -> Result<CheckpointIndex, CliError> {
 }
 
 /// Shards that hold only tensors of the vision tower or the drafter may be
-/// missing. The config names the blocks of the quantisers.
-fn load_deepseek_v41(
+/// missing.
+fn open_deepseek_v41_directory(
     root: &Path,
-    numerics: ChatNumerics,
-) -> Result<(CheckpointIndex, ModelPlan), CliError> {
+) -> Result<(DeepSeekV41Config, CheckpointIndex, ModelPlan), CliError> {
     let config = match cli::read_config::<DeepSeekV41Config>(&root.join("config.json")) {
         Ok(value) => value,
         Err(error) => return Err(error),
@@ -254,9 +289,25 @@ fn load_deepseek_v41(
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let plan = match DeepSeekV41Adapter.build_plan(&config, &checkpoint) {
+    match DeepSeekV41Adapter.build_plan(&config, &checkpoint) {
+        Ok(plan) => Ok((config, checkpoint, plan)),
+        Err(source) => Err(CliError::Model(source)),
+    }
+}
+
+/// The config names the blocks of the quantisers.
+fn load_deepseek_v41(
+    files: ModelFiles<'_>,
+    numerics: ChatNumerics,
+) -> Result<(CheckpointIndex, ModelPlan), CliError> {
+    let opened = if gguf_model::is_gguf(files.checkpoint) {
+        gguf_model::load_deepseek_v41(files, None)
+    } else {
+        open_deepseek_v41_directory(files.checkpoint)
+    };
+    let (config, checkpoint, plan) = match opened {
         Ok(value) => value,
-        Err(source) => return Err(CliError::Model(source)),
+        Err(error) => return Err(error),
     };
     match numerics {
         ChatNumerics::F32 => Ok((checkpoint, plan)),

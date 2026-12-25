@@ -47,8 +47,8 @@ pub(super) fn decode_e8m0(code: u8) -> f32 {
     }
 }
 
-/// Appends a table row as F32. A code has three mantissa bits, so its product
-/// with a power of two is exact, in BF16 as well.
+/// Appends an FP8 table row as F32. A code has three mantissa bits, so its
+/// product with a power of two is exact, in BF16 as well.
 fn append_row(codes: &[u8], scales: &[u8], table: &[f32; 256], out: &mut Vec<u8>) {
     for (block, scale) in codes.chunks(SCALE_BLOCK as usize).zip(scales) {
         let scale = decode_e8m0(*scale);
@@ -100,7 +100,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         Ok(())
     }
 
-    /// The reads of one position: codes and scales of each row in turn.
+    /// The reads of one position: each row in turn, followed by its scales if
+    /// they are a tensor of their own.
     fn engram_jobs(&self, operation: usize, position: u64) -> Result<Vec<ReadJob>, RuntimeError> {
         let Some(plan) = self.engram_plan(operation) else {
             return Err(RuntimeError::ForwardContract);
@@ -125,23 +126,34 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(value) => value,
             Err(source) => return Err(Self::stream_failure(operation, Phase::Execute, source)),
         };
-        let mut jobs = Vec::with_capacity(rows.len() * 2);
+        let mut parts = Vec::with_capacity(2);
+        for (tensor, columns) in [
+            (Some(plan.table()), plan.row_width()),
+            (plan.table_scale(), plan.row_width() / SCALE_BLOCK),
+        ] {
+            let Some(tensor) = tensor else {
+                continue;
+            };
+            let stored = self.plan.tensor(tensor).and_then(|spec| {
+                let bits = spec.stored_dtype().storage_bits(columns)?;
+                Some((spec.name(), bits / 8))
+            });
+            match stored {
+                Some((name, width)) => parts.push((name, columns, width)),
+                None => return Err(RuntimeError::ForwardContract),
+            }
+        }
+        let mut jobs = Vec::with_capacity(rows.len() * parts.len());
         for row in rows {
-            for (tensor, width) in [
-                (plan.table(), plan.row_width()),
-                (plan.table_scale(), plan.row_width() / SCALE_BLOCK),
-            ] {
-                let Some(spec) = self.plan.tensor(tensor) else {
-                    return Err(RuntimeError::ForwardContract);
-                };
-                // One byte per value. The plan checked the table size and the
-                // hash stays inside the bucket ranges, which fill the table.
+            for (name, columns, width) in &parts {
+                // The plan checked the table size and the hash stays inside the
+                // bucket ranges, which fill the table.
                 jobs.push(ReadJob {
-                    name: spec.name().to_owned(),
+                    name: (*name).to_owned(),
                     tensor_byte_len: plan.table_rows() * width,
                     byte_offset: row * width,
-                    byte_len: width,
-                    shape: vec![1, width],
+                    byte_len: *width,
+                    shape: vec![1, *columns],
                     buffer: None,
                     companion: None,
                 });
@@ -224,16 +236,15 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         else {
             return Err(RuntimeError::ForwardContract);
         };
-        let count = plan.buckets().len() * 2;
+        // The tensors a row is read from, in the order of its reads.
+        let sources = [Some(plan.table()), plan.table_scale()];
+        let parts = sources.iter().flatten().count();
+        let count = plan.buckets().len() * parts;
         let started = Instant::now();
         let read = reads.wait(&self.payloads.checkpoint, count, |index, source| {
             RuntimeError::Checkpoint {
                 group,
-                tensor: if index % 2 == 0 {
-                    plan.table()
-                } else {
-                    plan.table_scale()
-                },
+                tensor: sources[index % parts].unwrap_or(plan.table()),
                 source,
             }
         });
@@ -246,16 +257,29 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        let mut table = [0.0; 256];
-        for (code, value) in (0..=u8::MAX).zip(&mut table) {
-            *value = decode_e4m3(code);
+        if plan.table_scale().is_some() {
+            let mut table = [0.0; 256];
+            for (code, value) in (0..=u8::MAX).zip(&mut table) {
+                *value = decode_e4m3(code);
+            }
+            for [codes, scales] in rows.as_chunks::<2>().0 {
+                append_row(codes, scales, &table, out);
+            }
+        } else {
+            // The reader has decoded these rows to F32.
+            for row in &rows {
+                out.extend_from_slice(row);
+            }
         }
-        let mut stored = 0;
-        let (pairs, _) = rows.as_chunks::<2>();
-        for [codes, scales] in pairs {
-            append_row(codes, scales, &table, out);
-            stored += (codes.len() + scales.len()) as u64;
-        }
+        let stored = (rows.iter().enumerate())
+            .map(|(index, row)| {
+                let name = sources[index % parts].and_then(|tensor| self.plan.tensor(tensor));
+                let indexed =
+                    name.and_then(|spec| self.payloads.checkpoint.tensor_by_name(spec.name()));
+                let returned = row.len() as u64;
+                indexed.map_or(returned, |tensor| tensor.stored_length(returned))
+            })
+            .sum();
         for total in [
             &mut measured.checkpoint_bytes_attempted,
             &mut measured.checkpoint_bytes,

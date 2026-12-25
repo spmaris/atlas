@@ -652,7 +652,7 @@ fn recording_service(root: &std::path::Path, streams: u64, calls: Calls) -> Serv
     let launch: Launch = Box::new(move |jobs: &mut JobLoop<'_>| {
         let target = crate::chat::build::Target {
             family: crate::model_family::ModelFamily::Qwen4,
-            checkpoint: &checkpoint,
+            files: checkpoint.as_path().into(),
             tokenizer: &super::support::tokenizer(),
             backend: crate::chat::args::ChatBackend::Cpu,
             select: 0,
@@ -773,6 +773,7 @@ fn streams_above_one_refuse_a_deepseek_checkpoint_at_startup() {
     ));
     let args = ServeArgs {
         checkpoint: root.path().to_path_buf(),
+        ple: None,
         backend: crate::chat::args::ChatBackend::Cpu,
         select: 0,
         numerics: crate::chat::args::ChatNumerics::F32,

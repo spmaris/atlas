@@ -9,7 +9,7 @@ use atlas_model_api::ModelError;
 use crate::{
     attention::{attention_plan, attention_tensors},
     config::TextConfig,
-    declare::{Declaration, Declared, bf16, f32, fp8},
+    declare::{Declaration, Declared, ENGRAM_GATE, bf16, f32, fp8},
     engram::hash_multipliers,
 };
 
@@ -272,34 +272,32 @@ fn append_engram(
     let rows: u64 = buckets.iter().sum();
     let embed_dim = buckets.len() as u64 * row_width;
     let prefix = format!("layers.{layer}.engram");
-    let [table, table_scale] =
+    let (table, table_scale) =
         match declaration.table(&format!("{prefix}.embed"), [rows, row_width]) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-    let group = match declaration.group(
-        WeightGroupKind::NgramEmbedding { layer },
-        vec![
-            fp8(
-                format!("{prefix}.wkv"),
-                [(streams + 1) * hidden, embed_dim],
-                [
-                    TensorRole::EngramKeyValueWeight,
-                    TensorRole::EngramKeyValueScale,
-                ],
-            ),
-            bf16(
-                format!("{prefix}.q_weight"),
-                &[streams, hidden],
-                TensorRole::EngramQueryWeight,
-            ),
-            bf16(
-                format!("{prefix}.k_weight"),
-                &[streams, hidden],
-                TensorRole::EngramKeyWeight,
-            ),
+    let mut tensors = vec![fp8(
+        format!("{prefix}.wkv"),
+        [(streams + 1) * hidden, embed_dim],
+        [
+            TensorRole::EngramKeyValueWeight,
+            TensorRole::EngramKeyValueScale,
         ],
-    ) {
+    )];
+    let gate_shape = [streams, hidden];
+    let gate = format!("layers.{layer}.{ENGRAM_GATE}");
+    if declaration.holds(&gate) {
+        tensors.push(f32(gate, &gate_shape, TensorRole::EngramGateWeight));
+    } else {
+        for (name, role) in [
+            ("q_weight", TensorRole::EngramQueryWeight),
+            ("k_weight", TensorRole::EngramKeyWeight),
+        ] {
+            tensors.push(bf16(format!("{prefix}.{name}"), &gate_shape, role));
+        }
+    }
+    let group = match declaration.group(WeightGroupKind::NgramEmbedding { layer }, tensors) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use atlas_checkpoint::Gguf;
-use atlas_model_api::{GgufSettings, GgufSettingsError, ModelError};
+use atlas_model_api::{GgufSettings, GgufSettingsError, ModelError, gguf_vocabulary_size};
 
 use super::{DeepSeekExpertDType, DeepSeekV4FlashConfig, RopeScalingConfig};
 use crate::gguf::{ARCHITECTURE, EMBEDDING};
@@ -34,7 +34,7 @@ impl DeepSeekV4FlashConfig {
             Ok(value) => value,
             Err(error) => return Err(error.into()),
         };
-        let vocabulary_size = match vocabulary(gguf) {
+        let vocabulary_size = match gguf_vocabulary_size(gguf, EMBEDDING) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
@@ -50,29 +50,6 @@ impl DeepSeekV4FlashConfig {
             None => Err(settings.unresolved().into()),
         }
     }
-}
-
-fn vocabulary(gguf: &Gguf) -> Result<u32, ModelError> {
-    let tensor = match gguf.tensor(EMBEDDING) {
-        Some(value) => value,
-        None => {
-            return Err(ModelError::MissingTensor {
-                name: EMBEDDING.to_owned(),
-            });
-        }
-    };
-    match tensor.shape() {
-        [rows, _] => u32::try_from(*rows).ok(),
-        _ => None,
-    }
-    .ok_or_else(|| {
-        GgufSettingsError::TensorShape {
-            tensor: EMBEDDING.to_owned(),
-            shape: tensor.shape().to_vec(),
-            expected: "expected one row per vocabulary entry",
-        }
-        .into()
-    })
 }
 
 /// `None` if neither the metadata nor config.json has some value; the settings

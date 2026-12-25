@@ -13,8 +13,9 @@ use crate::{
     payload_buffer::{obtain_payload_buffer, payload_length_to_usize},
     payload_read::{PayloadSpan, ShardFiles, read_payload_into},
     rearrange::{
-        MXFP4_BLOCK_BYTES, MXFP4_CODE_BYTES, decode_q8_blocks, extract_mxfp4_codes,
-        extract_mxfp4_scales, split_q8_rows, widen_i32,
+        MXFP4_BLOCK_BYTES, MXFP4_CODE_BYTES, Q5_K_BLOCK_BYTES, Q5_K_COLUMNS, decode_q5_k_blocks,
+        decode_q8_blocks, extract_mxfp4_codes, extract_mxfp4_scales, split_q8_rows, widen_bf16,
+        widen_i32,
     },
 };
 use atlas_core::{Q8_BLOCK_BYTES, Q8_BLOCK_COLUMNS};
@@ -35,6 +36,9 @@ const BLOCK: u64 = MXFP4_BLOCK_BYTES as u64;
 const CODES: u64 = MXFP4_CODE_BYTES as u64;
 /// Bytes of the F32 values of one Q8_0 block.
 const Q8_VALUES: u64 = Q8_BLOCK_COLUMNS * 4;
+const Q5_K_BLOCK: u64 = Q5_K_BLOCK_BYTES as u64;
+/// Bytes of the F32 values of one Q5_K block.
+const Q5_K_VALUES: u64 = Q5_K_COLUMNS as u64 * 4;
 
 impl IndexedTensor {
     /// Bytes a read of the whole tensor returns, from its stored length.
@@ -42,10 +46,19 @@ impl IndexedTensor {
         match self.encoding {
             SourceEncoding::Plain | SourceEncoding::Q8Blocks { .. } => Some(stored),
             SourceEncoding::Q8Values => (stored / Q8_BLOCK_BYTES).checked_mul(Q8_VALUES),
+            SourceEncoding::Q5KValues => (stored / Q5_K_BLOCK).checked_mul(Q5_K_VALUES),
+            SourceEncoding::Bf16Values => stored.checked_mul(2),
             SourceEncoding::I32 => stored.checked_mul(2),
             SourceEncoding::Mxfp4Codes => Some(stored / BLOCK * CODES),
             SourceEncoding::Mxfp4Scales => Some(stored / BLOCK),
         }
+    }
+
+    /// Bytes on disk behind `decoded` bytes that a range read returns.
+    #[must_use]
+    pub const fn stored_length(&self, decoded: u64) -> u64 {
+        let (decoded_unit, stored_unit) = self.unit();
+        decoded / decoded_unit * stored_unit
     }
 
     /// Smallest `(decoded, stored)` byte counts that map to each other.
@@ -57,6 +70,8 @@ impl IndexedTensor {
                 (row, row)
             }
             SourceEncoding::Q8Values => (Q8_VALUES, Q8_BLOCK_BYTES),
+            SourceEncoding::Q5KValues => (Q5_K_VALUES, Q5_K_BLOCK),
+            SourceEncoding::Bf16Values => (4, 2),
             SourceEncoding::I32 => (8, 4),
             SourceEncoding::Mxfp4Codes => (CODES, BLOCK),
             SourceEncoding::Mxfp4Scales => (1, BLOCK),
@@ -313,6 +328,8 @@ fn decode(
             }
         }
         SourceEncoding::Q8Values => decode_q8_blocks(source, target),
+        SourceEncoding::Q5KValues => decode_q5_k_blocks(source, target),
+        SourceEncoding::Bf16Values => widen_bf16(source, target),
         SourceEncoding::I32 => widen_i32(source, target),
         SourceEncoding::Mxfp4Codes => extract_mxfp4_codes(source, target),
         SourceEncoding::Mxfp4Scales => extract_mxfp4_scales(source, target),

@@ -4,7 +4,10 @@ use atlas_core::{
     DynamicBlockFp8Ue8m0Policy, KvQuantizationSpan, NumericsPolicyError, OutputRounding,
 };
 
+mod gguf;
 mod validate;
+
+pub use gguf::{GgufConfiguration, gguf_token_classes};
 
 /// `config.json` of a DeepSeek-V4.1 checkpoint. A field this file does not
 /// name is a parse error, so a new setting can never be ignored silently.

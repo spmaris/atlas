@@ -17,14 +17,21 @@ use atlas_runtime::{HostStoreCapacity, Runtime, RuntimeDeviceCapacity};
 use crate::{
     cli::{self, ModelChoice},
     error::CliError,
-    gguf_model,
+    gguf_model::{self, ModelFiles},
 };
 
 pub(crate) fn run(
-    path: &Path,
+    files: ModelFiles<'_>,
     model: ModelChoice,
     config_path: Option<&Path>,
 ) -> Result<(), CliError> {
+    let path = files.checkpoint;
+    if !(matches!(model, ModelChoice::DeepseekV41) && gguf_model::is_gguf(path)) {
+        match files.without_tables() {
+            Ok(_) => {}
+            Err(error) => return Err(error),
+        }
+    }
     match model {
         ModelChoice::Synthetic => {
             let index = match cli::open_checkpoint(path) {
@@ -92,6 +99,12 @@ pub(crate) fn run(
                 Err(source) => return Err(CliError::Model(source)),
             };
             emit_runtime(inspection_runtime(plan, index))
+        }
+        ModelChoice::DeepseekV41 if gguf_model::is_gguf(path) => {
+            match gguf_model::load_deepseek_v41(files, config_path) {
+                Ok((_, index, plan)) => emit_runtime(inspection_runtime(plan, index)),
+                Err(error) => Err(error),
+            }
         }
         ModelChoice::DeepseekV41 => {
             let config = match config_path {

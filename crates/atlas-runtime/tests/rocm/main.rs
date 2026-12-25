@@ -6,6 +6,7 @@ mod deepseek_gguf;
 mod deepseek_reuse;
 mod deepseek_reuse_real;
 mod deepseek_v41;
+mod deepseek_v41_gguf;
 mod engram_generation;
 mod forward_hyper_connection;
 mod forward_latent_attention;

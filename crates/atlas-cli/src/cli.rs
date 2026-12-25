@@ -17,7 +17,7 @@ use crate::{
     bench::{self, BenchArgs, BenchCompareArgs},
     chat::{self, ChatArgs},
     error::CliError,
-    gguf_model,
+    gguf_model::{self, ModelFiles},
     logging::{LogLevel, resolved_log_level},
     plan,
     serve::{self, ServeArgs},
@@ -69,10 +69,18 @@ enum Command {
     InspectCheckpoint {
         #[arg(long)]
         checkpoint: PathBuf,
+        /// GGUF file with the n-gram tables of a DeepSeek-V4.1 GGUF file, if
+        /// they are not in one of its parts or another table is to be used.
+        #[arg(long, value_name = "FILE")]
+        ple: Option<PathBuf>,
     },
     Plan {
         #[arg(long)]
         checkpoint: PathBuf,
+        /// GGUF file with the n-gram tables of a DeepSeek-V4.1 GGUF file, if
+        /// they are not in one of its parts or another table is to be used.
+        #[arg(long, value_name = "FILE")]
+        ple: Option<PathBuf>,
         #[arg(long, value_enum)]
         model: ModelChoice,
         #[arg(long)]
@@ -126,12 +134,19 @@ pub fn parse_arguments() -> Result<Option<Cli>, CliError> {
 pub fn run(cli: Cli) -> Result<(), CliError> {
     match cli.command {
         Command::Devices { backend, select } => run_devices(backend, select),
-        Command::InspectCheckpoint { checkpoint } => run_inspect_checkpoint(&checkpoint),
+        Command::InspectCheckpoint { checkpoint, ple } => {
+            run_inspect_checkpoint(ModelFiles::new(&checkpoint, ple.as_ref()))
+        }
         Command::Plan {
             checkpoint,
+            ple,
             model,
             config,
-        } => plan::run(&checkpoint, model, config.as_deref()),
+        } => plan::run(
+            ModelFiles::new(&checkpoint, ple.as_ref()),
+            model,
+            config.as_deref(),
+        ),
         Command::Chat(args) => chat::run(&args),
         Command::Bench(args) => bench::run(&args),
         Command::BenchCompare(args) => bench::compare(&args),
@@ -293,10 +308,14 @@ pub(crate) fn open_checkpoint_with_absent(
     }
 }
 
-fn run_inspect_checkpoint(path: &Path) -> Result<(), CliError> {
-    if gguf_model::is_gguf(path) {
-        return gguf_model::inspect(path);
+fn run_inspect_checkpoint(files: ModelFiles<'_>) -> Result<(), CliError> {
+    if gguf_model::is_gguf(files.checkpoint) {
+        return gguf_model::inspect(files);
     }
+    let path = match files.without_tables() {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
     let index = match open_checkpoint(path) {
         Ok(value) => value,
         Err(error) => return Err(error),

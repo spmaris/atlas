@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use clap::Args;
 
+use crate::gguf_model::ModelFiles;
 use crate::{
     chat::args::{ChatBackend, ChatNumerics, DraftChoice, Drafting, draft_of},
     error::CliError,
@@ -13,10 +14,14 @@ pub struct BenchArgs {
     /// Checkpoint directory (config.json, the tokenizer and
     /// model.safetensors.index.json). The model family is read from the
     /// `model_type` of config.json: DeepSeek-V4-Flash, DeepSeek-V4.1-Flash
-    /// (text only) or Qwen4. A DeepSeek-V4 GGUF file (its first part) also
-    /// works, with tokenizer.json beside it.
+    /// (text only) or Qwen4. A GGUF file of either DeepSeek model (its
+    /// first part) also works, with tokenizer.json beside it.
     #[arg(long)]
     pub checkpoint: PathBuf,
+    /// GGUF file with the n-gram tables of a DeepSeek-V4.1 GGUF file, if they
+    /// are not in one of its parts or another table is to be used.
+    #[arg(long, value_name = "FILE")]
+    pub ple: Option<PathBuf>,
     #[arg(long, value_enum)]
     pub backend: ChatBackend,
     /// Device ordinal within the chosen backend.
@@ -106,6 +111,10 @@ pub struct BenchArgs {
 }
 
 impl BenchArgs {
+    pub(crate) fn files(&self) -> ModelFiles<'_> {
+        ModelFiles::new(&self.checkpoint, self.ple.as_ref())
+    }
+
     pub(crate) fn drafting(&self) -> Result<Option<Drafting>, CliError> {
         draft_of(
             self.mtp_draft,

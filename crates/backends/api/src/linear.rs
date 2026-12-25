@@ -21,8 +21,9 @@ pub trait LinearExecutionBackend: DeviceMemoryBackend {
     ) -> Result<(), BackendError>;
 
     /// The same product for a quantized activation: `activation_scales` holds
-    /// one F32 scale per 128 input columns, and each 128-column partial sum is
-    /// multiplied by its scale before it is added to the row's sum.
+    /// one F32 scale per `activation_block` input columns, 32 or 128. Partial
+    /// sums are as wide as these groups, and each is multiplied by its scale
+    /// before it is added to the row's sum.
     #[allow(
         clippy::too_many_arguments,
         reason = "the operands of one product, as in the other linear kernels"
@@ -32,6 +33,7 @@ pub trait LinearExecutionBackend: DeviceMemoryBackend {
         input: DeviceAllocationView<'_, Self::Allocation>,
         activation_scales: DeviceAllocationView<'_, Self::Allocation>,
         weights: DeviceAllocationView<'_, Self::Allocation>,
+        activation_block: u64,
         input_features: u64,
         output_features: u64,
         stored_weight_dtype: StoredDType,
@@ -39,8 +41,8 @@ pub trait LinearExecutionBackend: DeviceMemoryBackend {
     ) -> Result<(), BackendError>;
 }
 
-/// Input columns summed before their partial sum joins the row's sum.
-const ACCUMULATION_COLUMNS: u64 = 128;
+/// Widths of the activation groups the dense product takes.
+const ACTIVATION_BLOCKS: [u64; 2] = [32, 128];
 
 /// Bytes of one matrix row of `columns` elements.
 pub(crate) fn stored_row_bytes(dtype: StoredDType, columns: u64) -> Result<u64, BackendError> {
@@ -214,12 +216,17 @@ impl LinearGeometry {
         }
         Ok(())
     }
-    /// Checks that `scales` holds one F32 value per 128 input columns.
+    /// Checks that `scales` holds one F32 value per `block` input columns, and
+    /// that the product takes groups of that width.
     pub fn validate_activation_scales<A: DeviceAllocation>(
         &self,
         device: DeviceId,
         scales: &DeviceAllocationView<'_, A>,
+        block: u64,
     ) -> Result<(), BackendError> {
+        if !ACTIVATION_BLOCKS.contains(&block) {
+            return Err(BackendError::UnsupportedLinearActivationBlock { block });
+        }
         if scales.device_id() != device {
             return Err(BackendError::AllocationDeviceMismatch {
                 expected: device,
@@ -233,7 +240,7 @@ impl LinearGeometry {
                 alignment: 4,
             });
         }
-        let expected = self.input_bytes.div_ceil(ACCUMULATION_COLUMNS * 4) * 4;
+        let expected = self.input_bytes.div_ceil(block * 4) * 4;
         if scales.length() != expected {
             return Err(BackendError::LinearByteLengthMismatch {
                 span: LinearSpan::ActivationScales,

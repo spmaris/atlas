@@ -3,14 +3,19 @@ use std::path::PathBuf;
 use clap::Args;
 
 use crate::chat::args::{ChatBackend, ChatNumerics};
+use crate::gguf_model::ModelFiles;
 
 /// Serve a checkpoint over an OpenAI-style HTTP chat API.
 #[derive(Args, Debug)]
 pub struct ServeArgs {
-    /// Checkpoint directory or DeepSeek-V4 GGUF file; its name is the served
+    /// Checkpoint directory or DeepSeek GGUF file; its name is the served
     /// model id.
     #[arg(long)]
     pub checkpoint: PathBuf,
+    /// GGUF file with the n-gram tables of a DeepSeek-V4.1 GGUF file, if they
+    /// are not in one of its parts or another table is to be used.
+    #[arg(long, value_name = "FILE")]
+    pub ple: Option<PathBuf>,
     #[arg(long, value_enum)]
     pub backend: ChatBackend,
     /// Device ordinal on the selected backend.
@@ -44,4 +49,10 @@ pub struct ServeArgs {
     /// Reply tokens when a request names no max_tokens (cut to the context left).
     #[arg(long, default_value_t = 1024, value_parser = clap::value_parser!(u64).range(1..))]
     pub default_max_tokens: u64,
+}
+
+impl ServeArgs {
+    pub(crate) fn files(&self) -> ModelFiles<'_> {
+        ModelFiles::new(&self.checkpoint, self.ple.as_ref())
+    }
 }

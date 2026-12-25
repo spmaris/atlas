@@ -1,11 +1,12 @@
 use std::{
     collections::BTreeMap,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
 use super::{
     Gguf, GgufError, GgufMetadata, GgufTensor, GgufValue, Part,
-    header::{ParsedFile, read_file},
+    header::{HeaderTensor, ParsedFile, read_file},
 };
 use crate::CheckpointError;
 
@@ -47,7 +48,73 @@ impl SplitName {
     }
 }
 
-pub(super) fn open(path: &Path) -> Result<Gguf, CheckpointError> {
+/// The files of a set and what its first file says about their number.
+struct SplitSet {
+    files: Vec<(PathBuf, ParsedFile)>,
+    /// Tensors in all files; `None` for a file that is not split.
+    tensors: Option<u64>,
+    /// The first part that is absent.
+    absent: Option<PathBuf>,
+}
+
+pub(super) fn open(path: &Path, replacement: Option<&Path>) -> Result<Gguf, CheckpointError> {
+    let set = match read_set(path, replacement.is_some()) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let (expected, absent) = (set.tensors, set.absent);
+    let mut gguf = match collect(set.files) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    if let Some(replacement) = replacement {
+        match replace_tensors(&mut gguf, replacement) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let actual = gguf.tensors.len() as u64;
+    match (expected, absent, replacement) {
+        (Some(expected), Some(path), Some(replacement)) if actual != expected => {
+            Err(CheckpointError::Gguf(GgufError::MissingPart {
+                path,
+                replacement: replacement.to_path_buf(),
+            }))
+        }
+        (Some(expected), ..) if actual != expected => {
+            Err(CheckpointError::Gguf(GgufError::SplitTensorCount {
+                expected,
+                actual,
+            }))
+        }
+        _ => Ok(gguf),
+    }
+}
+
+fn replace_tensors(gguf: &mut Gguf, path: &Path) -> Result<(), CheckpointError> {
+    let parsed = match read_file(path) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    if parsed.tensors.is_empty() {
+        return Err(CheckpointError::Gguf(GgufError::EmptyReplacement {
+            path: path.to_path_buf(),
+        }));
+    }
+    let part = gguf.parts.len();
+    for (name, tensor) in parsed.tensors {
+        gguf.tensors.insert(name, tensor.in_part(part));
+    }
+    gguf.parts.push(Part {
+        path: path.to_path_buf(),
+        file: parsed.file,
+    });
+    Ok(())
+}
+
+/// Reads every file of the set of `path`. With `may_lack_parts`, files that do
+/// not exist are left out.
+fn read_set(path: &Path, may_lack_parts: bool) -> Result<SplitSet, CheckpointError> {
     let first = match read_file(path) {
         Ok(value) => value,
         Err(error) => return Err(error),
@@ -60,7 +127,11 @@ pub(super) fn open(path: &Path) -> Result<Gguf, CheckpointError> {
         },
     };
     if count <= 1 {
-        return collect(vec![(path.to_path_buf(), first)]);
+        return Ok(SplitSet {
+            files: vec![(path.to_path_buf(), first)],
+            tensors: None,
+            absent: None,
+        });
     }
     let name = match SplitName::parse(path) {
         Some(value) => value,
@@ -70,7 +141,7 @@ pub(super) fn open(path: &Path) -> Result<Gguf, CheckpointError> {
             }));
         }
     };
-    let expected = match split_value(&first.metadata, path, TENSORS_KEY) {
+    let tensors = match split_value(&first.metadata, path, TENSORS_KEY) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
@@ -80,30 +151,46 @@ pub(super) fn open(path: &Path) -> Result<Gguf, CheckpointError> {
     }
     // The count is at most 99999 here: it equals the five digits of the name.
     let mut opened = Some(first);
-    let mut parts = Vec::new();
+    let mut files = Vec::new();
+    let mut absent = None;
     for number in 1..=count {
         let part_path = name.sibling(path, number);
         let parsed = match opened.take_if(|_| number == name.number) {
             Some(value) => value,
             None => match read_file(&part_path) {
                 Ok(value) => value,
+                Err(CheckpointError::Io { source, .. })
+                    if may_lack_parts && source.kind() == ErrorKind::NotFound =>
+                {
+                    absent.get_or_insert(part_path);
+                    continue;
+                }
                 Err(error) => return Err(error),
             },
         };
-        match check_part(&parsed.metadata, &part_path, number, name.count) {
-            Ok(()) => {}
-            Err(error) => return Err(error),
+        if !is_lone_file_of(&parsed.metadata, tensors) {
+            match check_part(&parsed.metadata, &part_path, number, name.count) {
+                Ok(()) => {}
+                Err(error) => return Err(error),
+            }
         }
-        parts.push((part_path, parsed));
+        files.push((part_path, parsed));
     }
-    match collect(parts) {
-        Ok(gguf) if gguf.tensors.len() as u64 == expected => Ok(gguf),
-        Ok(gguf) => Err(CheckpointError::Gguf(GgufError::SplitTensorCount {
-            expected,
-            actual: gguf.tensors.len() as u64,
-        })),
-        Err(error) => Err(error),
-    }
+    Ok(SplitSet {
+        files,
+        tensors: Some(tensors),
+        absent,
+    })
+}
+
+/// Whether a file calls itself the only part, but of a set of `tensors`
+/// tensors. Tables that are published apart from their set say so; under the
+/// name of a part such a file stands for that part.
+fn is_lone_file_of(metadata: &GgufMetadata, tensors: u64) -> bool {
+    let value = |key| metadata.get(key).and_then(GgufValue::as_u64);
+    value(NUMBER_KEY) == Some(0)
+        && value(COUNT_KEY) == Some(1)
+        && value(TENSORS_KEY) == Some(tensors)
 }
 
 fn split_value(
@@ -147,19 +234,24 @@ fn check_part(
     }))
 }
 
+impl HeaderTensor {
+    fn in_part(self, part: usize) -> GgufTensor {
+        GgufTensor {
+            ggml_type: self.ggml_type,
+            shape: self.shape,
+            part,
+            absolute_range: self.absolute_range,
+        }
+    }
+}
+
 fn collect(files: Vec<(PathBuf, ParsedFile)>) -> Result<Gguf, CheckpointError> {
     let mut parts = Vec::with_capacity(files.len());
     let mut metadata = None;
     let mut tensors = BTreeMap::new();
     for (part, (path, parsed)) in files.into_iter().enumerate() {
         for (name, tensor) in parsed.tensors {
-            let tensor = GgufTensor {
-                ggml_type: tensor.ggml_type,
-                shape: tensor.shape,
-                part,
-                absolute_range: tensor.absolute_range,
-            };
-            if tensors.insert(name.clone(), tensor).is_some() {
+            if tensors.insert(name.clone(), tensor.in_part(part)).is_some() {
                 return Err(CheckpointError::DuplicateTensor { tensor: name });
             }
         }

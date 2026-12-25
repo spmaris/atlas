@@ -4,13 +4,13 @@ use crate::hyper_connection::{dot_blocked, rsqrt};
 const GATE_FLOOR: f32 = 1e-6;
 
 /// `streams` plus the gated value. `projected` holds one key per stream, then
-/// the value; `weights` are the query and the key weights.
+/// the value; `weights` are the products of the query and the key weights.
 pub(crate) fn reference_engram_gate(
     hidden: usize,
     epsilon: f32,
     streams: &[f32],
     projected: &[f32],
-    weights: (&[f32], &[f32]),
+    weights: &[f32],
 ) -> Vec<f32> {
     let (keys, value) = projected.split_at(streams.len());
     let inverse_rms = |row: &[f32]| rsqrt(dot_blocked(row, row) / hidden as f32 + epsilon);
@@ -19,12 +19,12 @@ pub(crate) fn reference_engram_gate(
     let rows = streams
         .chunks(hidden)
         .zip(keys.chunks(hidden))
-        .zip(weights.0.chunks(hidden).zip(weights.1.chunks(hidden)));
-    for ((stream, key), (query_weight, key_weight)) in rows {
+        .zip(weights.chunks(hidden));
+    for ((stream, key), weight) in rows {
         let weighted: Vec<f32> = stream
             .iter()
-            .zip(query_weight.iter().zip(key_weight))
-            .map(|(x, (q, k))| x * (q * k))
+            .zip(weight)
+            .map(|(x, weight)| x * weight)
             .collect();
         let norm = inverse_rms(stream) * inverse_rms(key);
         let score = dot_blocked(&weighted, key) * norm * width_scale;

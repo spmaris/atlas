@@ -12,9 +12,11 @@ mod gguf;
 mod layers;
 mod numpy_generator;
 
-pub use config::DeepSeekV41Config;
+pub use config::{DeepSeekV41Config, GgufConfiguration, gguf_token_classes};
 pub use exclusions::is_excluded_tensor;
-pub use gguf::{ARCHITECTURE as GGUF_ARCHITECTURE, map_gguf_tensors};
+pub use gguf::{
+    ARCHITECTURE as GGUF_ARCHITECTURE, JOINED_TABLES as GGUF_ENGRAM_TABLES, map_gguf_tensors,
+};
 
 use atlas_checkpoint::CheckpointIndex;
 use atlas_core::{
@@ -24,7 +26,7 @@ use atlas_core::{
 use atlas_model_api::{ModelAdapter, ModelError};
 
 use self::{
-    declare::{Declaration, bf16},
+    declare::{Declaration, bf16, matrix},
     engram::bucket_ranges,
     exclusions::plan_exclusions,
     layers::append_layer,
@@ -56,9 +58,9 @@ impl ModelAdapter<DeepSeekV41Config> for DeepSeekV41Adapter {
 
         let embedding = match declaration.group(
             WeightGroupKind::Embedding,
-            vec![bf16(
+            vec![matrix(
                 "embed.weight".to_owned(),
-                &[vocabulary, hidden],
+                [vocabulary, hidden],
                 TensorRole::Weight,
             )],
         ) {
@@ -117,9 +119,9 @@ impl ModelAdapter<DeepSeekV41Config> for DeepSeekV41Adapter {
 
         let head = match declaration.group(
             WeightGroupKind::LanguageModelHead,
-            vec![bf16(
+            vec![matrix(
                 "head.weight".to_owned(),
-                &[vocabulary, hidden],
+                [vocabulary, hidden],
                 TensorRole::Weight,
             )],
         ) {

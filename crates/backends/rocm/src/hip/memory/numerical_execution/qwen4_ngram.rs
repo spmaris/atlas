@@ -355,7 +355,11 @@ impl NgramEmbeddingExecutionBackend for RocmDeviceMemory {
             source(&inputs.streams),
             source(&inputs.projected),
             source(&inputs.query_weight),
-            source(&inputs.key_weight),
+            // A null key weight tells the kernel that the query weight is the product.
+            inputs
+                .key_weight
+                .as_ref()
+                .map_or(Ok(std::ptr::null()), |key| source(key)),
         ) {
             (Ok(a), Ok(b), Ok(c), Ok(d)) => (a, b, c, d),
             (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (_, _, _, Err(e)) => {
@@ -383,7 +387,7 @@ impl NgramEmbeddingExecutionBackend for RocmDeviceMemory {
                 query,
                 inputs.query_weight.offset(),
                 key,
-                inputs.key_weight.offset(),
+                inputs.key_weight.as_ref().map_or(0, |key| key.offset()),
                 u32::from(g.weight_dtype() == StoredDType::Bf16),
                 g.streams(),
                 g.hidden(),

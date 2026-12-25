@@ -124,7 +124,7 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let family = match ModelFamily::detect(&args.checkpoint) {
+    let family = match ModelFamily::detect(args.files()) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
@@ -138,11 +138,11 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
             family: family.description().name,
         });
     }
-    let (tokenizer, stop_token) = match family.load_tokenizer(&args.checkpoint) {
+    let (tokenizer, stop_token) = match family.load_tokenizer(args.files()) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let context_rows = match family.context_rows(&args.checkpoint, args.context) {
+    let context_rows = match family.context_rows(args.files(), args.context) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
@@ -157,7 +157,7 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
     settings.render = family.render_options();
     let target = Target {
         family,
-        checkpoint: &args.checkpoint,
+        files: args.files(),
         tokenizer: &tokenizer,
         backend: args.backend,
         select: args.select,

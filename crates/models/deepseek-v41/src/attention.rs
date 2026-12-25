@@ -7,7 +7,7 @@ use atlas_model_api::ModelError;
 
 use crate::{
     config::TextConfig,
-    declare::{Declared, bf16, f32, fp8},
+    declare::{Declared, bf16, f32, fp8, matrix},
 };
 
 pub(crate) fn attention_tensors(config: &TextConfig, layer: u32) -> Vec<Declared> {
@@ -67,15 +67,15 @@ pub(crate) fn attention_tensors(config: &TextConfig, layer: u32) -> Vec<Declared
     let owns_rows = config.kv_source(layer) == Some(layer);
     if owns_rows {
         let compressor = format!("{prefix}.compressor");
-        tensors.push(bf16(
+        tensors.push(matrix(
             format!("{compressor}.wkv.weight"),
-            &[head_dim, hidden],
+            [head_dim, hidden],
             TensorRole::CompressorKeyValueWeight,
         ));
         if ratio > 1 {
-            tensors.push(bf16(
+            tensors.push(matrix(
                 format!("{compressor}.wgate.weight"),
-                &[head_dim, hidden],
+                [head_dim, hidden],
                 TensorRole::CompressorGateWeight,
             ));
         }
@@ -97,15 +97,15 @@ pub(crate) fn attention_tensors(config: &TextConfig, layer: u32) -> Vec<Declared
                 TensorRole::IndexerQueryUpScale,
             ],
         ));
-        tensors.push(bf16(
+        tensors.push(matrix(
             format!("{indexer}.weights_proj.weight"),
-            &[index_heads, hidden],
+            [index_heads, hidden],
             TensorRole::IndexerHeadWeight,
         ));
         if owns_rows {
-            tensors.push(bf16(
+            tensors.push(matrix(
                 format!("{indexer}.wk.weight"),
-                &[index_dim, head_dim],
+                [index_dim, head_dim],
                 TensorRole::IndexerKeyWeight,
             ));
             tensors.push(bf16(

@@ -113,11 +113,20 @@ fn projection(
     projected
 }
 
+/// How the gate gets its two weights.
+#[derive(Clone, Copy)]
+enum Weights {
+    Apart,
+    /// Their product, as GGUF files store it.
+    Folded,
+}
+
 fn gated(
     memory: &mut ReferenceDeviceMemory,
     engram: &Engram,
     state: &[f32],
     projected: &Allocation,
+    weights: Weights,
 ) -> Vec<f32> {
     let g = ok(EngramGateGeometry::new(
         STREAMS as u64,
@@ -126,7 +135,13 @@ fn gated(
         StoredDType::F32,
     ));
     let streams = upload(memory, &f32_bytes(state));
-    let query = upload(memory, &f32_bytes(&engram.q_weight));
+    let query = match weights {
+        Weights::Apart => engram.q_weight.clone(),
+        Weights::Folded => (engram.q_weight.iter().zip(&engram.k_weight))
+            .map(|(q, k)| q * k)
+            .collect(),
+    };
+    let query = upload(memory, &f32_bytes(&query));
     let key = upload(memory, &f32_bytes(&engram.k_weight));
     let mut output = ok(memory.allocate_device_bytes(g.stream_bytes()));
     ok(memory.execute_engram_gate(
@@ -134,7 +149,10 @@ fn gated(
             streams: whole(&streams),
             projected: whole(projected),
             query_weight: whole(&query),
-            key_weight: whole(&key),
+            key_weight: match weights {
+                Weights::Apart => Some(whole(&key)),
+                Weights::Folded => None,
+            },
         },
         g,
         whole_mut(&mut output),
@@ -164,8 +182,10 @@ fn projection_and_gate_are_bit_equal_to_the_oracle() {
             &engram.wkv.product(&rows, NumericsMode::F32),
             "projection",
         );
-        let found = gated(&mut memory, &engram, &state, &projected);
-        assert_same_bits(&found, &expected, "streams");
+        for weights in [Weights::Apart, Weights::Folded] {
+            let found = gated(&mut memory, &engram, &state, &projected, weights);
+            assert_same_bits(&found, &expected, "streams");
+        }
     }
 }
 
@@ -176,7 +196,7 @@ fn every_input_of_the_gate_changes_the_result() {
     let rows = picks(21, ROWS, &[-1.0, -0.5, 0.0, 0.5, 1.0]);
     let state = values(31, STREAMS * HIDDEN, 2.0);
     let projected = projection(&mut memory, &engram, &wide, &rows);
-    let right = gated(&mut memory, &engram, &state, &projected);
+    let right = gated(&mut memory, &engram, &state, &projected, Weights::Apart);
     let changes: [fn(&mut Engram); 3] = [
         |engram| engram.q_weight[0] += 1.0,
         |engram| engram.k_weight[HIDDEN] += 1.0,
@@ -185,7 +205,8 @@ fn every_input_of_the_gate_changes_the_result() {
     for change in changes {
         let mut other = engram.clone();
         change(&mut other);
-        assert_ne!(gated(&mut memory, &other, &state, &projected), right);
+        let found = gated(&mut memory, &other, &state, &projected, Weights::Apart);
+        assert_ne!(found, right);
     }
 }
 
@@ -211,7 +232,7 @@ fn malformed_gates_are_refused() {
             streams: whole(&streams),
             projected: whole(&keys_without_the_value),
             query_weight: whole(&weight),
-            key_weight: whole(&weight),
+            key_weight: Some(whole(&weight)),
         },
         g,
         whole_mut(&mut output),
