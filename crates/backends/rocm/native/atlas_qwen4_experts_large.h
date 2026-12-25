@@ -273,7 +273,7 @@ __global__ __launch_bounds__(256) void large_reduce(FlowGate gate, LargeArgs a) 
 
 bool large_applies(const AtlasHipRoutedRowsV1& x) {
     // Bits 1 and 2: every expert's scale rows are 4-byte aligned.
-    return x.rows <= kLargeRows && x.hidden % 128u == 0u && x.intermediate % 128u == 0u && (x.flags & 6u) == 6u;
+    return x.hidden % 128u == 0u && x.intermediate % 128u == 0u && (x.flags & 6u) == 6u;
 }
 
 // Every group holds at least one slot. An expert of n = 8 q + r slots makes q + popcount(r) groups, which is

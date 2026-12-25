@@ -44,6 +44,7 @@ impl<B: ModelBackend> Runtime<B> {
             pool: scratch,
             op: index,
             precision: shared_args.precision,
+            prompt_chunk: self.prompt_chunk,
         };
         let mut inputs = Vec::with_capacity(rows.len());
         for row in rows.iter().filter(|row| row.wants != StreamWants::Nothing) {
@@ -154,6 +155,7 @@ impl<B: ModelBackend> Runtime<B> {
             pool: scratch,
             op: index,
             precision: shared_args.precision,
+            prompt_chunk: self.prompt_chunk,
         };
         let group = need(operation.required_weight_groups().next())?;
         if let Some(plan) = stream_mix {
@@ -334,6 +336,7 @@ impl<B: ModelBackend> Runtime<B> {
             pool: scratch,
             op: index,
             precision: shared_args.precision,
+            prompt_chunk: self.prompt_chunk,
         };
         let w = k.weight(need(operation.required_weight_groups().next())?, role)?;
         let mut inputs = Vec::with_capacity(rows.len());

@@ -169,13 +169,15 @@ extern "C" int32_t atlas_hip_qwen4_routed_experts_rows_v1(
                                     input_offsets, activations, activation_offsets, outputs, output_offsets, hidden,
                                     intermediate, candidates, top_k, flags, rows, bf16_rounding};
     if (!valid_routed(x)) return atlas_q4_invalid();
+    // The exact grouped kernels take at most `kLargeRows` rows; the fast ones as many as the scratch holds. Rows that
+    // neither takes run in small chunks below.
     const bool large = scratch != nullptr && large_applies(x);
+    unsigned char* tables = static_cast<unsigned char*>(scratch) + scratch_offset;
+    FastExpertArgs quick = {};
+    const bool serves = large && fast != 0u && fast_layout(x, tables, scratch_bytes, quick);
     const int32_t routed = launch_route(x);
     if (routed != 0) return routed;
-    if (large) {
-        unsigned char* tables = static_cast<unsigned char*>(scratch) + scratch_offset;
-        FastExpertArgs quick = {};
-        const bool serves = fast != 0u && fast_layout(x, tables, scratch_bytes, quick);
+    if (serves || (large && x.rows <= kLargeRows)) {
         int32_t status = 0;
         if (serves) {
             quick.ids = selected_ids(x);

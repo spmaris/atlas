@@ -1,4 +1,6 @@
-use atlas_backend::{FAST_LARGE_ROUTED_ROWS, large_routed_scratch_bytes};
+use atlas_backend::{
+    FAST_LARGE_ROUTED_ROWS, MAX_FAST_LARGE_ROUTED_ROWS, large_routed_scratch_bytes,
+};
 use atlas_core::{AttentionPlan, ModelPlan, Operation};
 
 use super::{generation_kv_bytes, plan_is_qwen4_kind};
@@ -104,6 +106,12 @@ pub(super) fn qwen4_context_limit(plan: &ModelPlan) -> Option<u64> {
 
 /// Prompt rows walked through the plan together unless the runtime is told otherwise.
 pub const PROMPT_CHUNK_ROWS: u64 = 512;
+
+/// Prompt rows worth walking together in `LinearArithmetic::Fast` with every
+/// expert resident, where the memory for them is there. The attention over
+/// selected blocks takes a chunk together only from the fourth position on, so
+/// a chunk must not reach from the first ones past the indexer's budget (2048).
+pub const LARGE_PROMPT_CHUNK_ROWS: u64 = MAX_FAST_LARGE_ROUTED_ROWS as u64;
 
 /// Device bytes `streams` Qwen4 sequences of `rows` rows hold together with
 /// prompt chunks of `chunk` rows: each its own state, and one pool for the rows
@@ -268,9 +276,12 @@ fn large_experts_bytes(plan: &ModelPlan, chunk: u64) -> Result<u64, GenerationEr
         .max();
     match (hidden, top_k) {
         (Some(hidden), Some(top_k)) if chunk >= FAST_LARGE_ROUTED_ROWS as u64 => {
-            large_routed_scratch_bytes(top_k, hidden).ok_or(GenerationError::AccountingOverflow {
-                quantity: "Qwen4 expert scratch bytes",
-            })
+            let rows = usize::try_from(chunk).unwrap_or(usize::MAX);
+            large_routed_scratch_bytes(top_k, hidden, rows.min(MAX_FAST_LARGE_ROUTED_ROWS)).ok_or(
+                GenerationError::AccountingOverflow {
+                    quantity: "Qwen4 expert scratch bytes",
+                },
+            )
         }
         _ => Ok(0),
     }

@@ -158,6 +158,8 @@ pub(super) struct Kernels<'a, B: ModelBackend> {
     pub(super) pool: &'a mut Scratch<B::Allocation>,
     pub(super) op: usize,
     pub(super) precision: ActivationPrecision,
+    /// Most rows of a prompt chunk, which the grouped experts' scratch is for.
+    pub(super) prompt_chunk: u64,
 }
 
 impl<'a, B: ModelBackend> Kernels<'a, B> {

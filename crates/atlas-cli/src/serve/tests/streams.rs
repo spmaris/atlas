@@ -390,6 +390,10 @@ impl StreamSet for WantsSet {
         3
     }
 
+    fn prompt_chunk(&self) -> usize {
+        512
+    }
+
     fn reset(&mut self, slot: usize) -> Result<(), RuntimeError> {
         self.bad[slot] = false;
         Ok(())
@@ -525,6 +529,10 @@ impl StreamSet for Recording<'_> {
         self.inner.slots()
     }
 
+    fn prompt_chunk(&self) -> usize {
+        self.inner.prompt_chunk()
+    }
+
     fn reset(&mut self, slot: usize) -> Result<(), RuntimeError> {
         self.inner.reset(slot)
     }
@@ -575,6 +583,10 @@ impl StreamSet for CountingSet {
         4
     }
 
+    fn prompt_chunk(&self) -> usize {
+        512
+    }
+
     fn reset(&mut self, _slot: usize) -> Result<(), RuntimeError> {
         Ok(())
     }
@@ -608,6 +620,10 @@ struct FailingRead {
 impl StreamSet for FailingRead {
     fn slots(&self) -> usize {
         2
+    }
+
+    fn prompt_chunk(&self) -> usize {
+        512
     }
 
     fn reset(&mut self, _slot: usize) -> Result<(), RuntimeError> {
@@ -672,6 +688,10 @@ struct GatedSet {
 impl StreamSet for GatedSet {
     fn slots(&self) -> usize {
         2
+    }
+
+    fn prompt_chunk(&self) -> usize {
+        512
     }
 
     fn reset(&mut self, _slot: usize) -> Result<(), RuntimeError> {

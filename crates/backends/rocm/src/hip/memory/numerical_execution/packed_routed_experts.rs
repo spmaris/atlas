@@ -357,11 +357,13 @@ impl PackedRoutedExpertsBackend for RocmDeviceMemory {
         }
         let (large, large_offset, large_bytes) = match scratch {
             Some(mut scratch) => {
-                if rows > atlas_backend::MAX_LARGE_ROUTED_ROWS {
+                if rows > atlas_backend::max_large_routed_rows(self.linear_arithmetic) {
                     return Err(geometry(NumericalGeometryFailure::SegmentCount));
                 }
-                let bytes = atlas_backend::large_routed_scratch_bytes(top_k, hidden)
+                // It may be sized for more rows than this call has.
+                let least = atlas_backend::large_routed_scratch_bytes(top_k, hidden, rows)
                     .ok_or_else(overflow)?;
+                let bytes = scratch.length().max(least);
                 check_mut(device, &scratch, bytes, NumericalOperand::State)?;
                 let offset = scratch.offset();
                 (destination(&mut scratch)?, offset, bytes)

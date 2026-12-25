@@ -3,9 +3,7 @@
 
 use atlas_backend::ModelBackend;
 use atlas_core::{ExecutionTraceId, TokenId, TokenPosition};
-use atlas_runtime::{
-    GenerationOutcome, GenerationRequest, PROMPT_CHUNK_ROWS, Runtime, generation_state_bytes,
-};
+use atlas_runtime::{GenerationOutcome, GenerationRequest, Runtime, qwen4_streams_bytes_with};
 use atlas_testkit::ok;
 
 pub const CAPACITY: u64 = 64;
@@ -128,7 +126,7 @@ pub fn check_chunks<B: ModelBackend>(
 }
 
 /// Scratch bytes one prompt row leaves in a fresh state, those a chunk of
-/// `PROMPT_CHUNK_ROWS` rows leaves, and what the reservation allows on top of
+/// the runtime's prompt chunk leaves, and what the reservation allows on top of
 /// the first; panics unless the chunk stays within it.
 pub fn check_chunk_scratch<B: ModelBackend>(
     runtime: &mut Runtime<B>,
@@ -136,7 +134,8 @@ pub fn check_chunk_scratch<B: ModelBackend>(
     capacity: u64,
 ) -> (u64, u64, u64) {
     let tokens: Vec<TokenId> = ids.iter().map(|id| TokenId::new(*id)).collect();
-    let rows = usize::try_from(PROMPT_CHUNK_ROWS).unwrap_or(usize::MAX);
+    let chunk = runtime.prompt_chunk();
+    let rows = usize::try_from(chunk).unwrap_or(usize::MAX);
     let mut scratch = [0_u64; 2];
     let mut fresh = 0;
     for (slot, count) in [1, rows].into_iter().enumerate() {
@@ -146,7 +145,8 @@ pub fn check_chunk_scratch<B: ModelBackend>(
         scratch[slot] = state.state_bytes() - fresh;
         ok(runtime.release_qwen4_state(state));
     }
-    let allowed = ok(generation_state_bytes(runtime.plan(), capacity)) - fresh;
+    let reserved = ok(qwen4_streams_bytes_with(runtime.plan(), 1, capacity, chunk));
+    let allowed = reserved - fresh;
     println!(
         "scratch: one row {} B, chunk {} B, reserved extra {allowed} B",
         scratch[0], scratch[1]

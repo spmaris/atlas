@@ -123,3 +123,43 @@ pub fn routed_weight_bytes(plan: &ModelPlan) -> Result<u64, RuntimeError> {
     }
     Ok(total)
 }
+
+/// Bytes of all weights a run with resident experts keeps on the device: the
+/// required and the routed groups of every operation, those of the draft head
+/// too with `draft`, but not the token embeddings, which are read by row.
+pub fn resident_weight_bytes(plan: &ModelPlan, draft: bool) -> Result<u64, RuntimeError> {
+    let expected = match build_expected_groups(plan) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let operations = match draft {
+        true => plan.walk_operations(),
+        false => plan.operations(),
+    };
+    let mut resident = BTreeSet::new();
+    for operation in operations {
+        resident.extend(operation.required_weight_groups());
+        if let Some(groups) = operation.routed_weight_groups() {
+            resident.extend(groups.candidates());
+        }
+    }
+    let embeddings = operations
+        .iter()
+        .find(|operation| operation.kind() == &OperationKind::Embedding)
+        .and_then(|operation| operation.required_weight_groups().next());
+    if let Some(group) = embeddings {
+        resident.remove(&group);
+    }
+    let mut total = 0_u64;
+    for group in resident {
+        let bytes = match expected.get(&group) {
+            Some(value) => value.byte_len,
+            None => return Err(RuntimeError::UnknownWeightGroup { group }),
+        };
+        total = match total.checked_add(bytes) {
+            Some(value) => value,
+            None => return Err(RuntimeError::GroupByteLengthOverflow { group }),
+        };
+    }
+    Ok(total)
+}

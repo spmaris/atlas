@@ -61,6 +61,54 @@ fn only_all_small_batches_use_the_small_lane() {
     assert!(readers.thread_count() > MAX_LARGE_READER_THREADS);
 }
 
+/// Queues `batches` of 16 small reads while no thread can take one.
+fn queue(readers: &mut PayloadReaders, batches: usize) -> Vec<Receiver<PayloadReply>> {
+    let queues = [&readers.small.receiver, &readers.backlog.receiver].map(Arc::clone);
+    let _held = queues.each_ref().map(|queue| queue.lock().expect("queue"));
+    (0..batches)
+        .map(|_| {
+            let Ok(results) = readers.submit((0..16).map(|_| job(100)).collect()) else {
+                panic!("batch was not queued");
+            };
+            results
+        })
+        .collect()
+}
+
+#[test]
+fn only_batches_that_would_wait_long_use_the_backlog_lane() {
+    let (_directory, index) = fixture();
+    for (batches, threads) in [(1, 16), (2, 16), (3, 32), (4, 48), (5, 64), (40, 64)] {
+        // New readers each time: an idle one holds its queue, which `queue` locks.
+        let mut readers = PayloadReaders::new(Arc::clone(&index));
+        for results in queue(&mut readers, batches) {
+            assert_eq!(results.iter().count(), 16);
+        }
+        assert_eq!(readers.thread_count(), threads, "after {batches} batches");
+        assert_eq!(readers.small.workers.len(), 16);
+        // A reader counts its read as done before it replies.
+        assert_eq!(readers.small.unread() + readers.backlog.unread(), 0);
+    }
+}
+
+#[test]
+fn waiting_reads_are_shared_out_by_threads() {
+    let (_directory, index) = fixture();
+    let mut readers = PayloadReaders::new(index);
+    let queues = [&readers.small.receiver, &readers.backlog.receiver].map(Arc::clone);
+    let held = queues.each_ref().map(|queue| queue.lock().expect("queue"));
+    let waiting: Vec<_> = (0..64)
+        .map(|_| readers.submit((0..16).map(|_| job(100)).collect()))
+        .collect();
+    let (small, backlog) = (readers.small.unread(), readers.backlog.unread());
+    assert_eq!(small + backlog, 64 * 16);
+    assert!((240..=288).contains(&small), "{small} in the small lane");
+    drop(held);
+    for results in waiting {
+        assert_eq!(results.map_or(0, |results| results.iter().count()), 16);
+    }
+}
+
 const EXPERTS: u64 = 3;
 const CODES: u64 = 2048 * 16;
 const SCALES: u64 = 2048;

@@ -33,7 +33,7 @@ const PROMPT: [u32; 5] = [760, 6511, 314, 9338, 369];
 const GREEDY_STEPS: usize = 8;
 const GIB: u64 = 1 << 30;
 // The CLI chat sizing (`atlas-cli/src/chat/capacity.rs`), repeated here.
-const CLI_CONTEXT_ROWS: u64 = 4096;
+pub(super) const CLI_CONTEXT_ROWS: u64 = 4096;
 const CLI_ACTIVATION_BYTES: u64 = 256 << 20;
 const CLI_DEVICE_MARGIN: u64 = GIB;
 const CLI_HOST_MARGIN: u64 = 4 * GIB;

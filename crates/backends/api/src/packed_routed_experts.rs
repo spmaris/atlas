@@ -16,8 +16,11 @@ pub const MAX_PACKED_ROUTED_EXPERTS: usize = 16;
 pub const LARGE_ROUTED_ROWS: usize = 64;
 /// The same in `LinearArithmetic::Fast`, whose kernels win from fewer rows.
 pub const FAST_LARGE_ROUTED_ROWS: usize = 17;
-/// Most rows `execute_routed_experts_rows` takes that scratch with.
+/// Most rows `execute_routed_experts_rows` takes that scratch with in
+/// `LinearArithmetic::Precise`.
 pub const MAX_LARGE_ROUTED_ROWS: usize = 512;
+/// The same in `LinearArithmetic::Fast`.
+pub const MAX_FAST_LARGE_ROUTED_ROWS: usize = 1024;
 
 /// Rows from which a call in `arithmetic` is worth its large scratch.
 #[must_use]
@@ -28,12 +31,26 @@ pub const fn large_routed_rows(arithmetic: LinearArithmetic) -> usize {
     }
 }
 
-/// Bytes of the large scratch of `execute_routed_experts_rows` for `top_k`
-/// experts of width `hidden`, whatever the row count: per slot one output
-/// contribution and three words of grouping, per row three device pointers.
+/// Most rows a call in `arithmetic` takes the large scratch with.
 #[must_use]
-pub const fn large_routed_scratch_bytes(top_k: usize, hidden: u64) -> Option<u64> {
-    let rows = MAX_LARGE_ROUTED_ROWS as u64;
+pub const fn max_large_routed_rows(arithmetic: LinearArithmetic) -> usize {
+    match arithmetic {
+        LinearArithmetic::Precise => MAX_LARGE_ROUTED_ROWS,
+        LinearArithmetic::Fast => MAX_FAST_LARGE_ROUTED_ROWS,
+    }
+}
+
+/// Bytes of the large scratch of `execute_routed_experts_rows` for `top_k`
+/// experts of width `hidden` in calls of up to `rows` rows: per slot one output
+/// contribution and three words of grouping, per row three device pointers.
+/// The same for every `rows` up to `MAX_LARGE_ROUTED_ROWS`, so that a small call
+/// has room for the kernels a larger one runs.
+#[must_use]
+pub const fn large_routed_scratch_bytes(top_k: usize, hidden: u64, rows: usize) -> Option<u64> {
+    let rows = match rows > MAX_LARGE_ROUTED_ROWS {
+        true => rows as u64,
+        false => MAX_LARGE_ROUTED_ROWS as u64,
+    };
     let Some(slot) = hidden.checked_mul(4) else {
         return None;
     };
@@ -176,8 +193,8 @@ pub trait PackedRoutedExpertsBackend: DeviceMemoryBackend {
     /// `execute_packed_routed_experts_rows` on those experts in ascending id
     /// order. `selection` is scratch for `inputs.len() * top_k` expert ids
     /// and as many weights; `activations[n]` takes `top_k * intermediate`
-    /// F32 values. With `scratch`, `large_routed_scratch_bytes` long and at
-    /// most `MAX_LARGE_ROUTED_ROWS` rows, the backend may run the experts
+    /// F32 values. With `scratch`, at least `large_routed_scratch_bytes` long and at
+    /// most `max_large_routed_rows` rows, the backend may run the experts
     /// grouped by expert across the rows, with the same bits; in
     /// `LinearArithmetic::Fast` with BF16 activations it may then use fast
     /// kernels, whose bits differ but do not depend on the other rows, and

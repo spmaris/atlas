@@ -121,7 +121,7 @@ fn run(
     let mut outputs: Vec<_> = (0..rows)
         .map(|_| upload(gpu, &vec![FILL; (HIDDEN * 4 + 2 * GUARD) as usize]))
         .collect();
-    let bytes = ok(large_routed_scratch_bytes(TOP_K, HIDDEN).ok_or("scratch size"));
+    let bytes = ok(large_routed_scratch_bytes(TOP_K, HIDDEN, rows).ok_or("scratch size"));
     let mut scratch = upload(gpu, &vec![0xA5; bytes as usize]);
     let _count = expert_launch_count();
     let before = (gpu.large_experts_engaged(), gpu.fast_experts_engaged());
@@ -350,6 +350,8 @@ fn qwen4_fast_experts_bits_do_not_depend_on_the_chunk() {
             129,
             201,
             MAX_LARGE_ROUTED_ROWS,
+            MAX_LARGE_ROUTED_ROWS + 1,
+            MAX_FAST_LARGE_ROUTED_ROWS,
         ] {
             let mut tokens: Vec<_> = (0..rows).map(|n| token(1000 + n)).collect();
             let place = |n: usize| (n * 11 + 3) % rows;

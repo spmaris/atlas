@@ -65,9 +65,9 @@ pub use runtime::RouterActionOutcome;
 pub use runtime::StageSynchronization;
 pub use runtime::WeightEvictionPolicy;
 pub use runtime::forward::{
-    ForwardOutcome, PROMPT_CHUNK_ROWS, generation_kv_bytes, generation_kv_geometries,
-    generation_state_bytes, qwen4_draft_bytes, qwen4_streams_bytes, select_next_token,
-    sequence_reuse_bytes,
+    ForwardOutcome, LARGE_PROMPT_CHUNK_ROWS, PROMPT_CHUNK_ROWS, generation_kv_bytes,
+    generation_kv_geometries, generation_state_bytes, qwen4_draft_bytes, qwen4_streams_bytes,
+    qwen4_streams_bytes_with, select_next_token, sequence_reuse_bytes,
 };
 pub use runtime::{
     ActivationEvictionOutcome, DeviceEvictionOutcome, HostEvictionOutcome, KvCacheEvictionOutcome,
@@ -76,7 +76,7 @@ pub use runtime::{
 pub use runtime::{LayerSelection, PositionSelections};
 pub use runtime::{Qwen4Hidden, Qwen4Streams, StreamOutput, StreamToken, StreamWants, draft_top1};
 pub use runtime::{Qwen4Split, Qwen4State};
-pub use runtime::{host_staging_bytes, routed_weight_bytes};
+pub use runtime::{host_staging_bytes, resident_weight_bytes, routed_weight_bytes};
 pub use sampling::{
     SamplingConfig, SamplingError, TokenChoice, TokenSampler, TokenSelection, sample_token,
 };

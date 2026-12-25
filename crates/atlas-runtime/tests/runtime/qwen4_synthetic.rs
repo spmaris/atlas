@@ -335,7 +335,9 @@ fn large_experts_bytes(plan: &ModelPlan) -> u64 {
         .map(|routed| routed.max_active())
         .max();
     match (hidden, top_k) {
-        (Some(hidden), Some(top_k)) => large_routed_scratch_bytes(top_k, hidden).unwrap_or(0),
+        (Some(hidden), Some(top_k)) => {
+            large_routed_scratch_bytes(top_k, hidden, PROMPT_CHUNK_ROWS as usize).unwrap_or(0)
+        }
         _ => 0,
     }
 }

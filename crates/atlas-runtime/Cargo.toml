@@ -10,6 +10,7 @@ default = []
 rocm = ["atlas-backend-rocm/rocm"]
 
 [dependencies]
+libc.workspace = true
 atlas-checkpoint = { path = "../atlas-checkpoint" }
 atlas-backend = { path = "../backends/api" }
 atlas-core = { path = "../atlas-core" }

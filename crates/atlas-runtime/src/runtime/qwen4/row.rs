@@ -78,6 +78,7 @@ impl<B: ModelBackend> Runtime<B> {
                     pool: &mut *scratch,
                     op: index,
                     precision,
+                    prompt_chunk: self.prompt_chunk,
                 }
             };
         }
@@ -121,6 +122,7 @@ impl<B: ModelBackend> Runtime<B> {
                     pool: &mut *scratch,
                     op: index,
                     precision,
+                    prompt_chunk: self.prompt_chunk,
                 };
                 let out = k.draft_inputs(group, norms, &[&trunk], &[&bytes], *hidden, dtype);
                 k.put(trunk);

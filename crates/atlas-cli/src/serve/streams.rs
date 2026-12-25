@@ -7,8 +7,8 @@ use std::{
 
 use atlas_core::TokenId;
 use atlas_runtime::{
-    GenerationControl, GenerationStopReason, PROMPT_CHUNK_ROWS, StreamOutput, StreamToken,
-    StreamWants, TokenSampler, TokenSelection,
+    GenerationControl, GenerationStopReason, StreamOutput, StreamToken, StreamWants, TokenSampler,
+    TokenSelection,
 };
 use atlas_tokenizer::Tokenizer;
 
@@ -270,11 +270,12 @@ impl<'t> Loop<'_, 't> {
             false => (*trace > self.burst, reader.read, *turn),
         });
         let readers: Vec<Reader> = readers.into_iter().map(|(.., reader)| reader).collect();
+        let chunk = self.set.prompt_chunk().max(1);
         let room = match decoding {
-            true => SHARED_READ_ROWS,
-            false => usize::try_from(PROMPT_CHUNK_ROWS).unwrap_or(usize::MAX),
+            true => SHARED_READ_ROWS.min(chunk),
+            false => chunk,
         };
-        next_read(&readers, room)
+        next_read(&readers, room, chunk)
     }
 
     /// Reads one planned chunk; a slot whose prompt is in moves to decoding and

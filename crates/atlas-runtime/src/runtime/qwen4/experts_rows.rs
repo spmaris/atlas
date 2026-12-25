@@ -81,6 +81,7 @@ impl<B: ModelBackend> Runtime<B> {
                 pool: &mut *scratch,
                 op: index,
                 precision: shared_args.precision,
+                prompt_chunk: self.prompt_chunk,
             };
             chosen
                 .iter()
@@ -119,6 +120,7 @@ impl<B: ModelBackend> Runtime<B> {
             pool: &mut *scratch,
             op: index,
             precision: shared_args.precision,
+            prompt_chunk: self.prompt_chunk,
         };
         let outs = step!(k.packed_experts_rows(&chosen, &xs));
         for ((row, out), picked) in rows.iter_mut().zip(outs).zip(&chosen) {
@@ -184,6 +186,7 @@ impl<B: ModelBackend> Runtime<B> {
             pool: &mut *scratch,
             op: index,
             precision: shared_args.precision,
+            prompt_chunk: self.prompt_chunk,
         };
         let outs = match xs.len() == rows.len() {
             true => k.routed_experts_rows(&table, logits, top_k, &xs),
@@ -222,6 +225,7 @@ impl<B: ModelBackend> Runtime<B> {
             pool: &mut *scratch,
             op: index,
             precision: shared_args.precision,
+            prompt_chunk: self.prompt_chunk,
         };
         let host = k.read_f32(&logits, count * rows.len());
         k.put(logits);

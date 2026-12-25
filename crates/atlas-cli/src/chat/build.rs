@@ -136,6 +136,14 @@ enum Mode<'d, 'a> {
 }
 
 impl Mode<'_, '_> {
+    #[cfg(feature = "rocm")]
+    fn streams(&self) -> u64 {
+        match self {
+            Self::Single(_) => 1,
+            Self::Streams(count, _) => *count,
+        }
+    }
+
     fn budget(&self, plan: &ModelPlan, rows: u64, base: Budget) -> Result<Budget, CliError> {
         match self {
             Self::Single(_) => Ok(base),
@@ -179,25 +187,24 @@ fn select(
 fn run_on<B: ModelBackend + SummationOrderBackend>(
     plan: ModelPlan,
     checkpoint: CheckpointIndex,
-    host_capacity: HostStoreCapacity,
-    device_capacity: RuntimeDeviceCapacity,
+    budget: Budget,
     memory: B,
     target: &Target<'_>,
     mut device: DeviceReport,
     mode: Mode<'_, '_>,
 ) -> Result<(), CliError> {
     let (arithmetic, rows, draft) = (target.arithmetic, target.context_rows, target.draft);
-    let runtime = match Runtime::new(plan, checkpoint, host_capacity, device_capacity, memory) {
+    let host = HostStoreCapacity::new(budget.host_bytes);
+    let capacity = device_capacity(budget)?;
+    let runtime = match Runtime::new(plan, checkpoint, host, capacity, memory) {
         Ok(value) => value
+            .with_prompt_chunk(budget.prompt_chunk_rows)
             .with_weight_eviction(WeightEvictionPolicy::DecayedFrequency)
             .with_embedding_source(EmbeddingSource::CheckpointRow)
             .with_stage_synchronization(CHAT_SYNCHRONIZATION),
         Err(source) => return Err(CliError::Runtime(source)),
     };
-    let runtime = match token_classes::with_token_classes(runtime, target.tokenizer) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+    let runtime = token_classes::with_token_classes(runtime, target.tokenizer)?;
     let runtime = if target.reuse {
         runtime.with_sequence_reuse(rows)
     } else {
@@ -385,18 +392,13 @@ fn run_mode(target: &Target<'_>, mode: Mode<'_, '_>) -> Result<(), CliError> {
                 target.draft.map(|d| d.policy.depth),
             )?;
             capacity::log_budget(&plan, target.context_rows, budget);
-            let capacity = match device_capacity(budget) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
             let memory = ReferenceDeviceMemory::with_reported_capacity(
                 budget.device_weight_bytes + budget.activation_bytes + budget.kv_cache_bytes,
             );
             run_on(
                 plan,
                 checkpoint,
-                HostStoreCapacity::new(budget.host_bytes),
-                capacity,
+                budget,
                 memory,
                 target,
                 DeviceReport::of("cpu", &device),
@@ -458,26 +460,20 @@ fn run_rocm(
         budget,
         target.draft.map(|d| d.policy.depth),
     )?;
+    let budget = capacity::with_prompt_chunk(
+        &plan,
+        (target.context_rows, mode.streams()),
+        budget,
+        target.arithmetic,
+        target.draft.is_some(),
+    )?;
     capacity::log_budget(&plan, target.context_rows, budget);
-    let capacity = match device_capacity(budget) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
     let report = DeviceReport::of("rocm", &device);
     let memory = match RocmDeviceMemory::open(device) {
         Ok(value) => value,
         Err(source) => return Err(CliError::Backend(source)),
     };
-    run_on(
-        plan,
-        checkpoint,
-        HostStoreCapacity::new(budget.host_bytes),
-        capacity,
-        memory,
-        target,
-        report,
-        mode,
-    )
+    run_on(plan, checkpoint, budget, memory, target, report, mode)
 }
 
 #[cfg(not(feature = "rocm"))]

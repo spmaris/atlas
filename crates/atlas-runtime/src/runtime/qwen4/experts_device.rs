@@ -218,6 +218,7 @@ impl<B: ModelBackend> Runtime<B> {
                         pool: &mut *scratch,
                         op: index,
                         precision: shared_args.precision,
+                        prompt_chunk: self.prompt_chunk,
                     };
                     k.routed_experts_one(table, &logits, (&mut picked, filled), top_k, x)
                 }
@@ -252,6 +253,7 @@ impl<B: ModelBackend> Runtime<B> {
             pool: &mut *scratch,
             op: index,
             precision: shared_args.precision,
+            prompt_chunk: self.prompt_chunk,
         };
         let host = k.read_f32(&logits, count);
         k.put(logits);

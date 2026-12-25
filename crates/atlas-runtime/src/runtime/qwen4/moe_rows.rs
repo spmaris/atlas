@@ -2,8 +2,8 @@
 //! backend can run the parts that do not need each other at the same time.
 
 use atlas_backend::{
-    DeviceAllocationView, MAX_LARGE_ROUTED_ROWS, ModelBackend, PackedExpertTable, RoutedMoeRows,
-    RoutedMoeRowsMut, StoredMatrix, large_routed_rows, large_routed_scratch_bytes,
+    DeviceAllocationView, ModelBackend, PackedExpertTable, RoutedMoeRows, RoutedMoeRowsMut,
+    StoredMatrix, large_routed_rows, large_routed_scratch_bytes, max_large_routed_rows,
 };
 use atlas_core::{Operation, StoredDType, TensorRole, WeightGroupId};
 
@@ -55,6 +55,7 @@ impl<B: ModelBackend> Runtime<B> {
             pool: &mut *scratch,
             op: index,
             precision: shared_args.precision,
+            prompt_chunk: self.prompt_chunk,
         };
         let outs = {
             let mut xs = Vec::with_capacity(rows.len());
@@ -257,11 +258,14 @@ impl<B: ModelBackend> Kernels<'_, B> {
         hidden: u64,
         taken: &mut Vec<B::Allocation>,
     ) -> Result<Option<B::Allocation>, RuntimeError> {
-        let least = large_routed_rows(self.memory.linear_arithmetic());
-        if !(least..=MAX_LARGE_ROUTED_ROWS).contains(&rows) || hidden == 0 {
+        let arithmetic = self.memory.linear_arithmetic();
+        let most = max_large_routed_rows(arithmetic);
+        if !(large_routed_rows(arithmetic)..=most).contains(&rows) || hidden == 0 {
             return Ok(None);
         }
-        let Some(bytes) = large_routed_scratch_bytes(top_k, hidden) else {
+        // One size for every call, so that the pool keeps one such buffer.
+        let chunk = usize::try_from(self.prompt_chunk).map_or(most, |chunk| chunk.min(most));
+        let Some(bytes) = large_routed_scratch_bytes(top_k, hidden, chunk.max(rows)) else {
             return Ok(None);
         };
         match self.take(Site::Expert, bytes) {

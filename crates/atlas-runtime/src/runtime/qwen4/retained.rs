@@ -71,6 +71,12 @@ impl<B: ModelBackend> Runtime<B> {
         self
     }
 
+    /// Most prompt tokens walked through the plan together.
+    #[must_use]
+    pub const fn prompt_chunk(&self) -> u64 {
+        self.prompt_chunk
+    }
+
     /// `with_prompt_chunk` on a built runtime; drops any retained state,
     /// whose reservation was sized for the previous chunk.
     pub fn set_prompt_chunk(&mut self, rows: u64) -> Result<(), RuntimeError> {

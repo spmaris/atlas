@@ -378,6 +378,7 @@ impl<B: ModelBackend> Runtime<B> {
             pool,
             op: 0,
             precision: self.plan.activation_precision(),
+            prompt_chunk: self.prompt_chunk,
         }
     }
 

@@ -14,12 +14,13 @@ use atlas_core::{ExecutionTraceId, LinearArithmetic, Summation, TokenId};
 use atlas_models::{ModelAdapter, qwen4::Qwen4Adapter, qwen4::Qwen4Config};
 use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, EmbeddingSource, GenerationOutcome,
-    GenerationRequest, HostStoreCapacity, KvCacheStoreCapacity, Runtime, RuntimeDeviceCapacity,
-    StageSynchronization, WeightEvictionPolicy,
+    GenerationRequest, HostStoreCapacity, KvCacheStoreCapacity, LARGE_PROMPT_CHUNK_ROWS,
+    PROMPT_CHUNK_ROWS, Runtime, RuntimeDeviceCapacity, StageSynchronization, WeightEvictionPolicy,
+    qwen4_streams_bytes_with,
 };
 use atlas_testkit::ok;
 
-use super::qwen4_profile::{cli_sizing, device};
+use super::qwen4_profile::{CLI_CONTEXT_ROWS, cli_sizing, device};
 use super::qwen4_reuse::cases::check_chunk_scratch;
 
 const PROMPT: usize = 1100;
@@ -77,7 +78,12 @@ fn qwen4_rocm_chunked_prompt_equals_token_by_token() {
     )));
     let plan = ok(Qwen4Adapter.build_plan(&config, &checkpoint));
     let device = device();
-    let sizing = cli_sizing(&plan, &device);
+    let mut sizing = cli_sizing(&plan, &device);
+    // The state of the largest chunk, taken from the weights as the CLI does.
+    let state = |chunk| ok(qwen4_streams_bytes_with(&plan, 1, CLI_CONTEXT_ROWS, chunk));
+    let more = state(LARGE_PROMPT_CHUNK_ROWS) - state(PROMPT_CHUNK_ROWS);
+    sizing.kv += more;
+    sizing.device_weights -= more;
     let capacity = ok(RuntimeDeviceCapacity::new(
         DeviceStoreCapacity::new(sizing.device_weights),
         ActivationStoreCapacity::new(sizing.activation),
@@ -135,20 +141,36 @@ fn qwen4_rocm_chunked_prompt_equals_token_by_token() {
         }
     }
     // Fast arithmetic groups from 17 rows, by the chunk alone: 64 chunks of 17
-    // and a rest of 11, then two of 512 and a rest of 75. Decode adds nothing.
+    // and a rest of 11, then two of 512 and a rest of 75, then one of 1024 and
+    // that rest. Decode adds nothing.
     runtime.set_linear_arithmetic(LinearArithmetic::Fast);
     let mut launches = |chunk| {
         ok(runtime.set_prompt_chunk(chunk));
         let before = counter.fast_experts_engaged();
-        generate(&mut runtime, &prompt);
-        counter.fast_experts_engaged() - before
+        let got = generate(&mut runtime, &prompt);
+        let digests: Vec<_> = got.steps().iter().map(|s| s.logits_digest()).collect();
+        let calls = counter.fast_experts_engaged() - before;
+        (calls, got.tokens().to_vec(), digests)
     };
-    let [below, least, most] = [FAST_LARGE_ROUTED_ROWS as u64 - 1, 17, 512].map(&mut launches);
-    println!("fast expert calls: {below} at 16 rows, {least} at 17, {most} at 512");
+    let chunks = [
+        FAST_LARGE_ROUTED_ROWS as u64 - 1,
+        17,
+        PROMPT_CHUNK_ROWS,
+        LARGE_PROMPT_CHUNK_ROWS,
+    ];
+    let [below, least, most, larger] = chunks.map(&mut launches);
+    // Both sizes leave the same rest, so every row ran the same kernels.
+    assert!(larger.1 == most.1, "tokens at 512 and 1024 rows");
+    assert!(larger.2 == most.2, "logits at 512 and 1024 rows");
+    let [below, least, most, larger] = [below.0, least.0, most.0, larger.0];
+    println!(
+        "fast expert calls: {below} at 16 rows, {least} at 17, {most} at 512, {larger} at 1024"
+    );
+    assert_eq!(larger * 3, most * 2, "calls at 1024 rows");
     assert_eq!(below, 0, "fast kernels below their limit");
     assert!(most > 0, "the fast kernels did not run");
     assert_eq!(least * 3, most * 64, "calls of the fast kernels");
     runtime.set_linear_arithmetic(LinearArithmetic::Precise);
-    ok(runtime.drop_retained_sequence());
+    ok(runtime.set_prompt_chunk(PROMPT_CHUNK_ROWS));
     check_chunk_scratch(&mut runtime, &prompt, 512);
 }

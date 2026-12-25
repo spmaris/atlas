@@ -156,6 +156,7 @@ impl<B: ModelBackend> Runtime<B> {
             pool: &mut *scratch,
             op: index,
             precision: shared.precision,
+            prompt_chunk: self.prompt_chunk,
         };
         let kept: Vec<&B::Allocation> = rows.iter().filter_map(|row| row.kept.as_ref()).collect();
         let row_bytes: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();

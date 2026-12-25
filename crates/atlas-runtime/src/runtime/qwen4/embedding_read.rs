@@ -196,6 +196,7 @@ impl<B: ModelBackend> Runtime<B> {
             pool: scratch,
             op: index,
             precision: shared.precision,
+            prompt_chunk: self.prompt_chunk,
         };
         let size = (rows.len(), EMBEDDING_BATCH_ROWS);
         let streams = u64::from(shared.streams);

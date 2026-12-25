@@ -158,6 +158,7 @@ fn drive<B: ModelBackend + SummationOrderBackend>(
     let host = HostStoreCapacity::new(budget.host_bytes);
     let runtime = Runtime::new(plan, checkpoint, host, capacity, memory)
         .map_err(CliError::Runtime)?
+        .with_prompt_chunk(budget.prompt_chunk_rows)
         .with_weight_eviction(WeightEvictionPolicy::DecayedFrequency)
         .with_embedding_source(EmbeddingSource::CheckpointRow)
         .with_stage_synchronization(SYNCHRONIZATION);
@@ -334,6 +335,13 @@ fn run_rocm(
         context_rows,
         budget,
         draft.map(|d| d.policy.depth),
+    )?;
+    let budget = capacity::with_prompt_chunk(
+        &loaded.1,
+        (context_rows, args.streams),
+        budget,
+        arithmetic_of(args.precise),
+        draft.is_some(),
     )?;
     let memory = RocmDeviceMemory::open(device).map_err(CliError::Backend)?;
     let inputs = Inputs {

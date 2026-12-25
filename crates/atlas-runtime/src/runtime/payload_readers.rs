@@ -1,19 +1,21 @@
 //! Persistent reader threads for checkpoint payload read-ahead.
 //!
-//! Two lanes (large and small reads) each start threads lazily on their first
-//! batch; threads live as long as the runtime. A job is one positioned tensor read into an owned buffer; the
-//! thread does nothing else. Each batch has its own reply channel,
-//! so results never mix between batches.
+//! Three lanes (large reads, small reads, and small reads that would wait long)
+//! each start threads lazily; threads live as long as the runtime. A job is one
+//! positioned tensor read into an owned buffer; the thread does nothing else.
+//! Each batch has its own reply channel, so results never mix between batches.
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
     thread::JoinHandle,
 };
 
+use super::cache_domain::CacheDomain;
 use atlas_checkpoint::{
     CheckpointError, CheckpointIndex, OwnedTensorPayload, PayloadBuffer, PayloadRangeRequest,
     PayloadReadTiming, SharedPairRequest,
@@ -27,6 +29,14 @@ pub(super) const MAX_LARGE_READER_THREADS: usize = 8;
 /// Reader threads for batches of only small reads. Small row reads are
 /// latency-bound and need many more in flight.
 pub(super) const MAX_SMALL_READER_THREADS: usize = 32;
+
+/// Further threads for small reads, used only while several batches wait, as in
+/// a prompt chunk, which submits 16 reads per token: 4 KiB reads take 4.9 us each
+/// with 16 threads, 2.7 with 32, 1.8 with 64 and no less with more.
+pub(super) const MAX_BACKLOG_READER_THREADS: usize = 48;
+
+/// Batches' worth of reads the small lane holds before the backlog lane helps.
+const SMALL_LANE_ROUNDS: usize = 2;
 
 /// A batch whose every read is at most this many bytes uses the small lane.
 const SMALL_READ_BYTES: u64 = 64 * 1024;
@@ -78,36 +88,57 @@ struct QueuedJob {
 /// One queue with its own lazily started threads and thread cap.
 struct Lane {
     cap: usize,
+    /// Whether threads stay on the CPUs next to the thread they are started for.
+    near: bool,
+    /// Jobs queued or being read.
+    unread: Arc<AtomicUsize>,
     sender: Option<Sender<QueuedJob>>,
     receiver: Arc<Mutex<Receiver<QueuedJob>>>,
     workers: Vec<JoinHandle<()>>,
 }
 
 impl Lane {
-    fn new(cap: usize) -> Self {
+    fn new(cap: usize, near: bool) -> Self {
         let (sender, receiver) = channel();
         Self {
             cap,
+            near,
+            unread: Arc::new(AtomicUsize::new(0)),
             sender: Some(sender),
             receiver: Arc::new(Mutex::new(receiver)),
             workers: Vec::new(),
         }
     }
 
+    fn unread(&self) -> usize {
+        self.unread.load(Ordering::Relaxed)
+    }
+
     /// Queues `jobs`; gives every job back if no thread could be started or
-    /// the queue is closed.
+    /// the queue is closed. Starts threads for them and `waiting` more, up to the cap.
     fn submit(
         &mut self,
         checkpoint: &Arc<CheckpointIndex>,
         jobs: Vec<ReadJob>,
+        waiting: usize,
     ) -> Result<Receiver<PayloadReply>, Vec<ReadJob>> {
-        let wanted = jobs.len().min(self.cap);
+        let wanted = jobs.len().saturating_add(waiting).min(self.cap);
+        let domain = match self.near && self.workers.len() < wanted {
+            true => CacheDomain::of_this_thread(),
+            false => None,
+        };
         while self.workers.len() < wanted {
             let checkpoint = Arc::clone(checkpoint);
             let receiver = Arc::clone(&self.receiver);
+            let unread = Arc::clone(&self.unread);
             let spawned = std::thread::Builder::new()
                 .name("atlas-payload-read".to_owned())
-                .spawn(move || reader_loop(&checkpoint, &receiver));
+                .spawn(move || {
+                    if let Some(domain) = domain {
+                        domain.keep_this_thread();
+                    }
+                    reader_loop(&checkpoint, &receiver, &unread);
+                });
             match spawned {
                 Ok(handle) => self.workers.push(handle),
                 // Fewer readers is slower, never wrong.
@@ -124,13 +155,17 @@ impl Lane {
         for job in jobs {
             let index = next_index;
             next_index += job.payload_count();
+            self.unread.fetch_add(1, Ordering::Relaxed);
             match sender.send(QueuedJob {
                 index,
                 job,
                 reply: reply.clone(),
             }) {
                 Ok(()) => {}
-                Err(failed) => returned.push((failed.0.index, failed.0.job)),
+                Err(failed) => {
+                    self.unread.fetch_sub(1, Ordering::Relaxed);
+                    returned.push((failed.0.index, failed.0.job));
+                }
             }
         }
         if returned.is_empty() {
@@ -166,36 +201,52 @@ pub(super) struct PayloadReaders {
     checkpoint: Arc<CheckpointIndex>,
     large: Lane,
     small: Lane,
+    backlog: Lane,
 }
 
 impl PayloadReaders {
     pub(super) fn new(checkpoint: Arc<CheckpointIndex>) -> Self {
         Self {
             checkpoint,
-            large: Lane::new(MAX_LARGE_READER_THREADS),
-            small: Lane::new(MAX_SMALL_READER_THREADS),
+            large: Lane::new(MAX_LARGE_READER_THREADS, false),
+            small: Lane::new(MAX_SMALL_READER_THREADS, true),
+            backlog: Lane::new(MAX_BACKLOG_READER_THREADS, true),
         }
     }
 
     pub(super) fn thread_count(&self) -> usize {
-        self.large.workers.len() + self.small.workers.len()
+        self.large.workers.len() + self.small.workers.len() + self.backlog.workers.len()
     }
 
     /// Queues `jobs` and returns the receiver of their results, or gives every
     /// job back if no thread could be started or the queue is closed. Results
     /// arrive tagged with the payload's position, counting a companion after the
     /// payload of its job. A batch goes to the
-    /// small lane only if all its reads are small; it is never split.
+    /// small or the backlog lane only if all its reads are small; it is never split.
     pub(super) fn submit(
         &mut self,
         jobs: Vec<ReadJob>,
     ) -> Result<Receiver<PayloadReply>, Vec<ReadJob>> {
-        let lane = if is_small_batch(&jobs) {
-            &mut self.small
-        } else {
-            &mut self.large
-        };
-        lane.submit(&self.checkpoint, jobs)
+        if !is_small_batch(&jobs) {
+            return self.large.submit(&self.checkpoint, jobs, 0);
+        }
+        if !self.small_lane_is_behind() {
+            return self.small.submit(&self.checkpoint, jobs, 0);
+        }
+        let waiting = self.backlog.unread();
+        match self.backlog.submit(&self.checkpoint, jobs, waiting) {
+            Ok(results) => Ok(results),
+            // No thread for the backlog: the small lane has some.
+            Err(jobs) => self.small.submit(&self.checkpoint, jobs, 0),
+        }
+    }
+
+    /// Whether the small lane has several rounds of reads waiting, and more per
+    /// thread than the backlog lane.
+    fn small_lane_is_behind(&self) -> bool {
+        let (unread, threads) = (self.small.unread(), self.small.workers.len());
+        unread >= threads.max(1) * SMALL_LANE_ROUNDS
+            && unread * self.backlog.cap >= self.backlog.unread() * threads
     }
 }
 
@@ -203,10 +254,15 @@ impl Drop for PayloadReaders {
     fn drop(&mut self) {
         self.large.close();
         self.small.close();
+        self.backlog.close();
     }
 }
 
-fn reader_loop(checkpoint: &CheckpointIndex, receiver: &Mutex<Receiver<QueuedJob>>) {
+fn reader_loop(
+    checkpoint: &CheckpointIndex,
+    receiver: &Mutex<Receiver<QueuedJob>>,
+    unread: &AtomicUsize,
+) {
     // Stored bytes of shared ranges, kept so that each read does not map fresh
     // memory; as large as the largest such range.
     let mut scratch = None;
@@ -247,6 +303,7 @@ fn reader_loop(checkpoint: &CheckpointIndex, receiver: &Mutex<Receiver<QueuedJob
                     None,
                 ),
             };
+            unread.fetch_sub(1, Ordering::Relaxed);
             for (index, read) in [(index, Some(codes)), (index + 1, scales)] {
                 match reply.send((index, read)) {
                     Ok(()) | Err(_) => {}
@@ -267,6 +324,7 @@ fn reader_loop(checkpoint: &CheckpointIndex, receiver: &Mutex<Receiver<QueuedJob
             Ok(value) => value,
             Err(_) => Err(CheckpointError::PayloadReaderPanicked { tensor: name }),
         };
+        unread.fetch_sub(1, Ordering::Relaxed);
         // A closed reply channel means the batch was abandoned; the result,
         // and any buffer in it, is dropped.
         match reply.send((index, Some(read))) {

@@ -367,6 +367,7 @@ bool fast_layout(const AtlasHipRoutedRowsV1& x, unsigned char* scratch, uint64_t
     place(kLargeRows);
     if (end > scratch_bytes) return false;
     place(x.rows);
+    if (end > scratch_bytes) return false;
     uint64_t* pointers = reinterpret_cast<uint64_t*>(scratch + at[4]);
     a.count = reinterpret_cast<uint32_t*>(scratch + at[0]);
     a.first = reinterpret_cast<uint32_t*>(scratch + at[1]);

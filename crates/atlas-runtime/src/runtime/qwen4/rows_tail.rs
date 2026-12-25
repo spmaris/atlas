@@ -36,6 +36,7 @@ impl<B: ModelBackend> Runtime<B> {
             pool: &mut *scratch,
             op: index,
             precision: shared_args.precision,
+            prompt_chunk: self.prompt_chunk,
         };
         match operation.kind() {
             OperationKind::SparseExperts { .. }

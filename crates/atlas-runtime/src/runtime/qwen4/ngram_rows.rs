@@ -97,6 +97,7 @@ impl<B: ModelBackend> Runtime<B> {
                 pool: scratch,
                 op: index,
                 precision: shared_args.precision,
+                prompt_chunk: self.prompt_chunk,
             };
             let uploaded = step!(k.upload(Site::Stream, &bytes));
             let mut bundles = Vec::with_capacity(rows.len());

@@ -81,6 +81,7 @@ impl<B: ModelBackend> Runtime<B> {
                 pool: &mut state.scratch,
                 op: index,
                 precision,
+                prompt_chunk: self.prompt_chunk,
             };
             let layer = if let Some(plan) = operation.token_mix() {
                 let conv = step!(kernels.zeros(Site::Attention, plan.conv_history_elements() * 4));

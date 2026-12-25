@@ -163,6 +163,7 @@ impl<B: ModelBackend> Runtime<B> {
             pool: &mut *scratch,
             op: index,
             precision: shared_args.precision,
+            prompt_chunk: self.prompt_chunk,
         };
         let outs = step!(k.experts_rows(chosen, &xs, hidden));
         for ((row, out), picked) in rows.iter_mut().zip(outs).zip(chosen) {

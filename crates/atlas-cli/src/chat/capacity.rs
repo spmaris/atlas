@@ -3,9 +3,10 @@
 //! routed groups only under LRU pressure, never beyond their fixed capacity.
 
 use atlas_backend::MemoryModel;
-use atlas_core::ModelPlan;
+use atlas_core::{LinearArithmetic, ModelPlan};
 use atlas_runtime::{
-    generation_state_bytes, host_staging_bytes, qwen4_draft_bytes, routed_weight_bytes,
+    LARGE_PROMPT_CHUNK_ROWS, PROMPT_CHUNK_ROWS, generation_state_bytes, host_staging_bytes,
+    qwen4_draft_bytes, qwen4_streams_bytes_with, resident_weight_bytes, routed_weight_bytes,
     sequence_reuse_bytes,
 };
 
@@ -25,6 +26,8 @@ pub struct Budget {
     pub device_weight_bytes: u64,
     pub activation_bytes: u64,
     pub kv_cache_bytes: u64,
+    /// Prompt rows walked together, which the KV store has room for.
+    pub prompt_chunk_rows: u64,
 }
 
 /// Splits the memory the machine offers into the four budgets.
@@ -168,6 +171,7 @@ pub fn budget_with(
         device_weight_bytes,
         activation_bytes: ACTIVATION_BYTES,
         kv_cache_bytes,
+        prompt_chunk_rows: PROMPT_CHUNK_ROWS,
     })
 }
 
@@ -187,6 +191,7 @@ pub fn log_budget(plan: &ModelPlan, context_rows: u64, budget: Budget) {
         device_weight_bytes = budget.device_weight_bytes,
         activation_bytes = budget.activation_bytes,
         state_bytes = budget.kv_cache_bytes,
+        prompt_chunk_rows = budget.prompt_chunk_rows,
         routed_experts = experts,
         routed_bytes = routed_weight_bytes(plan).ok(),
         "memory budget"
@@ -250,6 +255,61 @@ pub fn with_draft(
     Ok(Budget {
         device_weight_bytes,
         kv_cache_bytes,
+        ..budget
+    })
+}
+
+/// `budget` with room for prompt chunks of `LARGE_PROMPT_CHUNK_ROWS` moved from
+/// the weight store to the KV store. Unchanged, with `PROMPT_CHUNK_ROWS`, without
+/// fast arithmetic or resident experts, where such chunks gain nothing, and when
+/// they do not fit beside the weights.
+#[cfg_attr(
+    not(feature = "rocm"),
+    allow(dead_code, reason = "the CPU reference reads chunks of the usual size")
+)]
+pub fn with_prompt_chunk(
+    plan: &ModelPlan,
+    (rows, streams): (u64, u64),
+    budget: Budget,
+    arithmetic: LinearArithmetic,
+    draft: bool,
+) -> Result<Budget, CliError> {
+    if arithmetic != LinearArithmetic::Fast || !plan.holds_packed_experts() {
+        return Ok(budget);
+    }
+    let overflow = |quantity| CliError::BudgetOverflow { quantity };
+    let bytes = |chunk| {
+        qwen4_streams_bytes_with(plan, streams.max(1), rows, chunk)
+            .map_err(|_| overflow("prompt chunk bytes"))
+    };
+    let extra = bytes(LARGE_PROMPT_CHUNK_ROWS)?.saturating_sub(bytes(PROMPT_CHUNK_ROWS)?);
+    let weights =
+        resident_weight_bytes(plan, draft).map_err(|_| overflow("resident weight bytes"))?;
+    let left = budget.device_weight_bytes.saturating_sub(extra);
+    if left < weights {
+        tracing::warn!(
+            prompt_chunk_rows = PROMPT_CHUNK_ROWS,
+            wanted_rows = LARGE_PROMPT_CHUNK_ROWS,
+            extra_bytes = extra,
+            spare_bytes = budget.device_weight_bytes.saturating_sub(weights),
+            "large prompt chunks do not fit the device; prompts are read in smaller ones"
+        );
+        return Ok(budget);
+    }
+    let kv_cache_bytes = match budget.kv_cache_bytes.checked_add(extra) {
+        Some(value) => value,
+        None => return Err(overflow("KV cache bytes")),
+    };
+    tracing::info!(
+        prompt_chunk_rows = LARGE_PROMPT_CHUNK_ROWS,
+        extra_bytes = extra,
+        spare_bytes = left - weights,
+        "prompts are read in large chunks"
+    );
+    Ok(Budget {
+        device_weight_bytes: left,
+        kv_cache_bytes,
+        prompt_chunk_rows: LARGE_PROMPT_CHUNK_ROWS,
         ..budget
     })
 }

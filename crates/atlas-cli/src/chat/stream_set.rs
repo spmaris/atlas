@@ -5,6 +5,8 @@ use atlas_runtime::{Qwen4Streams, Runtime, RuntimeError, StreamOutput, StreamTok
 /// A fixed number of sequences decoded together, one token of each per step.
 pub trait StreamSet {
     fn slots(&self) -> usize;
+    /// Most prompt rows one read takes.
+    fn prompt_chunk(&self) -> usize;
     /// Returns `slot` to position zero for a new prompt.
     fn reset(&mut self, slot: usize) -> Result<(), RuntimeError>;
     /// Reads each slot's tokens after what it already holds, all in one prompt
@@ -55,6 +57,10 @@ impl<'r, B: ModelBackend> RuntimeStreams<'r, B> {
 impl<B: ModelBackend> StreamSet for RuntimeStreams<'_, B> {
     fn slots(&self) -> usize {
         usize::try_from(self.count).unwrap_or(usize::MAX)
+    }
+
+    fn prompt_chunk(&self) -> usize {
+        usize::try_from(self.runtime.prompt_chunk()).unwrap_or(usize::MAX)
     }
 
     fn reset(&mut self, slot: usize) -> Result<(), RuntimeError> {

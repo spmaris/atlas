@@ -90,7 +90,7 @@ fn run(
     let activation_bytes = top_k as u64 * INTER * 4;
     let mut activations: Vec<_> = (0..rows).map(|_| zeros(gpu, activation_bytes)).collect();
     let mut outputs: Vec<_> = (0..rows).map(|_| zeros(gpu, hidden * 4)).collect();
-    let bytes = ok(large_routed_scratch_bytes(top_k, hidden).ok_or("scratch size"));
+    let bytes = ok(large_routed_scratch_bytes(top_k, hidden, rows).ok_or("scratch size"));
     // Filled with non-zero bytes: nothing may be read before it is written.
     let mut scratch = upload(gpu, &vec![0xA5; bytes as usize]);
     let _count = expert_launch_count();

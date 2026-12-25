@@ -3,7 +3,7 @@
 
 use atlas_backend_cpu::ReferenceFaultPlan;
 use atlas_core::Summation;
-use atlas_runtime::PROMPT_CHUNK_ROWS;
+use atlas_runtime::{LARGE_PROMPT_CHUNK_ROWS, PROMPT_CHUNK_ROWS};
 use atlas_testkit::ok;
 use atlas_testkit::qwen4_fixture::tiny_config_json;
 
@@ -48,9 +48,11 @@ fn chunked_prompts_with_reuse_landing_mid_chunk_equal_token_by_token() {
 #[test]
 fn a_chunk_s_scratch_stays_within_the_reserved_state() {
     let f = fixture(&tiny_config_json());
-    let mut rt = make(&f, Summation::Sequential, 1)();
-    let ids: Vec<u64> = (0..PROMPT_CHUNK_ROWS).map(|i| 1 + i % 13).collect();
-    check_chunk_scratch(&mut rt, &ids, CAPACITY.max(PROMPT_CHUNK_ROWS));
+    for chunk in [PROMPT_CHUNK_ROWS, LARGE_PROMPT_CHUNK_ROWS] {
+        let mut rt = make(&f, Summation::Sequential, chunk)();
+        let ids: Vec<u64> = (0..chunk).map(|i| 1 + i % 13).collect();
+        check_chunk_scratch(&mut rt, &ids, CAPACITY.max(chunk));
+    }
 }
 
 #[test]

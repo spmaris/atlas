@@ -1,17 +1,19 @@
 use atlas_backend::MemoryModel;
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
+use atlas_core::{LinearArithmetic, ModelPlan};
 use atlas_models::{
     ModelAdapter,
     qwen4::{Qwen4Adapter, Qwen4Config},
 };
 use atlas_runtime::{
-    generation_kv_bytes, generation_state_bytes, host_staging_bytes, routed_weight_bytes,
+    LARGE_PROMPT_CHUNK_ROWS, PROMPT_CHUNK_ROWS, generation_kv_bytes, generation_state_bytes,
+    host_staging_bytes, qwen4_streams_bytes_with, resident_weight_bytes, routed_weight_bytes,
 };
 use atlas_testkit::deepseek_adapter_fixture as adapter_fixture;
 use atlas_testkit::qwen4_fixture::{tiny_config_json, write_packed_qwen4_checkpoint};
 
 use super::support::ok;
-use crate::chat::capacity::{CONTEXT_ROWS, budget, parse_mem_available};
+use crate::chat::capacity::{Budget, CONTEXT_ROWS, budget, parse_mem_available, with_prompt_chunk};
 
 const ACTIVATION: u64 = 256 << 20;
 const DEVICE_MARGIN: u64 = 1 << 30;
@@ -171,8 +173,8 @@ fn unified_memory_too_small_for_the_staging_area_is_refused() {
     ));
 }
 
-#[test]
-fn a_packed_plan_whose_experts_do_not_all_fit_the_device_is_refused() {
+/// The plan of a tiny checkpoint with packed experts.
+fn packed_plan() -> ModelPlan {
     let mut json = tiny_config_json();
     json["text_config"]["hidden_size"] = serde_json::json!(32);
     json["text_config"]["moe_intermediate_size"] = serde_json::json!(16);
@@ -183,7 +185,45 @@ fn a_packed_plan_whose_experts_do_not_all_fit_the_device_is_refused() {
     let index = ok(CheckpointIndex::open(CheckpointSource::Manifest(
         directory.path().join("model.safetensors.index.json"),
     )));
-    let plan = ok(Qwen4Adapter.build_plan(&config, &index));
+    ok(Qwen4Adapter.build_plan(&config, &index))
+}
+
+#[test]
+fn large_prompt_chunks_take_their_memory_from_the_weight_store_only_when_it_has_it() {
+    let plan = packed_plan();
+    let (rows, streams) = (2048, 4);
+    let bytes = |chunk| ok(qwen4_streams_bytes_with(&plan, streams, rows, chunk));
+    let extra = bytes(LARGE_PROMPT_CHUNK_ROWS) - bytes(PROMPT_CHUNK_ROWS);
+    assert!(extra > 0);
+    let weights = ok(resident_weight_bytes(&plan, false));
+    assert!(weights > ok(routed_weight_bytes(&plan)));
+    let base = |device_weight_bytes| Budget {
+        host_bytes: 1,
+        device_weight_bytes,
+        activation_bytes: 2,
+        kv_cache_bytes: 3,
+        prompt_chunk_rows: PROMPT_CHUNK_ROWS,
+    };
+    let sized = |budget, arithmetic| {
+        let sizes = (rows, streams);
+        ok(with_prompt_chunk(&plan, sizes, budget, arithmetic, false))
+    };
+    let fits = base(weights + extra);
+    let large = Budget {
+        device_weight_bytes: weights,
+        kv_cache_bytes: 3 + extra,
+        prompt_chunk_rows: LARGE_PROMPT_CHUNK_ROWS,
+        ..fits
+    };
+    assert_eq!(sized(fits, LinearArithmetic::Fast), large);
+    assert_eq!(sized(fits, LinearArithmetic::Precise), fits);
+    let short = base(weights + extra - 1);
+    assert_eq!(sized(short, LinearArithmetic::Fast), short);
+}
+
+#[test]
+fn a_packed_plan_whose_experts_do_not_all_fit_the_device_is_refused() {
+    let plan = packed_plan();
     let routed = ok(routed_weight_bytes(&plan));
     let reserved = ACTIVATION + DEVICE_MARGIN + ok(generation_state_bytes(&plan, CONTEXT_ROWS));
     let fits = ok(budget(

@@ -250,6 +250,7 @@ dependencies = [
  "atlas-models",
  "atlas-oracle",
  "atlas-testkit",
+ "libc",
  "serde_json",
  "tempfile",
  "thiserror",
