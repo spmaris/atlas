@@ -3,7 +3,9 @@
 
 use atlas_backend::ModelBackend;
 use atlas_core::{AttentionSums, LinearArithmetic, TokenId, TokenPosition};
-use atlas_runtime::{GenerationError, PROMPT_CHUNK_ROWS, Runtime, RuntimeError, StreamToken};
+use atlas_runtime::{
+    GenerationError, PROMPT_CHUNK_ROWS, Qwen4Streams, Runtime, RuntimeError, StreamToken,
+};
 use atlas_testkit::ok;
 
 pub const ROWS: u64 = 64;
@@ -55,6 +57,65 @@ fn alone<B: ModelBackend>(rt: &mut Runtime<B>, prompt: &[TokenId], steps: usize)
 /// tokens, all in one batch whose finished sequences drop out; panics unless
 /// every step's logits equal the sequence decoded alone.
 pub fn check_streams<B: ModelBackend>(rt: &mut Runtime<B>, lengths: &[usize], steps: &[usize]) {
+    check_streams_read(rt, lengths, steps, |rt, streams, prompts| {
+        for (slot, prompt) in prompts.iter().enumerate() {
+            ok(rt.read_qwen4_stream_prompt(streams, slot, prompt));
+        }
+    });
+}
+
+/// Like `check_streams`, but the prompts are read together: at most `piece` rows
+/// of each in one chunk, until all are read.
+pub fn check_joined_prompts<B: ModelBackend>(
+    rt: &mut Runtime<B>,
+    lengths: &[usize],
+    steps: &[usize],
+    piece: usize,
+) {
+    check_streams_read(rt, lengths, steps, |rt, streams, prompts| {
+        for start in (0..ROWS as usize).step_by(piece) {
+            let reads: Vec<(usize, &[TokenId])> = prompts
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, prompt)| Some((slot, prompt.chunks(piece).nth(start / piece)?)))
+                .collect();
+            if !reads.is_empty() {
+                ok(rt.read_qwen4_streams_prompts(streams, &reads));
+            }
+        }
+    });
+}
+
+/// Panics unless joined reads that no chunk can hold are refused and leave the
+/// positions alone: slots out of order, an empty read, an unknown slot, too many rows.
+pub fn check_joined_refusal<B: ModelBackend>(rt: &mut Runtime<B>) {
+    let mut streams = ok(rt.new_qwen4_streams(2, ROWS));
+    let (short, long) = (prompt(0, 3), prompt(1, PROMPT_CHUNK_ROWS as usize));
+    let refused: [&[(usize, &[TokenId])]; 5] = [
+        &[],
+        &[(1, &short), (0, &short)],
+        &[(0, &short), (1, &[])],
+        &[(0, &short), (2, &short)],
+        &[(0, &short), (1, &long)],
+    ];
+    for reads in refused {
+        let result = rt.read_qwen4_streams_prompts(&mut streams, reads);
+        assert!(result.is_err(), "{} reads were taken", reads.len());
+        assert_eq!(
+            (streams.position(0), streams.position(1)),
+            (Some(0), Some(0))
+        );
+    }
+    ok(rt.release_qwen4_streams(streams));
+}
+
+/// `check_streams` with the prompts but their last tokens read by `read`.
+fn check_streams_read<B: ModelBackend>(
+    rt: &mut Runtime<B>,
+    lengths: &[usize],
+    steps: &[usize],
+    read: impl FnOnce(&mut Runtime<B>, &mut Qwen4Streams<B::Allocation>, &[&[TokenId]]),
+) {
     let prompts: Vec<_> = lengths
         .iter()
         .enumerate()
@@ -66,12 +127,12 @@ pub fn check_streams<B: ModelBackend>(rt: &mut Runtime<B>, lengths: &[usize], st
         .map(|(prompt, steps)| alone(rt, prompt, *steps))
         .collect();
     let mut streams = ok(rt.new_qwen4_streams(lengths.len() as u64, ROWS));
-    let mut next = Vec::new();
-    for (slot, prompt) in prompts.iter().enumerate() {
-        let (last, earlier) = prompt.split_last().expect("a prompt");
-        ok(rt.read_qwen4_stream_prompt(&mut streams, slot, earlier));
-        next.push(*last);
-    }
+    let (mut next, earlier): (Vec<_>, Vec<_>) = prompts
+        .iter()
+        .map(|prompt| prompt.split_last().expect("a prompt"))
+        .map(|(last, earlier)| (*last, earlier))
+        .unzip();
+    read(rt, &mut streams, &earlier);
     let mut got = vec![Vec::new(); lengths.len()];
     loop {
         let batch: Vec<(usize, TokenId)> = (0..lengths.len())

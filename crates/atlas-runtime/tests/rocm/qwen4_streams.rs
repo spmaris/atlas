@@ -11,8 +11,8 @@ use super::qwen4_reuse::{checkpoint, runtime, runtime_with_kv};
 #[path = "../runtime/qwen4_streams_cases.rs"]
 pub(super) mod cases;
 use cases::{
-    check_precise_after_prompt, check_prompt_rows, check_stream_refusal, check_stream_reset,
-    check_streams, check_streams_greedy,
+    check_joined_prompts, check_joined_refusal, check_precise_after_prompt, check_prompt_rows,
+    check_stream_refusal, check_stream_reset, check_streams, check_streams_greedy,
 };
 
 /// Batches of 1, 2, 3 and 8 sequences: prompts of different lengths, one
@@ -37,6 +37,26 @@ fn rocm_batched_sequences_equal_each_alone() {
             for (lengths, steps) in CASES {
                 check_streams(&mut rt, lengths, steps);
             }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs ROCm"]
+fn rocm_prompts_read_in_joined_chunks_equal_each_alone() {
+    for (packed, summations) in [
+        (false, &[Summation::Sequential][..]),
+        (true, &[Summation::Sequential, Summation::Parallel][..]),
+    ] {
+        let directory = checkpoint(packed);
+        for summation in summations {
+            let mut rt = runtime(directory.path(), *summation);
+            for (lengths, steps) in CASES {
+                for piece in [1, 5, 64] {
+                    check_joined_prompts(&mut rt, lengths, steps, piece);
+                }
+            }
+            check_joined_refusal(&mut rt);
         }
     }
 }

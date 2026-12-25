@@ -7,8 +7,8 @@ use atlas_testkit::ok;
 use atlas_testkit::qwen4_fixture::tiny_config_json;
 
 use super::qwen4_streams_cases::{
-    check_precise_after_prompt, check_prompt_rows, check_stream_refusal, check_stream_reset,
-    check_streams, check_streams_greedy,
+    check_joined_prompts, check_joined_refusal, check_precise_after_prompt, check_prompt_rows,
+    check_stream_refusal, check_stream_reset, check_streams, check_streams_greedy,
 };
 use super::qwen4_synthetic::{BIG, Fixture, Rt, fixture, packed_fixture, runtime};
 
@@ -60,6 +60,39 @@ fn batched_packed_sequences_equal_each_alone_in_both_summations() {
             check_streams(&mut rt, lengths, steps);
         }
     }
+}
+
+/// Rows of each prompt in one joined chunk: one, a few, and whole prompts.
+const PIECES: [usize; 3] = [1, 5, 64];
+
+#[test]
+fn prompts_read_in_joined_chunks_equal_each_alone() {
+    let f = fixture(&tiny_config_json());
+    let mut rt = make(&f, Summation::Sequential);
+    for (lengths, steps) in CASES {
+        for piece in PIECES {
+            check_joined_prompts(&mut rt, lengths, steps, piece);
+        }
+    }
+}
+
+#[test]
+fn packed_prompts_read_in_joined_chunks_equal_each_alone_in_both_summations() {
+    let f = packed_fixture();
+    for summation in [Summation::Sequential, Summation::Parallel] {
+        let mut rt = make(&f, summation);
+        for (lengths, steps) in CASES {
+            for piece in PIECES {
+                check_joined_prompts(&mut rt, lengths, steps, piece);
+            }
+        }
+    }
+}
+
+#[test]
+fn joined_reads_no_chunk_can_hold_are_refused_without_moving_a_sequence() {
+    let f = fixture(&tiny_config_json());
+    check_joined_refusal(&mut make(&f, Summation::Sequential));
 }
 
 /// Prompts read one row per batched step, among sequences already decoding.

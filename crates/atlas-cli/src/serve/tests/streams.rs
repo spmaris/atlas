@@ -1,29 +1,32 @@
 use std::{
+    collections::VecDeque,
     io::Read,
     net::TcpStream,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use atlas_core::TokenId;
-use atlas_runtime::{RuntimeError, StreamToken};
+use atlas_runtime::{RuntimeError, StreamToken, TokenSelection};
 use atlas_testkit::ok;
 use serde_json::{Value, json};
 
 use super::support::{
     IM_END, Reply, TestServer, VOCABULARY, WAIT, chat, dechunk, fake_service, model,
-    open_stream_read, post, tiny_streams_service, write_checkpoint,
+    open_stream_read, post, tiny_streams_service, tokenizer, write_checkpoint,
 };
 use crate::{
     chat::stream_set::StreamSet,
     error::CliError,
     serve::{
         ServeArgs, Service,
+        job::{Event, Job},
+        streams::serve,
         worker::{Engine, JobLoop, Launch},
     },
 };
@@ -109,16 +112,15 @@ fn concurrent_requests_on_two_streams_equal_the_one_stream_replies() {
 }
 
 #[test]
-fn prompts_read_inside_the_batched_step_give_the_one_stream_replies() {
+fn prompts_read_in_one_chunk_give_the_one_stream_replies() {
     let root = ok(tempfile::tempdir());
     write_checkpoint(root.path());
-    let long = "The quick brown fox jumps over the lazy dog while the river runs past the old mill";
-    let bodies = [
-        chat("Hello there", 24, false),
-        chat(long, 12, false),
-        chat("xyz", 30, false),
-        chat("Tell me about rivers and lakes", 8, false),
-    ];
+    let bodies: Vec<Value> = (0..4)
+        .map(|index| {
+            let text = "the river runs past the mill ".repeat(4);
+            chat(&format!("{index} {text}"), 12 + index, false)
+        })
+        .collect();
     let alone: Vec<Value> = {
         let server = tiny_server(root.path(), 1, 8);
         bodies
@@ -126,18 +128,17 @@ fn prompts_read_inside_the_batched_step_give_the_one_stream_replies() {
             .map(|body| token_ids(&post(server.address, body)))
             .collect()
     };
-    let joined = Arc::new(AtomicBool::new(false));
-    let held = Arc::clone(&joined);
+    let calls = Calls::default();
+    let held = calls.clone();
     let root_path = root.path().to_path_buf();
     let server = TestServer::start(move || recording_service(&root_path, 4, held));
     let together = post_together(&server, &bodies);
     for (index, (reply, expected)) in together.iter().zip(&alone).enumerate() {
         assert_eq!(&token_ids(reply), expected, "request {index}");
     }
-    assert!(
-        joined.load(Ordering::SeqCst),
-        "no step carried a reading row"
-    );
+    let calls = calls.taken();
+    let joined = |call: &Call| matches!(call, Call::Read(reads) if reads.len() > 1);
+    assert!(calls.iter().any(joined), "no chunk held two prompts");
 }
 
 #[test]
@@ -153,40 +154,170 @@ fn a_request_alone_on_a_wider_server_equals_the_one_stream_reply() {
         let server = tiny_server(root.path(), 1, 4);
         token_ids(&post(server.address, &body))
     };
-    let joined = Arc::new(AtomicBool::new(false));
-    let held = Arc::clone(&joined);
+    let calls = Calls::default();
+    let held = calls.clone();
     let root_path = root.path().to_path_buf();
     let server = TestServer::start(move || recording_service(&root_path, 3, held));
     assert_eq!(token_ids(&post(server.address, &body)), expected);
-    assert!(
-        !joined.load(Ordering::SeqCst),
-        "a lone request joined a step"
+    let calls = calls.taken();
+    let whole = |call: &Call| matches!(call, Call::Read(reads) if reads.len() == 1);
+    assert!(calls.first().is_some_and(whole), "{calls:?}");
+    let alone = |call: &Call| matches!(call, Call::Step(1));
+    assert!(calls[1..].iter().all(alone), "{calls:?}");
+}
+
+/// The calls of a four-slot loop whose inbox holds prompts of `rows` rows from
+/// the start, and gets one of `later` during each read.
+fn calls_with(rows: &[usize], later: &[usize]) -> Vec<Call> {
+    let calls = Calls::default();
+    let (inbox, jobs) = mpsc::channel();
+    let mut replies = Vec::new();
+    let mut waiting = VecDeque::new();
+    for rows in rows.iter().chain(later) {
+        let (events, reply) = tokio::sync::mpsc::unbounded_channel();
+        waiting.push_back(Job {
+            // A prompt's last token is not read but stepped.
+            prompt: vec![TokenId::new(0); rows + 1],
+            max_tokens: 60,
+            selection: TokenSelection::Greedy,
+            stops: Vec::new(),
+            events,
+            submitted: Instant::now(),
+        });
+        replies.push(reply);
+    }
+    for job in waiting.drain(..rows.len()) {
+        ok(inbox.send(job));
+    }
+    let mut set = CountingSet {
+        calls: calls.clone(),
+        inbox: (!waiting.is_empty()).then_some(inbox),
+        waiting,
+    };
+    ok(serve(&jobs, &mut set, &tokenizer(), IM_END));
+    for mut reply in replies {
+        let mut finished = false;
+        while let Ok(event) = reply.try_recv() {
+            finished |= matches!(event, Event::Done(_));
+        }
+        assert!(finished, "a request got no reply");
+    }
+    calls.taken()
+}
+
+fn calls_for(rows: &[usize]) -> Vec<Call> {
+    calls_with(rows, &[])
+}
+
+#[test]
+fn decoding_slots_step_after_every_large_read() {
+    let mut decoding = 0;
+    let mut waits = false;
+    for call in calls_for(&[300, 1500, 1500, 1500, 400]) {
+        match call {
+            Call::Read(reads) => {
+                let rows: usize = reads.iter().map(|(_, rows)| rows).sum();
+                assert!(rows <= if decoding > 0 { 256 } else { 512 }, "{rows} rows");
+                assert!(!waits, "two reads without a step");
+                waits = decoding > 0;
+            }
+            Call::Step(running) => (decoding, waits) = (running, false),
+        }
+    }
+}
+
+/// The reads of `calls_with` before the first step.
+fn reads_before_a_step(rows: &[usize], later: &[usize]) -> Vec<Vec<(usize, usize)>> {
+    calls_with(rows, later)
+        .into_iter()
+        .map_while(|call| match call {
+            Call::Read(reads) => Some(reads),
+            Call::Step(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_burst_gets_its_whole_chunks_before_the_first_prompt_is_in() {
+    let whole = |slot: usize| vec![(slot, 512)];
+    let mut expected: Vec<_> = (0..4).map(whole).collect();
+    expected.push(vec![(0, 28), (1, 28)]);
+    expected.push(vec![(2, 28), (3, 28)]);
+    assert_eq!(reads_before_a_step(&[540; 4], &[]), expected);
+    // Also when what is left of each is no short end.
+    let mut expected: Vec<_> = (0..4).chain(0..4).map(whole).collect();
+    expected.push((0..4).map(|slot| (slot, 76)).collect());
+    assert_eq!(reads_before_a_step(&[1100; 4], &[]), expected);
+}
+
+#[test]
+fn a_prompt_waits_only_until_the_others_have_caught_up() {
+    // However much the others still hold, its end is next once they are even.
+    assert_eq!(
+        reads_before_a_step(&[540, 9000, 9000], &[]),
+        [
+            vec![(0, 512)],
+            vec![(1, 512)],
+            vec![(2, 512)],
+            vec![(0, 28)]
+        ]
+    );
+    assert_eq!(reads_before_a_step(&[20, 9000], &[]), [vec![(0, 20)]]);
+    // Behind a long prompt a short one waits for a single chunk.
+    assert_eq!(
+        reads_before_a_step(&[9000, 20], &[]),
+        [vec![(0, 512)], vec![(1, 20)]]
     );
 }
 
 #[test]
-fn reading_slots_join_only_when_they_outnumber_the_decoding_ones() {
-    use crate::serve::streams::{MEASURED_JOIN, joins};
-    assert!(!joins(1, 0, MEASURED_JOIN));
-    assert!(!joins(8, 0, MEASURED_JOIN));
-    assert!(!joins(16, 0, MEASURED_JOIN));
-    assert!(!joins(12, 1, MEASURED_JOIN));
-    assert!(joins(13, 1, MEASURED_JOIN));
-    assert!(!joins(1, 0, (0, 0)));
-    assert!(!joins(2, 0, (0, 0)));
-    assert!(joins(1, 1, (0, 0)));
+fn requests_that_keep_coming_do_not_hold_back_the_first() {
+    // The second comes during the first read and still belongs to the burst.
+    assert_eq!(
+        reads_before_a_step(&[540], &[540; 7]),
+        [vec![(0, 512)], vec![(1, 512)], vec![(0, 28), (1, 28)]]
+    );
 }
 
 #[test]
-fn a_read_beside_a_decoding_slot_takes_the_shared_chunk() {
-    use crate::serve::streams::{SHARED_PROMPT_CHUNK_ROWS, read_rows};
-    let shared = usize::try_from(SHARED_PROMPT_CHUNK_ROWS).unwrap_or(0);
-    assert_eq!(read_rows(false, 256), 256);
-    assert_eq!(read_rows(true, 256), shared);
-    assert_eq!(read_rows(false, 4), 4);
-    assert_eq!(read_rows(true, 4), 4);
-    assert_eq!(read_rows(false, 0), 1);
-    assert_eq!(read_rows(true, 0), 1);
+fn a_burst_of_short_prompts_is_read_in_a_few_steps() {
+    // 40 rows fit no second prompt of 40, and a step waits for two such reads.
+    let reads: Vec<Call> = calls_for(&[40, 40, 40, 40]);
+    assert!(
+        matches!(
+            reads.as_slice(),
+            [
+                Call::Read(_),
+                Call::Read(_),
+                Call::Step(2),
+                Call::Read(_),
+                Call::Read(_),
+                Call::Step(4),
+                ..
+            ]
+        ),
+        "{reads:?}"
+    );
+    // Prompts of 20 rows go three to a read.
+    let reads = calls_for(&[20, 20, 20, 20]);
+    assert!(
+        matches!(reads.as_slice(), [Call::Read(first), Call::Read(second), Call::Step(4), ..]
+            if first.len() == 3 && second.len() == 1),
+        "{reads:?}"
+    );
+}
+
+#[test]
+fn a_failed_read_fails_its_prompts_and_frees_their_slots() {
+    let launch: Launch = Box::new(move |jobs: &mut JobLoop<'_>| {
+        let mut set = FailingRead { failed: false };
+        jobs(Engine::Streams(&mut set))
+    });
+    let server = TestServer::start(move || fake_service(4, launch));
+    let refused = post(server.address, &chat("one", 4, false));
+    assert_eq!(refused.status, 500, "{}", refused.body);
+    let after = post(server.address, &chat("two", 4, false));
+    assert_eq!(after.status, 200, "{}", after.body);
 }
 
 #[test]
@@ -245,10 +376,38 @@ fn a_seeded_request_samples_the_same_text_alone_or_beside_another() {
     assert_eq!(token_ids(&together[1]), alone);
 }
 
-/// A real set that notes whether any step carried a row without logits.
+/// One call the server made of its set.
+#[derive(Clone, Debug)]
+enum Call {
+    /// `(slot, rows)` of each prompt in the chunk.
+    Read(Vec<(usize, usize)>),
+    /// Streams in the step.
+    Step(usize),
+}
+
+/// The calls a set received, in order.
+#[derive(Clone, Default)]
+struct Calls(Arc<Mutex<Vec<Call>>>);
+
+impl Calls {
+    fn note(&self, call: Call) {
+        ok(self.0.lock().map_err(|_| "a poisoned call list")).push(call);
+    }
+
+    fn note_read(&self, reads: &[(usize, &[TokenId])]) {
+        let rows = reads.iter().map(|(slot, tokens)| (*slot, tokens.len()));
+        self.note(Call::Read(rows.collect()));
+    }
+
+    fn taken(&self) -> Vec<Call> {
+        std::mem::take(&mut *ok(self.0.lock().map_err(|_| "a poisoned call list")))
+    }
+}
+
+/// A real set that notes its calls.
 struct Recording<'s> {
     inner: &'s mut dyn StreamSet,
-    joined: Arc<AtomicBool>,
+    calls: Calls,
 }
 
 impl StreamSet for Recording<'_> {
@@ -260,14 +419,13 @@ impl StreamSet for Recording<'_> {
         self.inner.reset(slot)
     }
 
-    fn read_prompt(&mut self, slot: usize, tokens: &[TokenId]) -> Result<(), RuntimeError> {
-        self.inner.read_prompt(slot, tokens)
+    fn read_prompts(&mut self, reads: &[(usize, &[TokenId])]) -> Result<(), RuntimeError> {
+        self.calls.note_read(reads);
+        self.inner.read_prompts(reads)
     }
 
     fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<Option<Vec<f32>>>, RuntimeError> {
-        if tokens.iter().any(|row| !row.logits) {
-            self.joined.store(true, Ordering::SeqCst);
-        }
+        self.calls.note(Call::Step(tokens.len()));
         self.inner.step(tokens)
     }
 
@@ -276,8 +434,84 @@ impl StreamSet for Recording<'_> {
     }
 }
 
+/// Logits that choose the letter `a`.
+fn letter_logits() -> Vec<f32> {
+    let mut logits = vec![0.0_f32; usize::try_from(VOCABULARY).unwrap_or(0)];
+    logits[usize::from(b'a')] = 1.0;
+    logits
+}
+
+/// Four slots that compute nothing and note their calls. Each read lets one
+/// more of the waiting requests come in.
+struct CountingSet {
+    calls: Calls,
+    waiting: VecDeque<Job>,
+    /// Closed with the last of them.
+    inbox: Option<Sender<Job>>,
+}
+
+impl StreamSet for CountingSet {
+    fn slots(&self) -> usize {
+        4
+    }
+
+    fn reset(&mut self, _slot: usize) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    fn read_prompts(&mut self, reads: &[(usize, &[TokenId])]) -> Result<(), RuntimeError> {
+        self.calls.note_read(reads);
+        if let (Some(inbox), Some(job)) = (&self.inbox, self.waiting.pop_front()) {
+            ok(inbox.send(job));
+        }
+        if self.waiting.is_empty() {
+            self.inbox = None;
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<Option<Vec<f32>>>, RuntimeError> {
+        self.calls.note(Call::Step(tokens.len()));
+        Ok(tokens.iter().map(|_| Some(letter_logits())).collect())
+    }
+
+    fn rebuild(&mut self) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+}
+
+/// A set whose first prompt read fails.
+struct FailingRead {
+    failed: bool,
+}
+
+impl StreamSet for FailingRead {
+    fn slots(&self) -> usize {
+        2
+    }
+
+    fn reset(&mut self, _slot: usize) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    fn read_prompts(&mut self, _reads: &[(usize, &[TokenId])]) -> Result<(), RuntimeError> {
+        match std::mem::replace(&mut self.failed, true) {
+            true => Ok(()),
+            false => Err(RuntimeError::ForwardContract),
+        }
+    }
+
+    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<Option<Vec<f32>>>, RuntimeError> {
+        Ok(tokens.iter().map(|_| Some(letter_logits())).collect())
+    }
+
+    fn rebuild(&mut self) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+}
+
 /// `tiny_streams_service` whose set is a `Recording` one.
-fn recording_service(root: &std::path::Path, streams: u64, joined: Arc<AtomicBool>) -> Service {
+fn recording_service(root: &std::path::Path, streams: u64, calls: Calls) -> Service {
     let checkpoint = root.to_path_buf();
     let launch: Launch = Box::new(move |jobs: &mut JobLoop<'_>| {
         let target = crate::chat::build::Target {
@@ -295,7 +529,7 @@ fn recording_service(root: &std::path::Path, streams: u64, joined: Arc<AtomicBoo
         crate::chat::build::run_streams_target(&target, streams, &mut |set, _| {
             let mut recording = Recording {
                 inner: set,
-                joined: Arc::clone(&joined),
+                calls: calls.clone(),
             };
             jobs(Engine::Streams(&mut recording))
         })
@@ -323,7 +557,7 @@ impl StreamSet for GatedSet {
         Ok(())
     }
 
-    fn read_prompt(&mut self, _slot: usize, _tokens: &[TokenId]) -> Result<(), RuntimeError> {
+    fn read_prompts(&mut self, _reads: &[(usize, &[TokenId])]) -> Result<(), RuntimeError> {
         Ok(())
     }
 

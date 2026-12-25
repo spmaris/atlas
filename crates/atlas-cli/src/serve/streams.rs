@@ -13,6 +13,7 @@ use atlas_tokenizer::Tokenizer;
 
 use super::{
     job::Job,
+    prompt_plan::{LARGE_CHUNK_ROWS, Reader, next_read},
     sink::JobSink,
     worker::{Outcome, fail, settle},
 };
@@ -42,9 +43,11 @@ struct Decoding<'t> {
 enum Slot<'t> {
     Free,
     /// Reading the prompt but its last token; `read` of those are in the slot.
+    /// The lowest `turn` reads first.
     Reading {
         admitted: Admitted,
         read: usize,
+        turn: u64,
     },
     Decoding(Box<Decoding<'t>>),
 }
@@ -65,34 +68,26 @@ struct Loop<'s, 't> {
     tokenizer: &'t Tokenizer,
     stop_token: u32,
     trace: u64,
+    /// The last turn to read given out.
+    turn: u64,
+    /// The last request of the burst read first while no slot decodes.
+    burst: u64,
     closed: bool,
 }
 
-/// While a slot decodes, reading slots join the batched step, one prompt token
-/// each, once they outnumber `base + per_decoder * decoding`. Joining shortens
-/// the pause between decoded tokens but delays the first token of the prompts.
-pub(super) const MEASURED_JOIN: (usize, usize) = (11, 2);
-
-/// Tests join whenever two slots are active, so small fixtures take the path.
-const JOIN: (usize, usize) = if cfg!(test) { (0, 0) } else { MEASURED_JOIN };
-
-/// Whether this iteration's reading slots join the batched step.
-pub(super) fn joins(readers: usize, decoding: usize, (base, per_decoder): (usize, usize)) -> bool {
-    decoding > 0 && readers + decoding >= 2 && readers >= base + per_decoder * decoding
-}
+/// Rows of one prompt after which the prompts waiting behind it read first, so
+/// that a long prompt does not hold them until it is in.
+const TURN_ROWS: usize = 2048;
 
 /// Most prompt rows one read takes while a slot decodes: every decoding
-/// stream waits for the read.
-pub(super) const SHARED_PROMPT_CHUNK_ROWS: u64 = 16;
+/// stream waits for the read. Reads of 512 rows give 2 to 4 % more tokens per
+/// second in all, but pauses of about 210 ms instead of 135.
+const SHARED_READ_ROWS: usize = 256;
 
-/// Prompt rows one read takes, given the runtime's prompt `chunk`.
-pub(super) fn read_rows(decoding: bool, chunk: u64) -> usize {
-    let rows = match decoding {
-        true => SHARED_PROMPT_CHUNK_ROWS.min(chunk),
-        false => chunk,
-    };
-    usize::try_from(rows).unwrap_or(1).max(1)
-}
+/// Most reads of prompts' short ends before one step. Such a read takes about
+/// 40 ms however few its rows, so one per step holds back a burst of short
+/// prompts, and two take no longer than one large read.
+const SHORT_READS: usize = 2;
 
 /// Runs requests from `inbox` in the set's slots until the inbox closes and
 /// every slot is free. Only a set that cannot be recreated ends it early.
@@ -109,6 +104,8 @@ pub fn serve(
         tokenizer,
         stop_token,
         trace: 0,
+        turn: 0,
+        burst: 0,
         closed: false,
     };
     loop {
@@ -118,20 +115,8 @@ pub fn serve(
         if state.closed && state.slots.iter().all(|slot| matches!(slot, Slot::Free)) {
             return Ok(());
         }
-        let (mut readers, mut decoding) = (0, 0);
-        for slot in &state.slots {
-            match slot {
-                Slot::Reading { .. } => readers += 1,
-                Slot::Decoding(_) => decoding += 1,
-                Slot::Free => {}
-            }
-        }
-        let join = joins(readers, decoding, JOIN);
-        match join {
-            true => state.settle_readers(),
-            false => state.read(),
-        }
-        if let Err(source) = state.step(join) {
+        state.read();
+        if let Err(source) = state.step() {
             state.recover(&format_error_chain(&CliError::Generation(source)))?;
         }
     }
@@ -188,7 +173,12 @@ impl<'t> Loop<'_, 't> {
                 }
                 break admitted;
             };
-            self.slots[slot] = Slot::Reading { admitted, read: 0 };
+            self.turn += 1;
+            self.slots[slot] = Slot::Reading {
+                admitted,
+                read: 0,
+                turn: self.turn,
+            };
             self.set.reset(slot)?;
         }
         Ok(())
@@ -217,54 +207,115 @@ impl<'t> Loop<'_, 't> {
         settle(job, sink, outcome, admitted.queue_ms, admitted.trace);
     }
 
-    /// Reads at most one prompt chunk into each reading slot; a slot whose
-    /// prompt is in moves to decoding and joins this iteration's step.
+    /// The prompt reads of one iteration: a large chunk, or up to `SHORT_READS`
+    /// chunks of short ends. This bounds what the decoding slots wait.
     fn read(&mut self) {
-        for slot in 0..self.slots.len() {
-            // Per slot: a prompt that finished earlier in this pass now decodes.
-            let decoding = self
-                .slots
-                .iter()
-                .any(|state| matches!(state, Slot::Decoding(_)));
-            let chunk = read_rows(decoding, PROMPT_CHUNK_ROWS);
-            let Slot::Reading { admitted, read } = &mut self.slots[slot] else {
-                continue;
-            };
-            let trace = admitted.trace;
-            if admitted.job.events.is_closed() {
-                tracing::info!(trace, generated = 0, "request cancelled");
-                self.slots[slot] = Slot::Free;
-                continue;
+        for short in 0..SHORT_READS {
+            let planned = self.plan_read();
+            let rows: usize = planned.iter().map(|(_, rows)| rows).sum();
+            let large = rows >= LARGE_CHUNK_ROWS;
+            if rows == 0 || (large && short > 0) {
+                return;
             }
-            let earlier = admitted.job.prompt.len() - 1;
-            let end = (*read + chunk).min(earlier);
-            if end > *read {
-                let rows = &admitted.job.prompt[*read..end];
-                if let Err(source) = self.set.read_prompt(slot, rows) {
-                    let chain = format_error_chain(&CliError::Generation(source));
-                    fail(&admitted.job.events, trace, chain);
-                    self.slots[slot] = Slot::Free;
-                    continue;
-                }
-                *read = end;
-            }
-            if *read == earlier {
-                self.start_decoding(slot);
+            self.read_chunk(planned);
+            if large {
+                return;
             }
         }
     }
 
-    /// With prompts reading inside the batched step: frees cancelled readers
-    /// and moves those at their last prompt token to decoding.
-    fn settle_readers(&mut self) {
+    /// The `(slot, rows)` of the next chunk of the waiting prompts, first come
+    /// first served. Frees the slots of cancelled requests; a slot with nothing
+    /// left to read moves to decoding.
+    fn plan_read(&mut self) -> Vec<(usize, usize)> {
+        let mut readers = Vec::new();
         for slot in 0..self.slots.len() {
-            let Slot::Reading { admitted, read } = &self.slots[slot] else {
+            let Slot::Reading {
+                admitted,
+                read,
+                turn,
+            } = &self.slots[slot]
+            else {
                 continue;
             };
+            let total = admitted.job.prompt.len() - 1;
             if admitted.job.events.is_closed() {
                 tracing::info!(trace = admitted.trace, generated = 0, "request cancelled");
                 self.slots[slot] = Slot::Free;
-            } else if *read == admitted.job.prompt.len() - 1 {
+            } else if *read == total {
+                self.start_decoding(slot);
+            } else {
+                let read = *read;
+                readers.push((admitted.trace, *turn, Reader { slot, read, total }));
+            }
+        }
+        let decoding = |slot: &Slot<'_>| matches!(slot, Slot::Decoding(_));
+        let decoding = self.slots.iter().any(decoding);
+        // The first slot to decode ends the whole chunks. Until then the prompt
+        // with the fewest rows in goes first, so that a burst of long prompts gets
+        // its whole chunks before the first of them is in. Requests that come once
+        // two prompts have begun wait behind them, or a steady stream of new ones
+        // would hold back the first.
+        if readers
+            .iter()
+            .filter(|(.., reader)| reader.read > 0)
+            .count()
+            < 2
+        {
+            self.burst = self.trace;
+        }
+        readers.sort_unstable_by_key(|(trace, turn, reader)| match decoding {
+            true => (false, 0, *turn),
+            false => (*trace > self.burst, reader.read, *turn),
+        });
+        let readers: Vec<Reader> = readers.into_iter().map(|(.., reader)| reader).collect();
+        let room = match decoding {
+            true => SHARED_READ_ROWS,
+            false => usize::try_from(PROMPT_CHUNK_ROWS).unwrap_or(usize::MAX),
+        };
+        next_read(&readers, room)
+    }
+
+    /// Reads one planned chunk; a slot whose prompt is in moves to decoding and
+    /// joins this iteration's step.
+    fn read_chunk(&mut self, planned: Vec<(usize, usize)>) {
+        let reads: Vec<(usize, &[TokenId])> = planned
+            .iter()
+            .filter_map(|(slot, rows)| match &self.slots[*slot] {
+                Slot::Reading { admitted, read, .. } => {
+                    Some((*slot, &admitted.job.prompt[*read..*read + *rows]))
+                }
+                _ => None,
+            })
+            .collect();
+        if reads.is_empty() {
+            return;
+        }
+        let failed = match self.set.read_prompts(&reads) {
+            Ok(()) => None,
+            Err(source) => Some(format_error_chain(&CliError::Generation(source))),
+        };
+        for (slot, rows) in planned {
+            let Slot::Reading {
+                admitted,
+                read,
+                turn,
+            } = &mut self.slots[slot]
+            else {
+                continue;
+            };
+            if let Some(chain) = &failed {
+                fail(&admitted.job.events, admitted.trace, chain.clone());
+                self.slots[slot] = Slot::Free;
+                continue;
+            }
+            // A long prompt lets the ones that wait behind it go first now and then.
+            if (*read + rows) / TURN_ROWS != *read / TURN_ROWS {
+                self.turn += 1;
+                *turn = self.turn;
+            }
+            *read += rows;
+            if *read == admitted.job.prompt.len() - 1 {
                 self.start_decoding(slot);
             }
         }
@@ -292,9 +343,8 @@ impl<'t> Loop<'_, 't> {
         }));
     }
 
-    /// One batched step over every decoding slot, then each one's token; with
-    /// `join`, every reading slot also adds its next prompt token.
-    fn step(&mut self, join: bool) -> Result<(), atlas_runtime::RuntimeError> {
+    /// One batched step over every decoding slot, then each one's token.
+    fn step(&mut self) -> Result<(), atlas_runtime::RuntimeError> {
         let rows: Vec<StreamToken> = self
             .slots
             .iter()
@@ -304,11 +354,6 @@ impl<'t> Loop<'_, 't> {
                     slot,
                     token: running.next,
                     logits: true,
-                }),
-                Slot::Reading { admitted, read } if join => Some(StreamToken {
-                    slot,
-                    token: admitted.job.prompt[*read],
-                    logits: false,
                 }),
                 _ => None,
             })
@@ -323,10 +368,6 @@ impl<'t> Loop<'_, 't> {
             return Err(atlas_runtime::RuntimeError::ForwardContract);
         }
         for (StreamToken { slot, .. }, logits) in rows.into_iter().zip(logits) {
-            if let Slot::Reading { read, .. } = &mut self.slots[slot] {
-                *read += 1;
-                continue;
-            }
             let Some(logits) = logits else {
                 return Err(atlas_runtime::RuntimeError::ForwardContract);
             };

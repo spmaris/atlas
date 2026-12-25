@@ -36,9 +36,11 @@ atlas-cli bench --checkpoint <dir> --backend cpu|rocm --output report.json \
   summation order asked for. The report records it in `meta.arithmetic` (`fast`
   or `precise`); `chat` and `serve` take the same flag. `bench --streams` reads
   each prompt by itself in the same chunks as its solo run, so its alone check
-  holds under both. `serve` reads a prompt in 16-token chunks while another
-  stream decodes, which run the linears and experts exactly and the recurrence
-  fused, so its default replies can differ with load.
+  holds under both. `serve` reads the prompts of waiting requests together, up to
+  512 rows in one chunk (256 while a stream decodes), with one decode step
+  between chunks. It keeps every row in the kind of chunk (1 to 16 rows, 17 to
+  63, or more) it has when the prompt is read alone, and gives no prompt fewer
+  than 4 rows of a shared chunk, so replies do not depend on load under either.
 - `--parallel-sum` adds long reductions in a fixed parallel order instead of one
   left-to-right chain (4-bit pack only). It changes the logits, so compare only
   reports made with the same setting; the report records it in `meta.summation`.

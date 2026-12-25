@@ -8,7 +8,6 @@ use atlas_backend::{
 };
 use atlas_core::{GroupedAttentionPlan, StoredDType, TensorRole, WeightGroupId};
 
-use super::attention_sequence::consecutive;
 use super::kernels::{Kernels, Site, Weight, bk, view, view_mut};
 use super::lifecycle::need;
 use super::row::{Lane, Row};
@@ -38,10 +37,10 @@ fn rising<A>(rows: &[Row<A>]) -> bool {
     rows.len() > 1 && rows.windows(2).all(|pair| pair[0].stream < pair[1].stream)
 }
 
-/// Whether `attention_streams` or `attention_sequence` may take `rows`; their
-/// input projections then end with the indexer key.
+/// Whether `attention_streams` may take `rows`; their input projections then
+/// end with the indexer key.
 pub(super) fn attends_together<A>(plan: GroupedAttentionPlan, rows: &[Row<A>]) -> bool {
-    (rising(rows) || consecutive(rows)) && rows.iter().all(|row| attends_all(plan, row.current))
+    rising(rows) && rows.iter().all(|row| attends_all(plan, row.current))
 }
 
 /// Attention of operation `index` for rows of distinct, rising streams that share a

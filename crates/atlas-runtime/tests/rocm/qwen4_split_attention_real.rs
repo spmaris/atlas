@@ -131,6 +131,14 @@ fn qwen4_rocm_real_split_attention_decodes_and_fast_attention_reads_prompts() {
             ok(rt.run_qwen4_stream_greedy_rows(&mut streams, 0, &[*last; 3]));
         });
         check_decode(used, "three tokens in one step");
+        for slot in 0..2 {
+            ok(rt.reset_qwen4_stream(&mut streams, slot));
+        }
+        let used = attention_use(&mut rt, |rt| {
+            let reads = [(0, &earlier[..300]), (1, &earlier[..212])];
+            ok(rt.read_qwen4_streams_prompts(&mut streams, &reads));
+        });
+        check_read(used, "a joined piece of two streams");
         ok(rt.release_qwen4_streams(streams));
     }
 }

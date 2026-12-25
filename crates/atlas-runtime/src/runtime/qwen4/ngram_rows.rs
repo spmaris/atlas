@@ -12,7 +12,7 @@ use crate::{Runtime, RuntimeError, TokenExecution};
 
 impl<B: ModelBackend> Runtime<B> {
     /// The n-gram embedding of operation `index` for several rows at once, either
-    /// one of each of several streams or consecutive rows of one stream;
+    /// one of each of several streams or each stream's consecutive rows together;
     /// `qwen4_row_op` then finds the rows' reads taken. Any other step (one row,
     /// or a split walk, which copies the history after every row) is left to
     /// `qwen4_row_op`.
@@ -32,13 +32,14 @@ impl<B: ModelBackend> Runtime<B> {
         else {
             return Ok(());
         };
-        let one_stream = rows.windows(2).all(|pair| pair[0].stream == pair[1].stream)
-            && rows
-                .first()
-                .and_then(|row| lanes.get(row.stream))
-                .is_some_and(|lane| lane.split.is_none());
+        let one_each = rows.windows(2).all(|pair| pair[0].stream < pair[1].stream);
+        let whole = rows.iter().all(|row| {
+            lanes
+                .get(row.stream)
+                .is_some_and(|lane| lane.split.is_none())
+        });
         let ready = rows.len() > 1
-            && (one_stream || rows.windows(2).all(|pair| pair[0].stream < pair[1].stream))
+            && (one_each || whole)
             && rows.iter().all(|row| {
                 row.bundle.is_some() && matches!(row.ngram_reads.get(index), Some(Some(_)))
             });
@@ -55,14 +56,17 @@ impl<B: ModelBackend> Runtime<B> {
             step!(self.qwen4_ensure(required, index, execution, measured));
         }
         let group = need(operation.required_weight_groups().next())?;
-        // A chunk of one stream goes a slice at a time, so that only a slice's
-        // embeddings are held at once.
-        let slice = if one_stream {
-            NGRAM_CHUNK_ROWS
-        } else {
-            rows.len()
+        // A stream's rows go a slice at a time, so that only a slice's embeddings
+        // are held at once.
+        let slices: Vec<&mut [Row<B::Allocation>]> = match one_each {
+            true => vec![rows],
+            false => rows
+                .chunk_by_mut(|a, b| a.stream == b.stream)
+                .flat_map(|run| run.chunks_mut(NGRAM_CHUNK_ROWS))
+                .collect(),
         };
-        for rows in rows.chunks_mut(slice) {
+        let one_stream = !one_each;
+        for rows in slices {
             let mut bytes = Vec::new();
             let mut spans = Vec::with_capacity(rows.len());
             for row in rows.iter_mut() {

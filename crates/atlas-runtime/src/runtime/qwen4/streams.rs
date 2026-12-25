@@ -153,6 +153,76 @@ impl<B: ModelBackend> Runtime<B> {
         result
     }
 
+    /// Reads the next prompt rows of several sequences in one chunk, without
+    /// logits: `reads` pairs a slot, in strictly rising order, with the tokens it
+    /// reads at its next positions, together at most one prompt chunk of rows. In
+    /// `Precise` arithmetic the same as reading each by itself, bit for bit; in
+    /// `Fast` too, while the chunk's row count picks the same kernels as each
+    /// read's own would. Positions advance only on success; after an error the
+    /// named states must be discarded.
+    pub fn read_qwen4_streams_prompts(
+        &mut self,
+        streams: &mut Qwen4Streams<B::Allocation>,
+        reads: &[(usize, &[TokenId])],
+    ) -> Result<(), RuntimeError> {
+        if let [(slot, tokens)] = reads {
+            return self.read_qwen4_stream_prompt(streams, *slot, tokens);
+        }
+        let total: usize = reads.iter().map(|(_, tokens)| tokens.len()).sum();
+        let rising = reads.windows(2).all(|pair| pair[0].0 < pair[1].0);
+        let first = reads.first().and_then(|(_, tokens)| tokens.first());
+        let (Some(first), true) = (first, rising && total as u64 <= self.prompt_chunk) else {
+            return Err(RuntimeError::ForwardContract);
+        };
+        let stop = Some(self.last_state_operation()? + 1);
+        let Qwen4Streams {
+            states, scratch, ..
+        } = streams;
+        let mut wanted = reads.iter().peekable();
+        let mut lanes = Vec::with_capacity(reads.len());
+        let mut rows = Vec::with_capacity(total);
+        let mut advanced = Vec::with_capacity(reads.len());
+        for (slot, state) in states.iter_mut().enumerate() {
+            let Some((_, tokens)) = wanted.next_if(|(wanted, _)| *wanted == slot) else {
+                continue;
+            };
+            self.check_qwen4_layers(state)?;
+            let end = state.position.checked_add(tokens.len() as u64);
+            let Some(end) = end.filter(|end| *end <= state.capacity && !tokens.is_empty()) else {
+                return Err(RuntimeError::ForwardContract);
+            };
+            rows.extend(
+                (state.position..)
+                    .zip(*tokens)
+                    .map(|(current, token)| Row::new(*token, current, lanes.len())),
+            );
+            lanes.push(Lane {
+                layers: state.layers.as_mut_slice(),
+                capacity: state.capacity,
+                split: None,
+            });
+            advanced.push((&mut state.position, end));
+        }
+        if wanted.next().is_some() {
+            return Err(RuntimeError::ForwardContract);
+        }
+        let at = TokenPosition::new(rows.first().map_or(0, |row| row.current));
+        let execution = ExecutionContext::new(ExecutionTraceId::new(0), *first, at);
+        let mut measured = TokenExecution::new(execution);
+        let result = self.with_prompt_arithmetic(|runtime| {
+            let (rows, measured) = (&mut rows, &mut measured);
+            runtime.qwen4_rows_picked(rows, &mut lanes, scratch, measured, stop, Pick::Logits)
+        });
+        for row in rows {
+            row.release_into(scratch);
+        }
+        result?;
+        for (position, end) in advanced {
+            *position = end;
+        }
+        Ok(())
+    }
+
     /// Returns sequence `slot` to position zero, as a fresh state would be,
     /// ready for a new prompt; nothing is reallocated.
     pub fn reset_qwen4_stream(

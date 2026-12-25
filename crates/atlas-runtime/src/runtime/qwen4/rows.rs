@@ -5,7 +5,7 @@ use atlas_core::{
 };
 
 use super::attention_rows::{attends_together, attention_streams};
-use super::attention_sequence::{attention_sequence, selects_together};
+use super::attention_sequence::{SequenceProjection, attention_sequences, sequence_projection};
 use super::gather::{Pick, Picked};
 use super::kernels::{Kernels, Site, bk, step, view, view_mut};
 use super::lifecycle::need;
@@ -206,10 +206,18 @@ impl<B: ModelBackend> Runtime<B> {
             ),
             (None, Some(AttentionPlan::Grouped(plan)), None) => {
                 let mut weights: Vec<_> = k.attention_weights(group, plan)?.into_iter().collect();
-                if plan.indexer().is_some() && attends_together(plan, rows) {
-                    weights.push(k.indexer_key_weight(group, plan)?);
-                } else if selects_together(plan, rows) {
-                    weights.push(k.indexer_weight(group, plan)?);
+                let projection = match attends_together(plan, rows) {
+                    true => Some(SequenceProjection::Key),
+                    false => sequence_projection(plan, rows),
+                };
+                match projection.filter(|_| plan.indexer().is_some()) {
+                    Some(SequenceProjection::Key) => {
+                        weights.push(k.indexer_key_weight(group, plan)?);
+                    }
+                    Some(SequenceProjection::Whole) => {
+                        weights.push(k.indexer_weight(group, plan)?);
+                    }
+                    None => {}
                 }
                 (weights, plan.hidden_size())
             }
@@ -265,7 +273,7 @@ impl<B: ModelBackend> Runtime<B> {
                     Some(outs) => outs,
                     None => return Ok(()),
                 };
-                match attention_sequence(&mut k, at, rows, lanes, outs)? {
+                match attention_sequences(&mut k, at, rows, lanes, outs)? {
                     Some(outs) => outs,
                     None => return Ok(()),
                 }

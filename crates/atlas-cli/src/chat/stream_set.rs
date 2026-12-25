@@ -7,8 +7,9 @@ pub trait StreamSet {
     fn slots(&self) -> usize;
     /// Returns `slot` to position zero for a new prompt.
     fn reset(&mut self, slot: usize) -> Result<(), RuntimeError>;
-    /// Reads `tokens` into `slot` after what it already holds.
-    fn read_prompt(&mut self, slot: usize, tokens: &[TokenId]) -> Result<(), RuntimeError>;
+    /// Reads each slot's tokens after what it already holds, all in one prompt
+    /// chunk; slots rise. After an error the named slots need a reset.
+    fn read_prompts(&mut self, reads: &[(usize, &[TokenId])]) -> Result<(), RuntimeError>;
     /// Forwards one token per named slot; logits come back, in the order given, only for the rows that ask.
     fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<Option<Vec<f32>>>, RuntimeError>;
     /// Releases the set and creates it again with every slot empty.
@@ -61,9 +62,9 @@ impl<B: ModelBackend> StreamSet for RuntimeStreams<'_, B> {
         runtime.reset_qwen4_stream(streams, slot)
     }
 
-    fn read_prompt(&mut self, slot: usize, tokens: &[TokenId]) -> Result<(), RuntimeError> {
+    fn read_prompts(&mut self, reads: &[(usize, &[TokenId])]) -> Result<(), RuntimeError> {
         let (runtime, streams) = self.held()?;
-        runtime.read_qwen4_stream_prompt(streams, slot, tokens)
+        runtime.read_qwen4_streams_prompts(streams, reads)
     }
 
     fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<Option<Vec<f32>>>, RuntimeError> {
