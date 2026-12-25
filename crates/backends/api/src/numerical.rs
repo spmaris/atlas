@@ -141,6 +141,8 @@ pub enum NumericalGeometryFailure {
     RowLimit,
     ExpertCount,
     SegmentCount,
+    /// An optional operand is present without its geometry, or absent despite it.
+    Operands,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NumericalOperand {

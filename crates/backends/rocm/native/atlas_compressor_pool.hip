@@ -24,23 +24,28 @@ __device__ float bias_at(const void* bias, uint32_t bf16, uint64_t index) {
     return __uint_as_float(static_cast<uint32_t>(half) << 16);
 }
 
+// The score of one element, plus its position bias if the pool has one.
+__device__ float score_at(const float* scores, const void* bias, uint32_t bf16, uint64_t index) {
+    return bias == nullptr ? scores[index] : __fadd_rn(scores[index], bias_at(bias, bf16, index));
+}
+
 __global__ void compressor_pool(const float* values, const float* scores, const void* bias,
                                 uint32_t bf16, uint64_t ratio, uint64_t width, float* y) {
     for (uint64_t c = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x; c < width;
          c += static_cast<uint64_t>(gridDim.x) * blockDim.x) {
         float maximum = -INFINITY;
         for (uint64_t r = 0; r < ratio; ++r) {
-            const float t = __fadd_rn(scores[r * width + c], bias_at(bias, bf16, r * width + c));
+            const float t = score_at(scores, bias, bf16, r * width + c);
             maximum = fmaxf(maximum, t);
         }
         float total = 0.0f;
         for (uint64_t r = 0; r < ratio; ++r) {
-            const float t = __fadd_rn(scores[r * width + c], bias_at(bias, bf16, r * width + c));
+            const float t = score_at(scores, bias, bf16, r * width + c);
             total = __fadd_rn(total, atlas_exp_rounded(__fsub_rn(t, maximum)));
         }
         float pooled = 0.0f;
         for (uint64_t r = 0; r < ratio; ++r) {
-            const float t = __fadd_rn(scores[r * width + c], bias_at(bias, bf16, r * width + c));
+            const float t = score_at(scores, bias, bf16, r * width + c);
             const float weight = __fdiv_rn(atlas_exp_rounded(__fsub_rn(t, maximum)), total);
             pooled = __fadd_rn(pooled, __fmul_rn(values[r * width + c], weight));
         }
@@ -63,7 +68,7 @@ extern "C" int32_t atlas_hip_compressor_pool_v1(const void* values, uint64_t val
     const uint64_t plane = ratio * width;
     if (!valid_span(values, value_offset, plane, 4u) ||
         !valid_span(scores, score_offset, plane, 4u) ||
-        !valid_span(bias, bias_offset, plane, bias_bf16 != 0u ? 2u : 4u) ||
+        (bias != nullptr && !valid_span(bias, bias_offset, plane, bias_bf16 != 0u ? 2u : 4u)) ||
         !valid_span(output, output_offset, width, 4u)) {
         return static_cast<int32_t>(hipErrorInvalidValue);
     }
@@ -72,7 +77,7 @@ extern "C" int32_t atlas_hip_compressor_pool_v1(const void* values, uint64_t val
     return ATLAS_HIP_LAUNCH(compressor_pool, dim3(grid), dim3(kThreads), 0, nullptr,
                        reinterpret_cast<const float*>(atlas_bytes_at(values, value_offset)),
                        reinterpret_cast<const float*>(atlas_bytes_at(scores, score_offset)),
-                       static_cast<const void*>(atlas_bytes_at(bias, bias_offset)), bias_bf16, ratio,
+                       bias == nullptr ? nullptr : static_cast<const void*>(atlas_bytes_at(bias, bias_offset)), bias_bf16, ratio,
                        width,
                        reinterpret_cast<float*>(static_cast<unsigned char*>(output) + output_offset));
 }

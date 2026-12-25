@@ -17,6 +17,7 @@ use atlas_core::{
 };
 
 use super::Runtime;
+use super::latent_attention_execution::shared_rows_are_quantizable;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct QatMode {
@@ -107,7 +108,8 @@ pub(crate) fn policy_is_executable(plan: &ModelPlan, policy: DynamicBlockFp8Ue8m
             OperationKind::Residual { .. } => return false,
             OperationKind::Attention { .. } => match operation.attention() {
                 Some(AttentionPlan::LatentSink(attention)) => {
-                    if !whole(attention.hidden_size(), mode.activation_block)
+                    if !shared_rows_are_quantizable(attention)
+                        || !whole(attention.hidden_size(), mode.activation_block)
                         || !whole(attention.query_rank(), mode.activation_block)
                         || !whole(attention.latent_width(), mode.activation_block)
                         || !whole(mode.quantized_row_width(attention), mode.kv_block)

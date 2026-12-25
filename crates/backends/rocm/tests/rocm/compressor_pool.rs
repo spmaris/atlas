@@ -50,7 +50,7 @@ fn run<B: CompressorPoolExecutionBackend>(
     ok(b.execute_compressor_pool(
         ok(DeviceAllocationView::new(&va, 0, g.value_bytes())),
         ok(DeviceAllocationView::new(&sa, 0, g.value_bytes())),
-        ok(DeviceAllocationView::new(&ba, 0, g.bias_bytes())),
+        Some(ok(DeviceAllocationView::new(&ba, 0, g.bias_bytes()))),
         g,
         ok(DeviceAllocationViewMut::new(&mut y, 0, g.output_bytes())),
     ));

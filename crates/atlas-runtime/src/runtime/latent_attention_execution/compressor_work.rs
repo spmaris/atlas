@@ -79,16 +79,30 @@ where
             Some(v) => v,
             None => return Err(contract(operation)),
         };
+        let planes = [
+            (&compressor.key_value, KvPlane::Key),
+            (&compressor.gate, KvPlane::Value),
+        ];
+        let cache = (pre_pool, compressor.width);
+        self.write_member_planes(operation, c, cache, planes, measurements)
+    }
+
+    /// Projects this token's normalized row into the pending row of each plane.
+    pub(super) fn write_member_planes(
+        &mut self,
+        operation: usize,
+        c: &CheckedLatentAttention,
+        (pre_pool, width): (KvCacheId, u64),
+        planes: [(&Located, KvPlane); 2],
+        measurements: &mut crate::observability::ExecutionMeasurements,
+    ) -> Result<(), RuntimeError> {
         let device = self.device_memory.device().id();
         let hidden = c.plan.hidden_size();
-        let projection = match hidden.checked_mul(compressor.width) {
+        let projection = match hidden.checked_mul(width) {
             Some(v) => v,
             None => return Err(contract(operation)),
         };
-        for (tensor, plane) in [
-            (&compressor.key_value, KvPlane::Key),
-            (&compressor.gate, KvPlane::Value),
-        ] {
+        for (tensor, plane) in planes {
             let x = match row_view(&self.activation_store, c.input, hidden, (device, operation)) {
                 Ok(v) => v,
                 Err(e) => return Err(e),
@@ -112,7 +126,7 @@ where
                 x,
                 weights,
                 hidden,
-                compressor.width,
+                width,
                 tensor.dtype,
                 out,
             );
@@ -207,9 +221,13 @@ where
                     Err(e) => return Err(e),
                 };
                 match compressor.pool {
-                    Pool::Plain(pool) => {
-                        backend_memory.execute_compressor_pool(values, scores, bias, pool, out)
-                    }
+                    Pool::Plain(pool) => backend_memory.execute_compressor_pool(
+                        values,
+                        scores,
+                        Some(bias),
+                        pool,
+                        out,
+                    ),
                     Pool::Overlapped(pool) => {
                         // Group 0 has no earlier group; later groups read the
                         // committed rows just before this group's first row.

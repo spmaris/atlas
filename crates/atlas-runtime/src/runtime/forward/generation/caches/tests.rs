@@ -45,6 +45,7 @@ fn layer_plan(indexer: CompressorGeometries) -> LayerPlan {
         primary: geometry(KvCacheRole::KeyValue, 4),
         main: Some(compressor(4)),
         indexer: Some(indexer),
+        shared: None,
     }
 }
 

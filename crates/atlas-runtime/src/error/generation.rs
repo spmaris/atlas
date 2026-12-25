@@ -9,8 +9,6 @@ pub enum GenerationError {
     EmptyPrompt,
     #[error("prompt token {token} stands for input the model plan excludes")]
     ExcludedToken { token: u64 },
-    #[error("layer {layer} shares compressed rows between layers, which no KV cache holds yet")]
-    SharedCompressedRows { layer: u32 },
     #[error("generation starts at token position 0 and cannot resume at {start_position}")]
     NonZeroStartPosition { start_position: u64 },
     #[error("start position {start_position} plus {tokens} tokens overflows the position range")]

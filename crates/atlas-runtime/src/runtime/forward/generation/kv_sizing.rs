@@ -1,5 +1,6 @@
 use atlas_core::{
-    AttentionCompression, AttentionPlan, CompressorGeometry, ModelPlan, OperationKind, StoredDType,
+    AttentionCompression, AttentionPlan, CompressedSource, CompressorGeometry, CompressorPooling,
+    ModelPlan, OperationKind, SelectionSource, StoredDType,
 };
 
 use crate::{GenerationError, KvCacheGeometry, KvCacheRole};
@@ -49,11 +50,79 @@ fn compressor_geometries(
     })
 }
 
+/// The compressed rows a layer attends to, made by itself or by `owner`.
+#[derive(Clone, Copy)]
+pub(super) struct SharedGeometries {
+    pub(super) owner: u32,
+    pub(super) ratio: u64,
+    /// Present in the owner's own plan.
+    pub(super) owned: Option<OwnedGeometries>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct OwnedGeometries {
+    /// One row per token, for a compressor that pools more than one.
+    pub(super) members: Option<KvCacheGeometry>,
+    /// One row per complete group; both absent while there is none.
+    pub(super) rows: Option<KvCacheGeometry>,
+    pub(super) index_keys: Option<KvCacheGeometry>,
+}
+
+fn shared_geometries(
+    layer: u32,
+    tokens: u64,
+    compression: AttentionCompression,
+) -> Option<SharedGeometries> {
+    let AttentionCompression::Shared {
+        ratio,
+        compressed,
+        selection,
+    } = compression
+    else {
+        return None;
+    };
+    let ratio = u64::from(ratio);
+    let compressor = match compressed {
+        CompressedSource::Layer(owner) => {
+            return Some(SharedGeometries {
+                owner,
+                ratio,
+                owned: None,
+            });
+        }
+        CompressedSource::Own(compressor) => compressor,
+    };
+    let make =
+        |role, rows, width| KvCacheGeometry::new(layer, role, rows, 1, width, StoredDType::F32);
+    let groups = tokens.checked_div(ratio).unwrap_or(0);
+    let grouped = |width| (groups > 0).then(|| make(KvCacheRole::KeyValue, groups, width));
+    Some(SharedGeometries {
+        owner: layer,
+        ratio,
+        owned: Some(OwnedGeometries {
+            members: match compressor.pooling() {
+                CompressorPooling::Single => None,
+                CompressorPooling::Gate | CompressorPooling::BiasedGate => Some(make(
+                    KvCacheRole::KeyAndValuePlanes,
+                    tokens,
+                    compressor.head_dim(),
+                )),
+            },
+            rows: grouped(compressor.head_dim()),
+            index_keys: match selection {
+                SelectionSource::Own { indexer, .. } => grouped(indexer.head_dim()),
+                SelectionSource::Layer(_) => None,
+            },
+        }),
+    })
+}
+
 pub(super) struct LayerPlan {
     pub(super) layer: u32,
     pub(super) primary: KvCacheGeometry,
     pub(super) main: Option<CompressorGeometries>,
     pub(super) indexer: Option<CompressorGeometries>,
+    pub(super) shared: Option<SharedGeometries>,
 }
 
 impl LayerPlan {
@@ -62,6 +131,11 @@ impl LayerPlan {
         for compressor in [self.main, self.indexer].into_iter().flatten() {
             all.push(compressor.pre_pool);
             all.extend(compressor.compressed);
+        }
+        if let Some(owned) = self.shared.and_then(|shared| shared.owned) {
+            all.extend(owned.members);
+            all.extend(owned.rows);
+            all.extend(owned.index_keys);
         }
         all
     }
@@ -112,9 +186,6 @@ pub(super) fn plan_layers(
                 dense.head_dimension(),
             ),
             Some(AttentionPlan::LatentSink(latent)) => {
-                if matches!(latent.compression(), AttentionCompression::Shared { .. }) {
-                    return Err(GenerationError::SharedCompressedRows { layer });
-                }
                 (KvCacheRole::KeyValue, 1, latent.head_dimension())
             }
             _ => continue,
@@ -145,11 +216,18 @@ pub(super) fn plan_layers(
             }
             _ => (None, None),
         };
+        let shared = match planned.attention() {
+            Some(AttentionPlan::LatentSink(latent)) => {
+                shared_geometries(layer, tokens, latent.compression())
+            }
+            _ => None,
+        };
         layers.push(LayerPlan {
             layer,
             primary,
             main,
             indexer,
+            shared,
         });
     }
     Ok(layers)

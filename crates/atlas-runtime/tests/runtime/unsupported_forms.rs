@@ -2,7 +2,7 @@ use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_checkpoint::CheckpointIndex;
 use atlas_core::{
     DynamicBlockFp8Ue8m0Policy, ExecutionContext, ExecutionTraceId, KvQuantizationSpan, ModelPlan,
-    Operation, OperationKind, OutputRounding, QuantizedInputPolicy, TokenId, TokenPosition,
+    Operation, OutputRounding, QuantizedInputPolicy, TokenId, TokenPosition,
 };
 use atlas_models::{ModelAdapter, deepseek_v41::DeepSeekV41Adapter};
 use atlas_runtime::{
@@ -88,20 +88,14 @@ fn indices(plan: &ModelPlan, changed: impl Fn(&Operation) -> bool) -> Vec<usize>
 }
 
 #[test]
-fn a_shared_attention_plan_is_inspectable_but_never_run() {
+fn a_plan_with_engram_layers_is_inspectable_but_never_run() {
     let layout = Layout::reduced();
     let checkpoint = layout.write(&[]);
     let index = ok(checkpoint.index());
     let plan = ok(DeepSeekV41Adapter.build_plan(&layout.parsed_config(), &index));
-    assert!(matches!(
-        generation_state_bytes(&plan, 16),
-        Err(GenerationError::SharedCompressedRows { layer: 2 })
-    ));
-    let refused = indices(&plan, |operation| match operation.kind() {
-        OperationKind::Attention { layer } => *layer >= 2,
-        _ => operation.engram().is_some(),
-    });
-    assert_eq!(refused.len(), 38 + 2);
+    assert!(ok(generation_state_bytes(&plan, 16)) > 0);
+    let refused = indices(&plan, |operation| operation.engram().is_some());
+    assert_eq!(refused.len(), 2);
     assert_operations_refused(&mut runtime(plan, index), &refused);
 }
 

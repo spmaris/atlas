@@ -76,7 +76,7 @@ fn run(
     b.execute_compressor_pool(
         ok(DeviceAllocationView::new(&va, 0, g.value_bytes())),
         ok(DeviceAllocationView::new(&sa, 0, g.value_bytes())),
-        ok(DeviceAllocationView::new(&ba, 0, g.bias_bytes())),
+        Some(ok(DeviceAllocationView::new(&ba, 0, g.bias_bytes()))),
         g,
         ok(DeviceAllocationViewMut::new(&mut y, 0, g.output_bytes())),
     )?;
@@ -195,7 +195,7 @@ fn geometry_refuses_zero_overflow_and_unsupported_bias_dtype() {
     let g = ok(CompressorPoolGeometry::new(4, 8, StoredDType::Bf16));
     assert_eq!(
         (g.ratio(), g.width(), g.bias_dtype()),
-        (4, 8, StoredDType::Bf16)
+        (4, 8, Some(StoredDType::Bf16))
     );
     assert_eq!(
         (g.value_bytes(), g.bias_bytes(), g.output_bytes()),
@@ -241,7 +241,7 @@ fn every_wrong_length_or_misaligned_operand_is_refused_before_writing() {
                 let result = b.execute_compressor_pool(
                     ok(DeviceAllocationView::new(&va, vo, vl)),
                     ok(DeviceAllocationView::new(&sa, so, sl)),
-                    ok(DeviceAllocationView::new(&ba, bo, bl)),
+                    Some(ok(DeviceAllocationView::new(&ba, bo, bl))),
                     g,
                     ok(DeviceAllocationViewMut::new(&mut y, yo, yl)),
                 );
@@ -273,7 +273,7 @@ fn every_foreign_device_operand_is_refused_before_writing() {
         let result = b.execute_compressor_pool(
             ok(DeviceAllocationView::new(&buffers[0], 0, 16)),
             ok(DeviceAllocationView::new(&buffers[1], 0, 16)),
-            ok(DeviceAllocationView::new(&buffers[2], 0, 16)),
+            Some(ok(DeviceAllocationView::new(&buffers[2], 0, 16))),
             g,
             ok(DeviceAllocationViewMut::new(&mut y, 0, 8)),
         );

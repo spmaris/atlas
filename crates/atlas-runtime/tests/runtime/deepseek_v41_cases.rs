@@ -14,8 +14,9 @@ use atlas_oracle::config::NumericsMode;
 use atlas_oracle::deepseek_v41::{DeepSeekV41Model, PositionTrace};
 use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, GenerationRequest, HostStoreCapacity,
-    KvCacheGeometry, KvCacheRole, KvCacheStoreCapacity, OperationInput, Runtime,
-    RuntimeDeviceCapacity, SchedulerAction, SchedulerActionOutcome, TokenExecution, logits_digest,
+    KvCacheGeometry, KvCacheRole, KvCacheStoreCapacity, OperationInput, PositionSelections,
+    Runtime, RuntimeDeviceCapacity, SchedulerAction, SchedulerActionOutcome, SharedRowCaches,
+    TokenExecution, logits_digest,
 };
 use atlas_testkit::{
     deepseek_v41_engine_fixture::EngineTiny, deepseek_v41_tiny_fixture::TINY_TOKENS,
@@ -518,4 +519,283 @@ pub fn runs<B: ModelBackend>(
             generated(&mut runtime, &reference, prompt, 12)
         })
         .collect()
+}
+
+/// What the attention of one position left behind.
+pub struct Chosen {
+    pub layer: usize,
+    pub position: usize,
+    pub rows: Vec<u32>,
+    pub reference_rows: Vec<u32>,
+    pub candidates: Option<Vec<bool>>,
+    pub reference_candidates: Option<Vec<bool>>,
+}
+
+impl<B: ModelBackend> Fed<B> {
+    fn source_caches(&mut self, layer: usize, config: &Value) -> SharedRowCaches {
+        let size = |field: &str| match config[field].as_u64() {
+            Some(value) => value,
+            None => panic!("{field} is not a size"),
+        };
+        let positions = self.positions.len() as u64;
+        let ratio = match config["compress_ratios"][layer].as_u64() {
+            Some(ratio) => ratio,
+            None => panic!("layer {layer} has no ratio"),
+        };
+        let mut create = |role, rows, width| {
+            let geometry =
+                KvCacheGeometry::new(layer as u32, role, rows, 1, width, StoredDType::F32);
+            Some(ok(self.runtime.create_kv_cache(geometry)))
+        };
+        let width = size("head_dim");
+        let members = if ratio > 1 {
+            create(KvCacheRole::KeyAndValuePlanes, positions, width)
+        } else {
+            None
+        };
+        SharedRowCaches {
+            members,
+            rows: create(KvCacheRole::KeyValue, positions / ratio, width),
+            index_keys: create(
+                KvCacheRole::KeyValue,
+                positions / ratio,
+                size("index_head_dim"),
+            ),
+        }
+    }
+
+    /// Runs the attention of every compressing layer over all positions, layer
+    /// by layer: a reader then finds its source up to 40 positions ahead, as in
+    /// a prompt that is read at once.
+    /// `fed` picks the position whose input a layer gets at a position.
+    pub fn shared_attention(
+        &mut self,
+        config: &Value,
+        fed: impl Fn(usize, usize) -> usize,
+    ) -> (Vec<Compared>, Vec<Chosen>) {
+        let mut compared = Vec::new();
+        let mut chosen = Vec::new();
+        let mut selections = vec![PositionSelections::default(); self.positions.len()];
+        let sources: Vec<u64> = match config["kv_source_layers"].as_array() {
+            Some(layers) => layers.iter().filter_map(Value::as_u64).collect(),
+            None => panic!("no sources"),
+        };
+        let mut source = None;
+        for layer in 2..self.positions[0].layers.len() {
+            let owner = sources.contains(&(layer as u64));
+            if owner {
+                source = Some(self.source_caches(layer, config));
+            }
+            let Some(rows) = source else {
+                panic!("layer {layer} has no source");
+            };
+            let rows = SharedRowCaches {
+                members: rows.members.filter(|_| owner),
+                ..rows
+            };
+            let kind = OperationKind::Attention {
+                layer: layer as u32,
+            };
+            let operation = self.operation(|one| *one == kind);
+            let window = self.window_cache(layer);
+            for position in 0..self.positions.len() {
+                let execution = self.context(Site::Attention, layer, position);
+                let source = self.context(Site::Attention, layer, fed(layer, position));
+                let activation = self.input(source);
+                let input = OperationInput::ActivationWithSharedRows {
+                    execution,
+                    activation,
+                    window,
+                    rows,
+                };
+                let mut output = None;
+                for action in ok(self.runtime.next_actions(operation, Some(input), None)) {
+                    let selections = &mut selections[position];
+                    let outcome = self
+                        .runtime
+                        .execute_attention_scheduler_action_at(action, selections);
+                    output = match ok(outcome) {
+                        SchedulerActionOutcome::Executed { activation, .. } => Some(activation),
+                        _ => None,
+                    };
+                }
+                ok(self.runtime.evict_activation(activation));
+                let Some(output) = output else {
+                    panic!("the attention published nothing");
+                };
+                let engine = self.take(output);
+                let expected = &self.positions[position].layers[layer].attention;
+                compared.push(Compared {
+                    label: format!("layer {layer} attention at {position}"),
+                    engine,
+                    reference: expected.output.clone(),
+                });
+                if let (Some(own), Some(reference)) = (
+                    selections[position].layer(layer as u32),
+                    &expected.selection,
+                ) {
+                    chosen.push(Chosen {
+                        layer,
+                        position,
+                        rows: own.rows.clone(),
+                        reference_rows: reference.rows.iter().map(|row| *row as u32).collect(),
+                        candidates: own.candidates.clone(),
+                        reference_candidates: reference.candidates.clone(),
+                    });
+                }
+            }
+        }
+        (compared, chosen)
+    }
+}
+
+/// Layers 2 to 9: both ratios, shared rows, shared choices, candidate blocks.
+/// Returns the outputs and how many choices differ from the reference.
+pub fn shared_rows<B: ModelBackend>(config: &Value, device: &Device<B>) -> (Vec<Compared>, usize) {
+    let mut fed = Fed::new(config, device, |layer| layer >= 2);
+    let (compared, chosen) = fed.shared_attention(config, |_, position| position);
+    assert_eq!(chosen.len(), 4 * TINY_TOKENS.len());
+    let differing = chosen
+        .iter()
+        .filter(|one| one.rows != one.reference_rows || one.candidates != one.reference_candidates)
+        .inspect(|one| {
+            println!(
+                "layer {} at {} chose {:?}, the reference {:?}",
+                one.layer, one.position, one.rows, one.reference_rows
+            );
+        })
+        .count();
+    (compared, differing)
+}
+
+/// Position 12 opens a group of two in layer 2. With another input there, the
+/// layer changes at 12 to 19, where its window holds the position, and again
+/// later, where only the row of the completed group can carry it.
+pub fn a_waiting_token_enters_its_group<B: ModelBackend>(config: &Value, device: &Device<B>) {
+    const OPENS: usize = 12;
+    let window = config["window_size"].as_u64().unwrap_or(0) as usize;
+    let mut fed = Fed::new(config, device, |layer| layer >= 2);
+    let (compared, chosen) = fed.shared_attention(config, |layer, position| {
+        if (layer, position) == (2, OPENS) {
+            position - 1
+        } else {
+            position
+        }
+    });
+    let changed: Vec<usize> = compared[..TINY_TOKENS.len()]
+        .iter()
+        .enumerate()
+        .filter(|(_, one)| one.mismatches() > 0)
+        .map(|(position, _)| position)
+        .collect();
+    assert_eq!(changed.first(), Some(&OPENS));
+    assert!(changed.iter().any(|position| *position >= OPENS + window));
+    let row = OPENS as u32 / 2;
+    let opened = |position: usize| {
+        let at = |one: &&Chosen| (one.layer, one.position) == (2, position);
+        chosen.iter().find(at).map(|one| one.rows.contains(&row))
+    };
+    assert_eq!(opened(OPENS), Some(false));
+}
+
+/// Feeds the engine a prompt at once and token by token (by keeping its caches
+/// between prompts that grow by one token). Both must give the same bits.
+pub fn prompt_equals_single_tokens<B: ModelBackend>(
+    config: &Value,
+    mode: NumericsMode,
+    device: &Device<B>,
+) {
+    let tiny = EngineTiny::new(config.clone());
+    let prompt = |length: usize| {
+        let tokens = TINY_TOKENS[..length]
+            .iter()
+            .map(|token| TokenId::new(u64::from(*token)))
+            .collect();
+        GenerationRequest::from_prompt(ExecutionTraceId::new(43), tokens, 1)
+            .with_logits_digests(true)
+    };
+    let mut stepped = runtime(&tiny, tiny.plan(mode), (device.open)()).with_sequence_reuse(64);
+    let mut fresh = runtime(&tiny, tiny.plan(mode), (device.open)());
+    for length in 1..=TINY_TOKENS.len() {
+        let step = ok(stepped.generate(prompt(length)));
+        assert_eq!(step.reused_prompt_tokens(), length as u64 - 1);
+        if ![1, 2, 3, 8, 9, 14, 21, 30, 41].contains(&length) {
+            continue;
+        }
+        let whole = ok(fresh.generate(prompt(length)));
+        assert_eq!(whole.reused_prompt_tokens(), 0);
+        assert_eq!(
+            step.steps()[0].logits_digest(),
+            whole.steps()[0].logits_digest(),
+            "{length} tokens"
+        );
+    }
+}
+
+/// A conversation that goes back into its own past, also to the middle of a
+/// group, equals a fresh run.
+pub fn reuse_equals_fresh_runs<B: ModelBackend>(
+    config: &Value,
+    mode: NumericsMode,
+    device: &Device<B>,
+) {
+    let tiny = EngineTiny::new(config.clone());
+    let mut kept = runtime(&tiny, tiny.plan(mode), (device.open)()).with_sequence_reuse(64);
+    for (shared, changed) in [(30, 0), (17, 5), (12, 9), (21, 1), (3, 20)] {
+        let mut tokens: Vec<TokenId> = TINY_TOKENS[..shared]
+            .iter()
+            .map(|token| TokenId::new(u64::from(*token)))
+            .collect();
+        tokens.extend((0..changed).map(|index| TokenId::new((index * 7 + shared as u64) % 60)));
+        let request = |tokens: &Vec<TokenId>| {
+            GenerationRequest::from_prompt(ExecutionTraceId::new(44), tokens.clone(), 6)
+                .with_logits_digests(true)
+        };
+        ok(kept.poison_retained_caches(shared as u64));
+        let again = ok(kept.generate(request(&tokens)));
+        let mut fresh = runtime(&tiny, tiny.plan(mode), (device.open)());
+        let whole = ok(fresh.generate(request(&tokens)));
+        for (a, b) in again.steps().iter().zip(whole.steps()) {
+            assert_eq!(a.logits_digest(), b.logits_digest(), "{shared} + {changed}");
+        }
+    }
+}
+
+/// The engine under a config that lacks one limit must differ from the
+/// reference that has it. The weights are the same in all of them.
+pub fn every_limit_shows<B: ModelBackend>(config: &Value, device: &Device<B>) {
+    let tiny = EngineTiny::new(config.clone());
+    let tokens: Vec<TokenId> = TINY_TOKENS
+        .iter()
+        .map(|token| TokenId::new(u64::from(*token)))
+        .collect();
+    let reference = tiny.oracle(NumericsMode::UpstreamQat);
+    let traces = ok(reference.forward(&mut reference.new_state(), &TINY_TOKENS));
+    let digest = |edits: &[(&str, u64)], length: usize| {
+        let mut edited = config.clone();
+        for (field, value) in edits {
+            edited[*field] = (*value).into();
+        }
+        let plan = tiny.plan_as(&edited, NumericsMode::UpstreamQat);
+        let mut runtime = runtime(&tiny, plan, (device.open)());
+        let trace = ExecutionTraceId::new(45);
+        let request = GenerationRequest::from_prompt(trace, tokens[..length].to_vec(), 1);
+        let outcome = ok(runtime.generate(request.with_logits_digests(true)));
+        outcome.steps()[0].logits_digest()
+    };
+    let expected = |length: usize| Some(logits_digest(&traces[length - 1].logits));
+    let full = tokens.len();
+    assert_eq!(digest(&[], full), expected(full));
+    for (name, edit) in [
+        ("window", ("window_size", 64)),
+        ("top-k", ("index_topk", 64)),
+        ("candidate blocks", ("candidate_topk_blocks", 64)),
+        ("candidate block size", ("candidate_block_size", 1)),
+    ] {
+        assert_ne!(digest(&[edit], full), expected(full), "{name}");
+    }
+    // Within every limit, taking it away changes nothing: at 5 positions the
+    // window of 8 is open and at most 5 of 6 candidate rows exist.
+    let open = [("window_size", 64), ("candidate_topk_blocks", 64)];
+    assert_eq!(digest(&open, 5), expected(5));
 }

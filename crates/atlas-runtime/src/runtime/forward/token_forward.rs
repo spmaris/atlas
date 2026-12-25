@@ -311,8 +311,11 @@ where
                 }
                 SchedulerAction::Execute { .. } => {
                     let mut measurements = self.numerical_measurements(index);
-                    let res =
-                        self.execute_attention_scheduler_action_measured(action, &mut measurements);
+                    let res = self.execute_attention_action(
+                        action,
+                        &mut token.selections,
+                        &mut measurements,
+                    );
                     token.record_execution(measurements);
                     match res {
                         Ok(SchedulerActionOutcome::Executed { activation, .. }) => {

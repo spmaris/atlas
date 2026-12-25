@@ -65,10 +65,10 @@ impl CompressorRun {
 
 /// The rows of a compressed cache a step sees: the committed rows plus the
 /// pending row when this step completes a group.
-fn visible_rows_view<A: DeviceAllocation>(
+pub(super) fn visible_rows_view<A: DeviceAllocation>(
     store: &KvCacheStore<A>,
     cache: KvCacheId,
-    completes: bool,
+    (completes, visible): (bool, u64),
     operation: usize,
 ) -> Result<DeviceAllocationView<'_, A>, RuntimeError> {
     if completes {
@@ -77,8 +77,9 @@ fn visible_rows_view<A: DeviceAllocation>(
             Err(e) => Err(kv_view_error(operation, cache, e)),
         };
     }
-    match store.committed_rows_view(cache) {
-        Ok(v) => Ok(v.into_view()),
+    // A cache another layer fills may already hold rows of later positions.
+    match store.committed_key_value_rows_view(cache, visible) {
+        Ok(v) => Ok(v),
         Err(e) => Err(kv_view_error(operation, cache, e)),
     }
 }
@@ -107,6 +108,77 @@ where
         let q = &indexer.query;
         let visible = run.visible_rows();
         let completes = run.group_first.is_some();
+        let keys = (index_cache, completes, visible);
+        let host = match self.index_scores(operation, execution, c, keys, slots, measurements) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let k = match usize::try_from(q.top_k) {
+            Ok(v) => v,
+            Err(_) => return Err(contract(operation)),
+        };
+        let selected = match super::indexer_select::select_top_k(&host, k) {
+            Some(v) => v,
+            None => {
+                return Err(kv_error(KvAttentionError::IndexerScoreUnordered {
+                    operation,
+                    position: execution.token_position().value(),
+                }));
+            }
+        };
+        #[cfg(test)]
+        CAPTURED.with(|captured| {
+            captured.borrow_mut().push(CapturedSelection {
+                position: execution.token_position().value(),
+                scores: host.clone(),
+                selected: selected.clone(),
+            });
+        });
+        let width = match main.keys.checked_mul(c.plan.head_dimension()) {
+            Some(v) => v,
+            None => return Err(contract(operation)),
+        };
+        let pending = match self.stage_activation(operation, execution, width, |this, staged| {
+            let output = match staged.allocation_mut(0) {
+                Some(v) => v,
+                None => return Err(contract(operation)),
+            };
+            this.gather_selected(
+                operation,
+                (run, main_cache, visible),
+                &selected,
+                output,
+                c,
+                measurements,
+            )
+        }) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let id = match self.publish_attention(operation, execution, pending) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        slots[GATHERED_SLOT] = Some(id);
+        Ok(id)
+    }
+
+    /// The scores of the first `visible` index rows of `cache` for this
+    /// position's query, read back to the host. `completes` tells that the last
+    /// of them is still pending.
+    pub(super) fn index_scores(
+        &mut self,
+        operation: usize,
+        execution: ExecutionContext,
+        c: &CheckedLatentAttention,
+        (index_cache, completes, visible): (KvCacheId, bool, u64),
+        slots: &mut [Option<ActivationId>; SLOTS],
+        measurements: &mut crate::observability::ExecutionMeasurements,
+    ) -> Result<Vec<f32>, RuntimeError> {
+        let q = match c.index_query() {
+            Some(v) => v,
+            None => return Err(contract(operation)),
+        };
         match self.build_head_weights(operation, execution, c, slots, measurements) {
             Ok(()) => {}
             Err(e) => return Err(e),
@@ -151,7 +223,7 @@ where
                 let rows = match visible_rows_view(
                     &this.kv_cache_store,
                     index_cache,
-                    completes,
+                    (completes, visible),
                     operation,
                 ) {
                     Ok(v) => v,
@@ -210,54 +282,7 @@ where
             Ok(()) => {}
             Err(e) => return Err(e),
         }
-        let k = match usize::try_from(q.top_k) {
-            Ok(v) => v,
-            Err(_) => return Err(contract(operation)),
-        };
-        let selected = match super::indexer_select::select_top_k(&host, k) {
-            Some(v) => v,
-            None => {
-                return Err(kv_error(KvAttentionError::IndexerScoreUnordered {
-                    operation,
-                    position: execution.token_position().value(),
-                }));
-            }
-        };
-        #[cfg(test)]
-        CAPTURED.with(|captured| {
-            captured.borrow_mut().push(CapturedSelection {
-                position: execution.token_position().value(),
-                scores: host.clone(),
-                selected: selected.clone(),
-            });
-        });
-        let width = match main.keys.checked_mul(c.plan.head_dimension()) {
-            Some(v) => v,
-            None => return Err(contract(operation)),
-        };
-        let pending = match self.stage_activation(operation, execution, width, |this, staged| {
-            let output = match staged.allocation_mut(0) {
-                Some(v) => v,
-                None => return Err(contract(operation)),
-            };
-            this.gather_selected(
-                operation,
-                (run, main_cache, visible),
-                &selected,
-                output,
-                c,
-                measurements,
-            )
-        }) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let id = match self.publish_attention(operation, execution, pending) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        slots[GATHERED_SLOT] = Some(id);
-        Ok(id)
+        Ok(host)
     }
 
     fn gather_selected(
@@ -274,10 +299,11 @@ where
             None => return Err(contract(operation)),
         };
         let completes = run.group_first.is_some();
-        let source = match visible_rows_view(&self.kv_cache_store, cache, completes, operation) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
+        let source =
+            match visible_rows_view(&self.kv_cache_store, cache, (completes, visible), operation) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
         let window = match self
             .kv_cache_store
             .pending_key_value_rows_view(run.window, run.first_row)

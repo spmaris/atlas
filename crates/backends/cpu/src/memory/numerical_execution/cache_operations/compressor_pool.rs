@@ -5,11 +5,17 @@ impl CompressorPoolExecutionBackend for ReferenceDeviceMemory {
         &mut self,
         values: DeviceAllocationView<'_, Self::Allocation>,
         scores: DeviceAllocationView<'_, Self::Allocation>,
-        position_bias: DeviceAllocationView<'_, Self::Allocation>,
+        position_bias: Option<DeviceAllocationView<'_, Self::Allocation>>,
         g: CompressorPoolGeometry,
         mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError> {
-        match g.validate(self.device.id(), &values, &scores, &position_bias, &output) {
+        match g.validate(
+            self.device.id(),
+            &values,
+            &scores,
+            position_bias.as_ref(),
+            &output,
+        ) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -31,24 +37,23 @@ impl CompressorPoolExecutionBackend for ReferenceDeviceMemory {
                 .collect::<Vec<f32>>(),
             Err(e) => return Err(e),
         };
-        let b: Vec<f32> = match source(&position_bias) {
-            Ok(bytes) => {
-                if g.bias_dtype() == StoredDType::Bf16 {
-                    bytes
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|c| f32::from_bits(u32::from(u16::from_le_bytes([c[0], c[1]])) << 16))
-                        .collect()
-                } else {
-                    bytes
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-                        .collect()
-                }
-            }
+        let b: Option<Vec<f32>> = match position_bias.as_ref().map(source).transpose() {
+            Ok(None) => None,
+            Ok(Some(bytes)) => Some(if g.bias_dtype() == Some(StoredDType::Bf16) {
+                bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| f32::from_bits(u32::from(u16::from_le_bytes([c[0], c[1]])) << 16))
+                    .collect()
+            } else {
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect()
+            }),
             Err(e) => return Err(e),
         };
         let serial = output.allocation_mut().serial;
@@ -63,7 +68,7 @@ impl CompressorPoolExecutionBackend for ReferenceDeviceMemory {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
-        let y = crate::compressor_pool::reference_compressor_pool(g, &v, &s, &b);
+        let y = crate::compressor_pool::reference_compressor_pool(g, &v, &s, b.as_deref());
         match destination(&mut output) {
             Ok(bytes) => {
                 for (i, value) in y.iter().enumerate() {

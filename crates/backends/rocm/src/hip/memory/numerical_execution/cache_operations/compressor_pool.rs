@@ -5,11 +5,17 @@ impl CompressorPoolExecutionBackend for RocmDeviceMemory {
         &mut self,
         values: DeviceAllocationView<'_, Self::Allocation>,
         scores: DeviceAllocationView<'_, Self::Allocation>,
-        position_bias: DeviceAllocationView<'_, Self::Allocation>,
+        position_bias: Option<DeviceAllocationView<'_, Self::Allocation>>,
         g: CompressorPoolGeometry,
         mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError> {
-        match g.validate(self.device.id(), &values, &scores, &position_bias, &output) {
+        match g.validate(
+            self.device.id(),
+            &values,
+            &scores,
+            position_bias.as_ref(),
+            &output,
+        ) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -21,9 +27,13 @@ impl CompressorPoolExecutionBackend for RocmDeviceMemory {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
-        let b = match source(&position_bias) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
+        // A null bias makes the kernel pool by the scores alone.
+        let (b, bias_offset) = match &position_bias {
+            Some(bias) => match source(bias) {
+                Ok(v) => (v, bias.offset()),
+                Err(e) => return Err(e),
+            },
+            None => (std::ptr::null(), 0),
         };
         let offset = output.offset();
         let y = match destination(&mut output) {
@@ -34,9 +44,9 @@ impl CompressorPoolExecutionBackend for RocmDeviceMemory {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
-        let bias_bf16 = u32::from(g.bias_dtype() == StoredDType::Bf16);
+        let bias_bf16 = u32::from(g.bias_dtype() == Some(StoredDType::Bf16));
         // SAFETY: checked geometry proves exact aligned spans for the two F32
-        // planes, the bias plane in its dtype and the one-row output on the bound
+        // planes, the bias plane in its dtype (null if there is none) and the one-row output on the bound
         // device; the output is a unique exclusive borrow. Owners survive launch
         // and sync.
         let value = unsafe {
@@ -46,7 +56,7 @@ impl CompressorPoolExecutionBackend for RocmDeviceMemory {
                 s,
                 scores.offset(),
                 b,
-                position_bias.offset(),
+                bias_offset,
                 bias_bf16,
                 g.ratio(),
                 g.width(),

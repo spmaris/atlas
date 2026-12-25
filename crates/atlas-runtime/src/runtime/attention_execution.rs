@@ -1,5 +1,6 @@
 use super::*;
 use crate::KvAttentionError;
+use crate::PositionSelections;
 use atlas_backend::ModelBackend;
 use atlas_backend::{NumericalExecutionOperation, PrefixAttentionGeometry, RotaryParameters};
 use atlas_core::{AttentionPlan, DENSE_ATTENTION_ROLES, DenseAttentionPlan, ExecutionContext};
@@ -341,15 +342,36 @@ where
         &mut self,
         action: SchedulerAction,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
-        self.execute_attention_scheduler_action_measured(
+        self.execute_attention_scheduler_action_at(action, &mut PositionSelections::default())
+    }
+
+    /// [`Self::execute_attention_scheduler_action`] for a layer that may read,
+    /// or leave behind, the rows chosen at this position.
+    pub fn execute_attention_scheduler_action_at(
+        &mut self,
+        action: SchedulerAction,
+        selections: &mut PositionSelections,
+    ) -> Result<SchedulerActionOutcome, RuntimeError> {
+        self.execute_attention_action(
             action,
+            selections,
             &mut crate::observability::ExecutionMeasurements::default(),
         )
     }
 
+    #[cfg(test)]
     pub(super) fn execute_attention_scheduler_action_measured(
         &mut self,
         action: SchedulerAction,
+        measurements: &mut crate::observability::ExecutionMeasurements,
+    ) -> Result<SchedulerActionOutcome, RuntimeError> {
+        self.execute_attention_action(action, &mut PositionSelections::default(), measurements)
+    }
+
+    pub(super) fn execute_attention_action(
+        &mut self,
+        action: SchedulerAction,
+        selections: &mut PositionSelections,
         measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
         match action {
@@ -363,7 +385,8 @@ where
             } => {
                 let execution = input.execution();
                 let started = Instant::now();
-                let result = self.execute_attention_prefix(operation_index, input, measurements);
+                let result =
+                    self.execute_attention_prefix(operation_index, input, selections, measurements);
                 let result_name = if result.is_ok() {
                     "completed"
                 } else {

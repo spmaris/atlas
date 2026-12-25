@@ -28,6 +28,8 @@ mod attention_execution;
 mod expert_execution;
 pub(crate) mod forward;
 mod latent_attention_execution;
+mod position_selections;
+pub use position_selections::{LayerSelection, PositionSelections};
 mod routing_execution;
 pub use routing_execution::RouterActionOutcome;
 mod capacity;
@@ -299,7 +301,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Err(error) => return Err(error),
         }
         // Sequence-state attention exists only at position 0,
-        // except a window-only latent layer that reads its own KV cache.
+        // except for a latent layer that is given the caches of its rows.
         // Refuse before any weight group is scheduled for staging.
         if let (Some(input), Some(operation)) = (input, self.plan.operations().get(operation_index))
         {
@@ -312,7 +314,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                     && matches!(input, OperationInput::ActivationWithKvCache { .. }))
                     || ((latent.compressor_only().is_some()
                         || latent.indexed_compressor().is_some())
-                        && matches!(input, OperationInput::ActivationWithKvCaches { .. })) =>
+                        && matches!(input, OperationInput::ActivationWithKvCaches { .. }))
+                    || matches!(input, OperationInput::ActivationWithSharedRows { .. }) =>
                 {
                     false
                 }

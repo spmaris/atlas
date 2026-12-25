@@ -75,6 +75,13 @@ pub enum OperationInput {
         main: CompressorCaches,
         indexer: Option<CompressorCaches>,
     },
+    /// A layer whose compressed rows or selection may belong to another layer.
+    ActivationWithSharedRows {
+        execution: ExecutionContext,
+        activation: ActivationId,
+        window: KvCacheId,
+        rows: SharedRowCaches,
+    },
     Residual {
         execution: ExecutionContext,
         left: ActivationId,
@@ -101,6 +108,17 @@ pub struct CompressorCaches {
     pub compressed: Option<KvCacheId>,
 }
 
+/// The caches of one layer's compressed rows, for the layer that makes them and
+/// for those that read them. `rows` and `index_keys` hold one row per complete
+/// group of tokens; `members`, for the owner of a pooling compressor only, one
+/// per token.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SharedRowCaches {
+    pub members: Option<KvCacheId>,
+    pub rows: Option<KvCacheId>,
+    pub index_keys: Option<KvCacheId>,
+}
+
 impl OperationInput {
     #[must_use]
     pub const fn execution(self) -> ExecutionContext {
@@ -109,6 +127,7 @@ impl OperationInput {
             | Self::Activation { execution, .. }
             | Self::ActivationWithKvCache { execution, .. }
             | Self::ActivationWithKvCaches { execution, .. }
+            | Self::ActivationWithSharedRows { execution, .. }
             | Self::Residual { execution, .. }
             | Self::StreamsWithCarriedMix { execution, .. }
             | Self::StreamCombine { execution, .. } => execution,
@@ -223,7 +242,8 @@ impl Scheduler {
                 OperationKind::Attention { .. },
                 OperationInput::Activation { .. }
                 | OperationInput::ActivationWithKvCache { .. }
-                | OperationInput::ActivationWithKvCaches { .. },
+                | OperationInput::ActivationWithKvCaches { .. }
+                | OperationInput::ActivationWithSharedRows { .. },
             ) => {}
             (
                 OperationKind::Routing { .. } | OperationKind::SparseExperts { .. },

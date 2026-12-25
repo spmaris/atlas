@@ -73,6 +73,7 @@ pub use runtime::{
     ActivationEvictionOutcome, DeviceEvictionOutcome, HostEvictionOutcome, KvCacheEvictionOutcome,
     Runtime, RuntimeDeviceCapacity, SchedulerActionOutcome,
 };
+pub use runtime::{LayerSelection, PositionSelections};
 pub use runtime::{Qwen4Hidden, Qwen4Streams, StreamToken, draft_top1};
 pub use runtime::{Qwen4Split, Qwen4State};
 pub use runtime::{host_staging_bytes, routed_weight_bytes};
@@ -80,4 +81,6 @@ pub use sampling::{
     SamplingConfig, SamplingError, TokenChoice, TokenSampler, TokenSelection, sample_token,
 };
 pub use scheduler::SelectedWeightWork;
-pub use scheduler::{CompressorCaches, OperationInput, Scheduler, SchedulerAction};
+pub use scheduler::{
+    CompressorCaches, OperationInput, Scheduler, SchedulerAction, SharedRowCaches,
+};

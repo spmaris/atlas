@@ -42,3 +42,34 @@ fn rocm_deepseek_v41_window_only_layers_with_carried_mixes() {
         cases::assert_near_steps("rocm, 2 layers", &steps, 1e-4);
     }
 }
+
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_deepseek_v41_shared_rows_choices_and_candidates() {
+    for config in [exact_config(), wide_config()] {
+        let (compared, differing) = cases::shared_rows(&config, &ROCM);
+        assert_eq!(differing, 0);
+        cases::assert_close("rocm, shared rows", &compared, 2e-2);
+    }
+    cases::every_limit_shows(&exact_config(), &ROCM);
+    cases::a_waiting_token_enters_its_group(&exact_config(), &ROCM);
+}
+
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_deepseek_v41_whole_runs() {
+    cases::assert_exact_steps(&cases::runs(&exact_config(), 10, UpstreamQat, &ROCM));
+    for config in [exact_config(), wide_config()] {
+        let steps = cases::runs(&config, 10, F32, &ROCM);
+        cases::assert_near_steps("rocm, 10 layers", &steps, 1e-4);
+    }
+}
+
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_deepseek_v41_prompt_equals_single_tokens() {
+    for mode in [F32, UpstreamQat] {
+        cases::prompt_equals_single_tokens(&wide_config(), mode, &ROCM);
+        cases::reuse_equals_fresh_runs(&wide_config(), mode, &ROCM);
+    }
+}

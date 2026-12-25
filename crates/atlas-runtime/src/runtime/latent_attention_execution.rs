@@ -26,7 +26,7 @@
 use super::attention_execution::{Pending, backend, contract, kv_error, kv_view_error};
 use super::quantization_execution::{QatMode, Timing, quantize_activation, round_bf16_in_place};
 use super::*;
-use crate::KvAttentionError;
+use crate::{KvAttentionError, PositionSelections};
 use atlas_backend::ModelBackend;
 use atlas_backend::{
     Bf16RoundingExecutionBackend, BlockScaledFp8Geometry, BlockScaledFp8LinearBackend,
@@ -38,8 +38,11 @@ use atlas_backend::{
 use atlas_core::{
     AttentionPlan, CompressorGeometry, ExecutionContext, KvCacheId, LatentSinkAttentionPlan,
 };
+pub(super) use shared_checks::shared_rows_are_quantizable;
+use shared_checks::{CheckedSharedRows, SharedRun};
 mod cached;
 mod compressor;
+mod compressor_checks;
 mod compressor_work;
 mod indexed;
 mod indexer_query;
@@ -47,6 +50,9 @@ mod indexer_select;
 mod indexer_work;
 mod latent_work;
 mod projection;
+mod shared;
+mod shared_checks;
+mod shared_rows;
 mod staging;
 mod validation;
 
@@ -118,6 +124,7 @@ struct CheckedLatentAttention {
     output_fake: Option<KvFakeQuantizationGeometry>,
     compressor: Option<CheckedCompressor>,
     indexer: Option<CheckedIndexer>,
+    shared: Option<CheckedSharedRows>,
 }
 
 #[derive(Clone, Copy)]
@@ -149,11 +156,19 @@ struct CheckedIndexer {
     query: IndexerQuery,
 }
 
+/// What happens to the rotated index queries before they are scored.
+#[derive(Clone, Copy)]
+enum QueryFinish {
+    Hadamard(HadamardFp4Geometry),
+    Quantized(KvFakeQuantizationGeometry),
+    Plain,
+}
+
 struct IndexerQuery {
     up: Projection,
     head_weight: Located,
     rotary: TailRotaryGeometry,
-    hadamard: HadamardFp4Geometry,
+    finish: QueryFinish,
     numerics: IndexerNumerics,
     heads: u64,
     head_dim: u64,
@@ -189,11 +204,11 @@ struct IndexerRun {
     compressed: Option<KvCacheId>,
 }
 
-#[derive(Clone, Copy)]
-enum LatentKeys {
+enum LatentKeys<'a> {
     Own,
     Window(KvCacheId, u64),
     Compressor(CompressorRun),
+    Shared(SharedRun, &'a mut PositionSelections),
 }
 
 #[derive(Clone, Copy)]
@@ -224,6 +239,15 @@ enum LatentWork {
 }
 
 impl CheckedLatentAttention {
+    /// The layer's own index query, whichever compressor owns the keys.
+    fn index_query(&self) -> Option<&IndexerQuery> {
+        match (&self.indexer, &self.shared) {
+            (Some(indexer), _) => Some(&indexer.query),
+            (None, Some(shared)) => shared.query.as_ref(),
+            (None, None) => None,
+        }
+    }
+
     fn output_width(&self, work: LatentWork) -> u64 {
         let plan = self.plan;
         match work {

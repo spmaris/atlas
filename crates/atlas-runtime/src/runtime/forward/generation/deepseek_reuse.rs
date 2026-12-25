@@ -136,6 +136,9 @@ impl<B: ModelBackend> Runtime<B> {
                     targets.push((pooled, rows.checked_div(ratio).unwrap_or(0)));
                 }
             }
+            for (id, tokens) in layer.owned_shared_caches() {
+                targets.push((id, rows.checked_div(tokens).unwrap_or(0)));
+            }
             for (id, kept) in targets {
                 self.kv_cache_store
                     .truncate_committed_rows(id, kept)
@@ -182,6 +185,7 @@ impl<B: ModelBackend> Runtime<B> {
                 ids.push(compressor.pre_pool);
                 ids.extend(compressor.compressed);
             }
+            ids.extend(layer.owned_shared_caches().into_iter().map(|(id, _)| id));
             for id in ids {
                 let error = |source| {
                     failure(GenerationError::KvGeometry {

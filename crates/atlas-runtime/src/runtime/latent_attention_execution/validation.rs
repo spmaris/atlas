@@ -1,6 +1,9 @@
+use super::compressor_checks::checked_compressor;
 use super::indexer_query::indexer_query_of;
 use super::projection::stored_projection;
+use super::shared_checks::checked_shared_rows;
 use super::*;
+use atlas_core::AttentionCompression;
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
     pub(super) fn validate_latent_attention(
@@ -22,8 +25,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 ));
             }
         };
-        let plan = match (op.kind(), op.attention()) {
-            (OperationKind::Attention { .. }, Some(AttentionPlan::LatentSink(v))) => v,
+        let (layer, plan) = match (op.kind(), op.attention()) {
+            (OperationKind::Attention { layer }, Some(AttentionPlan::LatentSink(v))) => (*layer, v),
             _ => return Err(contract(operation)),
         };
         let execution = input.execution();
@@ -34,6 +37,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         // A compressor-only layer keeps its window, pre-pool and compressed rows in a
         // cache set, and any other layer refuses a set before any side effect.
         let cache_set = matches!(input, OperationInput::ActivationWithKvCaches { .. });
+        let shared = matches!(input, OperationInput::ActivationWithSharedRows { .. });
+        if shared != matches!(plan.compression(), AttentionCompression::Shared { .. }) {
+            return Err(kv_error(KvAttentionError::SharedRowsInput { operation }));
+        }
         if cache_set && plan.compressor_only().is_none() && plan.indexed_compressor().is_none() {
             return Err(kv_error(KvAttentionError::CacheSetUnsupported {
                 operation,
@@ -49,7 +56,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 coefficient: geometry.coefficient(),
             }));
         }
-        if position > 0 && !((plan.is_window_only() && cached) || cache_set) {
+        if position > 0 && !((plan.is_window_only() && cached) || cache_set || shared) {
             return Err(RuntimeError::PositionRequiresSequenceState {
                 operation,
                 position,
@@ -61,7 +68,8 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let activation = match input {
             OperationInput::Activation { activation, .. }
             | OperationInput::ActivationWithKvCache { activation, .. }
-            | OperationInput::ActivationWithKvCaches { activation, .. } => activation,
+            | OperationInput::ActivationWithKvCaches { activation, .. }
+            | OperationInput::ActivationWithSharedRows { activation, .. } => activation,
             _ => return Err(contract(operation)),
         };
         let mut groups = op.required_weight_groups();
@@ -306,62 +314,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                              roles: [TensorRole; 4],
                              keys: u64|
          -> Result<CheckedCompressor, RuntimeError> {
-            let row = geometry.head_dim();
-            let width = match row.checked_mul(u64::from(geometry.coefficient())) {
-                Some(v) => v,
-                None => return Err(contract(operation)),
-            };
-            if ratio == 0 {
-                return Err(contract(operation));
-            }
-            let (elements, projection) = match (ratio.checked_mul(width), width.checked_mul(hidden))
-            {
-                (Some(e), Some(p)) => (e, p),
-                _ => return Err(contract(operation)),
-            };
-            let bias = match float_width(roles[0], elements) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let key_value = match matrix(roles[1], projection) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let gate = match matrix(roles[2], projection) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let norm = match float_width(roles[3], row) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let pool = if geometry.coefficient() == 1 {
-                match CompressorPoolGeometry::new(ratio, width, bias.dtype) {
-                    Ok(v) => Pool::Plain(v),
-                    Err(e) => return Err(geometry_error(e)),
-                }
-            } else {
-                match OverlappedCompressorPoolGeometry::new(ratio, row, bias.dtype) {
-                    Ok(v) => Pool::Overlapped(v),
-                    Err(e) => return Err(geometry_error(e)),
-                }
-            };
-            // A completed group's row is rotated at the position of its first token.
-            let rotary = match rotary_wide(row, 1, false, rows.saturating_sub(ratio)) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            Ok(CheckedCompressor {
-                width,
-                row,
-                bias,
-                key_value,
-                gate,
-                norm,
-                pool,
-                rotary,
-                keys,
-            })
+            checked_compressor(
+                (operation, hidden, rows),
+                (ratio, geometry, roles, keys),
+                (&float_width, &matrix, &rotary_wide),
+            )
         };
         let main_roles = [
             TensorRole::CompressorPositionBias,
@@ -416,9 +373,20 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                         Ok(v) => v,
                         Err(e) => return Err(geometry_error(e)),
                     };
+                    let query_hadamard =
+                        match HadamardFp4Geometry::new(index.heads(), index.head_dim(), numerics) {
+                            Ok(v) => v,
+                            Err(e) => return Err(geometry_error(e)),
+                        };
                     let query = match indexer_query_of(
-                        (operation, plan, index, numerics),
-                        (&fp8, &matrix, &rotary_wide, &geometry_error),
+                        (
+                            operation,
+                            plan,
+                            (index.heads(), index.head_dim(), index.top_k()),
+                            numerics,
+                        ),
+                        QueryFinish::Hadamard(query_hadamard),
+                        (&fp8, &matrix, &rotary_wide),
                         position,
                     ) {
                         Ok(v) => v,
@@ -440,6 +408,14 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 }
                 _ => (None, None),
             };
+        let shared = match checked_shared_rows(
+            (operation, plan, qat, rows),
+            (&fp8, &matrix, &float_width, &rotary_wide),
+            layer,
+        ) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
         let attention =
             match SinkAttentionGeometry::new(plan.heads(), plan.head_dimension(), keys, sink.dtype)
             {
@@ -483,6 +459,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             output_fake,
             compressor,
             indexer,
+            shared,
         })
     }
 }

@@ -104,6 +104,22 @@ pub enum KvAttentionError {
         expected_rows: u64,
         committed_rows: u64,
     },
+    #[error(
+        "operation {operation} must be given shared row caches exactly if its plan shares compressed rows"
+    )]
+    SharedRowsInput { operation: usize },
+    #[error(
+        "operation {operation} must be given a member cache exactly if it pools its own compressed rows"
+    )]
+    MemberCache { operation: usize },
+    #[error(
+        "operation {operation} at token position {position} needs the row selection of layer {source_layer}, which has made none at this position"
+    )]
+    SelectionMissing {
+        operation: usize,
+        position: u64,
+        source_layer: u32,
+    },
     #[error("KV cache {cache:?} refused the extension for operation {operation}")]
     Extension {
         operation: usize,

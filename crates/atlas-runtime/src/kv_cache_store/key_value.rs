@@ -52,24 +52,39 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
                 ));
             }
         };
-        let (offset, length) = match cache.row_span(first_row, rows) {
-            Ok(value) => value,
-            Err(error) => return Err(KvCacheViewError::Store(error)),
-        };
-        let owned = match cache.allocations().get(cache.span.allocation_index) {
+        rows_view(cache, first_row, rows)
+    }
+
+    /// The first `rows` committed rows of a `KeyValue` cache, which may hold more.
+    pub(crate) fn committed_key_value_rows_view(
+        &self,
+        id: KvCacheId,
+        rows: u64,
+    ) -> Result<DeviceAllocationView<'_, A>, KvCacheViewError> {
+        let cache = match self.caches.get(&id) {
             Some(value) => value,
             None => {
-                return Err(KvCacheViewError::Store(
-                    KvCacheStoreError::MissingAllocation {
-                        index: cache.span.allocation_index,
-                    },
-                ));
+                return Err(KvCacheViewError::Store(KvCacheStoreError::UnknownCache {
+                    id,
+                }));
             }
         };
-        match DeviceAllocationView::new(owned.allocation(), offset, length) {
-            Ok(view) => Ok(view),
-            Err(source) => Err(KvCacheViewError::View(source)),
+        match cache.require_key_value() {
+            Ok(()) => {}
+            Err(error) => return Err(KvCacheViewError::Store(error)),
         }
+        let committed_rows = cache.committed_rows();
+        if rows > committed_rows {
+            return Err(KvCacheViewError::Store(
+                KvCacheStoreError::CommittedRowRangeExceeded {
+                    id,
+                    first_row: 0,
+                    rows,
+                    committed_rows,
+                },
+            ));
+        }
+        rows_view(cache, 0, rows)
     }
 
     /// The allocation and byte offset of the pending row of a `KeyValue`
@@ -109,5 +124,30 @@ impl<A: DeviceAllocation> KvCacheStore<A> {
                 KvCacheStoreError::MissingAllocation { index },
             )),
         }
+    }
+}
+
+fn rows_view<A: DeviceAllocation>(
+    cache: &DeviceKvCache<A>,
+    first_row: u64,
+    rows: u64,
+) -> Result<DeviceAllocationView<'_, A>, KvCacheViewError> {
+    let (offset, length) = match cache.row_span(first_row, rows) {
+        Ok(value) => value,
+        Err(error) => return Err(KvCacheViewError::Store(error)),
+    };
+    let owned = match cache.allocations().get(cache.span.allocation_index) {
+        Some(value) => value,
+        None => {
+            return Err(KvCacheViewError::Store(
+                KvCacheStoreError::MissingAllocation {
+                    index: cache.span.allocation_index,
+                },
+            ));
+        }
+    };
+    match DeviceAllocationView::new(owned.allocation(), offset, length) {
+        Ok(view) => Ok(view),
+        Err(source) => Err(KvCacheViewError::View(source)),
     }
 }

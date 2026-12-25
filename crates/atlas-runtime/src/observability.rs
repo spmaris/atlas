@@ -175,6 +175,8 @@ pub struct TokenExecution {
     pub(crate) choice: crate::TokenChoice,
     /// Whether the host digests the logits it reads back.
     pub(crate) digest: bool,
+    /// The compressed rows this position's layers chose so far.
+    pub(crate) selections: crate::PositionSelections,
 }
 impl TokenExecution {
     pub fn new(execution: ExecutionContext) -> Self {
@@ -219,6 +221,7 @@ impl TokenExecution {
             logits: None,
             choice: crate::TokenChoice::Greedy,
             digest: true,
+            selections: crate::PositionSelections::default(),
         }
     }
     #[must_use]

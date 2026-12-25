@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use atlas_backend::DeviceMemoryBackend;
-use atlas_core::{AttentionCompression, AttentionPlan, ModelPlan, Operation};
+use atlas_core::{ModelPlan, Operation};
 
 use super::Runtime;
 use crate::RuntimeError;
@@ -21,13 +21,7 @@ pub(super) fn unsupported_operations(plan: &ModelPlan) -> BTreeSet<usize> {
 }
 
 fn has_unsupported_form(operation: &Operation) -> bool {
-    let attention = match operation.attention() {
-        Some(AttentionPlan::LatentSink(latent)) => {
-            matches!(latent.compression(), AttentionCompression::Shared { .. })
-        }
-        _ => false,
-    };
-    attention || operation.engram().is_some()
+    operation.engram().is_some()
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {

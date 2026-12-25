@@ -1,6 +1,8 @@
-use super::kv_sizing::{CompressorGeometries, LayerPlan, layers_bytes, plan_layers};
+use super::kv_sizing::{
+    CompressorGeometries, LayerPlan, SharedGeometries, layers_bytes, plan_layers,
+};
 use super::*;
-use crate::CompressorCaches;
+use crate::{CompressorCaches, SharedRowCaches};
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime::forward) struct LayerCaches {
@@ -8,6 +10,16 @@ pub(in crate::runtime::forward) struct LayerCaches {
     pub(in crate::runtime::forward) primary: KvCacheId,
     pub(in crate::runtime::forward) main: Option<CompressorCaches>,
     pub(in crate::runtime::forward) indexer: Option<CompressorCaches>,
+    pub(in crate::runtime::forward) shared: Option<SharedLayer>,
+}
+
+/// The caches of the compressed rows a layer attends to. Every layer over the
+/// same rows names the same caches; only `owner` extends and releases them.
+#[derive(Clone, Copy)]
+pub(in crate::runtime::forward) struct SharedLayer {
+    owner: u32,
+    ratio: u64,
+    caches: SharedRowCaches,
 }
 
 impl LayerCaches {
@@ -16,6 +28,22 @@ impl LayerCaches {
         execution: ExecutionContext,
         activation: ActivationId,
     ) -> OperationInput {
+        if let Some(shared) = self.shared {
+            let members = if shared.owner == self.layer {
+                shared.caches.members
+            } else {
+                None
+            };
+            return OperationInput::ActivationWithSharedRows {
+                execution,
+                activation,
+                window: self.primary,
+                rows: SharedRowCaches {
+                    members,
+                    ..shared.caches
+                },
+            };
+        }
         match self.main {
             Some(main) => OperationInput::ActivationWithKvCaches {
                 execution,
@@ -30,6 +58,28 @@ impl LayerCaches {
                 kv_cache: self.primary,
             },
         }
+    }
+
+    /// The caches this layer owns for shared rows, each with the tokens one of
+    /// its rows stands for.
+    pub(super) fn owned_shared_caches(&self) -> Vec<(KvCacheId, u64)> {
+        let shared = match self.shared {
+            Some(shared) if shared.owner == self.layer => shared,
+            _ => return Vec::new(),
+        };
+        let SharedRowCaches {
+            members,
+            rows,
+            index_keys,
+        } = shared.caches;
+        [
+            (members, 1),
+            (rows, shared.ratio),
+            (index_keys, shared.ratio),
+        ]
+        .into_iter()
+        .filter_map(|(cache, tokens)| cache.map(|cache| (cache, tokens)))
+        .collect()
     }
 }
 
@@ -64,7 +114,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     ) -> Result<Vec<LayerCaches>, GenerationError> {
         let mut caches: Vec<LayerCaches> = Vec::new();
         for planned in layers {
-            let created = self.create_layer_caches(planned);
+            let created = self.create_layer_caches(planned, &caches);
             match created {
                 Ok(layer) => caches.push(layer),
                 Err(failure) => {
@@ -87,6 +137,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     fn create_layer_caches(
         &mut self,
         planned: &LayerPlan,
+        earlier: &[LayerCaches],
     ) -> Result<LayerCaches, Box<(u32, RuntimeError, Option<LayerCaches>)>> {
         let primary = match self.create_kv_cache(planned.primary) {
             Ok(cache) => cache,
@@ -97,6 +148,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             primary,
             main: None,
             indexer: None,
+            shared: None,
         };
         if let Some(geometries) = planned.main {
             match self.create_compressor_caches(geometries) {
@@ -118,7 +170,60 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 }
             }
         }
+        if let Some(shared) = planned.shared {
+            match self.create_shared_caches(shared, earlier) {
+                Ok(created) => layer.shared = Some(created),
+                Err(failure) => {
+                    let (error, partial) = *failure;
+                    layer.shared = partial;
+                    return Err(Box::new((planned.layer, error, Some(layer))));
+                }
+            }
+        }
         Ok(layer)
+    }
+
+    /// Creates the owner's caches, or finds them among the `earlier` layers.
+    fn create_shared_caches(
+        &mut self,
+        planned: SharedGeometries,
+        earlier: &[LayerCaches],
+    ) -> Result<SharedLayer, Box<(RuntimeError, Option<SharedLayer>)>> {
+        let owned = match planned.owned {
+            Some(owned) => owned,
+            None => {
+                return match earlier
+                    .iter()
+                    .find(|layer| layer.layer == planned.owner)
+                    .and_then(|layer| layer.shared)
+                {
+                    Some(shared) => Ok(shared),
+                    None => Err(Box::new((RuntimeError::ForwardContract, None))),
+                };
+            }
+        };
+        let layer = |[members, rows, index_keys]: [Option<KvCacheId>; 3]| SharedLayer {
+            owner: planned.owner,
+            ratio: planned.ratio,
+            caches: SharedRowCaches {
+                members,
+                rows,
+                index_keys,
+            },
+        };
+        let mut caches = [None; 3];
+        let geometries = [owned.members, owned.rows, owned.index_keys];
+        for (index, geometry) in geometries.into_iter().enumerate() {
+            let geometry = match geometry {
+                Some(geometry) => geometry,
+                None => continue,
+            };
+            match self.create_kv_cache(geometry) {
+                Ok(cache) => caches[index] = Some(cache),
+                Err(error) => return Err(Box::new((error, Some(layer(caches))))),
+            }
+        }
+        Ok(layer(caches))
     }
 
     fn create_compressor_caches(
@@ -162,6 +267,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 ids.push(compressor.pre_pool);
                 ids.extend(compressor.compressed);
             }
+            ids.extend(layer.owned_shared_caches().into_iter().map(|(id, _)| id));
             for cache in ids {
                 match self.evict_kv_cache(cache) {
                     Ok(_) => {}

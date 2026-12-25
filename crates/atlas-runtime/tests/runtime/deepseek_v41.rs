@@ -41,3 +41,57 @@ fn wide_window_only_layers_with_carried_mixes_are_close_to_the_reference() {
     let steps = cases::runs(&wide_config(), 2, F32, &CPU);
     cases::assert_near_steps("cpu, 2 layers, 160 wide", &steps, 1e-4);
 }
+
+#[test]
+fn shared_rows_choices_and_candidates_equal_the_reference() {
+    let (compared, differing) = cases::shared_rows(&exact_config(), &CPU);
+    assert_eq!(differing, 0);
+    cases::assert_bit_equal(&compared);
+}
+
+#[test]
+fn wide_shared_rows_are_close_to_the_reference() {
+    let (compared, differing) = cases::shared_rows(&wide_config(), &CPU);
+    assert_eq!(differing, 0);
+    cases::assert_close("cpu, shared rows, 160 wide", &compared, 2e-2);
+}
+
+#[test]
+fn whole_runs_equal_the_reference() {
+    cases::assert_exact_steps(&cases::runs(&exact_config(), 10, UpstreamQat, &CPU));
+    // Without the BF16 rounding of stored tensors, the last bit of SiLU shows:
+    // the reference multiplies by a sigmoid, the engine divides once.
+    let steps = cases::runs(&exact_config(), 10, F32, &CPU);
+    cases::assert_near_steps("cpu, 10 layers", &steps, 1e-5);
+}
+
+#[test]
+fn wide_whole_runs_are_close_to_the_reference() {
+    let steps = cases::runs(&wide_config(), 10, F32, &CPU);
+    cases::assert_near_steps("cpu, 10 layers, 160 wide", &steps, 1e-4);
+}
+
+#[test]
+fn a_prompt_read_at_once_equals_single_tokens() {
+    for mode in [F32, UpstreamQat] {
+        cases::prompt_equals_single_tokens(&exact_config(), mode, &CPU);
+        cases::prompt_equals_single_tokens(&wide_config(), mode, &CPU);
+    }
+}
+
+#[test]
+fn reused_caches_equal_fresh_runs() {
+    for mode in [F32, UpstreamQat] {
+        cases::reuse_equals_fresh_runs(&exact_config(), mode, &CPU);
+    }
+}
+
+#[test]
+fn every_size_limit_takes_effect() {
+    cases::every_limit_shows(&exact_config(), &CPU);
+}
+
+#[test]
+fn a_waiting_token_enters_its_group() {
+    cases::a_waiting_token_enters_its_group(&exact_config(), &CPU);
+}

@@ -8,6 +8,7 @@ where
         &mut self,
         operation: usize,
         input: OperationInput,
+        selections: &mut PositionSelections,
         measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
         if let Some(AttentionPlan::LatentSink(_)) = self
@@ -18,6 +19,9 @@ where
         {
             if let OperationInput::ActivationWithKvCaches { .. } = input {
                 return self.execute_compressor_latent_attention(operation, input, measurements);
+            }
+            if let OperationInput::ActivationWithSharedRows { .. } = input {
+                return self.execute_shared_attention(operation, input, selections, measurements);
             }
             if let OperationInput::ActivationWithKvCache { kv_cache, .. } = input {
                 return self.execute_cached_latent_attention(

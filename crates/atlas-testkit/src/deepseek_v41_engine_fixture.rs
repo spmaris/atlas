@@ -162,10 +162,6 @@ impl EngineTiny {
         )))
     }
 
-    fn adapter_config(&self) -> AdapterConfig {
-        ok(serde_json::from_value(released_config(&self.config)))
-    }
-
     /// The checkpoint cut after its first `layers` layers, for the engine and
     /// for the reference.
     pub fn first_layers(&self, layers: u32, mode: NumericsMode) -> (ModelPlan, DeepSeekV41Model) {
@@ -200,7 +196,12 @@ impl EngineTiny {
     /// The adapter's plan, with the reference's activation numerics for
     /// `UpstreamQat`.
     pub fn plan(&self, mode: NumericsMode) -> ModelPlan {
-        let config = self.adapter_config();
+        self.plan_as(&self.config, mode)
+    }
+
+    /// The plan of the same tensors under an edited config.
+    pub fn plan_as(&self, config: &Value, mode: NumericsMode) -> ModelPlan {
+        let config: AdapterConfig = ok(serde_json::from_value(released_config(config)));
         let plan = ok(DeepSeekV41Adapter.build_plan(&config, &self.index()));
         match mode {
             NumericsMode::F32 => plan,

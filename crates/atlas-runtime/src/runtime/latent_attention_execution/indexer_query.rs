@@ -12,30 +12,25 @@ use super::compressor_work::{float_view, row_view};
 use super::indexer_work::{executed, synchronized};
 use super::projection::projection_calls;
 use super::*;
-use atlas_core::{IndexerGeometry, TensorRole};
+use atlas_core::TensorRole;
 
-type ProjectionMaker<'a> =
+pub(super) type ProjectionMaker<'a> =
     &'a dyn Fn(TensorRole, TensorRole, u64, u64, u64) -> Result<Projection, RuntimeError>;
-type FloatMaker<'a> = &'a dyn Fn(TensorRole, u64) -> Result<Located, RuntimeError>;
-type RotaryMaker<'a> = &'a dyn Fn(u64, u64, bool, u64) -> Result<TailRotaryGeometry, RuntimeError>;
-type GeometryError<'a> = &'a dyn Fn(BackendError) -> RuntimeError;
+pub(super) type FloatMaker<'a> = &'a dyn Fn(TensorRole, u64) -> Result<Located, RuntimeError>;
+pub(super) type RotaryMaker<'a> =
+    &'a dyn Fn(u64, u64, bool, u64) -> Result<TailRotaryGeometry, RuntimeError>;
 
 pub(super) fn indexer_query_of(
-    (operation, plan, index, numerics): (
+    (operation, plan, (heads, head_dim, top_k), numerics): (
         usize,
         LatentSinkAttentionPlan,
-        IndexerGeometry,
+        (u64, u64, u32),
         IndexerNumerics,
     ),
-    (projection, matrix, rotary_wide, geometry_error): (
-        ProjectionMaker<'_>,
-        FloatMaker<'_>,
-        RotaryMaker<'_>,
-        GeometryError<'_>,
-    ),
+    finish: QueryFinish,
+    (projection, matrix, rotary_wide): (ProjectionMaker<'_>, FloatMaker<'_>, RotaryMaker<'_>),
     position: u64,
 ) -> Result<IndexerQuery, RuntimeError> {
-    let (heads, head_dim) = (index.heads(), index.head_dim());
     let width = match heads.checked_mul(head_dim) {
         Some(v) => v,
         None => return Err(contract(operation)),
@@ -62,19 +57,15 @@ pub(super) fn indexer_query_of(
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let hadamard = match HadamardFp4Geometry::new(heads, head_dim, numerics) {
-        Ok(v) => v,
-        Err(e) => return Err(geometry_error(e)),
-    };
     Ok(IndexerQuery {
         up,
         head_weight,
         rotary,
-        hadamard,
+        finish,
         numerics,
         heads,
         head_dim,
-        top_k: u64::from(index.top_k()),
+        top_k: u64::from(top_k),
     })
 }
 
@@ -171,11 +162,10 @@ where
         slots: &mut [Option<ActivationId>; SLOTS],
         measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<(), RuntimeError> {
-        let indexer = match &c.indexer {
+        let q = match c.index_query() {
             Some(v) => v,
             None => return Err(contract(operation)),
         };
-        let q = &indexer.query;
         let width = match q.heads.checked_mul(q.head_dim) {
             Some(v) => v,
             None => return Err(contract(operation)),
@@ -282,14 +272,20 @@ where
                         Err(e) => return Err(e),
                     }
                 }
-                let rows = match DeviceAllocationViewMut::new(&mut *output, 0, q.hadamard.bytes()) {
+                let rows = match DeviceAllocationViewMut::new(&mut *output, 0, width * 4) {
                     Ok(v) => v,
                     Err(e) => {
                         return Err(backend(operation, NumericalExecutionOperation::Execute, e));
                     }
                 };
                 let started = Instant::now();
-                let ran = this.device_memory.execute_hadamard_fp4(rows, q.hadamard);
+                let ran = match q.finish {
+                    QueryFinish::Hadamard(g) => this.device_memory.execute_hadamard_fp4(rows, g),
+                    QueryFinish::Quantized(g) => {
+                        this.device_memory.execute_kv_fake_quantization(rows, g)
+                    }
+                    QueryFinish::Plain => return Ok(()),
+                };
                 match executed(measurements, started, ran, operation) {
                     Ok(()) => {}
                     Err(e) => return Err(e),
@@ -313,11 +309,10 @@ where
         slots: &mut [Option<ActivationId>; SLOTS],
         measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<(), RuntimeError> {
-        let indexer = match &c.indexer {
+        let q = match c.index_query() {
             Some(v) => v,
             None => return Err(contract(operation)),
         };
-        let q = &indexer.query;
         let heads = q.heads;
         let hidden = c.plan.hidden_size();
         let rounds = c.qat.is_some_and(|qat| qat.bf16);

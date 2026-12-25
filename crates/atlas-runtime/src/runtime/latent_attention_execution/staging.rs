@@ -97,7 +97,7 @@ where
         operation: usize,
         execution: ExecutionContext,
         c: &CheckedLatentAttention,
-        keys: LatentKeys,
+        keys: LatentKeys<'_>,
         slots: &mut [Option<ActivationId>; SLOTS],
         measurements: &mut crate::observability::ExecutionMeasurements,
     ) -> Result<Pending<B::Allocation>, RuntimeError> {
@@ -149,9 +149,12 @@ where
         let q0 = step!(LatentWork::QueryUp(q0_input), 2);
         // An indexed layer's indexer query reads the same (quantized) query-norm row;
         // it is only needed while a compressed row is visible.
-        if let (LatentKeys::Compressor(run), true) = (keys, c.indexer.is_some())
-            && run.visible_rows() > 0
-        {
+        let visible = match &keys {
+            LatentKeys::Compressor(run) => run.visible_rows(),
+            LatentKeys::Shared(run, _) => run.visible,
+            LatentKeys::Own | LatentKeys::Window(..) => 0,
+        };
+        if visible > 0 && c.index_query().is_some() {
             match self.build_indexer_query(operation, execution, c, q0_input, slots, measurements) {
                 Ok(()) => {}
                 Err(e) => return Err(e),
@@ -200,6 +203,13 @@ where
                     LatentWork::Compressed(CompressorWork::Attend(q2, gathered)),
                     8
                 )
+            }
+            LatentKeys::Shared(run, selections) => {
+                let at = (operation, execution);
+                match self.attend_shared_rows(at, c, (run, q2), selections, slots, measurements) {
+                    Ok(id) => id,
+                    Err(e) => return Err(e),
+                }
             }
             LatentKeys::Window(kv, first_row) => {
                 match self.write_key_value_row(
