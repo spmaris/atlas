@@ -144,6 +144,7 @@ Nothing is rounded again when a GGUF file is read:
 | --- | --- | --- |
 | MXFP4 | routed experts | splits the blocks into the FP4 codes and scales of the published checkpoint |
 | Q8_0 | matrices, embedding, head | keeps codes and scales, grouped per row; the kernels multiply `code * scale` |
+| Q8_0 | hyper-connection matrices, compressor position tables | decodes to F32, exactly, when read; they are small and the kernels take only F32 |
 | BF16, F32 | matrices, norms, router | as stored |
 | I32 | hash routing table | widens to I64 |
 

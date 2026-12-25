@@ -6,7 +6,7 @@ use atlas_checkpoint::{
 };
 use atlas_core::StoredDType;
 use atlas_testkit::{
-    gguf_writer::{BF16, GgufWriter, I32, MXFP4, Q8_0, mxfp4_blocks},
+    gguf_writer::{BF16, GgufWriter, I32, MXFP4, Q8_0, dequantize_q8_0, mxfp4_blocks},
     ok,
 };
 
@@ -61,6 +61,8 @@ fn all_views() -> Vec<GgufView> {
     let mut views = vec![
         view("atlas.plain", "plain", GgufLayout::Whole),
         view("atlas.q8", "q8", GgufLayout::Whole),
+        view("atlas.q8.values", "q8", GgufLayout::WholeInF32),
+        view("atlas.plain.f32", "plain", GgufLayout::WholeInF32),
         view("atlas.ids", "ids", GgufLayout::WidenedToI64),
     ];
     for index in 0..EXPERTS as u64 {
@@ -116,6 +118,26 @@ fn views_have_atlas_names_types_and_bytes() {
             &pattern(SCALES, 90 + e),
         );
     }
+    let values: Vec<u8> = dequantize_q8_0(&(0..204).collect::<Vec<u8>>())
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    check("atlas.q8.values", StoredDType::F32, &[3, 64], &values);
+    // Whole blocks of 32 values can be read on their own.
+    assert_eq!(
+        ok(index.read_tensor_range_exact("atlas.q8.values", 768, 128, 256)),
+        values[128..384]
+    );
+    match index.read_tensor_range_exact("atlas.q8.values", 768, 64, 128) {
+        Err(CheckpointError::PayloadRangeSplitsBlock { .. }) => {}
+        other => panic!("{:?}", other.err()),
+    }
+    check(
+        "atlas.plain.f32",
+        StoredDType::Bf16,
+        &[4, 5],
+        &pattern(40, 7),
+    );
     let first_row: Vec<u8> = (2..34).chain(36..68).chain([0, 1, 34, 35]).collect();
     let q8 = ok(index.read_tensor_payload_exact("atlas.q8", 204));
     assert_eq!(

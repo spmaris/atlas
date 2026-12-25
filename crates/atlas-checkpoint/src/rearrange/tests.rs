@@ -1,4 +1,4 @@
-use atlas_testkit::gguf_writer::mxfp4_blocks;
+use atlas_testkit::gguf_writer::{dequantize_q8_0, mxfp4_blocks};
 
 use super::*;
 
@@ -107,5 +107,24 @@ fn rearranging_an_expert_timing() {
             seconds * 1e3,
             blocks.len() as f64 / seconds / 1e9
         );
+    }
+}
+
+/// Every finite scale pattern with codes that cover the whole range.
+#[test]
+fn q8_values_are_those_of_ggmls_formula() {
+    for scale in (0..=u16::MAX).filter(|bits| bits >> 10 & 31 != 31) {
+        let mut block = [0_u8; Q8_BLOCK];
+        block[..2].copy_from_slice(&scale.to_le_bytes());
+        for (index, code) in block[2..].iter_mut().enumerate() {
+            *code = (index * 8) as u8 + (scale % 8) as u8;
+        }
+        let mut values = [0_u8; Q8_COLUMNS * 4];
+        decode_q8_blocks(&block, &mut values);
+        let expected: Vec<u8> = dequantize_q8_0(&block)
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        assert_eq!(values[..], expected[..], "scale {scale:#06x}");
     }
 }

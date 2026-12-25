@@ -1,7 +1,7 @@
-//! Lossless changes of byte order between ggml's blocks and the layouts the
-//! Atlas kernels read. Bits move; no value is computed.
+//! Lossless changes between ggml's blocks and the layouts the Atlas kernels
+//! read. No value is rounded.
 
-use atlas_core::{Q8_BLOCK_BYTES, Q8_BLOCK_COLUMNS};
+use atlas_core::{Q8_BLOCK_BYTES, Q8_BLOCK_COLUMNS, f16_to_f32};
 
 /// A ggml MXFP4 block: one scale byte, then 32 four-bit codes, code `j` in the
 /// low and code `j + 16` in the high nibble of byte `j`.
@@ -67,6 +67,20 @@ pub(crate) fn split_q8_rows(blocks: &[u8], row_blocks: usize, target: &mut [u8])
         for (([low, high, values @ ..], codes), scale) in row.iter().zip(codes).zip(scales) {
             *codes = *values;
             *scale = [*low, *high];
+        }
+    }
+}
+
+/// Writes the F32 values of whole Q8_0 blocks: code times scale, which F32 holds
+/// exactly.
+pub(crate) fn decode_q8_blocks(blocks: &[u8], values: &mut [u8]) {
+    let (blocks, _) = blocks.as_chunks::<Q8_BLOCK>();
+    let (targets, _) = values.as_chunks_mut::<{ Q8_COLUMNS * 4 }>();
+    for ([low, high, codes @ ..], target) in blocks.iter().zip(targets) {
+        let scale = f16_to_f32(u16::from_le_bytes([*low, *high]));
+        let (target, _) = target.as_chunks_mut::<4>();
+        for (code, value) in codes.iter().zip(target) {
+            *value = (f32::from(i8::from_le_bytes([*code])) * scale).to_le_bytes();
         }
     }
 }

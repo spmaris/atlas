@@ -16,6 +16,7 @@ use crate::{
 pub enum DenseStorage {
     /// The same values: E4M3 times a power of two fits BF16.
     Bf16,
+    /// Also for the matrices published as F32, as the files of ggml-org have it.
     Q8_0,
     /// F32 with the values that `Q8_0` rounds to.
     F32OfQ8_0,
@@ -201,6 +202,11 @@ impl AdapterTiny {
                     (gguf_writer::F32, floats(&bf16_values(&bytes)))
                 }
                 atlas_core::StoredDType::Bf16 => (gguf_writer::BF16, bytes),
+                atlas_core::StoredDType::F32 if shape.len() == 2 && dense != DenseStorage::Bf16 => {
+                    let (values, _) = bytes.as_chunks::<4>();
+                    let values: Vec<f32> = values.iter().map(|b| f32::from_le_bytes(*b)).collect();
+                    matrix(&values, dense)
+                }
                 atlas_core::StoredDType::F32 => (gguf_writer::F32, bytes),
                 atlas_core::StoredDType::I64 => {
                     let narrow = bytes

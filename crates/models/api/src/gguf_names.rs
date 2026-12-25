@@ -13,6 +13,9 @@ pub type GgufName = (&'static str, &'static str);
 pub struct GgufNames {
     pub global: &'static [GgufName],
     pub layer: &'static [GgufName],
+    /// Those of the names above whose tensors the kernels take only in F32. Some
+    /// files store them as Q8_0.
+    pub in_f32: &'static [&'static str],
     /// Tensors of a layer that the file stores as I32 and Atlas reads as I64.
     pub widened: &'static [GgufName],
     /// Stacks of one projection of every routed expert of a layer, in MXFP4,
@@ -34,10 +37,16 @@ impl GgufNames {
     /// executed and each stack holds `experts` experts.
     pub fn map(&self, gguf: &Gguf, layers: u32, experts: u32) -> Result<GgufTensorMap, ModelError> {
         let mut map = GgufTensorMap::default();
+        let layout = |name: &str| {
+            if self.in_f32.contains(&name) {
+                GgufLayout::WholeInF32
+            } else {
+                GgufLayout::Whole
+            }
+        };
         for (name, tensor) in gguf.tensors() {
             if let Some(target) = lookup(self.global, name) {
-                map.views
-                    .push(view(target.to_owned(), name, GgufLayout::Whole));
+                map.views.push(view(target.to_owned(), name, layout(name)));
                 continue;
             }
             let (layer, part) = match layer_part(name) {
@@ -48,11 +57,8 @@ impl GgufNames {
                 }
             };
             if let Some(target) = lookup(self.layer, part) {
-                map.views.push(view(
-                    format!("layers.{layer}.{target}"),
-                    name,
-                    GgufLayout::Whole,
-                ));
+                map.views
+                    .push(view(format!("layers.{layer}.{target}"), name, layout(part)));
             } else if let Some(target) = lookup(self.widened, part) {
                 map.views.push(view(
                     format!("layers.{layer}.{target}"),

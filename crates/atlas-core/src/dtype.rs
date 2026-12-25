@@ -78,3 +78,20 @@ impl StoredDType {
         }
     }
 }
+
+/// The F32 value of an F16 bit pattern. Every F16 value is an F32 value.
+#[must_use]
+pub fn f16_to_f32(bits: u16) -> f32 {
+    let sign = u32::from(bits >> 15) << 31;
+    let exponent = u32::from(bits >> 10) & 0x1f;
+    let mantissa = u32::from(bits) & 0x3ff;
+    match exponent {
+        // Zero and subnormals: `mantissa * 2^-24`, exact in F32.
+        0 => {
+            let magnitude = f32::from(bits & 0x3ff) * f32::from_bits((127 - 24) << 23);
+            f32::from_bits(sign | magnitude.to_bits())
+        }
+        0x1f => f32::from_bits(sign | 0x7f80_0000 | (mantissa << 13)),
+        _ => f32::from_bits(sign | ((exponent + 112) << 23) | (mantissa << 13)),
+    }
+}

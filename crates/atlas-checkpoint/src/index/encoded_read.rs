@@ -13,10 +13,11 @@ use crate::{
     payload_buffer::{obtain_payload_buffer, payload_length_to_usize},
     payload_read::{PayloadSpan, ShardFiles, read_payload_into},
     rearrange::{
-        MXFP4_BLOCK_BYTES, MXFP4_CODE_BYTES, extract_mxfp4_codes, extract_mxfp4_scales,
-        split_q8_rows, widen_i32,
+        MXFP4_BLOCK_BYTES, MXFP4_CODE_BYTES, decode_q8_blocks, extract_mxfp4_codes,
+        extract_mxfp4_scales, split_q8_rows, widen_i32,
     },
 };
+use atlas_core::{Q8_BLOCK_BYTES, Q8_BLOCK_COLUMNS};
 
 pub type TimedPayload = (OwnedTensorPayload, PayloadReadTiming);
 
@@ -32,12 +33,15 @@ pub struct SharedPairRequest<'a> {
 
 const BLOCK: u64 = MXFP4_BLOCK_BYTES as u64;
 const CODES: u64 = MXFP4_CODE_BYTES as u64;
+/// Bytes of the F32 values of one Q8_0 block.
+const Q8_VALUES: u64 = Q8_BLOCK_COLUMNS * 4;
 
 impl IndexedTensor {
     /// Bytes a read of the whole tensor returns, from its stored length.
     const fn decoded_length(&self, stored: u64) -> Option<u64> {
         match self.encoding {
             SourceEncoding::Plain | SourceEncoding::Q8Blocks { .. } => Some(stored),
+            SourceEncoding::Q8Values => (stored / Q8_BLOCK_BYTES).checked_mul(Q8_VALUES),
             SourceEncoding::I32 => stored.checked_mul(2),
             SourceEncoding::Mxfp4Codes => Some(stored / BLOCK * CODES),
             SourceEncoding::Mxfp4Scales => Some(stored / BLOCK),
@@ -49,9 +53,10 @@ impl IndexedTensor {
         match self.encoding {
             SourceEncoding::Plain => (1, 1),
             SourceEncoding::Q8Blocks { row_blocks } => {
-                let row = row_blocks * atlas_core::Q8_BLOCK_BYTES;
+                let row = row_blocks * Q8_BLOCK_BYTES;
                 (row, row)
             }
+            SourceEncoding::Q8Values => (Q8_VALUES, Q8_BLOCK_BYTES),
             SourceEncoding::I32 => (8, 4),
             SourceEncoding::Mxfp4Codes => (CODES, BLOCK),
             SourceEncoding::Mxfp4Scales => (1, BLOCK),
@@ -307,6 +312,7 @@ fn decode(
                 Err(error) => return Err(error),
             }
         }
+        SourceEncoding::Q8Values => decode_q8_blocks(source, target),
         SourceEncoding::I32 => widen_i32(source, target),
         SourceEncoding::Mxfp4Codes => extract_mxfp4_codes(source, target),
         SourceEncoding::Mxfp4Scales => extract_mxfp4_scales(source, target),

@@ -69,6 +69,13 @@ const LAYER: &[GgufName] = &[
 const NAMES: GgufNames = GgufNames {
     global: GLOBAL,
     layer: LAYER,
+    in_f32: &[
+        "output_hc_fn.weight",
+        "hc_attn_fn.weight",
+        "hc_ffn_fn.weight",
+        "attn_compressor_ape.weight",
+        "indexer_compressor_ape.weight",
+    ],
     widened: &[("ffn_gate_tid2eid.weight", "ffn.gate.tid2eid")],
     expert_stacks: &[
         ("ffn_gate_exps.weight", "w1"),

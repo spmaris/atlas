@@ -8,6 +8,10 @@ pub enum GgufLayout {
     /// The whole tensor. Plain types are read as stored; Q8_0 becomes
     /// [`StoredDType::Q8Block32`], the same codes and scales in row order.
     Whole,
+    /// The whole tensor as [`Self::Whole`] reads it, except that Q8_0 becomes
+    /// F32 with the values it stands for: for small parameters that the kernels
+    /// take only in F32.
+    WholeInF32,
     /// An I32 tensor read as I64.
     WidenedToI64,
     /// The packed codes of matrix `index` of a stack of MXFP4 matrices, as an
@@ -20,7 +24,7 @@ pub enum GgufLayout {
 impl GgufLayout {
     const fn describe(self) -> &'static str {
         match self {
-            Self::Whole => "a whole plain or Q8_0 tensor",
+            Self::Whole | Self::WholeInF32 => "a whole plain or Q8_0 tensor",
             Self::WidenedToI64 => "an I32 tensor widened to I64",
             Self::Mxfp4Codes { .. } | Self::Mxfp4Scales { .. } => {
                 "one matrix of a stack of MXFP4 matrices"
@@ -45,6 +49,8 @@ pub(crate) enum SourceEncoding {
     Q8Blocks {
         row_blocks: u64,
     },
+    /// Q8_0 blocks decoded to F32.
+    Q8Values,
     I32,
     Mxfp4Codes,
     Mxfp4Scales,
@@ -81,7 +87,10 @@ pub(crate) fn resolve_view(
                 },
             )
         }),
-        (GgufLayout::Whole, ggml_type) => {
+        (GgufLayout::WholeInF32, GgmlType::Q8_0) => {
+            Some(whole(StoredDType::F32, SourceEncoding::Q8Values))
+        }
+        (GgufLayout::Whole | GgufLayout::WholeInF32, ggml_type) => {
             plain_dtype(ggml_type).map(|dtype| whole(dtype, SourceEncoding::Plain))
         }
         (GgufLayout::WidenedToI64, GgmlType::I32) => {
