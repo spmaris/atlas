@@ -14,7 +14,7 @@ These numbers come from `atlas-cli bench`. How to run it is in the
 | Backend | ROCm |
 | Decoding | greedy |
 | Workload | the six prompts in `benchmarks/prompts.txt`, up to 96 new tokens each |
-| Measured | Qwen4 12 December 2026, DeepSeek 16 December 2026 |
+| Measured | Qwen4 12 December 2026, before the fast mode; DeepSeek 16 December 2026; the Qwen4 comparison with llama.cpp 25 December 2026, with its own setup |
 
 The models are DeepSeek-V4-Flash, the weights as shipped (FP4 experts, FP8
 elsewhere, about 149 GiB), and Qwen4-35B-A3B in the formats named in its
@@ -119,31 +119,53 @@ step.
 
 ## Same card: llama.cpp
 
-llama.cpp commit ec358c2, built here with its ROCm and Vulkan backends, run on
-the same card with the same six prompts, greedy, context 512. The weight formats
-differ, so these are not like-for-like comparisons of the same bits.
+The weight formats differ, so these are not like-for-like comparisons of the
+same bits. Answer quality was not compared between engines.
 
-Qwen4-35B-A3B. Atlas uses the 4-bit experts plus int8 dense pack with
-`--parallel-sum` (4.5 bits per weight for the experts); llama.cpp uses the
-Q4_K_M GGUF (4.74 bits per weight). The llama.cpp column is the better backend
-for each row. Tokens per second:
+### Qwen4-35B-A3B, 25 December 2026
 
-| Streams | Atlas | llama.cpp |
-| --- | --- | --- |
-| 1 | 114.6 warm (106.8 whole run) | 130.8 (Vulkan) |
-| 2 | 135.4 | 205.4 (Vulkan) |
-| 4 | 218.1 | 306.3 (Vulkan) |
-| 8 | 328.6 | 375.4 (Vulkan) |
-| 16 | 425.5 | 433.0 (ROCm) |
+Atlas `6968aef` in its default fast mode with the 4-bit experts plus int8 dense
+pack and `--parallel-sum`; llama.cpp 1.2.0-dev built here, with the Q4_K_M GGUF;
+Strata, another engine, with the UD-Q4_K_M GGUF. Each engine ran as a server and
+got the same text. Greedy, GPU power limit 350 W, medians of three alternating
+rounds, timed at the HTTP client. Atlas and llama.cpp ran without a draft model;
+Strata's single-request figures are the better of no drafting and its default
+suffix drafting. For llama.cpp each figure is the best of the settings that were
+run: Vulkan, except at 16 and 32 requests, where its ROCm build was faster.
 
-llama.cpp is faster at every stream count: by 14% at one stream, by the most at
-two streams (52%), and by 2% at sixteen. Atlas with drafting reaches 127.0 at
-one stream on the drafting bench clock; llama.cpp drafting was not measured for
-this model. One reason for the gap is that Atlas keeps its output bit-identical
-to its scalar reference, which rules out the fused multiply-add and the
-reordered reductions that llama.cpp uses.
+One request at a time, 128 new tokens:
 
-DeepSeek-V4-Flash. llama.cpp used its ROCm backend with the MXFP4 GGUF (155 GB,
+| | Atlas | llama.cpp | Strata |
+| --- | --- | --- | --- |
+| Time to first token, 540-token prompt | 185 ms | 202 ms | 276 ms |
+| Time to first token, 2,111-token prompt | 617 ms | 765 ms | 588 ms |
+| Time to first token, 3,412-token prompt | 962 ms | 1,052 ms | 791 ms |
+| Generation after 540 tokens, tokens per second | 141.9 | 144.5 | 95.4 |
+| Generation after 2,111 tokens | 135.5 | 142.0 | 91.2 |
+| Generation after 3,412 tokens | 135.0 | 141.7 | 91.2 |
+
+Several requests sent together, prompts of about 270 tokens, 256 new tokens
+each. Total tokens per second, prompt reading included:
+
+| Requests | 1 | 2 | 4 | 8 | 16 | 32 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Atlas | 134 | 210 | 311 | 423 | 502 | 573 |
+| llama.cpp | 133 | 206 | 302 | 376 | 404 | 573 |
+| Strata | 85 | 135 | 202 | 251 | 277 | 278 |
+
+Atlas is ahead of llama.cpp by 13% at 8 requests and 24% at 16, and within 3% at
+the other counts. llama.cpp generates 2 to 5% faster for a single request. Strata
+reaches the first token sooner than both on the two longer prompts. It serves at
+most 16 requests at once, so at 32 the rest wait.
+
+With `--precise`, which keeps the logits bit-equal to the scalar reference,
+Atlas needs 396, 1,509 and 2,442 ms to the first token and generates 137.7, 120.0
+and 119.5 tokens per second in the first table.
+
+### DeepSeek-V4-Flash, 16 December 2026
+
+llama.cpp commit ec358c2 ran the same six prompts as Atlas, greedy, context 512,
+on its ROCm backend with the MXFP4 GGUF (155 GB,
 experts streamed from NVMe), at the best setting found here. Atlas used the
 weights as shipped.
 

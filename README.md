@@ -47,8 +47,10 @@ single-stream only.
 ### Qwen4-35B-A3B
 
 `atlas-cli` selects the model family from `config.json`. Qwen4 runs on both
-backends with logits bit-equal to the oracle. Same card, `--context 512`, one
-stream, warm tokens per second (median step latency):
+backends. With `--precise` its logits are bit-equal to the oracle; the default
+fast mode rounds differently in some kernels. Same card, `--context 512`, one
+stream, warm tokens per second (median step latency), measured on 12 December
+2026, before the fast mode:
 
 | Weights | default summation | `--parallel-sum` |
 | --- | --- | --- |
@@ -62,8 +64,9 @@ accuracy figures and the details of the BF16 row.
 
 * `--streams N` (on `bench` and `serve`) decodes N generations together, one
   token of each per step. Each stream's tokens equal what it produces alone.
-  With the int8-dense pack and `--parallel-sum`, 16 streams give 425.5 tokens
-  per second in total against 106.8 for one.
+  With the int8-dense pack and `--parallel-sum`, `serve` gives 502 tokens per
+  second in total for 16 requests against 134 for one, prompt reading included
+  (25 December 2026).
 * `--mtp-draft` (on `chat` and `bench`) drafts the tokens after next with the
   checkpoint's multi-token-prediction head and keeps a draft only when the
   model's own pick equals it, so the output is identical to plain greedy
@@ -76,9 +79,13 @@ accuracy figures and the details of the BF16 row.
   127.0 tokens per second (+20%), with 86% of drafts accepted. It needs a
   checkpoint or pack that contains the `mtp.*` tensors.
 
-On the same card, llama.cpp with a Q4_K_M GGUF is faster than Atlas at every
-stream count on this model, and slower on DeepSeek-V4-Flash. The weight formats
-differ; see the "Same card: llama.cpp" section of `docs/benchmarks.md`.
+On the same card and the same text, compared with llama.cpp and a Q4_K_M GGUF
+(25 December 2026): Atlas gives 24% more tokens per second at 16 simultaneous
+requests, 13% more at 8, and about the same at 1 to 4 and at 32. Its first token
+comes sooner for prompts of 540 to 3,412 tokens. llama.cpp generates 2 to 5%
+faster for a single user. On DeepSeek-V4-Flash Atlas was faster when last
+measured. The weight formats differ and answer quality was not compared; see the
+"Same card: llama.cpp" section of `docs/benchmarks.md`.
 
 `--context <rows>` (default 4,096) sizes the Qwen4 context; past 2,048 rows the
 attention indexer limits each query to the best-scoring key groups, and about
