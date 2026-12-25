@@ -9,6 +9,7 @@
 
 mod chat;
 mod chat_ml;
+mod chat_v41;
 mod compressed;
 mod control;
 mod golden;

@@ -8,13 +8,16 @@ mod bpe;
 mod byte_level;
 mod chat;
 mod chat_ml;
+mod chat_v41;
 mod compressed_vocabulary;
 mod config;
 mod decode;
 mod error;
+mod ordered_json;
 mod pre_tokenizer;
 mod prompt;
 mod tokenizer;
+mod tools;
 
 pub use chat::{
     ChatFeature, ChatFormat, ChatMessage, ChatRenderOptions, ChatRole, ChatTemplateError,
@@ -26,3 +29,4 @@ pub use decode::DecodeStream;
 pub use error::TokenizerError;
 pub use prompt::PromptSegment;
 pub use tokenizer::Tokenizer;
+pub use tools::{ToolCall, ToolDefinition, ToolDefinitionError};

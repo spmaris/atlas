@@ -1,31 +1,35 @@
 //! Chat prompt rendering. [`ChatFormat::DeepSeekV4`] is a port of
 //! `encode_messages` from the upstream `encoding_dsv4.py`; [`ChatFormat::ChatMl`]
 //! lives in `chat_ml`. Both are restricted to system, user and assistant
-//! messages. Anything else upstream handles is refused with a typed error.
+//! messages. [`ChatFormat::DeepSeekV41`] in `chat_v41` also takes tools.
+//! Anything else upstream handles is refused with a typed error.
 
 use thiserror::Error;
 
 use crate::{
     chat_ml::{self, END_OF_TEXT_TOKEN, IM_END_TOKEN},
+    chat_v41,
     prompt::{PromptBuilder, PromptSegment},
+    tools::{ToolCall, ToolDefinition},
 };
 
 /// Text of the end-of-sentence token. It closes every assistant turn and is the
 /// stop text for generation.
 pub const END_OF_SENTENCE_TOKEN: &str = "<｜end▁of▁sentence｜>";
 
-const BEGIN_OF_SENTENCE_TOKEN: &str = "<｜begin▁of▁sentence｜>";
-const USER_TOKEN: &str = "<｜User｜>";
-const ASSISTANT_TOKEN: &str = "<｜Assistant｜>";
-const THINK_START_TOKEN: &str = "<think>";
-const THINK_END_TOKEN: &str = "</think>";
-const MERGED_USER_SEPARATOR: &str = "\n\n";
+pub(crate) const BEGIN_OF_SENTENCE_TOKEN: &str = "<｜begin▁of▁sentence｜>";
+pub(crate) const USER_TOKEN: &str = "<｜User｜>";
+pub(crate) const ASSISTANT_TOKEN: &str = "<｜Assistant｜>";
+pub(crate) const THINK_START_TOKEN: &str = "<think>";
+pub(crate) const THINK_END_TOKEN: &str = "</think>";
+pub(crate) const MERGED_USER_SEPARATOR: &str = "\n\n";
 
 /// Prompt layout of the model family being driven.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ChatFormat {
     #[default]
     DeepSeekV4,
+    DeepSeekV41,
     /// Qwen4: `<|im_start|>role\n...<|im_end|>\n` turns.
     ChatMl,
 }
@@ -34,7 +38,7 @@ impl ChatFormat {
     /// Texts that end generation; the first is the one that closes a turn.
     pub fn stop_tokens(self) -> &'static [&'static str] {
         match self {
-            ChatFormat::DeepSeekV4 => &[END_OF_SENTENCE_TOKEN],
+            ChatFormat::DeepSeekV4 | ChatFormat::DeepSeekV41 => &[END_OF_SENTENCE_TOKEN],
             ChatFormat::ChatMl => &[IM_END_TOKEN, END_OF_TEXT_TOKEN],
         }
     }
@@ -92,8 +96,11 @@ impl ChatFeature {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReasoningEffort {
+    Low,
     High,
     Max,
+    /// A budget from 1 to 100.
+    Budget(u8),
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -102,6 +109,12 @@ pub enum ChatTemplateError {
     UnsupportedRole { role: ChatRole },
     #[error("unsupported chat feature: {}", feature.name())]
     UnsupportedFeature { feature: ChatFeature },
+    #[error("reasoning budget {budget} is outside 1 to 100")]
+    ReasoningBudget { budget: u8 },
+    #[error("message text contains the image placeholder token")]
+    ImagePlaceholder,
+    #[error("tool name {name:?} has more than one namespace, or one that contradicts it")]
+    ToolNamespace { name: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +123,9 @@ pub struct ChatMessage {
     pub(crate) content: String,
     pub(crate) reasoning: Option<String>,
     pub(crate) requested_features: Vec<ChatFeature>,
+    pub(crate) tools: Vec<ToolDefinition>,
+    pub(crate) tool_calls: Vec<ToolCall>,
+    pub(crate) tool_call_id: Option<String>,
 }
 
 impl ChatMessage {
@@ -121,6 +137,9 @@ impl ChatMessage {
             content: content.into(),
             reasoning: None,
             requested_features: Vec::new(),
+            tools: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
         }
     }
 
@@ -138,6 +157,35 @@ impl ChatMessage {
         let mut message = ChatMessage::new(ChatRole::Assistant, content);
         message.reasoning = reasoning;
         message
+    }
+
+    /// The result of the tool call `call_id` of an earlier assistant turn.
+    pub fn tool_result(content: impl Into<String>, call_id: Option<String>) -> ChatMessage {
+        let mut message = ChatMessage::new(ChatRole::Tool, content);
+        message.tool_call_id = call_id;
+        message
+    }
+
+    /// Declares the tools the model may call, on a system message.
+    pub fn with_tools(mut self, tools: Vec<ToolDefinition>) -> ChatMessage {
+        self.tools = tools;
+        self
+    }
+
+    /// The calls an assistant turn ends with.
+    pub fn with_tool_calls(mut self, calls: Vec<ToolCall>) -> ChatMessage {
+        self.tool_calls = calls;
+        self
+    }
+
+    /// The first thing a format without tools cannot render.
+    pub(crate) fn feature_beyond_text(&self) -> Option<ChatFeature> {
+        match self.requested_features.first() {
+            Some(feature) => Some(*feature),
+            None if !self.tools.is_empty() => Some(ChatFeature::Tools),
+            None if !self.tool_calls.is_empty() => Some(ChatFeature::ToolCalls),
+            None => None,
+        }
     }
 
     pub fn requesting(mut self, feature: ChatFeature) -> ChatMessage {
@@ -160,7 +208,8 @@ pub struct ChatRenderOptions {
     pub add_bos: bool,
     /// Preceding context messages. Any entry is refused.
     pub context: Vec<ChatMessage>,
-    /// Reasoning effort. Any value is refused.
+    /// Reasoning effort, for [`ChatFormat::DeepSeekV41`] only: `None` means
+    /// high there, and the other formats refuse any value.
     pub reasoning_effort: Option<ReasoningEffort>,
 }
 
@@ -209,8 +258,8 @@ fn lower_turns<'a>(
     }
     let mut turns: Vec<Turn<'a>> = Vec::with_capacity(messages.len());
     for message in messages {
-        if let Some(feature) = message.requested_features.first() {
-            return Err(ChatTemplateError::UnsupportedFeature { feature: *feature });
+        if let Some(feature) = message.feature_beyond_text() {
+            return Err(ChatTemplateError::UnsupportedFeature { feature });
         }
         let kind = match message.role {
             ChatRole::System => TurnKind::System,
@@ -254,8 +303,10 @@ pub fn render_chat_segments(
     messages: &[ChatMessage],
     options: &ChatRenderOptions,
 ) -> Result<Vec<PromptSegment>, ChatTemplateError> {
-    if options.format == ChatFormat::ChatMl {
-        return chat_ml::render(messages, options);
+    match options.format {
+        ChatFormat::DeepSeekV4 => {}
+        ChatFormat::DeepSeekV41 => return chat_v41::render(messages, options),
+        ChatFormat::ChatMl => return chat_ml::render(messages, options),
     }
     let turns = match lower_turns(messages, options) {
         Ok(turns) => turns,

@@ -49,8 +49,8 @@ fn validate(
         });
     }
     for message in messages {
-        if let Some(feature) = message.requested_features.first() {
-            return Err(ChatTemplateError::UnsupportedFeature { feature: *feature });
+        if let Some(feature) = message.feature_beyond_text() {
+            return Err(ChatTemplateError::UnsupportedFeature { feature });
         }
         match message.role {
             ChatRole::System | ChatRole::Developer | ChatRole::User | ChatRole::Assistant => {}
