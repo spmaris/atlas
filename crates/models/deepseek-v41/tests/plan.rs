@@ -231,6 +231,25 @@ fn engram_layers_hold_the_published_bucket_ranges() {
     let [first, second] = engrams[..] else {
         panic!("expected two Engram layers, found {}", engrams.len());
     };
+    // `compute_hash_multipliers` of the official engram.py for layers 1 and 14.
+    assert_eq!(
+        first.multipliers(),
+        [
+            76_632_096_046_245,
+            4_839_876_093_313,
+            35_959_672_319_349,
+            73_987_337_458_391
+        ]
+    );
+    assert_eq!(
+        second.multipliers(),
+        [
+            67_716_810_739_261,
+            51_510_806_800_915,
+            30_921_347_202_721,
+            82_619_226_485_591
+        ]
+    );
     for engram in [first, second] {
         assert_eq!(engram.buckets().len(), 24);
         assert_eq!(engram.embed_dim(), 6144);

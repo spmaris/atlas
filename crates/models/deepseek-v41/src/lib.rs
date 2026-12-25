@@ -10,6 +10,7 @@ mod engram;
 mod exclusions;
 mod gguf;
 mod layers;
+mod numpy_generator;
 
 pub use config::DeepSeekV41Config;
 pub use exclusions::is_excluded_tensor;

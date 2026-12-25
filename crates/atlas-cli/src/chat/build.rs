@@ -15,6 +15,7 @@ use atlas_runtime::{
     KvCacheStoreCapacity, RequiredPreloadSummary, Runtime, RuntimeDeviceCapacity, RuntimeError,
     StageSynchronization, TokenSelection, WeightEvictionPolicy,
 };
+use atlas_tokenizer::Tokenizer;
 
 use super::{
     args::{
@@ -25,6 +26,7 @@ use super::{
     session::{GenerateFn, Settings, StepRecord, TurnStats},
     stream::TokenSink,
     stream_set::{RuntimeStreams, StreamSet},
+    token_classes,
 };
 use crate::{error::CliError, model_family::ModelFamily};
 
@@ -78,6 +80,7 @@ fn stats(outcome: &GenerationOutcome, generated_window: Option<(Instant, Instant
 pub struct Target<'a> {
     pub family: ModelFamily,
     pub checkpoint: &'a Path,
+    pub tokenizer: &'a Tokenizer,
     pub backend: ChatBackend,
     pub select: u32,
     pub numerics: ChatNumerics,
@@ -179,11 +182,11 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
     host_capacity: HostStoreCapacity,
     device_capacity: RuntimeDeviceCapacity,
     memory: B,
-    (arithmetic, asked): (LinearArithmetic, Summation),
-    (reuse, rows, draft): (Option<u64>, u64, Option<Drafting>),
+    target: &Target<'_>,
     mut device: DeviceReport,
     mode: Mode<'_, '_>,
 ) -> Result<(), CliError> {
+    let (arithmetic, rows, draft) = (target.arithmetic, target.context_rows, target.draft);
     let runtime = match Runtime::new(plan, checkpoint, host_capacity, device_capacity, memory) {
         Ok(value) => value
             .with_weight_eviction(WeightEvictionPolicy::DecayedFrequency)
@@ -191,11 +194,17 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
             .with_stage_synchronization(CHAT_SYNCHRONIZATION),
         Err(source) => return Err(CliError::Runtime(source)),
     };
-    let runtime = match reuse {
-        Some(rows) => runtime.with_sequence_reuse(rows),
-        None => runtime,
+    let runtime = match token_classes::with_token_classes(runtime, target.tokenizer) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
     };
-    let summation = resolved_summation(arithmetic, asked, runtime.plan().holds_packed_experts());
+    let runtime = if target.reuse {
+        runtime.with_sequence_reuse(rows)
+    } else {
+        runtime
+    };
+    let packed = runtime.plan().holds_packed_experts();
+    let summation = resolved_summation(arithmetic, target.summation, packed);
     let mut runtime = match runtime.with_summation(summation) {
         Ok(value) => value.with_linear_arithmetic(arithmetic),
         Err(source) => return Err(CliError::Runtime(source)),
@@ -303,6 +312,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
     let target = Target {
         family,
         checkpoint: &args.checkpoint,
+        tokenizer: &tokenizer,
         backend: args.backend,
         select: args.select,
         numerics: args.numerics,
@@ -387,12 +397,7 @@ fn run_mode(target: &Target<'_>, mode: Mode<'_, '_>) -> Result<(), CliError> {
                 HostStoreCapacity::new(budget.host_bytes),
                 capacity,
                 memory,
-                (target.arithmetic, target.summation),
-                (
-                    target.reuse.then_some(target.context_rows),
-                    target.context_rows,
-                    target.draft,
-                ),
+                target,
                 DeviceReport::of("cpu", &device),
                 mode,
             )
@@ -467,12 +472,7 @@ fn run_rocm(
         HostStoreCapacity::new(budget.host_bytes),
         capacity,
         memory,
-        (target.arithmetic, target.summation),
-        (
-            target.reuse.then_some(target.context_rows),
-            target.context_rows,
-            target.draft,
-        ),
+        target,
         report,
         mode,
     )

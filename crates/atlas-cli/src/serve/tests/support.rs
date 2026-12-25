@@ -195,6 +195,7 @@ pub fn tiny_streams_service(root: &Path, context_rows: u64, streams: u64, queue:
         let target = crate::chat::build::Target {
             family: ModelFamily::Qwen4,
             checkpoint: &checkpoint,
+            tokenizer: &tokenizer(),
             backend: crate::chat::args::ChatBackend::Cpu,
             select: 0,
             numerics: crate::chat::args::ChatNumerics::F32,

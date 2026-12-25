@@ -34,6 +34,9 @@ int32_t atlas_hip_hyper_connection_coefficients_v1(const void* streams,uint64_t 
 int32_t atlas_hip_hyper_connection_mix_v1(const void* streams,uint64_t streams_offset,const void* coefficients,uint64_t coefficient_offset,uint64_t stream_count,uint64_t hidden,void* mixed,uint64_t mixed_offset);
 int32_t atlas_hip_hyper_connection_post_v1(const void* sublayer,uint64_t sublayer_offset,const void* residual,uint64_t residual_offset,const void* coefficients,uint64_t coefficient_offset,uint64_t stream_count,uint64_t hidden,void* output,uint64_t output_offset);
 int32_t atlas_hip_hyper_connection_head_v1(const void* streams,uint64_t streams_offset,const void* hc_fn,uint64_t fn_offset,const void* base,uint64_t base_offset,const void* scale,uint64_t scale_offset,uint64_t stream_count,uint64_t hidden,float norm_eps,float hc_eps,void* output,uint64_t output_offset);
+/* Gated Engram add: `projected` is `[streams + 1, hidden]` F32, one key row per stream and then the value row;
+ * the two `[streams, hidden]` weights are BF16 if `bf16_weights`, else F32. */
+int32_t atlas_hip_engram_gate_v1(const void* streams,uint64_t streams_offset,const void* projected,uint64_t projected_offset,const void* query,uint64_t query_offset,const void* key,uint64_t key_offset,uint32_t bf16_weights,uint64_t stream_count,uint64_t hidden,float eps,void* output,uint64_t output_offset);
 
 /* Latent-sink attention. F32 activations; every span, offset, geometry product and
  * scalar is checked by safe Rust and re-checked here. `inverse_frequencies` is a host

@@ -131,6 +131,12 @@ pub(crate) fn policy_is_executable(plan: &ModelPlan, policy: DynamicBlockFp8Ue8m
                 }
                 None => return false,
             },
+            OperationKind::NgramEmbedding { .. } => match operation.engram() {
+                Some(engram) if !whole(engram.embed_dim(), mode.activation_block) => {
+                    return false;
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -141,7 +147,6 @@ pub(crate) fn policy_is_executable(plan: &ModelPlan, policy: DynamicBlockFp8Ue8m
 fn scale_blocks_match(plan: &ModelPlan, edge: u32) -> bool {
     plan.operations()
         .iter()
-        .filter(|operation| operation.engram().is_none())
         .flat_map(Operation::required_weight_groups)
         .filter_map(|group| plan.weight_group(group))
         .flat_map(|group| group.tensors())
@@ -185,7 +190,7 @@ pub(crate) struct Timing<'a> {
 }
 
 impl Timing<'_> {
-    fn execute(&mut self, started: Instant) {
+    pub(crate) fn execute(&mut self, started: Instant) {
         crate::observability::add_time(
             self.execution,
             started.elapsed().as_nanos(),
@@ -193,7 +198,7 @@ impl Timing<'_> {
         );
     }
 
-    fn synchronize(&mut self, started: Instant) {
+    pub(crate) fn synchronize(&mut self, started: Instant) {
         crate::observability::add_time(
             self.synchronization,
             started.elapsed().as_nanos(),

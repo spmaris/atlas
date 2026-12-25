@@ -73,7 +73,7 @@ fn timed(nanoseconds: &mut u128, saturated: &mut bool, started: Instant) {
 /// Borrows one stored weight tensor as an exactly sized, aligned view. These
 /// helpers borrow single stores, not the whole runtime, so the backend can be
 /// borrowed mutably while the views are alive.
-fn stream_weight_view<'a, A: DeviceAllocation>(
+pub(super) fn stream_weight_view<'a, A: DeviceAllocation>(
     store: &'a DeviceStore<A>,
     device: DeviceId,
     operation: usize,
@@ -121,7 +121,7 @@ fn stream_weight_view<'a, A: DeviceAllocation>(
     Ok(view)
 }
 
-fn stream_rows_view<A: DeviceAllocation>(
+pub(super) fn stream_rows_view<A: DeviceAllocation>(
     store: &DeviceActivationStore<A>,
     operation: usize,
     id: ActivationId,
@@ -251,10 +251,6 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     }
 
     fn stream_operation_plan(&self, operation: usize) -> Result<StreamOperation, RuntimeError> {
-        match self.refuse_unsupported_operation(operation) {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
         match self.plan.operations().get(operation) {
             Some(op) => Ok(StreamOperation {
                 plan: op.hyper_connection(),
@@ -301,7 +297,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         }
     }
 
-    fn commit_stream_activation(
+    pub(super) fn commit_stream_activation(
         &mut self,
         operation: usize,
         execution: ExecutionContext,
@@ -325,7 +321,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         }
     }
 
-    fn stream_failure(
+    pub(super) fn stream_failure(
         operation: usize,
         phase: NumericalExecutionOperation,
         source: BackendError,

@@ -255,6 +255,7 @@ impl Scheduler {
                 OperationKind::StreamMix { .. } | OperationKind::StreamCollapse,
                 OperationInput::Activation { .. } | OperationInput::StreamsWithCarriedMix { .. },
             ) => {}
+            (OperationKind::NgramEmbedding { .. }, OperationInput::Activation { .. }) => {}
             (OperationKind::StreamCombine { .. }, OperationInput::StreamCombine { .. }) => {}
             (kind, provided) => {
                 return Err(SchedulerError::InappropriateOperationInput {

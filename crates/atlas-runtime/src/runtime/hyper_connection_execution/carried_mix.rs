@@ -187,10 +187,6 @@ where
         saturated: &mut bool,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
         let contract = || RuntimeError::StreamContract { operation };
-        match self.refuse_unsupported_operation(operation) {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
         let (execution, streams, coefficients) = match input {
             OperationInput::StreamsWithCarriedMix {
                 execution,

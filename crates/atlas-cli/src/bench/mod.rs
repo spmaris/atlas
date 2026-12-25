@@ -148,6 +148,7 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
     let target = Target {
         family,
         checkpoint: &args.checkpoint,
+        tokenizer: &tokenizer,
         backend: args.backend,
         select: args.select,
         numerics: args.numerics,

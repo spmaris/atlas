@@ -146,6 +146,9 @@ where
             })
             .collect();
         let first = positions.first().map_or(0, |&(position, _)| position);
+        if let Err(error) = self.start_engram_reads(positions) {
+            return Err((first, error));
+        }
         self.open_token_deferral();
         self.payloads.retain_prefetch(true);
         self.weights.defer_use_times(true);
@@ -188,7 +191,8 @@ where
                 for lane in &mut lanes {
                     primary = self.drain_forward_slots(&mut lane.slots, primary, &mut lane.token);
                 }
-                Some((position, primary.unwrap_or(RuntimeError::ForwardContract)))
+                let primary = primary.unwrap_or(RuntimeError::ForwardContract);
+                Some((position, self.release_engram_rows_after(primary)))
             }
             None => None,
         };

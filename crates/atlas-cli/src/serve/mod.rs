@@ -146,9 +146,10 @@ pub fn run(args: &ServeArgs) -> Result<(), CliError> {
     {
         tracing::warn!(address = %bound, "serving on a non-loopback address without authentication");
     }
+    let tokenizer = Arc::new(tokenizer);
     let model = Model {
         id: model_id(&args.checkpoint),
-        tokenizer: Arc::new(tokenizer),
+        tokenizer: Arc::clone(&tokenizer),
         render: family.render_options(),
         context_rows,
         default_max_tokens: args.default_max_tokens,
@@ -163,6 +164,7 @@ pub fn run(args: &ServeArgs) -> Result<(), CliError> {
         let target = Target {
             family,
             checkpoint: &checkpoint,
+            tokenizer: &tokenizer,
             backend,
             select,
             numerics,

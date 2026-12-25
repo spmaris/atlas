@@ -1,7 +1,7 @@
 use atlas_backend::{DeviceDiscovery, DeviceId, DeviceSelection, select_device};
 use atlas_backend_rocm::{RocmBackend, RocmDeviceMemory};
 use atlas_oracle::config::NumericsMode::{F32, UpstreamQat};
-use atlas_testkit::deepseek_v41_engine_fixture::{exact_config, wide_config};
+use atlas_testkit::deepseek_v41_engine_fixture::{exact_config, wide_config, with_engram};
 use atlas_testkit::ok;
 
 #[path = "../runtime/deepseek_v41_cases.rs"]
@@ -71,5 +71,26 @@ fn rocm_deepseek_v41_prompt_equals_single_tokens() {
     for mode in [F32, UpstreamQat] {
         cases::prompt_equals_single_tokens(&wide_config(), mode, &ROCM);
         cases::reuse_equals_fresh_runs(&wide_config(), mode, &ROCM);
+    }
+}
+
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_deepseek_v41_whole_runs_with_engram_layers() {
+    let exact = with_engram(exact_config());
+    cases::assert_exact_steps(&cases::runs(&exact, 10, UpstreamQat, &ROCM));
+    for config in [exact, with_engram(wide_config())] {
+        let steps = cases::runs(&config, 10, F32, &ROCM);
+        cases::assert_near_steps("rocm, 10 layers with engram", &steps, 1e-4);
+    }
+}
+
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_deepseek_v41_engram_prompt_equals_single_tokens() {
+    let config = with_engram(wide_config());
+    for mode in [F32, UpstreamQat] {
+        cases::prompt_equals_single_tokens(&config, mode, &ROCM);
+        cases::reuse_equals_fresh_runs(&config, mode, &ROCM);
     }
 }

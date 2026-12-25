@@ -27,6 +27,7 @@ fn execute(
         | NumericalPrimitive::DeviceCopy
         | NumericalPrimitive::OverlappedCompressorPool
         | NumericalPrimitive::HadamardFp4
+        | NumericalPrimitive::EngramGate
         | NumericalPrimitive::IndexerScore
         | NumericalPrimitive::RowGather
         | NumericalPrimitive::GatedProduct
@@ -159,6 +160,7 @@ fn aligned_nonzero_spans_preserve_guards_and_all_input_bytes() {
             | NumericalPrimitive::DeviceCopy
             | NumericalPrimitive::OverlappedCompressorPool
             | NumericalPrimitive::HadamardFp4
+            | NumericalPrimitive::EngramGate
             | NumericalPrimitive::IndexerScore
             | NumericalPrimitive::RowGather
             | NumericalPrimitive::GatedProduct

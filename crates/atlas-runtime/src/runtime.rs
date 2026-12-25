@@ -34,6 +34,7 @@ mod routing_execution;
 pub use routing_execution::RouterActionOutcome;
 mod capacity;
 mod embedding_source;
+mod engram;
 pub use self::embedding_source::EmbeddingSource;
 mod embedding_rows;
 mod eviction;
@@ -53,7 +54,6 @@ mod resident_routed;
 pub use self::required_preload::RequiredPreloadSummary;
 mod stage_synchronization;
 mod summation;
-mod unsupported_forms;
 mod weight_eviction;
 mod weight_ordering;
 mod weight_residency;
@@ -143,8 +143,6 @@ struct ExpectedWeightGroup {
 
 pub struct Runtime<B: DeviceMemoryBackend> {
     plan: Arc<ModelPlan>,
-    /// Operations of the plan no execution path computes; see `unsupported_forms`.
-    unsupported: BTreeSet<usize>,
     weights: weight_residency::WeightResidency<B::Allocation>,
     activation_store: DeviceActivationStore<B::Allocation>,
     kv_cache_store: KvCacheStore<B::Allocation>,
@@ -152,6 +150,7 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     stage_sync: stage_synchronization::StageSynchronizationState<B::Allocation>,
     payloads: payload_source::PayloadSource,
     embedding: embedding_source::EmbeddingState<B::Allocation>,
+    engram: engram::EngramState,
     retained: qwen4::RetainedSequence<B::Allocation>,
     prompt_chunk: u64,
     linear_arithmetic: atlas_core::LinearArithmetic,
@@ -227,7 +226,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let checkpoint = Arc::new(checkpoint);
         let payload_readers = payload_readers::PayloadReaders::new(Arc::clone(&checkpoint));
         Ok(Self {
-            unsupported: unsupported_forms::unsupported_operations(&plan),
+            engram: engram::EngramState::new(&plan),
             plan: Arc::new(plan),
             weights: weight_residency::WeightResidency {
                 residency,
@@ -296,10 +295,6 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         input: Option<OperationInput>,
         routing: Option<&RoutingDecision>,
     ) -> Result<Vec<SchedulerAction>, RuntimeError> {
-        match self.refuse_unsupported_operation(operation_index) {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
         // Sequence-state attention exists only at position 0,
         // except for a latent layer that is given the caches of its rows.
         // Refuse before any weight group is scheduled for staging.

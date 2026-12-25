@@ -25,6 +25,7 @@ pub struct EngramPlan {
     heads: u32,
     row_width: u64,
     buckets: Vec<u64>,
+    multipliers: Vec<i64>,
     table_rows: u64,
     token_classes: u32,
     pad_token: u32,
@@ -45,6 +46,7 @@ impl EngramPlan {
         heads: u32,
         row_width: u64,
         buckets: Vec<u64>,
+        multipliers: Vec<i64>,
         token_classes: u32,
         pad_token: u32,
         epsilon: f32,
@@ -76,6 +78,12 @@ impl EngramPlan {
             }
             _ => return Err(NgramPlanError::EngramGeometry),
         };
+        let newest_class = i64::from(token_classes) - 1;
+        let hashable =
+            |multiplier: &i64| *multiplier > 0 && newest_class.checked_mul(*multiplier).is_some();
+        if multipliers.len() as u64 != u64::from(ngram_size) || !multipliers.iter().all(hashable) {
+            return Err(NgramPlanError::EngramMultipliers);
+        }
         if !epsilon.is_finite() || epsilon <= 0. {
             return Err(NgramPlanError::Epsilon);
         }
@@ -86,6 +94,7 @@ impl EngramPlan {
             heads,
             row_width,
             buckets,
+            multipliers,
             table_rows,
             token_classes,
             pad_token,
@@ -120,6 +129,12 @@ impl EngramPlan {
     #[must_use]
     pub fn buckets(&self) -> &[u64] {
         &self.buckets
+    }
+    /// Hash multiplier of each look-back distance, the token itself first. The
+    /// product with any token class fits in an `i64`.
+    #[must_use]
+    pub fn multipliers(&self) -> &[i64] {
+        &self.multipliers
     }
     #[must_use]
     pub const fn table_rows(&self) -> u64 {

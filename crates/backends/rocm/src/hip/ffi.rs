@@ -1005,6 +1005,22 @@ unsafe extern "C" {
         coefficients: *mut c_void,
         coefficient_offset: u64,
     ) -> i32;
+    pub(crate) fn atlas_hip_engram_gate_v1(
+        streams: *const c_void,
+        streams_offset: u64,
+        projected: *const c_void,
+        projected_offset: u64,
+        query: *const c_void,
+        query_offset: u64,
+        key: *const c_void,
+        key_offset: u64,
+        bf16_weights: u32,
+        stream_count: u64,
+        hidden: u64,
+        eps: f32,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
     pub(crate) fn atlas_hip_hyper_connection_mix_v1(
         streams: *const c_void,
         streams_offset: u64,

@@ -1,6 +1,6 @@
 use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_oracle::config::NumericsMode::{F32, UpstreamQat};
-use atlas_testkit::deepseek_v41_engine_fixture::{exact_config, wide_config};
+use atlas_testkit::deepseek_v41_engine_fixture::{exact_config, wide_config, with_engram};
 
 use super::deepseek_v41_cases::{self as cases, Device};
 
@@ -72,10 +72,28 @@ fn wide_whole_runs_are_close_to_the_reference() {
 }
 
 #[test]
+fn whole_runs_with_engram_layers_equal_the_reference() {
+    let config = with_engram(exact_config());
+    for layers in [2, 5, 10] {
+        cases::assert_exact_steps(&cases::runs(&config, layers, UpstreamQat, &CPU));
+    }
+    let steps = cases::runs(&config, 10, F32, &CPU);
+    cases::assert_near_steps("cpu, 10 layers with engram", &steps, 1e-5);
+}
+
+#[test]
+fn wide_whole_runs_with_engram_layers_are_close_to_the_reference() {
+    let steps = cases::runs(&with_engram(wide_config()), 10, F32, &CPU);
+    cases::assert_near_steps("cpu, 10 layers with engram, 160 wide", &steps, 1e-4);
+}
+
+#[test]
 fn a_prompt_read_at_once_equals_single_tokens() {
     for mode in [F32, UpstreamQat] {
-        cases::prompt_equals_single_tokens(&exact_config(), mode, &CPU);
-        cases::prompt_equals_single_tokens(&wide_config(), mode, &CPU);
+        for config in [exact_config(), wide_config()] {
+            cases::prompt_equals_single_tokens(&config, mode, &CPU);
+            cases::prompt_equals_single_tokens(&with_engram(config), mode, &CPU);
+        }
     }
 }
 
@@ -83,6 +101,7 @@ fn a_prompt_read_at_once_equals_single_tokens() {
 fn reused_caches_equal_fresh_runs() {
     for mode in [F32, UpstreamQat] {
         cases::reuse_equals_fresh_runs(&exact_config(), mode, &CPU);
+        cases::reuse_equals_fresh_runs(&with_engram(exact_config()), mode, &CPU);
     }
 }
 

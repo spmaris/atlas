@@ -1,18 +1,14 @@
 use atlas_backend_cpu::ReferenceDeviceMemory;
 use atlas_checkpoint::CheckpointIndex;
 use atlas_core::{
-    DynamicBlockFp8Ue8m0Policy, ExecutionContext, ExecutionTraceId, KvQuantizationSpan, ModelPlan,
-    Operation, OutputRounding, QuantizedInputPolicy, TokenId, TokenPosition,
+    DynamicBlockFp8Ue8m0Policy, ExecutionTraceId, KvQuantizationSpan, ModelPlan, OutputRounding,
+    QuantizedInputPolicy, TokenId, TokenPosition,
 };
-use atlas_models::{ModelAdapter, deepseek_v41::DeepSeekV41Adapter};
 use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, GenerationError, GenerationRequest,
-    HostStoreCapacity, KvCacheStoreCapacity, OperationInput, Runtime, RuntimeDeviceCapacity,
-    RuntimeError, generation_state_bytes,
+    HostStoreCapacity, KvCacheStoreCapacity, Runtime, RuntimeDeviceCapacity, RuntimeError,
 };
-use atlas_testkit::{
-    deepseek_adapter_fixture as adapter_fixture, deepseek_v41_fixture::Layout, ok,
-};
+use atlas_testkit::{deepseek_adapter_fixture as adapter_fixture, ok};
 
 const SEED: u64 = 0x5eed_adab;
 const TOKEN: TokenId = TokenId::new(3);
@@ -44,59 +40,6 @@ fn open(
 
 fn request() -> GenerationRequest {
     GenerationRequest::new(ExecutionTraceId::new(1), TOKEN, TokenPosition::new(0), 2)
-}
-
-fn context() -> ExecutionContext {
-    ExecutionContext::new(ExecutionTraceId::new(1), TOKEN, TokenPosition::new(0))
-}
-
-fn assert_refused(result: Result<(), RuntimeError>, index: usize, plan: &ModelPlan) {
-    match result {
-        Err(RuntimeError::UnsupportedOperation { operation, kind }) => {
-            assert_eq!(operation, index);
-            assert_eq!(
-                Some(&kind),
-                plan.operations().get(index).map(Operation::kind)
-            );
-        }
-        other => panic!("operation {index}: expected UnsupportedOperation, got {other:?}"),
-    }
-}
-
-/// Every way into `operations` refuses them before any weight is loaded.
-fn assert_operations_refused(runtime: &mut Runtime<ReferenceDeviceMemory>, operations: &[usize]) {
-    let first = operations[0];
-    let generated = runtime.generate(request()).map(|_| ());
-    assert_refused(generated, first, runtime.plan());
-    let forward = runtime.execute_single_token_forward(context()).map(|_| ());
-    assert_refused(forward, first, runtime.plan());
-    for index in operations {
-        let input = OperationInput::Token {
-            execution: context(),
-        };
-        let actions = runtime.next_actions(*index, Some(input), None).map(|_| ());
-        assert_refused(actions, *index, runtime.plan());
-    }
-    assert_eq!(runtime.host_store().resident_bytes(), 0);
-    assert_eq!(runtime.device_store().resident_bytes(), 0);
-}
-
-fn indices(plan: &ModelPlan, changed: impl Fn(&Operation) -> bool) -> Vec<usize> {
-    (0..plan.operations().len())
-        .filter(|index| changed(&plan.operations()[*index]))
-        .collect()
-}
-
-#[test]
-fn a_plan_with_engram_layers_is_inspectable_but_never_run() {
-    let layout = Layout::reduced();
-    let checkpoint = layout.write(&[]);
-    let index = ok(checkpoint.index());
-    let plan = ok(DeepSeekV41Adapter.build_plan(&layout.parsed_config(), &index));
-    assert!(ok(generation_state_bytes(&plan, 16)) > 0);
-    let refused = indices(&plan, |operation| operation.engram().is_some());
-    assert_eq!(refused.len(), 2);
-    assert_operations_refused(&mut runtime(plan, index), &refused);
 }
 
 #[test]

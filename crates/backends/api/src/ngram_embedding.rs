@@ -4,7 +4,8 @@ use crate::numerical::{
 };
 use crate::{
     BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
-    DeviceMemoryBackend, NumericalGeometryFailure, NumericalOperand, NumericalPrimitive,
+    DeviceMemoryBackend, EngramGateGeometry, EngramGateInputs, NumericalGeometryFailure,
+    NumericalOperand, NumericalPrimitive,
 };
 use atlas_core::{ActivationPrecision, StoredDType};
 
@@ -235,6 +236,19 @@ pub trait NgramEmbeddingExecutionBackend: DeviceMemoryBackend {
         }
         Ok(())
     }
+
+    /// The gated add of an Engram layer. For each stream `h` with its key `k`:
+    /// `score = sum(h * (q * w) * k) * (rsqrt(mean(h^2) + eps) *
+    /// rsqrt(mean(k^2) + eps)) * hidden^-0.5`, where `q` and `w` are the query
+    /// and key weights, `gate = sigmoid(sign(score) * sqrt(max(|score|, 1e-6)))`
+    /// and `output = h + gate * value`, unrounded. Sums run over 128-element
+    /// blocks like those of `HyperConnectionExecutionBackend`.
+    fn execute_engram_gate(
+        &mut self,
+        inputs: EngramGateInputs<'_, Self::Allocation>,
+        geometry: EngramGateGeometry,
+        output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError>;
 }
 
 pub fn validate_ngram_embedding<A: DeviceAllocation>(

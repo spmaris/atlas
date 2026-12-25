@@ -12,6 +12,8 @@ mod device_memory;
 mod device_selection;
 mod elementwise;
 mod embedding;
+mod engram_gate;
+mod engram_hash;
 mod expert;
 mod gated_product;
 mod hadamard_fp4;

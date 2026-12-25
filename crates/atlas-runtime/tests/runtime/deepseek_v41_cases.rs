@@ -103,13 +103,14 @@ pub fn runtime<B: ModelBackend>(tiny: &EngineTiny, plan: ModelPlan, memory: B) -
         ActivationStoreCapacity::new(1 << 22),
     ))
     .with_kv_caches(KvCacheStoreCapacity::new(1 << 22)));
-    ok(Runtime::new(
+    let runtime = ok(Runtime::new(
         plan,
         tiny.index(),
         HostStoreCapacity::new(1 << 26),
         capacity,
         memory,
-    ))
+    ));
+    ok(runtime.with_token_classes(tiny.token_classes()))
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]

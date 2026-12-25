@@ -517,6 +517,7 @@ fn recording_service(root: &std::path::Path, streams: u64, calls: Calls) -> Serv
         let target = crate::chat::build::Target {
             family: crate::model_family::ModelFamily::Qwen4,
             checkpoint: &checkpoint,
+            tokenizer: &super::support::tokenizer(),
             backend: crate::chat::args::ChatBackend::Cpu,
             select: 0,
             numerics: crate::chat::args::ChatNumerics::F32,

@@ -129,6 +129,11 @@ where
         // Every live activation enters exactly one slot before retirement can
         // fail, so the outer failure drain remains the sole cleanup owner.
         let mut slots = [None; 4];
+        let at = (execution.token_position().value(), execution.token_id());
+        match self.start_engram_reads(&[at]) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
         self.open_token_deferral();
         // Bytes a failed barrier of an earlier token left retiring are
         // released before the walk starts, while nothing is in flight.
@@ -166,7 +171,7 @@ where
             Err(primary) => {
                 token.summary.failed = true;
                 let error = match self.drain_forward_slots(&mut slots, Some(primary), &mut token) {
-                    Some(combined) => combined,
+                    Some(combined) => self.release_engram_rows_after(combined),
                     None => RuntimeError::ForwardContract,
                 };
                 let current_activation_quarantine = self
@@ -357,13 +362,22 @@ where
                     operation_index,
                     input,
                 } => {
-                    let res = self.execute_stream_measured(
-                        operation_index,
-                        input,
-                        &mut token.summary.execution_nanoseconds,
-                        &mut token.summary.synchronization_nanoseconds,
-                        &mut token.summary.measurement_saturated,
-                    );
+                    let engram = self
+                        .plan
+                        .operations()
+                        .get(operation_index)
+                        .is_some_and(|operation| operation.engram().is_some());
+                    let res = if engram {
+                        self.execute_engram(operation_index, input, token)
+                    } else {
+                        self.execute_stream_measured(
+                            operation_index,
+                            input,
+                            &mut token.summary.execution_nanoseconds,
+                            &mut token.summary.synchronization_nanoseconds,
+                            &mut token.summary.measurement_saturated,
+                        )
+                    };
                     match res {
                         Ok(value) => outcome = Some(value),
                         Err(error) => return Err(error),

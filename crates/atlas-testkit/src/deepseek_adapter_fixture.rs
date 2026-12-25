@@ -141,7 +141,7 @@ fn adapter_tiny_from(seed: u64, inference: serde_json::Value) -> AdapterTiny {
     adapter_tiny_with(inference, args, tensors)
 }
 
-fn adapter_tiny_with(
+pub(crate) fn adapter_tiny_with(
     inference: serde_json::Value,
     args: ModelArgs,
     tensors: Vec<atlas_oracle::safetensors::TensorSpec>,

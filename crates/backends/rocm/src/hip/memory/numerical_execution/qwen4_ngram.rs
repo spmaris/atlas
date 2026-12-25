@@ -341,4 +341,57 @@ impl NgramEmbeddingExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::NgramEmbedding, Stage::Execute, value)
     }
+    fn execute_engram_gate(
+        &mut self,
+        inputs: EngramGateInputs<'_, Self::Allocation>,
+        g: EngramGateGeometry,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match g.validate(self.device.id(), &inputs, &output) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let (streams, projected, query, key) = match (
+            source(&inputs.streams),
+            source(&inputs.projected),
+            source(&inputs.query_weight),
+            source(&inputs.key_weight),
+        ) {
+            (Ok(a), Ok(b), Ok(c), Ok(d)) => (a, b, c, d),
+            (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (_, _, _, Err(e)) => {
+                return Err(e);
+            }
+        };
+        let offset = output.offset();
+        let target = match destination(&mut output) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        // SAFETY: checked geometry proves every operand span has exactly the
+        // elements the kernel reads or writes; the output is a unique exclusive
+        // borrow. Owners survive launch and explicit sync.
+        let value = unsafe {
+            ffi::atlas_hip_engram_gate_v1(
+                streams,
+                inputs.streams.offset(),
+                projected,
+                inputs.projected.offset(),
+                query,
+                inputs.query_weight.offset(),
+                key,
+                inputs.key_weight.offset(),
+                u32::from(g.weight_dtype() == StoredDType::Bf16),
+                g.streams(),
+                g.hidden(),
+                g.epsilon(),
+                target,
+                offset,
+            )
+        };
+        status(Primitive::EngramGate, Stage::Execute, value)
+    }
 }

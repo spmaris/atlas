@@ -1,5 +1,5 @@
 //! Tiny DeepSeek-V4.1 checkpoints that the engine opens through its adapter and
-//! the reference opens directly. None has Engram layers.
+//! the reference opens directly.
 
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{ModelPlan, Operation, OperationKind, QuantizedInputPolicy};
@@ -43,6 +43,15 @@ pub fn exact_config() -> Value {
         ("index_head_dim", 32),
     ] {
         config[field] = value.into();
+    }
+    config
+}
+
+/// `config` with the Engram layers of the tiny model, layers 1 and 4.
+pub fn with_engram(mut config: Value) -> Value {
+    let tiny = tiny_config_json();
+    for field in ["engram_layer_ids", "engram_num_embeddings"] {
+        config[field] = tiny[field].clone();
     }
     config
 }
@@ -104,6 +113,7 @@ fn operation_layer(operation: &Operation) -> Option<u32> {
         OperationKind::Attention { layer }
         | OperationKind::Routing { layer }
         | OperationKind::SparseExperts { layer }
+        | OperationKind::NgramEmbedding { layer }
         | OperationKind::StreamMix { layer, .. }
         | OperationKind::StreamCombine { layer, .. } => Some(*layer),
         _ => None,
@@ -172,6 +182,16 @@ impl EngineTiny {
                 list.retain(|layer| layer.as_u64() < Some(layers.into()));
             }
         }
+        let engram: Vec<bool> = match config["engram_layer_ids"].as_array() {
+            Some(ids) => (ids.iter().map(|id| id.as_u64() < Some(layers.into()))).collect(),
+            None => Vec::new(),
+        };
+        for field in ["engram_layer_ids", "engram_num_embeddings"] {
+            if let Some(list) = config[field].as_array_mut() {
+                let mut kept = engram.iter();
+                list.retain(|_| kept.next() == Some(&true));
+            }
+        }
         if config["candidate_source_layer"].as_u64() >= Some(layers.into()) {
             config["candidate_source_layer"] = json!(-1);
         }
@@ -209,6 +229,13 @@ impl EngineTiny {
                 QuantizedInputPolicy::DynamicBlockFp8Ue8m0(ok(config.quantized_input_policy())),
             ),
         }
+    }
+
+    /// The class of every token, which the released model derives from its
+    /// tokenizer.
+    pub fn token_classes(&self) -> Vec<u32> {
+        let config = ok(DeepSeekV41Config::from_json(&self.config));
+        tiny_token_classes(config.vocab_size).class_of_token
     }
 
     pub fn oracle(&self, mode: NumericsMode) -> DeepSeekV41Model {

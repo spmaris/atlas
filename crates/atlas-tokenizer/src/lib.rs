@@ -8,6 +8,7 @@ mod bpe;
 mod byte_level;
 mod chat;
 mod chat_ml;
+mod compressed_vocabulary;
 mod config;
 mod decode;
 mod error;
@@ -20,6 +21,7 @@ pub use chat::{
     END_OF_SENTENCE_TOKEN, ReasoningEffort, ThinkingMode, render_chat, render_chat_segments,
 };
 pub use chat_ml::{END_OF_TEXT_TOKEN, IM_END_TOKEN};
+pub use compressed_vocabulary::CompressedVocabulary;
 pub use decode::DecodeStream;
 pub use error::TokenizerError;
 pub use prompt::PromptSegment;

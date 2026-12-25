@@ -13,7 +13,24 @@ const GROUP: WeightGroupId = WeightGroupId::new(0);
 
 /// Two streams of width 32, 2- and 3-grams with two heads each.
 fn engram(buckets: Vec<u64>) -> Result<EngramPlan, NgramPlanError> {
-    EngramPlan::new(2, 32, 3, 2, 32, buckets, 50, 2, 1e-20, TABLE, TABLE_SCALE)
+    hashed(buckets, vec![3, 5, 7])
+}
+
+fn hashed(buckets: Vec<u64>, multipliers: Vec<i64>) -> Result<EngramPlan, NgramPlanError> {
+    EngramPlan::new(
+        2,
+        32,
+        3,
+        2,
+        32,
+        buckets,
+        multipliers,
+        50,
+        2,
+        1e-20,
+        TABLE,
+        TABLE_SCALE,
+    )
 }
 
 fn plan() -> EngramPlan {
@@ -119,6 +136,7 @@ fn geometry_is_validated() {
             heads,
             row_width,
             vec![5, 7, 11, 13],
+            vec![1; ngram as usize],
             classes,
             2,
             epsilon,
@@ -137,6 +155,19 @@ fn geometry_is_validated() {
         with(2, 32, 3, 2, 32, 50, 0.0),
         Some(NgramPlanError::Epsilon)
     );
+}
+
+#[test]
+fn every_look_back_distance_has_a_multiplier_that_cannot_overflow() {
+    let with = |multipliers| hashed(vec![5, 7, 11, 13], multipliers).err();
+    let refused = Some(NgramPlanError::EngramMultipliers);
+    assert_eq!(with(vec![3, 5]), refused);
+    assert_eq!(with(vec![3, 5, 7, 9]), refused);
+    assert_eq!(with(vec![3, 0, 7]), refused);
+    assert_eq!(with(vec![3, 5, -7]), refused);
+    // 50 classes: the largest class is 49.
+    assert_eq!(with(vec![3, 5, i64::MAX / 49]), None);
+    assert_eq!(with(vec![3, 5, i64::MAX / 49 + 1]), refused);
 }
 
 #[test]

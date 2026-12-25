@@ -8,6 +8,7 @@ mod deepseek_reuse;
 mod deepseek_v41;
 mod deepseek_v41_cases;
 mod embedding_source;
+mod engram_generation;
 mod execution_context;
 mod forward_hyper_connection;
 mod forward_scored_routing;

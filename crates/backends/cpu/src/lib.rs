@@ -6,6 +6,7 @@
 mod block_scaled_fp8;
 mod compressor_pool;
 mod cpu;
+mod engram;
 mod hyper_connection;
 mod indexer;
 mod latent_attention;

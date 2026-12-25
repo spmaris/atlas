@@ -26,7 +26,7 @@ pub const SINGLE_WORD: u32 = 266;
 pub const NORMALIZED: u32 = 267;
 pub const SPECIAL_LONG: u32 = 268;
 
-fn byte_alphabet() -> Vec<char> {
+pub fn byte_alphabet() -> Vec<char> {
     let mut chars = Vec::with_capacity(256);
     let mut extra = 256u32;
     for byte in 0..=255u32 {

@@ -9,6 +9,7 @@ mod dense_matrix;
 mod device_copy;
 mod device_memory;
 mod embedding;
+mod engram_gate;
 mod exp_rounded;
 mod expert;
 mod gated_product;

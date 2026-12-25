@@ -17,6 +17,10 @@ pub enum NgramPlanError {
         "Engram geometry must be nonzero, with one bucket range per n-gram size and head and whole scale blocks per row"
     )]
     EngramGeometry,
+    #[error(
+        "Engram needs one positive hash multiplier per token of its largest n-gram, small enough for every token class"
+    )]
+    EngramMultipliers,
     #[error("n-gram epsilon must be finite and positive")]
     Epsilon,
     #[error("n-gram operation requires its plan and one matching n-gram weight group")]

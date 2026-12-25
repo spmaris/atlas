@@ -77,6 +77,7 @@ fn evaluate<B: TestMemory>(
         | NumericalPrimitive::DeviceCopy
         | NumericalPrimitive::OverlappedCompressorPool
         | NumericalPrimitive::HadamardFp4
+        | NumericalPrimitive::EngramGate
         | NumericalPrimitive::IndexerScore
         | NumericalPrimitive::RowGather
         | NumericalPrimitive::GatedProduct

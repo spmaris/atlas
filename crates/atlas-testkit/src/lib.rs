@@ -13,6 +13,7 @@ pub mod deepseek_v41_engine_fixture;
 pub mod deepseek_v41_fixture;
 pub mod deepseek_v41_tiny_fixture;
 pub mod dense_matrix_cases;
+pub mod engram_fixture;
 pub mod forward_fixture;
 pub mod gguf_writer;
 pub mod hc_fixture;

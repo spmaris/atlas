@@ -63,7 +63,8 @@ impl ModelFamily {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        // Known and plannable (`atlas plan`), but no runtime path executes it.
+        // The runtime executes its plans, but chat, serve and bench have no
+        // description of the family (chat format, stop token, numerics) yet.
         if probe.model_type.as_deref() == Some(DEEPSEEK_V41_MODEL_TYPE) {
             return Err(CliError::ModelNotExecutable {
                 model: "DeepSeek-V4.1-Flash",

@@ -15,6 +15,7 @@ mod device_copy;
 mod device_memory;
 mod elementwise;
 mod embedding;
+mod engram_gate;
 mod error;
 mod expert;
 mod gated_delta_net;
@@ -68,6 +69,7 @@ pub use embedding::{
     DeviceAllocationView, DeviceAllocationViewMut, EmbeddingExecutionBackend,
     EmbeddingExecutionOperation,
 };
+pub use engram_gate::{EngramGateGeometry, EngramGateInputs};
 pub use error::BackendError;
 pub use expert::{
     GatedProductExecutionBackend, MultiplyExecutionBackend, ScaleExecutionBackend,
@@ -106,7 +108,7 @@ pub use model_backend::ModelBackend;
 pub use ngram_embedding::{
     NgramEmbeddingExecutionBackend, NgramEmbeddingGeometry, NgramEmbeddingWeights,
 };
-pub use ngram_hash::{NgramHashTables, ngram_row_indices};
+pub use ngram_hash::{EngramHashTables, NgramHashTables, engram_row_indices, ngram_row_indices};
 pub use normalization::RmsNormalizationExecutionBackend;
 pub use numerical::{
     NumericalExecutionOperation, NumericalGeometryFailure, NumericalOperand, NumericalPrimitive,

@@ -69,8 +69,9 @@ pub enum NumericalPrimitive {
     RoundedElementwise,
     BlockScaledE2m1Linear,
     PackedRoutedExperts,
+    EngramGate,
 }
-pub const NUMERICAL_PRIMITIVE_COUNT: usize = 35;
+pub const NUMERICAL_PRIMITIVE_COUNT: usize = 36;
 impl NumericalPrimitive {
     pub const fn index(self) -> usize {
         match self {
@@ -109,6 +110,7 @@ impl NumericalPrimitive {
             Self::RoundedElementwise => 32,
             Self::BlockScaledE2m1Linear => 33,
             Self::PackedRoutedExperts => 34,
+            Self::EngramGate => 35,
         }
     }
 }

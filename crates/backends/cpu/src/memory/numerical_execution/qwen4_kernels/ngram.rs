@@ -1,5 +1,7 @@
 use super::*;
+use crate::engram::reference_engram_gate;
 use crate::qwen4::{NgramDims, NgramParams, ngram_embedding_token};
+use atlas_backend::{EngramGateGeometry, EngramGateInputs};
 
 impl NgramEmbeddingExecutionBackend for ReferenceDeviceMemory {
     fn execute_ngram_embedding(
@@ -99,6 +101,46 @@ impl NgramEmbeddingExecutionBackend for ReferenceDeviceMemory {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
+        match write_f32(&mut output, &out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        self.numerical_finish(primitive, Stage::Execute, Some(serial), offset, bytes)
+    }
+    fn execute_engram_gate(
+        &mut self,
+        inputs: EngramGateInputs<'_, Self::Allocation>,
+        g: EngramGateGeometry,
+        mut output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        match g.validate(self.device.id(), &inputs, &output) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let hidden = match usize_of(g.hidden()) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let (streams, projected, query, key) = match (
+            read_f32(&inputs.streams),
+            read_f32(&inputs.projected),
+            read_f32_weights(&inputs.query_weight, g.weight_dtype()),
+            read_f32_weights(&inputs.key_weight, g.weight_dtype()),
+        ) {
+            (Ok(a), Ok(b), Ok(c), Ok(d)) => (a, b, c, d),
+            (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (_, _, _, Err(e)) => {
+                return Err(e);
+            }
+        };
+        let serial = output.allocation_mut().serial;
+        let offset = output.offset();
+        let bytes = output.length();
+        let primitive = Primitive::EngramGate;
+        match self.numerical_begin(primitive, Stage::Execute, Some(serial), offset, bytes) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let out = reference_engram_gate(hidden, g.epsilon(), &streams, &projected, (&query, &key));
         match write_f32(&mut output, &out) {
             Ok(()) => {}
             Err(e) => return Err(e),

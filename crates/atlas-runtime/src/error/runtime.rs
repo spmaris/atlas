@@ -3,10 +3,7 @@ use super::*;
 #[derive(Debug, Error)]
 pub enum RuntimeError {
     #[error("the plan declares an invalid residual stream topology")]
-    StreamTopology {
-        #[source]
-        source: atlas_core::PlanError,
-    },
+    StreamTopology { source: atlas_core::PlanError },
     #[error("stream operation {operation} requires the hyper-connection execution boundary")]
     StreamExecutionBackendRequired { operation: usize },
     #[error("stream operation {operation} violates its numerical, weight or input contract")]
@@ -50,7 +47,6 @@ pub enum RuntimeError {
     ForwardContract,
     #[error("cannot reserve bounded host logits buffer")]
     LogitsHostAllocation {
-        #[source]
         source: std::collections::TryReserveError,
     },
     #[error("operation {operation} failed bounded logits readback")]
@@ -497,4 +493,6 @@ pub enum RuntimeError {
     ParallelSummationRequiresPack(ParallelSummationRequiresPack),
     #[error(transparent)]
     DraftVocabulary(#[from] DraftVocabularyError),
+    #[error(transparent)]
+    Engram(#[from] EngramError),
 }

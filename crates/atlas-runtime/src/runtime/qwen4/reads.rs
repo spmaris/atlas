@@ -14,7 +14,7 @@ pub(in crate::runtime) enum Reads {
 }
 
 impl Reads {
-    pub(super) fn start(readers: &mut PayloadReaders, jobs: Vec<ReadJob>) -> Self {
+    pub(in crate::runtime) fn start(readers: &mut PayloadReaders, jobs: Vec<ReadJob>) -> Self {
         match readers.submit(jobs) {
             Ok(receiver) => Self::Queued(receiver),
             Err(jobs) => Self::Serial(jobs),
@@ -23,7 +23,7 @@ impl Reads {
 
     /// The bytes of every job, in job order; `count` is the number of jobs
     /// and `failed` turns a failed read's job index and error into the result.
-    pub(super) fn wait(
+    pub(in crate::runtime) fn wait(
         self,
         checkpoint: &atlas_checkpoint::CheckpointIndex,
         count: usize,

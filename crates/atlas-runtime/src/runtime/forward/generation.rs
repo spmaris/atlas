@@ -192,10 +192,6 @@ where
         observer: &mut dyn GenerationObserver,
         started: Instant,
     ) -> Result<GenerationOutcome, RuntimeError> {
-        match self.refuse_unsupported_plan() {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
         let excluded = self.plan.excluded_tokens();
         if let Some(token) = request.prompt().iter().find(|id| excluded.contains(id)) {
             return Err(failure(GenerationError::ExcludedToken {
@@ -270,13 +266,23 @@ where
             }));
         }
         let (reused, bytes) = (acquired.reused, acquired.bytes);
-        let looped = self.generation_loop(
-            request,
-            observer,
-            (&acquired.caches, reused),
-            &mut tokens,
-            &mut steps,
-        );
+        let held = usize::try_from(reused).ok();
+        let held = held.and_then(|held| request.prompt().get(..held));
+        let looped = match self.restart_engram_history(held.unwrap_or_default()) {
+            Ok(()) => self.generation_loop(
+                request,
+                observer,
+                (&acquired.caches, reused),
+                &mut tokens,
+                &mut steps,
+            ),
+            Err(error) => Err((reused, error)),
+        };
+        // A stopped prompt leaves rows nobody reads any more.
+        let looped = match (looped, self.release_engram_rows()) {
+            (Ok(_), Err(error)) => Err((reused, error)),
+            (looped, _) => looped,
+        };
         let forwarded = request.prompt().iter().chain(&tokens).copied();
         let (cleanup, additional) = self.keep_or_evict_caches(acquired, forwarded, looped.is_ok());
         conclude(Finished {

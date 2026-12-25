@@ -29,6 +29,7 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_expert.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_block_scaled_fp8.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_hyper_connection.hip".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_engram_gate.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_latent_attention.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_quantization.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_compressor_pool.hip".to_owned(),
@@ -115,6 +116,7 @@ fn main() {
         .file("native/atlas_expert.hip")
         .file("native/atlas_block_scaled_fp8.hip")
         .file("native/atlas_hyper_connection.hip")
+        .file("native/atlas_engram_gate.hip")
         .file("native/atlas_latent_attention.hip")
         .file("native/atlas_quantization.hip")
         .file("native/atlas_compressor_pool.hip")

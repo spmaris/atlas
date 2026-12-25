@@ -20,10 +20,6 @@ where
         if operation_count == 0 {
             return Err(RuntimeError::ForwardContract);
         }
-        match self.refuse_unsupported_plan() {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
         for (position, operation) in self.plan.operations().iter().enumerate() {
             if operation_is_qwen4_kind(operation) {
                 return Err(RuntimeError::UnsupportedOperation {
@@ -57,7 +53,7 @@ where
                 None => return Err(RuntimeError::ForwardContract),
             };
             match kind {
-                OperationKind::TokenMix { .. } | OperationKind::NgramEmbedding { .. } => {
+                OperationKind::TokenMix { .. } => {
                     return Err(RuntimeError::UnsupportedOperation {
                         operation: index,
                         kind,
@@ -235,6 +231,31 @@ where
                         }
                     }
                     slots[0] = slots[3].take();
+                    index += 1;
+                }
+                OperationKind::NgramEmbedding { .. } => {
+                    // Slot 1 stays as it is: a mix the previous sublayer left
+                    // behind was computed from the streams before this layer.
+                    let streams = match (slots[0], slots[2], slots[3]) {
+                        (Some(value), None, None) => value,
+                        _ => return Err(RuntimeError::ForwardContract),
+                    };
+                    let input = OperationInput::Activation {
+                        execution,
+                        activation: streams,
+                    };
+                    match self.run_stream_operation(index, input, token) {
+                        Ok(SchedulerActionOutcome::Executed { activation, .. }) => {
+                            slots[2] = Some(activation);
+                        }
+                        Ok(_) => return Err(RuntimeError::ForwardContract),
+                        Err(error) => return Err(error),
+                    }
+                    match self.retire_forward_slot(slots, 0, token) {
+                        Ok(()) => {}
+                        Err(error) => return Err(error),
+                    }
+                    slots[0] = slots[2].take();
                     index += 1;
                 }
                 OperationKind::StreamCollapse => {

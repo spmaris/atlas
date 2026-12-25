@@ -7,6 +7,7 @@ pub(crate) mod stream;
 pub(crate) mod stream_set;
 #[cfg(test)]
 pub(crate) mod tests;
+pub(crate) mod token_classes;
 pub(crate) mod tui;
 
 use std::io::IsTerminal;

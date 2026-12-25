@@ -40,10 +40,10 @@ pub use device_store::{
 };
 pub use error::{
     ActivationRowsViewError, ActivationStoreError, DeferredSynchronizeFailure,
-    DeviceCleanupFailure, DeviceStoreError, DraftVocabularyError, GenerationError, HostStoreError,
-    InvalidGroupMember, KvAttentionError, KvCacheFailure, KvCacheStoreError, KvCacheViewError,
-    LinearContract, ParallelSummationRequiresPack, Qwen4StateMismatch, ResidencyError,
-    RuntimeDeviceCapacityError, RuntimeError, SchedulerError,
+    DeviceCleanupFailure, DeviceStoreError, DraftVocabularyError, EngramError, GenerationError,
+    HostStoreError, InvalidGroupMember, KvAttentionError, KvCacheFailure, KvCacheStoreError,
+    KvCacheViewError, LinearContract, ParallelSummationRequiresPack, Qwen4StateMismatch,
+    ResidencyError, RuntimeDeviceCapacityError, RuntimeError, SchedulerError,
 };
 pub use generation::{
     DraftHook, DraftPolicy, DraftStats, GenerationControl, GenerationObserver, GenerationOutcome,

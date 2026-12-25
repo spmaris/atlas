@@ -50,6 +50,10 @@ pub enum CliError {
         path: PathBuf,
         model_type: Option<String>,
     },
+    #[error(
+        "the tokenizer has {tokenizer} token classes, the plan's n-gram tables are hashed over {plan}"
+    )]
+    TokenClassCount { tokenizer: u32, plan: u32 },
     #[error("Atlas can plan {model} but not run it yet")]
     ModelNotExecutable { model: &'static str },
     #[error(

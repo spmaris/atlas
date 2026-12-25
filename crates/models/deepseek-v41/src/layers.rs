@@ -10,6 +10,7 @@ use crate::{
     attention::{attention_plan, attention_tensors},
     config::TextConfig,
     declare::{Declaration, Declared, bf16, f32, fp8},
+    engram::hash_multipliers,
 };
 
 /// Added to the sum of the selected scores (`Gate.forward` of the reference; not
@@ -302,6 +303,10 @@ fn append_engram(
         Ok(value) => value,
         Err(error) => return Err(error),
     };
+    let multipliers = match hash_multipliers(config, layer) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
     match EngramPlan::new(
         config.hc_mult,
         hidden,
@@ -309,6 +314,7 @@ fn append_engram(
         config.engram_n_heads,
         row_width,
         buckets,
+        multipliers,
         config.engram_compressed_vocab_size,
         config.engram_pad_token_id,
         config.rms_norm_eps,
