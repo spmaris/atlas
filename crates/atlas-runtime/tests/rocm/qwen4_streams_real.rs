@@ -17,7 +17,7 @@ use atlas_runtime::{
 use atlas_testkit::ok;
 
 use super::qwen4_profile::{cli_sizing, device};
-use super::qwen4_streams::cases::check_streams;
+use super::qwen4_streams::cases::{check_streams, check_wants};
 
 /// One model on the device at a time: the real-model tests run one after another.
 pub(super) static DEVICE: Mutex<()> = Mutex::new(());
@@ -121,6 +121,7 @@ fn qwen4_rocm_real_int8_pack_streams_run_merged_experts() {
     let mut rt = runtime(&pack, Summation::Parallel);
     for arithmetic in [LinearArithmetic::Precise, LinearArithmetic::Fast] {
         rt.set_linear_arithmetic(arithmetic);
+        check_wants(&mut rt, &[3, 41, 17, 9, 5, 12, 2], 6);
         for (lengths, steps) in [
             (&[41, 17][..], &[STEPS, STEPS][..]),
             (&[3, 41, 17, 9], &[6, 6, 2, 6]),

@@ -50,7 +50,7 @@ impl<B: ModelBackend> Runtime<B> {
             prepared,
             pre,
             stream: _,
-            logits: _,
+            wants: _,
             keep,
             kept,
         } = row;

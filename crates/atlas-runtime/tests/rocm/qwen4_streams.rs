@@ -1,18 +1,23 @@
 //! Qwen4 sequences decoded together on ROCm equal each sequence decoded
 //! alone, with bf16 and packed experts and in both summations (ignored: needs ROCm).
 
+use atlas_backend::{
+    AsyncF32ReadbackBackend, DeviceAllocationView, DeviceMemoryBackend, GreedyPick,
+};
 use atlas_backend_rocm::RocmDeviceMemory;
 use atlas_core::{LinearArithmetic, Summation, TokenId, TokenPosition};
-use atlas_runtime::Runtime;
+use atlas_runtime::{Runtime, RuntimeError, select_next_token};
 use atlas_testkit::ok;
 use atlas_testkit::qwen4_fixture::{tiny_config_json, write_int8_qwen4_checkpoint};
 
+use super::qwen4_profile::device;
 use super::qwen4_reuse::{checkpoint, runtime, runtime_with_kv};
 #[path = "../runtime/qwen4_streams_cases.rs"]
 pub(super) mod cases;
 use cases::{
-    check_joined_prompts, check_joined_refusal, check_precise_after_prompt, check_prompt_rows,
-    check_stream_refusal, check_stream_reset, check_streams, check_streams_greedy,
+    check_joined_prompts, check_joined_refusal, check_non_finite_tokens,
+    check_precise_after_prompt, check_prompt_rows, check_stream_refusal, check_stream_reset,
+    check_streams, check_streams_greedy, check_wants, poison_head,
 };
 
 /// Batches of 1, 2, 3 and 8 sequences: prompts of different lengths, one
@@ -76,6 +81,129 @@ fn rocm_batched_greedy_tokens_equal_the_tokens_of_each_alone() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "needs ROCm"]
+fn rocm_a_step_returns_what_each_sequence_wants() {
+    for packed in [false, true] {
+        let directory = checkpoint(packed);
+        let mut rt = runtime(directory.path(), Summation::Sequential);
+        for lengths in [&[5][..], &[3, 40], &[17, 1, 9, 2, 33, 5, 12, 20]] {
+            check_wants(&mut rt, lengths, 7);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs ROCm"]
+fn rocm_a_non_finite_logit_is_the_error_of_the_host_pick() {
+    let directory = checkpoint(false);
+    poison_head(directory.path());
+    check_non_finite_tokens(&mut runtime(directory.path(), Summation::Sequential));
+}
+
+/// The vocabulary of the 35B model.
+const REAL_VOCABULARY: usize = 248_320;
+
+/// 32 rows of made-up logits: noise of several scales, ties, both zeros,
+/// subnormal and extreme values, NaNs and infinities, first and last places.
+fn made_up_logits() -> Vec<Vec<f32>> {
+    let mut seed = 0x9e37_79b9_u32;
+    let mut noise = |scale: f32| -> Vec<f32> {
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1_u32 << 24) as f32
+        };
+        (0..REAL_VOCABULARY)
+            .map(|_| (next() - 0.5) * scale)
+            .collect()
+    };
+    let last = REAL_VOCABULARY - 1;
+    let smallest = f32::from_bits(1);
+    let nan = f32::from_bits(0xffc1_2345);
+    let mut rows: Vec<Vec<f32>> = [1e-40, 1e-3, 1.0, 24.0, 1e30].map(&mut noise).into();
+    // Few distinct values, so that the maximum is tied many times.
+    rows.push(noise(9.0).iter().map(|value| value.round()).collect());
+    // A constant row with these values put in.
+    let sets: [(f32, &[(usize, f32)]); 26] = [
+        (0.0, &[]),
+        (-0.0, &[]),
+        (-0.0, &[(500, 0.0)]),
+        (0.0, &[(0, -0.0)]),
+        (-1.0, &[(7, -0.0), (9, 0.0), (200_000, 0.0)]),
+        (-1.0, &[(200_000, -0.0), (9, 0.0)]),
+        (0.0, &[(70_000, smallest)]),
+        (-0.0, &[(70_001, smallest), (1_025, smallest)]),
+        (-1.0, &[(3, -smallest), (2_048, -smallest)]),
+        (-1.0, &[(3, -smallest), (2_048, 0.0)]),
+        (-1.0, &[(1_024, 5.0), (2_047, 5.0), (last, 5.0)]),
+        (-1.0, &[(1_023, 5.0), (1_024, 5.0)]),
+        (-1.0, &[(0, 5.0), (last, 5.0)]),
+        (-1.0, &[(last, 5.0)]),
+        (-1.0, &[(0, 5.0)]),
+        (f32::MIN, &[]),
+        (f32::MIN, &[(last, f32::MIN.next_up())]),
+        (1.0, &[(123_456, f32::MAX)]),
+        (1.0, &[(5_000, 1.0_f32.next_up()), (4_999, 1.0)]),
+        (1.0, &[(last, nan)]),
+        (1.0, &[(0, nan)]),
+        (1.0, &[(150_000, f32::INFINITY), (150_001, nan)]),
+        (1.0, &[(2_050, nan), (1_030, f32::NEG_INFINITY)]),
+        (1.0, &[(1_024, f32::INFINITY), (1_023, f32::INFINITY)]),
+        (f32::NAN, &[]),
+        (f32::NEG_INFINITY, &[(8, 1.0)]),
+    ];
+    for (base, values) in sets {
+        let mut row = vec![base; REAL_VOCABULARY];
+        for (index, value) in values {
+            row[*index] = *value;
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+#[test]
+#[ignore = "needs ROCm"]
+fn rocm_device_picks_are_the_tokens_and_errors_of_the_host_pick() {
+    let rows = made_up_logits();
+    assert_eq!(rows.len(), 32);
+    let bytes: Vec<u8> = rows
+        .iter()
+        .flatten()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let mut memory = ok(RocmDeviceMemory::open(device()));
+    let mut held = ok(memory.allocate_device_bytes(bytes.len() as u64));
+    ok(memory.populate_device_allocation_from_host(&mut held, 0, &bytes));
+    ok(memory.wait());
+    // Fewer rows start later, so that the row offsets are tried too.
+    for count in [32, 5, 1] {
+        let (first, size) = (rows.len() - count, REAL_VOCABULARY as u64 * 4);
+        let view = ok(DeviceAllocationView::new(
+            &held,
+            first as u64 * size,
+            count as u64 * size,
+        ));
+        let picks = ok(memory.greedy_rows(view, REAL_VOCABULARY, count));
+        assert_eq!(picks.len(), count);
+        for (row, pick) in picks.into_iter().enumerate() {
+            let same = match (select_next_token(&rows[first + row]), pick) {
+                (Ok(token), GreedyPick::Token(index)) => token.value() == index,
+                (
+                    Err(RuntimeError::NonFiniteLogit {
+                        vocabulary_index,
+                        bits,
+                    }),
+                    GreedyPick::NonFinite { index, bits: got },
+                ) => vocabulary_index == index && bits == got,
+                _ => false,
+            };
+            assert!(same, "row {}: {pick:?}", first + row);
+        }
+    }
+    ok(memory.release_device_allocation(&mut held));
 }
 
 #[test]

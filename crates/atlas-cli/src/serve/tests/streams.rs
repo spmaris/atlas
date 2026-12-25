@@ -12,7 +12,9 @@ use std::{
 };
 
 use atlas_core::TokenId;
-use atlas_runtime::{RuntimeError, StreamToken, TokenSelection};
+use atlas_runtime::{
+    RuntimeError, StreamOutput, StreamToken, StreamWants, TokenSelection, select_next_token,
+};
 use atlas_testkit::ok;
 use serde_json::{Value, json};
 
@@ -376,6 +378,114 @@ fn a_seeded_request_samples_the_same_text_alone_or_beside_another() {
     assert_eq!(token_ids(&together[1]), alone);
 }
 
+/// A set in which greedy rows get the letter `a`, but the row of a prompt that
+/// ends in `!` a logit no token can be picked from; notes what the rows want.
+struct WantsSet {
+    wants: Arc<Mutex<Vec<Vec<StreamWants>>>>,
+    bad: [bool; 3],
+}
+
+impl StreamSet for WantsSet {
+    fn slots(&self) -> usize {
+        3
+    }
+
+    fn reset(&mut self, slot: usize) -> Result<(), RuntimeError> {
+        self.bad[slot] = false;
+        Ok(())
+    }
+
+    fn read_prompts(&mut self, reads: &[(usize, &[TokenId])]) -> Result<(), RuntimeError> {
+        for (slot, tokens) in reads {
+            self.bad[*slot] |= tokens.contains(&TokenId::new(u64::from(b'!')));
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<StreamOutput>, RuntimeError> {
+        let wants = tokens.iter().map(|row| row.wants).collect();
+        ok(self.wants.lock().map_err(|_| "a poisoned list")).push(wants);
+        let mut all = Vec::new();
+        for row in tokens {
+            let mut logits = letter_logits();
+            if self.bad[row.slot] {
+                logits[7] = f32::NAN;
+            }
+            all.extend(outputs(std::slice::from_ref(row), &logits));
+        }
+        Ok(all)
+    }
+
+    fn rebuild(&mut self) -> Result<(), RuntimeError> {
+        panic!("the set was rebuilt");
+    }
+}
+
+#[test]
+fn only_sampled_rows_want_logits_and_a_bad_row_fails_alone() {
+    let wants = Arc::new(Mutex::new(Vec::new()));
+    let sampled = ok(atlas_runtime::SamplingConfig::new(0.5, None, None, 3));
+    let (inbox, jobs) = mpsc::channel();
+    let mut replies = Vec::new();
+    for (text, selection) in [
+        (&b"one."[..], TokenSelection::Greedy),
+        (b"two!.", TokenSelection::Greedy),
+        (b"six.", TokenSelection::Sample(sampled)),
+    ] {
+        let (events, reply) = tokio::sync::mpsc::unbounded_channel();
+        ok(inbox.send(Job {
+            prompt: text
+                .iter()
+                .map(|byte| TokenId::new(u64::from(*byte)))
+                .collect(),
+            max_tokens: 5,
+            selection,
+            stops: Vec::new(),
+            events,
+            submitted: Instant::now(),
+        }));
+        replies.push(reply);
+    }
+    drop(inbox);
+    let mut set = WantsSet {
+        wants: Arc::clone(&wants),
+        bad: [false; 3],
+    };
+    ok(serve(&jobs, &mut set, &tokenizer(), IM_END));
+    let mut last = |index: usize| {
+        let mut last = None;
+        while let Ok(event) = replies[index].try_recv() {
+            last = Some(event);
+        }
+        last
+    };
+    match last(0) {
+        Some(Event::Done(finish)) => assert_eq!(finish.token_ids, [u64::from(b'a'); 5]),
+        other => panic!("the greedy request ended with {other:?}"),
+    }
+    let expected = CliError::Generation(RuntimeError::NonFiniteLogit {
+        vocabulary_index: 7,
+        bits: f32::NAN.to_bits(),
+    });
+    match last(1) {
+        Some(Event::Failed(chain)) => {
+            assert_eq!(chain, crate::error_reporting::format_error_chain(&expected));
+        }
+        other => panic!("the bad request ended with {other:?}"),
+    }
+    match last(2) {
+        Some(Event::Done(finish)) => assert_eq!(finish.completion_tokens, 5),
+        other => panic!("the sampled request ended with {other:?}"),
+    }
+    let (token, logits) = (StreamWants::Token, StreamWants::Logits);
+    let wants = ok(wants.lock().map_err(|_| "a poisoned list")).clone();
+    assert!(
+        wants.contains(&vec![token, token, logits]),
+        "no step held all three: {wants:?}"
+    );
+    assert!(wants.contains(&vec![token, logits]), "{wants:?}");
+}
+
 /// One call the server made of its set.
 #[derive(Clone, Debug)]
 enum Call {
@@ -424,7 +534,7 @@ impl StreamSet for Recording<'_> {
         self.inner.read_prompts(reads)
     }
 
-    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<Option<Vec<f32>>>, RuntimeError> {
+    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<StreamOutput>, RuntimeError> {
         self.calls.note(Call::Step(tokens.len()));
         self.inner.step(tokens)
     }
@@ -432,6 +542,16 @@ impl StreamSet for Recording<'_> {
     fn rebuild(&mut self) -> Result<(), RuntimeError> {
         self.inner.rebuild()
     }
+}
+
+/// What each row wants of the same `logits`.
+fn outputs(tokens: &[StreamToken], logits: &[f32]) -> Vec<StreamOutput> {
+    let output = |row: &StreamToken| match row.wants {
+        StreamWants::Nothing => StreamOutput::Nothing,
+        StreamWants::Token => StreamOutput::Token(select_next_token(logits)),
+        StreamWants::Logits => StreamOutput::Logits(logits.to_vec()),
+    };
+    tokens.iter().map(output).collect()
 }
 
 /// Logits that choose the letter `a`.
@@ -470,9 +590,9 @@ impl StreamSet for CountingSet {
         Ok(())
     }
 
-    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<Option<Vec<f32>>>, RuntimeError> {
+    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<StreamOutput>, RuntimeError> {
         self.calls.note(Call::Step(tokens.len()));
-        Ok(tokens.iter().map(|_| Some(letter_logits())).collect())
+        Ok(outputs(tokens, &letter_logits()))
     }
 
     fn rebuild(&mut self) -> Result<(), RuntimeError> {
@@ -501,8 +621,8 @@ impl StreamSet for FailingRead {
         }
     }
 
-    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<Option<Vec<f32>>>, RuntimeError> {
-        Ok(tokens.iter().map(|_| Some(letter_logits())).collect())
+    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<StreamOutput>, RuntimeError> {
+        Ok(outputs(tokens, &letter_logits()))
     }
 
     fn rebuild(&mut self) -> Result<(), RuntimeError> {
@@ -562,22 +682,17 @@ impl StreamSet for GatedSet {
         Ok(())
     }
 
-    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<Option<Vec<f32>>>, RuntimeError> {
+    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<StreamOutput>, RuntimeError> {
         thread::sleep(Duration::from_millis(5));
         let token = if self.release.load(Ordering::SeqCst) {
             IM_END
         } else {
             u32::from(b'a')
         };
-        let _ = self
-            .stepped
-            .send(tokens.iter().filter(|row| row.logits).count());
+        let _ = self.stepped.send(tokens.len());
         let mut logits = vec![0.0_f32; usize::try_from(VOCABULARY).unwrap_or(0)];
         logits[usize::try_from(token).unwrap_or(0)] = 1.0;
-        Ok(tokens
-            .iter()
-            .map(|row| row.logits.then(|| logits.clone()))
-            .collect())
+        Ok(outputs(tokens, &logits))
     }
 
     fn rebuild(&mut self) -> Result<(), RuntimeError> {

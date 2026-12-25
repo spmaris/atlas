@@ -7,6 +7,7 @@ use super::embedding_read::PendingEmbedding;
 use super::experts_device::DeviceRoute;
 use super::ngram::PendingNgramRows;
 use super::state::{LayerState, Scratch};
+use super::streams::StreamWants;
 
 /// One prompt row in flight: its token, position and the buffers it holds
 /// between operations; whatever is left at the end goes back to the pool.
@@ -31,8 +32,9 @@ pub(super) struct Row<A> {
     pub(super) selection: Option<(Vec<usize>, Vec<f32>)>,
     /// The router logits and selection buffer left on the device for `qwen4_row_routed`.
     pub(super) routed: Option<DeviceRoute<A>>,
-    /// Whether the language-model head runs for this row.
-    pub(super) logits: bool,
+    /// Whether the language-model head runs for this row and, with `Pick::Each`,
+    /// what it returns.
+    pub(super) wants: StreamWants,
     pub(super) hidden: u64,
     /// The shared expert group the routing operation already made resident.
     pub(super) prepared: Option<WeightGroupId>,
@@ -62,7 +64,7 @@ impl<A: DeviceAllocation> Row<A> {
             combine: None,
             selection: None,
             routed: None,
-            logits: true,
+            wants: StreamWants::Logits,
             hidden: 0,
             prepared: None,
             pre: Vec::new(),

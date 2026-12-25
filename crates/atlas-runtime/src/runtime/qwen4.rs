@@ -48,7 +48,7 @@ pub(super) use reads::Reads;
 pub(crate) use retained::{Held, RetainedSequence};
 pub use split::Qwen4Split;
 pub use state::Qwen4State;
-pub use streams::{Qwen4Streams, StreamToken};
+pub use streams::{Qwen4Streams, StreamOutput, StreamToken, StreamWants};
 
 #[cfg(test)]
 mod read_store_tests;

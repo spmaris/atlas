@@ -1,6 +1,6 @@
 use atlas_backend::ModelBackend;
 use atlas_core::TokenId;
-use atlas_runtime::{Qwen4Streams, Runtime, RuntimeError, StreamToken};
+use atlas_runtime::{Qwen4Streams, Runtime, RuntimeError, StreamOutput, StreamToken};
 
 /// A fixed number of sequences decoded together, one token of each per step.
 pub trait StreamSet {
@@ -10,8 +10,8 @@ pub trait StreamSet {
     /// Reads each slot's tokens after what it already holds, all in one prompt
     /// chunk; slots rise. After an error the named slots need a reset.
     fn read_prompts(&mut self, reads: &[(usize, &[TokenId])]) -> Result<(), RuntimeError>;
-    /// Forwards one token per named slot; logits come back, in the order given, only for the rows that ask.
-    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<Option<Vec<f32>>>, RuntimeError>;
+    /// Forwards one token per named slot; what each row wants comes back, in the order given.
+    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<StreamOutput>, RuntimeError>;
     /// Releases the set and creates it again with every slot empty.
     fn rebuild(&mut self) -> Result<(), RuntimeError>;
 }
@@ -67,7 +67,7 @@ impl<B: ModelBackend> StreamSet for RuntimeStreams<'_, B> {
         runtime.read_qwen4_streams_prompts(streams, reads)
     }
 
-    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<Option<Vec<f32>>>, RuntimeError> {
+    fn step(&mut self, tokens: &[StreamToken]) -> Result<Vec<StreamOutput>, RuntimeError> {
         let (runtime, streams) = self.held()?;
         runtime.run_qwen4_streams_rows(streams, tokens)
     }

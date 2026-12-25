@@ -16,7 +16,7 @@ use super::kernels::{Kernels, Site};
 use super::lifecycle::need;
 use super::row::{Lane, Row};
 use super::state::{Qwen4State, Scratch};
-use super::streams::{Qwen4Streams, picked_tokens};
+use super::streams::{Qwen4Streams, StreamWants, picked_tokens};
 use crate::runtime::required_preload::PreloadItem;
 use crate::{RequiredPreloadSummary, Runtime, RuntimeError, TierState, TokenExecution};
 
@@ -289,7 +289,7 @@ impl<B: ModelBackend> Runtime<B> {
         for (offset, (hidden, token)) in (at..).zip(rows) {
             let mut row = Row::new(token, offset, 0);
             row.kept = Some(hidden.streams);
-            row.logits = false;
+            row.wants = StreamWants::Nothing;
             walked.push(row);
         }
         let result = self.qwen4_draft_walk(&mut walked, state, Pick::Logits);
@@ -298,7 +298,7 @@ impl<B: ModelBackend> Runtime<B> {
         }
         match result? {
             Picked::Logits(mut logits) => logits.pop().filter(|row| !row.is_empty()),
-            Picked::Picks(_) | Picked::Tops(_) => None,
+            Picked::Picks(_) | Picked::Tops(_) | Picked::Each(_) => None,
         }
         .ok_or(RuntimeError::ForwardContract)
     }
@@ -317,7 +317,7 @@ impl<B: ModelBackend> Runtime<B> {
         }
         let first = need(rows.first())?.token;
         let last = need(rows.last_mut())?;
-        last.logits = true;
+        last.wants = StreamWants::Logits;
         let execution =
             ExecutionContext::new(ExecutionTraceId::new(0), first, TokenPosition::new(at));
         let mut measured = TokenExecution::new(execution);

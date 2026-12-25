@@ -6,6 +6,7 @@ use atlas_core::{AttentionSums, LinearArithmetic, RecurrenceArithmetic, TokenId,
 use atlas_runtime::{
     GenerationError, PROMPT_CHUNK_ROWS, Qwen4Streams, Runtime, RuntimeError, StreamToken,
 };
+use atlas_runtime::{StreamOutput, StreamWants, select_next_token};
 use atlas_testkit::ok;
 
 pub const ROWS: u64 = 64;
@@ -223,6 +224,167 @@ pub fn check_streams_greedy<B: ModelBackend>(
     assert_eq!(decode_tokens(rt, lengths, steps, true), expected);
 }
 
+/// Who wants what in `check_wants`, by step and slot.
+type Wanting = fn(usize, usize) -> StreamWants;
+
+/// All tokens; one row's logits among tokens; one token among logits; all three in turn.
+const WANTING: [Wanting; 4] = [
+    |_, _| StreamWants::Token,
+    |step, slot| match slot == step % 3 {
+        true => StreamWants::Logits,
+        false => StreamWants::Token,
+    },
+    |step, slot| match slot == step % 3 {
+        true => StreamWants::Token,
+        false => StreamWants::Logits,
+    },
+    |step, slot| {
+        [
+            StreamWants::Token,
+            StreamWants::Nothing,
+            StreamWants::Logits,
+        ][(step + slot) % 3]
+    },
+];
+
+/// Every row of a batched step returns what it wants, and that is what the
+/// sequence decoded alone gives: its logits bit for bit, or the token
+/// `select_next_token` picks from them.
+pub fn check_wants<B: ModelBackend>(rt: &mut Runtime<B>, lengths: &[usize], steps: usize) {
+    let prompts: Vec<_> = lengths
+        .iter()
+        .enumerate()
+        .map(|(i, n)| prompt(i, *n))
+        .collect();
+    let expected: Vec<Vec<Vec<f32>>> = prompts
+        .iter()
+        .map(|prompt| alone(rt, prompt, steps))
+        .map(|steps| {
+            let floats = |bits: Vec<u32>| bits.into_iter().map(f32::from_bits).collect();
+            steps.into_iter().map(floats).collect()
+        })
+        .collect();
+    for (pattern, wanting) in WANTING.into_iter().enumerate() {
+        let mut streams = ok(rt.new_qwen4_streams(lengths.len() as u64, ROWS));
+        let mut next = Vec::new();
+        for (slot, prompt) in prompts.iter().enumerate() {
+            let (last, earlier) = prompt.split_last().expect("a prompt");
+            ok(rt.read_qwen4_stream_prompt(&mut streams, slot, earlier));
+            next.push(*last);
+        }
+        let mut expected: Vec<_> = expected.iter().map(|steps| steps.iter()).collect();
+        for step in 0..steps {
+            let batch: Vec<StreamToken> = next
+                .iter()
+                .enumerate()
+                .map(|(slot, token)| StreamToken {
+                    slot,
+                    token: *token,
+                    wants: wanting(step, slot),
+                })
+                .collect();
+            let outputs = ok(rt.run_qwen4_streams_rows(&mut streams, &batch));
+            assert_eq!(outputs.len(), batch.len());
+            for (row, output) in batch.iter().zip(outputs) {
+                let logits = expected[row.slot].next().expect("one per step");
+                let token = ok(select_next_token(logits));
+                next[row.slot] = token;
+                let same = match (row.wants, &output) {
+                    (StreamWants::Nothing, StreamOutput::Nothing) => true,
+                    (StreamWants::Token, StreamOutput::Token(Ok(got))) => *got == token,
+                    (StreamWants::Logits, StreamOutput::Logits(got)) => bits(got) == bits(logits),
+                    _ => false,
+                };
+                assert!(
+                    same,
+                    "pattern {pattern} step {step} stream {}: wants {:?}, got {output:?}",
+                    row.slot, row.wants
+                );
+            }
+        }
+        ok(rt.release_qwen4_streams(streams));
+    }
+}
+
+/// Makes the head of the checkpoint in `root` give a NaN at token 9 and an
+/// infinity or NaN at token 4, whatever it reads.
+pub fn poison_head(root: &std::path::Path) {
+    let mut poisoned = 0;
+    for entry in ok(std::fs::read_dir(root)) {
+        let path = ok(entry).path();
+        if path.extension().is_none_or(|kind| kind != "safetensors") {
+            continue;
+        }
+        let mut file = ok(std::fs::read(&path));
+        let start = 8 + u64::from_le_bytes(ok(file[..8].try_into())) as usize;
+        let header: serde_json::Value = ok(serde_json::from_slice(&file[8..start]));
+        let head = &header["lm_head.weight"];
+        let Some(offset) = head["data_offsets"][0].as_u64() else {
+            continue;
+        };
+        assert_eq!(head["dtype"], "BF16");
+        let columns = head["shape"][1].as_u64().expect("two dimensions") as usize;
+        for (token, value) in [(4, 0x7f80_u16), (9, 0x7fc0)] {
+            let at = start + offset as usize + token * columns * 2;
+            file[at..at + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        ok(std::fs::write(&path, file));
+        poisoned += 1;
+    }
+    assert_eq!(poisoned, 1, "checkpoint files with the head");
+}
+
+/// With the head of `poison_head`, a row that wants a token gets the error
+/// `select_next_token` gives for its logits, and the step itself succeeds.
+pub fn check_non_finite_tokens<B: ModelBackend>(rt: &mut Runtime<B>) {
+    let mut streams = ok(rt.new_qwen4_streams(8, ROWS));
+    let step = |rt: &mut Runtime<B>, streams: &mut _, wants: [StreamWants; 8]| {
+        let batch: Vec<StreamToken> = wants
+            .into_iter()
+            .enumerate()
+            .map(|(slot, wants)| StreamToken {
+                slot,
+                token: TokenId::new(slot as u64),
+                wants,
+            })
+            .collect();
+        ok(rt.run_qwen4_streams_rows(streams, &batch))
+    };
+    let (token, logits) = (StreamWants::Token, StreamWants::Logits);
+    let on_host = step(rt, &mut streams, [logits; 8]);
+    for slot in 0..8 {
+        ok(rt.reset_qwen4_stream(&mut streams, slot));
+    }
+    let mut wants = [token; 8];
+    wants[2] = logits;
+    let mixed = step(rt, &mut streams, wants);
+    for (slot, (host, mixed)) in on_host.into_iter().zip(mixed).enumerate() {
+        assert_eq!(streams.position(slot), Some(1), "stream {slot}: position");
+        let StreamOutput::Logits(host) = host else {
+            panic!("stream {slot}: no logits");
+        };
+        let expected = select_next_token(&host);
+        assert!(
+            matches!(
+                expected,
+                Err(RuntimeError::NonFiniteLogit {
+                    vocabulary_index: 4,
+                    ..
+                })
+            ),
+            "{expected:?}"
+        );
+        match mixed {
+            StreamOutput::Token(got) => {
+                assert_eq!(format!("{got:?}"), format!("{expected:?}"), "stream {slot}");
+            }
+            StreamOutput::Logits(got) => assert_eq!(bits(&got), bits(&host), "stream {slot}"),
+            StreamOutput::Nothing => panic!("stream {slot}: nothing"),
+        }
+    }
+    ok(rt.release_qwen4_streams(streams));
+}
+
 /// Like `check_streams`, but nothing is read in chunks: every prompt token
 /// goes in one per batched step, without logits until the prompt's last token;
 /// the wanted logits equal the sequence decoded alone, bit for bit.
@@ -256,30 +418,32 @@ pub fn check_prompt_rows<B: ModelBackend>(
                     true => prompts[slot][fed[slot]],
                     false => next[slot],
                 },
-                logits: fed[slot] + 1 >= lengths[slot],
+                wants: match fed[slot] + 1 >= lengths[slot] {
+                    true => StreamWants::Logits,
+                    false => StreamWants::Nothing,
+                },
             })
             .collect();
         if batch.is_empty() {
             break;
         }
-        let wanting = batch.iter().filter(|row| row.logits).count();
+        let wanting = batch
+            .iter()
+            .filter(|row| row.wants == StreamWants::Logits)
+            .count();
         silent |= wanting == 0;
         lone |= wanting == 1 && batch.len() > 1;
         let logits = ok(rt.run_qwen4_streams_rows(&mut streams, &batch));
         assert_eq!(logits.len(), batch.len());
         for (row, logits) in batch.iter().zip(logits) {
             fed[row.slot] += 1;
-            match (row.logits, logits) {
-                (true, Some(logits)) => {
+            match (row.wants, logits) {
+                (StreamWants::Logits, StreamOutput::Logits(logits)) => {
                     next[row.slot] = greedy(&logits);
                     got[row.slot].push(bits(&logits));
                 }
-                (false, None) => {}
-                (wanted, logits) => panic!(
-                    "stream {}: logits wanted {wanted}, got {}",
-                    row.slot,
-                    logits.is_some()
-                ),
+                (StreamWants::Nothing, StreamOutput::Nothing) => {}
+                (wants, output) => panic!("stream {}: wants {wants:?}, got {output:?}", row.slot),
             }
         }
     }

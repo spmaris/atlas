@@ -11,12 +11,43 @@ use super::row::{Lane, Row};
 use super::state::{Qwen4State, Scratch};
 use crate::{GenerationError, Runtime, RuntimeError, TokenExecution, select_next_token};
 
-/// One sequence's token in a batched step, and whether its logits are wanted.
+/// What a batched step returns for one sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamWants {
+    /// Nothing; the row skips the language-model head.
+    Nothing,
+    /// The token `select_next_token` picks from the logits, which may stay on the device.
+    Token,
+    /// The logits, on the host.
+    Logits,
+}
+
+/// What a batched step returned for one sequence, as its `StreamWants` asked.
+#[derive(Debug)]
+pub enum StreamOutput {
+    Nothing,
+    /// The token `select_next_token` picks, or the error it gives.
+    Token(Result<TokenId, RuntimeError>),
+    Logits(Vec<f32>),
+}
+
+impl StreamWants {
+    /// The output for a row whose logits are on the host.
+    pub(super) fn output(self, logits: Vec<f32>) -> StreamOutput {
+        match self {
+            Self::Nothing => StreamOutput::Nothing,
+            Self::Token => StreamOutput::Token(select_next_token(&logits)),
+            Self::Logits => StreamOutput::Logits(logits),
+        }
+    }
+}
+
+/// One sequence's token in a batched step, and what the step returns for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamToken {
     pub slot: usize,
     pub token: TokenId,
-    pub logits: bool,
+    pub wants: StreamWants,
 }
 
 /// The states of several sequences, one buffer pool they share, and the KV
@@ -52,23 +83,31 @@ fn generation(error: GenerationError) -> RuntimeError {
     RuntimeError::Generation(Box::new(error))
 }
 
+/// A device pick as `select_next_token` reports the same row.
+pub(super) fn picked_token(pick: GreedyPick) -> Result<TokenId, RuntimeError> {
+    match pick {
+        GreedyPick::Token(index) => Ok(TokenId::new(index)),
+        GreedyPick::NonFinite { index, bits } => Err(RuntimeError::NonFiniteLogit {
+            vocabulary_index: index,
+            bits,
+        }),
+    }
+}
+
 /// The tokens a walk's head picked: the device's greedy picks or
 /// `select_next_token` over each row's logits.
 pub(super) fn picked_tokens(picked: Picked) -> Result<Vec<TokenId>, RuntimeError> {
     match picked {
-        Picked::Picks(picks) => picks
-            .into_iter()
-            .map(|pick| match pick {
-                GreedyPick::Token(index) => Ok(TokenId::new(index)),
-                GreedyPick::NonFinite { index, bits } => Err(RuntimeError::NonFiniteLogit {
-                    vocabulary_index: index,
-                    bits,
-                }),
-            })
-            .collect(),
-        Picked::Tops(_) => Err(RuntimeError::ForwardContract),
+        Picked::Picks(picks) => picks.into_iter().map(picked_token).collect(),
+        Picked::Tops(_) | Picked::Each(_) => Err(RuntimeError::ForwardContract),
         Picked::Logits(logits) => logits.iter().map(|row| select_next_token(row)).collect(),
     }
+}
+
+/// `tokens` with every row wanting `wants`.
+fn all_wanting(tokens: &[(usize, TokenId)], wants: StreamWants) -> Vec<StreamToken> {
+    let row = |&(slot, token)| StreamToken { slot, token, wants };
+    tokens.iter().map(row).collect()
 }
 
 impl<B: ModelBackend> Runtime<B> {
@@ -247,57 +286,56 @@ impl<B: ModelBackend> Runtime<B> {
         streams: &mut Qwen4Streams<B::Allocation>,
         tokens: &[(usize, TokenId)],
     ) -> Result<Vec<Vec<f32>>, RuntimeError> {
-        let rows: Vec<StreamToken> = tokens
-            .iter()
-            .map(|&(slot, token)| StreamToken {
-                slot,
-                token,
-                logits: true,
-            })
-            .collect();
-        self.run_qwen4_streams_rows(streams, &rows)?
+        self.run_qwen4_streams_rows(streams, &all_wanting(tokens, StreamWants::Logits))?
             .into_iter()
-            .map(|logits| logits.ok_or(RuntimeError::ForwardContract))
+            .map(|output| match output {
+                StreamOutput::Logits(logits) => Ok(logits),
+                StreamOutput::Nothing | StreamOutput::Token(_) => {
+                    Err(RuntimeError::ForwardContract)
+                }
+            })
             .collect()
     }
 
-    /// `run_qwen4_streams_step` where a row may skip the language-model head:
-    /// it returns `None` for a row without `logits`, and `Some` logits equal
-    /// to a lone decode's for the others.
+    /// `run_qwen4_streams_step` that returns for each row what it wants: nothing, its
+    /// logits, equal to a lone decode's, or the token they give. When enough rows want
+    /// a token the device picks them and only the logits asked for come back. A token
+    /// that cannot be picked is that row's error; the step itself has succeeded.
     pub fn run_qwen4_streams_rows(
         &mut self,
         streams: &mut Qwen4Streams<B::Allocation>,
         tokens: &[StreamToken],
-    ) -> Result<Vec<Option<Vec<f32>>>, RuntimeError> {
-        match self.qwen4_streams_walk(streams, tokens, Pick::Logits)? {
-            Picked::Logits(logits) if logits.is_empty() => Ok(vec![None; tokens.len()]),
+    ) -> Result<Vec<StreamOutput>, RuntimeError> {
+        match self.qwen4_streams_walk(streams, tokens, Pick::Each)? {
+            Picked::Each(outputs) => Ok(outputs),
+            Picked::Logits(logits) if logits.is_empty() => {
+                Ok(tokens.iter().map(|_| StreamOutput::Nothing).collect())
+            }
             Picked::Logits(logits) => Ok(tokens
                 .iter()
                 .zip(logits)
-                .map(|(row, logits)| row.logits.then_some(logits))
+                .map(|(row, logits)| row.wants.output(logits))
                 .collect()),
             Picked::Picks(_) | Picked::Tops(_) => Err(RuntimeError::ForwardContract),
         }
     }
 
     /// `run_qwen4_streams_step` that returns each sequence's next token, the
-    /// one `select_next_token` picks from its logits, error included. At the
-    /// language-model head the logits of several rows stay on the device and
-    /// only the picks come back.
+    /// one `select_next_token` picks from its logits, error included.
     pub fn run_qwen4_streams_greedy(
         &mut self,
         streams: &mut Qwen4Streams<B::Allocation>,
         tokens: &[(usize, TokenId)],
     ) -> Result<Vec<TokenId>, RuntimeError> {
-        let rows: Vec<StreamToken> = tokens
-            .iter()
-            .map(|&(slot, token)| StreamToken {
-                slot,
-                token,
-                logits: true,
+        self.run_qwen4_streams_rows(streams, &all_wanting(tokens, StreamWants::Token))?
+            .into_iter()
+            .map(|output| match output {
+                StreamOutput::Token(token) => token,
+                StreamOutput::Nothing | StreamOutput::Logits(_) => {
+                    Err(RuntimeError::ForwardContract)
+                }
             })
-            .collect();
-        picked_tokens(self.qwen4_streams_walk(streams, &rows, Pick::Greedy)?)
+            .collect()
     }
 
     /// Several consecutive tokens of sequence `slot` in one step, at its next
@@ -341,7 +379,7 @@ impl<B: ModelBackend> Runtime<B> {
         let Some(first_token) = tokens.first().filter(|_| rising).map(|first| first.token) else {
             return Err(RuntimeError::ForwardContract);
         };
-        let stop = match tokens.iter().any(|row| row.logits) {
+        let stop = match tokens.iter().any(|row| row.wants != StreamWants::Nothing) {
             true => None,
             false => Some(self.last_state_operation()? + 1),
         };
@@ -353,7 +391,7 @@ impl<B: ModelBackend> Runtime<B> {
         let mut rows = Vec::with_capacity(tokens.len());
         let mut stepped = Vec::with_capacity(tokens.len());
         for (slot, state) in states.iter_mut().enumerate() {
-            let Some(&StreamToken { token, logits, .. }) = wanted.next_if(|row| row.slot == slot)
+            let Some(&StreamToken { token, wants, .. }) = wanted.next_if(|row| row.slot == slot)
             else {
                 continue;
             };
@@ -362,7 +400,7 @@ impl<B: ModelBackend> Runtime<B> {
                 return Err(RuntimeError::ForwardContract);
             }
             let mut row = Row::new(token, state.position, lanes.len());
-            row.logits = logits;
+            row.wants = wants;
             rows.push(row);
             lanes.push(Lane {
                 layers: state.layers.as_mut_slice(),
@@ -387,6 +425,7 @@ impl<B: ModelBackend> Runtime<B> {
             Picked::Picks(picks) => picks.len(),
             Picked::Tops(tops) => tops.len(),
             Picked::Logits(logits) => logits.len(),
+            Picked::Each(outputs) => outputs.len(),
         };
         if count != tokens.len() && !(stop.is_some() && count == 0) {
             return Err(RuntimeError::ForwardContract);

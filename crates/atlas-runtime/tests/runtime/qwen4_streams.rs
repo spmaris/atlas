@@ -7,8 +7,9 @@ use atlas_testkit::ok;
 use atlas_testkit::qwen4_fixture::tiny_config_json;
 
 use super::qwen4_streams_cases::{
-    check_joined_prompts, check_joined_refusal, check_precise_after_prompt, check_prompt_rows,
-    check_stream_refusal, check_stream_reset, check_streams, check_streams_greedy,
+    check_joined_prompts, check_joined_refusal, check_non_finite_tokens,
+    check_precise_after_prompt, check_prompt_rows, check_stream_refusal, check_stream_reset,
+    check_streams, check_streams_greedy, check_wants, poison_head,
 };
 use super::qwen4_synthetic::{BIG, Fixture, Rt, fixture, packed_fixture, runtime};
 
@@ -49,6 +50,23 @@ fn batched_greedy_tokens_equal_the_tokens_of_each_alone() {
     for (lengths, steps) in CASES {
         check_streams_greedy(&mut rt, lengths, steps);
     }
+}
+
+#[test]
+fn a_step_returns_what_each_sequence_wants() {
+    for f in [fixture(&tiny_config_json()), packed_fixture()] {
+        let mut rt = make(&f, Summation::Sequential);
+        for lengths in [&[5][..], &[3, 40], &[17, 1, 9, 2, 33, 5, 12, 20]] {
+            check_wants(&mut rt, lengths, 7);
+        }
+    }
+}
+
+#[test]
+fn a_non_finite_logit_is_the_error_of_the_host_pick() {
+    let f = fixture(&tiny_config_json());
+    poison_head(&f.root);
+    check_non_finite_tokens(&mut make(&f, Summation::Sequential));
 }
 
 #[test]

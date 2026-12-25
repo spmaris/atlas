@@ -13,6 +13,7 @@ use super::linear_group::members;
 use super::moe::select_experts;
 use super::row::{Lane, Row, Shared};
 use super::state::{LayerState, Scratch};
+use super::streams::{StreamOutput, StreamWants};
 use crate::{Runtime, RuntimeError, TokenExecution};
 
 impl<B: ModelBackend> Runtime<B> {
@@ -45,14 +46,19 @@ impl<B: ModelBackend> Runtime<B> {
             precision: shared_args.precision,
         };
         let mut inputs = Vec::with_capacity(rows.len());
-        for row in rows.iter().filter(|row| row.logits) {
+        for row in rows.iter().filter(|row| row.wants != StreamWants::Nothing) {
             inputs.push(need(row.mixed.as_ref())?);
         }
         // A lone wanted row takes the single-row head, as a lone decode does.
         let head = match inputs.as_slice() {
             [] => Picked::Logits(Vec::new()),
-            [only] if pick == Pick::Logits || index < self.plan.trunk_len() => {
+            [only] if pick != Pick::Greedy || index < self.plan.trunk_len() => {
                 Picked::Logits(vec![k.lm_head(group, only, hidden)?])
+            }
+            _ if pick == Pick::Each => {
+                let wants = rows.iter().map(|row| row.wants);
+                let wants: Vec<_> = wants.filter(|w| *w != StreamWants::Nothing).collect();
+                Picked::Each(k.lm_head_each(group, &inputs, hidden, &wants)?)
             }
             _ => match &self.draft_vocabulary {
                 Some(subset) if pick == Pick::Greedy && index >= self.plan.trunk_len() => {
@@ -70,11 +76,19 @@ impl<B: ModelBackend> Runtime<B> {
             Picked::Logits(logits) => logits.into_iter(),
             Picked::Picks(picks) => return Ok(Picked::Picks(picks)),
             Picked::Tops(tops) => return Ok(Picked::Tops(tops)),
+            Picked::Each(outputs) => {
+                let mut wanted = outputs.into_iter();
+                let every = rows.iter().map(|row| match row.wants {
+                    StreamWants::Nothing => Ok(StreamOutput::Nothing),
+                    _ => wanted.next().ok_or(RuntimeError::ForwardContract),
+                });
+                return every.collect::<Result<_, _>>().map(Picked::Each);
+            }
         };
         let logits: Vec<Vec<f32>> = rows
             .iter()
             .map(|row| {
-                if row.logits {
+                if row.wants != StreamWants::Nothing {
                     wanted.next().unwrap_or_default()
                 } else {
                     Vec::new()

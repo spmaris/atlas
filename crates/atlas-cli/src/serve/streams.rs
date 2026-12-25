@@ -7,7 +7,8 @@ use std::{
 
 use atlas_core::TokenId;
 use atlas_runtime::{
-    GenerationControl, GenerationStopReason, PROMPT_CHUNK_ROWS, StreamToken, TokenSampler,
+    GenerationControl, GenerationStopReason, PROMPT_CHUNK_ROWS, StreamOutput, StreamToken,
+    StreamWants, TokenSampler, TokenSelection,
 };
 use atlas_tokenizer::Tokenizer;
 
@@ -353,7 +354,7 @@ impl<'t> Loop<'_, 't> {
                 Slot::Decoding(running) => Some(StreamToken {
                     slot,
                     token: running.next,
-                    logits: true,
+                    wants: running.wants(),
                 }),
                 _ => None,
             })
@@ -362,19 +363,19 @@ impl<'t> Loop<'_, 't> {
             return Ok(());
         }
         let started = Instant::now();
-        let logits = self.set.step(&rows)?;
+        let outputs = self.set.step(&rows)?;
         let elapsed_ms = stats::nanoseconds_to_ms(started.elapsed().as_nanos());
-        if logits.len() != rows.len() {
+        if outputs.len() != rows.len() {
             return Err(atlas_runtime::RuntimeError::ForwardContract);
         }
-        for (StreamToken { slot, .. }, logits) in rows.into_iter().zip(logits) {
-            let Some(logits) = logits else {
+        for (StreamToken { slot, .. }, output) in rows.into_iter().zip(outputs) {
+            if matches!(output, StreamOutput::Nothing) {
                 return Err(atlas_runtime::RuntimeError::ForwardContract);
-            };
+            }
             let Slot::Decoding(running) = &mut self.slots[slot] else {
                 continue;
             };
-            match running.accept(&logits, elapsed_ms, self.stop_token) {
+            match running.accept(output, elapsed_ms, self.stop_token) {
                 Ok(None) => {}
                 Ok(Some(reason)) => {
                     if let Slot::Decoding(running) =
@@ -415,18 +416,34 @@ impl<'t> Loop<'_, 't> {
 }
 
 impl Decoding<'_> {
-    /// Samples this step's token and hands it to the client; the reason the
+    /// Only sampling needs the logits on the host.
+    const fn wants(&self) -> StreamWants {
+        match self.admitted.job.selection {
+            TokenSelection::Greedy => StreamWants::Token,
+            TokenSelection::Sample(_) => StreamWants::Logits,
+        }
+    }
+
+    /// Takes or samples this step's token and hands it to the client; the reason the
     /// request ends, if it does.
     fn accept(
         &mut self,
-        logits: &[f32],
+        output: StreamOutput,
         elapsed_ms: f64,
         stop_token: u32,
     ) -> Result<Option<GenerationStopReason>, atlas_runtime::RuntimeError> {
         if !self.token_ids.is_empty() {
             self.decode_ms.push(elapsed_ms);
         }
-        let token = self.sampler.next_choice().select(logits)?;
+        let token = match output {
+            StreamOutput::Token(token) => token,
+            StreamOutput::Logits(logits) => self.sampler.next_choice().select(&logits),
+            StreamOutput::Nothing => Err(atlas_runtime::RuntimeError::ForwardContract),
+        };
+        let token = match token {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
         let value = token.value();
         self.token_ids.push(value);
         let control = self.sink.accept(value);

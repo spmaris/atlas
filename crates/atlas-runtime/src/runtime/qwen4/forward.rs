@@ -158,7 +158,9 @@ impl<B: ModelBackend> Runtime<B> {
     ) -> Result<Vec<f32>, RuntimeError> {
         match self.qwen4_walk_picked(tokens, position, state, measured, stop, Pick::Logits)? {
             Picked::Logits(mut logits) => Ok(logits.pop().unwrap_or_default()),
-            Picked::Picks(_) | Picked::Tops(_) => Err(RuntimeError::ForwardContract),
+            Picked::Picks(_) | Picked::Tops(_) | Picked::Each(_) => {
+                Err(RuntimeError::ForwardContract)
+            }
         }
     }
 
@@ -263,7 +265,7 @@ impl<B: ModelBackend> Runtime<B> {
     /// them when `None`); rows read and write their own lane's state, in row
     /// order, and each row that reaches the language-model head returns its
     /// logits; with `Pick::Greedy`, several rows may leave them on the device and
-    /// return their greedy picks instead.
+    /// return their greedy picks instead, with `Pick::Each` those that want a token.
     pub(super) fn qwen4_rows_picked(
         &mut self,
         rows: &mut [Row<B::Allocation>],

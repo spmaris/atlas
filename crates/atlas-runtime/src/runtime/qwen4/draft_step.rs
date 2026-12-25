@@ -9,6 +9,7 @@ use super::gather::{Pick, Picked};
 use super::row::Row;
 use super::split::Qwen4Split;
 use super::state::Qwen4State;
+use super::streams::StreamWants;
 use crate::{Runtime, RuntimeError, TokenExecution};
 
 /// Each row's logits and kept trunk streams.
@@ -86,7 +87,7 @@ impl<B: ModelBackend> Runtime<B> {
         for (offset, (hidden, token)) in (at..).zip(rows) {
             let mut row = Row::new(token, offset, 0);
             row.kept = Some(hidden.streams);
-            row.logits = false;
+            row.wants = StreamWants::Nothing;
             walked.push(row);
         }
         if let Some(last) = walked.last_mut() {
@@ -120,6 +121,7 @@ impl<B: ModelBackend> Runtime<B> {
                 Some(last) => Ok(draft_top1(&last).map(|(token, _)| (token, 1.0))),
                 None => Err(RuntimeError::ForwardContract),
             },
+            Ok(Picked::Each(_)) => Err(RuntimeError::ForwardContract),
             Err(error) => Err(error),
         };
         match (top, streams) {
