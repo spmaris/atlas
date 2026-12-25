@@ -157,22 +157,70 @@ fn qwen4_large_routed_experts_match_the_rows_kernels() {
     }
 }
 
-fn compare(gpu: &mut RocmDeviceMemory, hidden: u64) {
-    let experts: Vec<[[Stored; 3]; 2]> = (0..CANDIDATES as u64)
+/// A row's bits must not depend on the rows that share its launch.
+#[test]
+#[ignore = "requires accessible ROCm ordinal and /dev/kfd"]
+fn qwen4_routed_experts_rows_equal_each_row_alone() {
+    let mut gpu = open_gpu();
+    let (hidden, top_k) = (2048, 8);
+    let experts = stored_experts(&mut gpu, hidden);
+    let views = expert_views(&experts);
+    let mut table =
+        ok(ok(gpu.packed_expert_table(&views, hidden, INTER, top_k)).ok_or("no expert table"));
+    let xs: Vec<_> = (0..33)
+        .map(|r| {
+            let values = lcg(900 + r as u64, hidden as usize, 1.0);
+            upload(&mut gpu, &f32_bytes(&values))
+        })
+        .collect();
+    let bf16 = ActivationPrecision::Bf16;
+    for (name, logits) in routings(xs.len(), top_k) {
+        let alone: Vec<Run> = xs
+            .chunks(1)
+            .zip(logits.chunks(CANDIDATES))
+            .map(|(x, own)| run(&mut gpu, &table, hidden, own, top_k, x, bf16, false))
+            .collect();
+        for rows in [2, 16, 17, 31, 32, 33] {
+            let own = &logits[..rows * CANDIDATES];
+            let xs = &xs[..rows];
+            let together = run(&mut gpu, &table, hidden, own, top_k, xs, bf16, false);
+            for (r, one) in alone.iter().take(rows).enumerate() {
+                let same = one.outputs[0] == together.outputs[r]
+                    && one.activations[0] == together.activations[r];
+                assert!(same, "{name}: row {r} of {rows} differs from the row alone");
+            }
+        }
+    }
+    for mut x in xs {
+        ok(gpu.release_device_allocation(&mut x));
+    }
+    ok(gpu.release_device_allocation(&mut table.allocation));
+}
+
+fn stored_experts(gpu: &mut RocmDeviceMemory, hidden: u64) -> Vec<[[Stored; 3]; 2]> {
+    (0..CANDIDATES as u64)
         .map(|e| {
             [
                 packed(gpu, 1000 + 10 * e, 2 * INTER, hidden),
                 packed(gpu, 1005 + 10 * e, hidden, INTER),
             ]
         })
-        .collect();
-    let views: Vec<_> = experts
+        .collect()
+}
+
+fn expert_views(experts: &[[[Stored; 3]; 2]]) -> Vec<PackedExpertViews<'_, Allocation>> {
+    experts
         .iter()
         .map(|[gate_up, down]| PackedExpertViews {
             gate_up: packed_views(gate_up),
             down: packed_views(down),
         })
-        .collect();
+        .collect()
+}
+
+fn compare(gpu: &mut RocmDeviceMemory, hidden: u64) {
+    let experts = stored_experts(gpu, hidden);
+    let views = expert_views(&experts);
     let mut compared = 0;
     for top_k in [1, 8, 16] {
         let mut table =
@@ -180,6 +228,12 @@ fn compare(gpu: &mut RocmDeviceMemory, hidden: u64) {
         for rows in [
             1,
             9,
+            // Around the 32 rows of one launch of the rows kernels.
+            17,
+            31,
+            32,
+            33,
+            48,
             LARGE_ROUTED_ROWS - 1,
             LARGE_ROUTED_ROWS,
             65,

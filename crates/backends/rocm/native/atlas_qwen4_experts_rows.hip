@@ -5,7 +5,7 @@
 
 namespace {
 // Validates one expert's spans as atlas_hip_packed_routed_experts_v1 does and records it in slot `s`.
-bool fill_slot(SlotTable& table, uint32_t s, const AtlasHipPackedExpertV1& x, float weight, uint64_t hidden,
+bool fill_slot(HostSlotTable& table, uint32_t s, const AtlasHipPackedExpertV1& x, float weight, uint64_t hidden,
                uint64_t intermediate) {
     if (!std::isfinite(weight) || !valid_expert(x, hidden, intermediate)) return false;
     const ExpertPointers p = expert_pointers(x);
@@ -57,10 +57,10 @@ extern "C" int32_t atlas_hip_packed_routed_experts_rows_v1(
     if (!wide) return 0;
     uint32_t row = 0u;
     while (row < rows) {
-        SlotTable table = {};
+        HostSlotTable table = {};
         uint32_t used = 0u;
         uint32_t slots = 0u;
-        while (row < rows && used < kRowsMax && slots + counts[row] <= kSlotsMax) {
+        while (row < rows && used < kHostRows && slots + counts[row] <= kHostSlots) {
             if (!atlas_q4_valid_span(inputs[row], input_offsets[row], hidden, 4u) ||
                 !atlas_q4_valid_span(activations[row], activation_offsets[row], intermediate * counts[row], 4u) ||
                 !atlas_q4_valid_span(outputs[row], output_offsets[row], hidden, 4u)) {

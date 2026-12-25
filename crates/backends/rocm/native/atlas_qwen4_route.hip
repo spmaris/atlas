@@ -106,11 +106,11 @@ int32_t launch_route(const AtlasHipRoutedRowsV1& x) {
                           selected_weights(x));
 }
 
-uint32_t rows_per_chunk(uint32_t top_k) { return kSlotsMax / top_k < kRowsMax ? kSlotsMax / top_k : kRowsMax; }
+uint32_t rows_per_chunk(uint32_t top_k) { return kRoutedSlots / top_k < kRoutedRows ? kRoutedSlots / top_k : kRoutedRows; }
 
 // The slots of rows [row, row + used).
-SlotTable chunk_slots(const AtlasHipRoutedRowsV1& x, uint32_t row, uint32_t used) {
-    SlotTable slots = {};
+RoutedSlotTable chunk_slots(const AtlasHipRoutedRowsV1& x, uint32_t row, uint32_t used) {
+    RoutedSlotTable slots = {};
     slots.ids = selected_ids(x) + static_cast<uint64_t>(row) * x.top_k;
     slots.weights = selected_weights(x) + static_cast<uint64_t>(row) * x.top_k;
     slots.experts = reinterpret_cast<const ExpertPointers*>(atlas_bytes_at(x.table, x.table_offset));
@@ -152,7 +152,7 @@ std::atomic<uint64_t> large_experts_engaged{0};
 std::atomic<uint64_t> fast_experts_engaged{0};
 
 bool moe_rows_supported(const AtlasHipRoutedRowsV1& x, const AtlasHipMoeLinearsV1& l) {
-    return x.rows >= 2u && x.rows <= 8u && x.rows <= rows_per_chunk(x.top_k) && l.shared_width == 512u &&
+    return x.rows >= 2u && x.rows <= kSharedAddRows && x.rows <= rows_per_chunk(x.top_k) && l.shared_width == 512u &&
            l.scratch != nullptr && l.scratch_bytes / 4u >= x.rows * 512ull &&
            atlas_q4_vector_rows(atlas_bytes_at(l.down, l.down_offset), 512u, 1u);
 }
@@ -215,7 +215,7 @@ extern "C" int32_t atlas_hip_qwen4_moe_rows_v1(const AtlasHipRoutedRowsV1* route
     const AtlasHipRoutedRowsV1& x = *routed;
     const AtlasHipMoeLinearsV1& l = *linears;
     if (!moe_rows_supported(x, l)) return -1;
-    const SlotTable slots = chunk_slots(x, 0u, x.rows);
+    const RoutedSlotTable slots = chunk_slots(x, 0u, x.rows);
     SharedAdd add = {};
     for (uint32_t n = 0; n < x.rows; ++n) {
         if (!atlas_q4_valid_span(l.logit[n].output, l.logit[n].output_offset, 1u, 4u)) return atlas_q4_invalid();
