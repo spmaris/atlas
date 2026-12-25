@@ -46,7 +46,7 @@ __device__ inline void route_block_general(const float* __restrict__ l, uint32_t
     const uint32_t t = threadIdx.x;
     float m = -INFINITY;
     for (uint32_t i = t; i < candidates; i += Threads) m = fmaxf(m, l[i]);
-    for (uint32_t offset = warpSize / 2u; offset > 0u; offset >>= 1) m = fmaxf(m, __shfl_xor(m, offset));
+    for (uint32_t offset = warpSize / 2u; offset > 0u; offset >>= 1) m = fmaxf(m, lane_xor(m, offset));
     if (t % warpSize == 0u) s.wave_max[t / warpSize] = m;
     __syncthreads();
     float max = s.wave_max[0];
@@ -163,8 +163,8 @@ __device__ inline void route_select_wave(uint32_t candidates, uint32_t top_k, Ro
         }
 #pragma unroll
         for (uint32_t m = 16u; m > 0u; m >>= 1) {
-            const uint32_t oh = static_cast<uint32_t>(__shfl_xor(static_cast<int32_t>(hi), m, 32));
-            const uint32_t ol = static_cast<uint32_t>(__shfl_xor(static_cast<int32_t>(lo), m, 32));
+            const uint32_t oh = lane_xor(hi, m);
+            const uint32_t ol = lane_xor(lo, m);
             const bool better = oh > hi || (oh == hi && ol > lo);
             hi = better ? oh : hi;
             lo = better ? ol : lo;
@@ -200,7 +200,7 @@ __device__ inline void route_block(const float* __restrict__ l, uint32_t candida
     const uint32_t t = threadIdx.x;
     float m = -INFINITY;
     for (uint32_t i = t; i < candidates; i += Threads) m = fmaxf(m, l[i]);
-    for (uint32_t offset = warpSize / 2u; offset > 0u; offset >>= 1) m = fmaxf(m, __shfl_xor(m, offset));
+    for (uint32_t offset = warpSize / 2u; offset > 0u; offset >>= 1) m = fmaxf(m, lane_xor(m, offset));
     if (t % warpSize == 0u) s.wave_max[t / warpSize] = m;
     __syncthreads();
     float max = s.wave_max[0];

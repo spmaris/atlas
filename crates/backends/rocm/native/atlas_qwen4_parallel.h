@@ -7,7 +7,7 @@
 // kSummationLanes accumulators that start at +0.0; term k is added to accumulator (k / kSummationGroup) % lanes in
 // increasing k; the accumulators are then combined as the adjacent pairwise tree ((a0+a1)+(a2+a3))+...
 // A row team of `L` consecutive threads computes one such sum: lane j owns the groups of 8 consecutive columns
-// j, j + L, j + 2L, ... and adds them in column order, then a `__shfl_xor` butterfly (steps 1, 2, 4, ...) forms the
+// j, j + L, j + 2L, ... and adds them in column order, then a `lane_xor` butterfly (steps 1, 2, 4, ...) forms the
 // tree. Products are rounded to F32 before they are added and nothing is fused.
 namespace {
 // Must equal atlas_core::SUMMATION_LANES and SUMMATION_GROUP.
@@ -28,7 +28,7 @@ template <uint32_t L, uint32_t Threads>
 __device__ inline float team_sum(float a) {
     constexpr uint32_t width = L < 32u ? L : 32u;
 #pragma unroll
-    for (uint32_t s = 1u; s < width; s <<= 1u) a = __fadd_rn(a, __shfl_xor(a, static_cast<int>(s), static_cast<int>(width)));
+    for (uint32_t s = 1u; s < width; s <<= 1u) a = __fadd_rn(a, lane_xor(a, s));
     if constexpr (L > 32u) {
         static_assert(L == 64u && Threads % 64u == 0u, "teams wider than a wave are 64 lanes of whole blocks");
         __shared__ float halves[Threads / 64u];

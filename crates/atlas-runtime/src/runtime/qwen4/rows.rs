@@ -52,9 +52,7 @@ impl<B: ModelBackend> Runtime<B> {
         // A lone wanted row takes the single-row head, as a lone decode does.
         let head = match inputs.as_slice() {
             [] => Picked::Logits(Vec::new()),
-            [only] if pick != Pick::Greedy || index < self.plan.trunk_len() => {
-                Picked::Logits(vec![k.lm_head(group, only, hidden)?])
-            }
+            [only] if pick != Pick::Greedy => Picked::Logits(vec![k.lm_head(group, only, hidden)?]),
             _ if pick == Pick::Each => {
                 let wants = rows.iter().map(|row| row.wants);
                 let wants: Vec<_> = wants.filter(|w| *w != StreamWants::Nothing).collect();

@@ -81,7 +81,7 @@ pub use gated_delta_net::{
     GatedDeltaNetWeights,
 };
 pub use glu_linear_gated_add::GluLinearGatedAddBackend;
-pub use greedy::{GreedyPick, pick_greedy, pick_top1};
+pub use greedy::{GreedyPick, pick_greedy, pick_greedy_logit, pick_top1};
 pub use grouped_attention::{
     GroupedAttentionCache, GroupedAttentionExecutionBackend, GroupedAttentionGeometry,
     GroupedAttentionInputs, GroupedAttentionNorms, GroupedAttentionRow,

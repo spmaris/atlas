@@ -61,18 +61,24 @@ fn greedy_rows_pick_the_lowest_maximum_and_the_lowest_non_finite_index() {
     assert_eq!(
         picks,
         vec![
-            GreedyPick::Token(1),
-            GreedyPick::Token(0),
-            GreedyPick::Token(0),
-            GreedyPick::NonFinite {
-                index: 1,
-                bits: nan.to_bits()
-            },
-            GreedyPick::NonFinite {
-                index: 2,
-                bits: f32::NEG_INFINITY.to_bits()
-            },
-            GreedyPick::Token(1),
+            (GreedyPick::Token(1), 3.0),
+            (GreedyPick::Token(0), -0.0),
+            (GreedyPick::Token(0), 0.0),
+            (
+                GreedyPick::NonFinite {
+                    index: 1,
+                    bits: nan.to_bits()
+                },
+                0.0
+            ),
+            (
+                GreedyPick::NonFinite {
+                    index: 2,
+                    bits: f32::NEG_INFINITY.to_bits()
+                },
+                0.0
+            ),
+            (GreedyPick::Token(1), -2.0),
         ]
     );
     assert!(b.greedy_rows(view(), 5, 7).is_err());
@@ -97,7 +103,7 @@ fn top1_rows_pick_like_greedy_rows_with_the_softmax_probability_of_the_host_sum(
     let expected: Vec<(GreedyPick, f32)> = rows.iter().map(|r| pick_top1(r).unwrap()).collect();
     assert_eq!(tops, expected);
     let picks = ok(b.greedy_rows(view(), 5, 5));
-    assert_eq!(tops.iter().map(|t| t.0).collect::<Vec<_>>(), picks);
+    assert!(tops.iter().map(|t| t.0).eq(picks.iter().map(|p| p.0)));
     assert_eq!(tops[0].0, GreedyPick::Token(1));
     assert_eq!(tops[1].0, GreedyPick::Token(0));
     assert_eq!(

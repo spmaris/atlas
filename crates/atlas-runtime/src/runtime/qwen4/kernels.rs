@@ -4,6 +4,7 @@ use atlas_backend::{
 };
 use atlas_core::{ActivationPrecision, ModelPlan, StoredDType, TensorRole, WeightGroupId};
 
+use super::lifecycle::need;
 use super::state::Scratch;
 use crate::{DeviceStore, DeviceTensorBuffer, DeviceWeightGroup, RuntimeError};
 
@@ -461,9 +462,8 @@ impl<'a, B: ModelBackend> Kernels<'a, B> {
             None => return Err(RuntimeError::ForwardContract),
         };
         let out = step!(self.lin(x, &w, 0, vocabulary, hidden));
-        let mut held = Vec::new();
-        let logits = undo!(self, held + out, self.read_f32(&out, vocabulary as usize));
-        self.put(out);
-        Ok(logits)
+        // Queued behind the projection, not issued after a device wait: see `QUEUED_COPY_BYTES`
+        // in the ROCm backend.
+        need(step!(self.read_rows_f32(vec![out], vocabulary as usize)).pop())
     }
 }

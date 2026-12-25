@@ -191,9 +191,9 @@ __global__ __launch_bounds__(kUpBlock) void mix_chunk_up(FlowGate gate, const Mi
                 const bool upper = (lane & s) != 0u;
 #pragma unroll
                 for (uint32_t k = 0; k < half; ++k) {
-                    const float lower_sum = __fadd_rn(items[k], __shfl_xor(items[k], static_cast<int>(s), 32));
+                    const float lower_sum = __fadd_rn(items[k], lane_xor(items[k], s));
                     const float upper_sum =
-                        __fadd_rn(items[half + k], __shfl_xor(items[half + k], static_cast<int>(s), 32));
+                        __fadd_rn(items[half + k], lane_xor(items[half + k], s));
                     items[k] = upper ? upper_sum : lower_sum;
                 }
             }

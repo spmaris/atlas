@@ -50,7 +50,7 @@ __device__ __forceinline__ void split_reduce(float (&v)[N], float (*waves)[8], F
 #pragma unroll
     for (uint32_t j = 0; j < N; ++j) {
 #pragma unroll
-        for (int s = 1; s < 32; s <<= 1) v[j] = f(v[j], __shfl_xor(v[j], s));
+        for (int s = 1; s < 32; s <<= 1) v[j] = f(v[j], lane_xor(v[j], static_cast<uint32_t>(s)));
         if (threadIdx.x % 32u == 0u) waves[j][threadIdx.x / 32u] = v[j];
     }
     __syncthreads();
@@ -159,7 +159,7 @@ __device__ __forceinline__ void split_part(const SplitRows& a, uint32_t r, uint3
 #pragma unroll
         for (uint32_t h = 0; h < Q; ++h) {
 #pragma unroll
-            for (uint32_t d = 1; d < kSplitLanes; d <<= 1) s[h] = __fadd_rn(s[h], __shfl_xor(s[h], static_cast<int>(d)));
+            for (uint32_t d = 1; d < kSplitLanes; d <<= 1) s[h] = __fadd_rn(s[h], lane_xor(s[h], d));
             s[h] = __fmul_rn(s[h], scale);
             if (lane == 0u) weight[i][h] = s[h];
             m[h] = fmaxf(m[h], s[h]);

@@ -1,4 +1,4 @@
-use super::async_readback::status;
+use super::async_readback::{QUEUED_COPY_BYTES, status};
 use super::*;
 use crate::hip::ffi::atlas_hip_top1_rows_v2;
 use atlas_backend::implementer::readback;
@@ -12,7 +12,7 @@ const SEGMENT: usize = 2048;
 const SEGMENT_BYTES: usize = 24;
 
 impl RocmDeviceMemory {
-    /// `top1_rows` reduced on the device; only `rows * 16` bytes come back.
+    /// `top1_rows` reduced on the device; only `QUEUED_COPY_BYTES` come back for a usual step.
     pub(super) fn top1_rows_device(
         &mut self,
         logits: DeviceAllocationView<'_, RocmAllocation>,
@@ -40,7 +40,7 @@ impl RocmDeviceMemory {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
-        let bytes = (rows * WORDS * 4) as u64;
+        let bytes = ((rows * WORDS * 4) as u64).max(QUEUED_COPY_BYTES);
         let work_bytes = (rows * vocabulary.div_ceil(SEGMENT) * SEGMENT_BYTES) as u64;
         // The output words come first, so the readback is unchanged; the workspace follows, and
         // `bytes` is a multiple of 16 so it keeps the allocation's alignment.

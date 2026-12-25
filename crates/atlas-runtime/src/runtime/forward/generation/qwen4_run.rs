@@ -8,6 +8,12 @@ use crate::KvCacheRole;
 use crate::runtime::qwen4::Held;
 use atlas_core::{KvCacheId, StoredDType};
 
+/// What a decode step brings to the host: the greedy pick with its logit, or every logit.
+enum Forward {
+    Picked((TokenId, f32)),
+    Logits(Vec<f32>),
+}
+
 impl<B: ModelBackend> Runtime<B> {
     /// Generation of a Qwen4 plan: prompt tokens run one at a time, those
     /// before the last stop after the last state-carrying operation. With
@@ -200,8 +206,15 @@ impl<B: ModelBackend> Runtime<B> {
             let mut measured = TokenExecution::new(execution);
             let forward_started = Instant::now();
             let state = &mut held.state;
-            let logits = match self.run_qwen4_token_measured(input_token, at, state, &mut measured)
-            {
+            // Without a digest a greedy step needs only the pick, not the logits, on the host.
+            let forward = if greedy && !request.logits_digests() {
+                self.run_qwen4_token_greedy(input_token, at, state, &mut measured)
+                    .map(Forward::Picked)
+            } else {
+                self.run_qwen4_token_measured(input_token, at, state, &mut measured)
+                    .map(Forward::Logits)
+            };
+            let forward = match forward {
                 Ok(value) => value,
                 Err(error) => return Err((position, error)),
             };
@@ -215,16 +228,19 @@ impl<B: ModelBackend> Runtime<B> {
             let latency_nanoseconds = forward_started.elapsed().as_nanos();
             measured.summary.execution_nanoseconds =
                 latency_nanoseconds.saturating_sub(measured.summary.preparation_nanoseconds);
-            let selected_token = match sampler.next_choice().select(&logits) {
-                Ok(value) => value,
-                Err(error) => return Err((position, error)),
-            };
-            let selected_logit = match usize::try_from(selected_token.value())
-                .ok()
-                .and_then(|index| logits.get(index))
-            {
-                Some(value) => *value,
-                None => return Err((position, RuntimeError::ForwardContract)),
+            let (selected_token, selected_logit, logits) = match forward {
+                Forward::Picked((token, logit)) => (token, logit, None),
+                Forward::Logits(logits) => {
+                    let token = match sampler.next_choice().select(&logits) {
+                        Ok(value) => value,
+                        Err(error) => return Err((position, error)),
+                    };
+                    let index = usize::try_from(token.value()).ok();
+                    match index.and_then(|index| logits.get(index)).copied() {
+                        Some(logit) => (token, logit, Some(logits)),
+                        None => return Err((position, RuntimeError::ForwardContract)),
+                    }
+                }
             };
             tokens.push(selected_token);
             // The next step's checkpoint reads depend only on the token, so
@@ -239,9 +255,9 @@ impl<B: ModelBackend> Runtime<B> {
                 position: at,
                 selected_token,
                 selected_logit,
-                logits_digest: request
-                    .logits_digests()
-                    .then(|| crate::logits_digest(&logits)),
+                logits_digest: logits
+                    .filter(|_| request.logits_digests())
+                    .map(|logits| crate::logits_digest(&logits)),
                 summary: measured.finish(),
                 latency_nanoseconds,
                 kv_committed_rows: held.state.position(),

@@ -13,8 +13,10 @@ use super::lifecycle::need;
 use super::row::{Lane, Row, Shared};
 use super::split::{Qwen4Split, snap_ngram};
 use super::state::{Qwen4State, Scratch};
+use super::streams::picked_token;
 use crate::observability::add_elapsed;
 use crate::runtime::weight_eviction::Tier;
+use crate::select_next_token;
 use crate::{
     PreparationMeasurements, Qwen4StateMismatch, Runtime, RuntimeError, TokenExecution,
     WeightSource,
@@ -104,6 +106,31 @@ impl<B: ModelBackend> Runtime<B> {
         self.qwen4_walk(&[token], position, state, measured, None)
     }
 
+    /// `run_qwen4_token_measured` that returns only the token `select_next_token` picks from
+    /// the logits, error included, and its logit; the device picks where the weights allow.
+    pub(crate) fn run_qwen4_token_greedy(
+        &mut self,
+        token: TokenId,
+        position: TokenPosition,
+        state: &mut Qwen4State<B::Allocation>,
+        measured: &mut TokenExecution,
+    ) -> Result<(TokenId, f32), RuntimeError> {
+        match self.qwen4_walk_picked(&[token], position, state, measured, None, Pick::Greedy)? {
+            Picked::Picks(picks) => {
+                let (pick, logit) = need(picks.into_iter().next())?;
+                picked_token(pick).map(|token| (token, logit))
+            }
+            Picked::Logits(mut logits) => {
+                let logits = need(logits.pop())?;
+                let token = select_next_token(&logits)?;
+                let index = usize::try_from(token.value()).ok();
+                let logit = need(index.and_then(|index| logits.get(index)))?;
+                Ok((token, *logit))
+            }
+            Picked::Tops(_) | Picked::Each(_) => Err(RuntimeError::ForwardContract),
+        }
+    }
+
     /// A prompt token whose logits are not needed: stops after the last state-carrying operation.
     pub fn run_qwen4_prompt_token(
         &mut self,
@@ -164,7 +191,7 @@ impl<B: ModelBackend> Runtime<B> {
         }
     }
 
-    /// `qwen4_walk` that, with `Pick::Greedy`, returns the greedy picks of several
+    /// `qwen4_walk` that, with `Pick::Greedy`, returns the greedy picks of the
     /// rows when their logits stay on the device, else every row's logits.
     pub(super) fn qwen4_walk_picked(
         &mut self,
@@ -264,7 +291,7 @@ impl<B: ModelBackend> Runtime<B> {
     /// Runs every row through the trunk's operations before `stop` (all of
     /// them when `None`); rows read and write their own lane's state, in row
     /// order, and each row that reaches the language-model head returns its
-    /// logits; with `Pick::Greedy`, several rows may leave them on the device and
+    /// logits; with `Pick::Greedy`, the rows may leave them on the device and
     /// return their greedy picks instead, with `Pick::Each` those that want a token.
     pub(super) fn qwen4_rows_picked(
         &mut self,
@@ -334,8 +361,7 @@ impl<B: ModelBackend> Runtime<B> {
         let prompt_chunk = stopped && lanes.len() == 1 && rows.len() > 1;
         for index in span {
             let operation = &operations[index];
-            let rows_head =
-                rows.len() > 1 || (pick == Pick::Greedy && index >= self.plan.trunk_len());
+            let rows_head = rows.len() > 1 || pick == Pick::Greedy;
             if rows_head && matches!(operation.kind(), OperationKind::LanguageModelHead) {
                 return self.qwen4_rows_head(index, &shared, scratch, rows, measured, pick);
             }

@@ -298,10 +298,11 @@ int32_t atlas_hip_indexer_score_v1(const void* query, uint64_t query_offset, con
  * Every index is re-checked against `source_rows` before launch. */
 int32_t atlas_hip_row_gather_v1(const void* source, uint64_t source_offset, uint64_t source_rows,
     const uint32_t* indices, uint64_t count, uint64_t row_bytes, void* destination, uint64_t destination_offset);
-/* Per row of `vocabulary` F32 logits (at most 2^32 - 2), writes three u32 at `output`: a non-finite flag, the
- * index (the lowest NaN or infinity, else the lowest maximum) and, when flagged, that value's bits. */
-int32_t atlas_hip_argmax_rows_v1(const void* logits, uint64_t logits_offset, uint64_t vocabulary,
-    uint64_t rows, void* output, uint64_t output_offset);
+/* Per row of `vocabulary` F32 logits (below 2^31 - 1) and per `part` consecutive values of it (the last may be
+ * shorter), writes three u32 at `output`: a non-finite flag, the index in the row (the lowest NaN or infinity, else
+ * the lowest maximum) and that value's bits. */
+int32_t atlas_hip_argmax_rows_v2(const void* logits, uint64_t logits_offset, uint64_t vocabulary,
+    uint64_t part, uint64_t rows, void* output, uint64_t output_offset);
 /* Per row of `vocabulary` F32 logits (at most 2^32 - 2), writes four u32 at `output`: the argmax words (flag,
  * index, bits) and the F32 bits of the top value's softmax probability, zero when flagged. `work` is a
  * 16-byte aligned device workspace of `work_bytes` (at least rows * ceil(vocabulary / 2048) * 24), distinct

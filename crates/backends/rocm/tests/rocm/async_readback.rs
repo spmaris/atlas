@@ -135,17 +135,58 @@ fn rocm_greedy_rows_equal_the_host_pick() {
     ok(b.wait());
     let view = ok(DeviceAllocationView::new(&y, 0, flat.len() as u64 * 4));
     let picks = ok(b.greedy_rows(view, 3000, rows.len()));
-    let expected: Vec<GreedyPick> = rows.iter().map(|r| pick_greedy(r).unwrap()).collect();
-    assert_eq!(picks, expected);
-    assert_eq!(picks[1], GreedyPick::Token(1024));
-    assert_eq!(picks[2], GreedyPick::Token(7));
+    let bits = |picks: Vec<(GreedyPick, f32)>| -> Vec<(GreedyPick, u32)> {
+        picks.into_iter().map(|(p, v)| (p, v.to_bits())).collect()
+    };
+    let expected: Vec<_> = rows.iter().map(|r| pick_greedy_logit(r).unwrap()).collect();
+    assert_eq!(bits(picks.clone()), bits(expected));
+    assert_eq!(picks[1], (GreedyPick::Token(1024), 5.0));
+    assert_eq!(picks[2].0, GreedyPick::Token(7));
     assert_eq!(
-        picks[3],
+        picks[3].0,
         GreedyPick::NonFinite {
             index: 1500,
             bits: nan.to_bits()
         }
     );
+}
+
+/// Rows longer than one 8192-value workgroup part, with the pick in every part, at part borders and tied across parts.
+#[test]
+#[ignore = "requires accessible ROCm ordinal and /dev/kfd"]
+fn rocm_greedy_rows_fold_the_parts_of_a_row_in_order() {
+    let mut b = open();
+    for n in [1_usize, 8_191, 8_192, 8_193, 16_385, 248_320] {
+        let base: Vec<f32> = (0..n as u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 20) as f32 - 5000.0)
+            .collect();
+        let mut rows = vec![base.clone()];
+        let spots = [0, 8_191, 8_192, 16_383, 16_384, n / 2, n - 1];
+        for (number, &at) in spots.iter().enumerate().filter(|(_, at)| **at < n) {
+            let mut alone = base.clone();
+            alone[at] = 9000.0;
+            let mut tied = alone.clone();
+            tied[n - 1] = 9000.0;
+            let mut bad = tied.clone();
+            bad[at] = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY][number % 3];
+            bad[n - 1] = f32::NAN;
+            rows.extend([alone, tied, bad]);
+        }
+        let y = upload(&mut b, &bytes(&rows.concat()));
+        ok(b.wait());
+        let view = ok(DeviceAllocationView::new(
+            &y,
+            0,
+            (n * rows.len()) as u64 * 4,
+        ));
+        let picks = ok(b.greedy_rows(view, n, rows.len()));
+        assert_eq!(picks.len(), rows.len());
+        for (row, (got, values)) in picks.iter().zip(&rows).enumerate() {
+            let want = pick_greedy_logit(values).unwrap();
+            assert_eq!(got.0, want.0, "{n} values, row {row}");
+            assert_eq!(got.1.to_bits(), want.1.to_bits(), "{n} values, row {row}");
+        }
+    }
 }
 
 #[test]

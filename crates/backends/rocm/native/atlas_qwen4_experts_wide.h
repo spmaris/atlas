@@ -160,7 +160,7 @@ __device__ inline void gate_up_split_body(float* shared, const float* input, con
     float acc = 0.0f;
 #pragma unroll
     for (uint32_t j = 0; j < Half; ++j) {
-        const float other = __shfl_xor(mine[j], 8, 32);
+        const float other = lane_xor(mine[j], 8u);
         acc = __fadd_rn(acc, h == 0u ? mine[j] : other);  // block c + 8 * 2j
         acc = __fadd_rn(acc, h == 0u ? other : mine[j]);  // block c + 8 * (2j + 1)
     }

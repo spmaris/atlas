@@ -23,6 +23,11 @@ pub(super) fn status(operation: AsyncReadbackOperation, status: i32) -> Result<(
     })
 }
 
+/// Fewest bytes a pick's readback copies, though a pick is a few words. A copy that waits in the system DMA
+/// engine behind a step's kernels makes those kernels run faster: 2 to 3 % of a decode step on an RX 7900 XTX.
+/// HIP sends copies there from somewhere between 16 KiB (no gain measured) and 32 KiB (full gain).
+pub(super) const QUEUED_COPY_BYTES: u64 = 64 << 10;
+
 /// The pinned host buffer and event behind asynchronous readbacks. One buffer
 /// serves every readback: a new `begin` first waits for the previous copy.
 pub(super) struct AsyncReadbackState {
@@ -262,7 +267,7 @@ impl AsyncF32ReadbackBackend for RocmDeviceMemory {
         logits: DeviceAllocationView<'_, Self::Allocation>,
         vocabulary: usize,
         rows: usize,
-    ) -> Result<Vec<GreedyPick>, BackendError> {
+    ) -> Result<Vec<(GreedyPick, f32)>, BackendError> {
         self.greedy_rows_device(logits, vocabulary, rows)
     }
 

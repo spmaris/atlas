@@ -1271,10 +1271,11 @@ unsafe extern "C" {
         destination: *mut c_void,
         destination_offset: u64,
     ) -> i32;
-    pub(crate) fn atlas_hip_argmax_rows_v1(
+    pub(crate) fn atlas_hip_argmax_rows_v2(
         logits: *const c_void,
         logits_offset: u64,
         vocabulary: u64,
+        part: u64,
         rows: u64,
         output: *mut c_void,
         output_offset: u64,

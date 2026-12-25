@@ -11,26 +11,21 @@ use crate::RuntimeError;
 pub(crate) enum Pick {
     /// Every row's logits on the host.
     Logits,
-    /// Several rows' greedy picks made on the device where the weights allow
-    /// and the draft head's tops; else the logits.
+    /// The rows' greedy picks made on the device where the weights allow and
+    /// the draft head's tops; else the logits.
     Greedy,
     /// What each row wants, the tokens picked on the device where the weights allow.
     Each,
 }
 
-/// What the language-model head of several rows produced: greedy picks made on the device, picks with
+/// What the language-model head produced: greedy picks made on the device with their logits, picks with
 /// their probabilities made on the device, logits, or what each row wants.
 pub(super) enum Picked {
-    Picks(Vec<GreedyPick>),
+    Picks(Vec<(GreedyPick, f32)>),
     Tops(Vec<(GreedyPick, f32)>),
     Logits(Vec<Vec<f32>>),
     Each(Vec<StreamOutput>),
 }
-
-/// Fewest rows of a step whose tokens the device picks. On an RX 7900 XTX picking
-/// two on the device made a decode step 2 % slower than reading their logits, four
-/// were even and eight 2 % faster.
-const DEVICE_PICK_ROWS: usize = 5;
 
 /// Whether one launch projects several rows by weights of this type.
 const fn grouped(dtype: StoredDType) -> bool {
@@ -42,7 +37,7 @@ const fn grouped(dtype: StoredDType) -> bool {
 
 impl<B: ModelBackend> Kernels<'_, B> {
     /// The first `count` floats of every buffer of `outs` side by side in one
-    /// buffer; the buffers go back to the pool.
+    /// buffer, a single buffer as it is; the buffers go back to the pool.
     fn join_rows_f32(
         &mut self,
         mut outs: Vec<B::Allocation>,
@@ -50,6 +45,9 @@ impl<B: ModelBackend> Kernels<'_, B> {
     ) -> Result<B::Allocation, RuntimeError> {
         let bytes = count as u64 * 4;
         let rows = outs.len();
+        if rows == 1 {
+            return need(outs.pop());
+        }
         let joined = undo!(self, outs, self.take(Site::Router, bytes * rows as u64));
         let mut held = vec![joined];
         let mut copied = Ok(());
@@ -105,13 +103,13 @@ impl<B: ModelBackend> Kernels<'_, B> {
         Ok(host)
     }
 
-    /// The greedy pick of the first `count` floats of every buffer of `outs`,
+    /// The greedy pick, with its logit, of the first `count` floats of every buffer of `outs`,
     /// reduced on the device; the buffers go back to the pool.
     fn pick_rows_f32(
         &mut self,
         outs: Vec<B::Allocation>,
         count: usize,
-    ) -> Result<Vec<GreedyPick>, RuntimeError> {
+    ) -> Result<Vec<(GreedyPick, f32)>, RuntimeError> {
         let bytes = count as u64 * 4;
         let rows = outs.len();
         let joined = step!(self.join_rows_f32(outs, count));
@@ -161,8 +159,7 @@ impl<B: ModelBackend> Kernels<'_, B> {
 
     /// `lm_head` of every input in one projection launch. The logits of the inputs
     /// that want a token stay on the device, which picks it; only the others' logits
-    /// come back. For fewer than `DEVICE_PICK_ROWS` tokens, or where the weights do not
-    /// allow it, the host picks, by the same rule.
+    /// come back. Where the weights do not allow it, the host picks, by the same rule.
     pub(super) fn lm_head_each(
         &mut self,
         group: WeightGroupId,
@@ -185,14 +182,6 @@ impl<B: ModelBackend> Kernels<'_, B> {
         let outs = step!(self.lin_group_rows(inputs, &[(&w, vocabulary)], hidden));
         let outs: Vec<_> = outs.into_iter().flatten().collect();
         let count = vocabulary as usize;
-        let tokens = wants.iter().filter(|wants| **wants == StreamWants::Token);
-        if tokens.count() < DEVICE_PICK_ROWS {
-            let logits = step!(self.read_rows_f32(outs, count)).into_iter();
-            let outputs = logits
-                .zip(wants)
-                .map(|(logits, wants)| wants.output(logits));
-            return Ok(outputs.collect());
-        }
         let (mut picked, mut read) = (Vec::new(), Vec::new());
         for (out, wants) in outs.into_iter().zip(wants) {
             match wants {
@@ -200,7 +189,10 @@ impl<B: ModelBackend> Kernels<'_, B> {
                 StreamWants::Nothing | StreamWants::Logits => read.push(out),
             }
         }
-        let picks = undo!(self, read, self.pick_rows_f32(picked, count));
+        let mut picks = Vec::new();
+        if !picked.is_empty() {
+            picks = undo!(self, read, self.pick_rows_f32(picked, count));
+        }
         let mut logits = Vec::new();
         if !read.is_empty() {
             logits = step!(self.read_rows_f32(read, count));
@@ -209,7 +201,7 @@ impl<B: ModelBackend> Kernels<'_, B> {
         let outputs = wants.iter().map(|wants| match wants {
             StreamWants::Token => {
                 let pick = picks.next().ok_or(RuntimeError::ForwardContract);
-                pick.map(|pick| StreamOutput::Token(picked_token(pick)))
+                pick.map(|(pick, _)| StreamOutput::Token(picked_token(pick)))
             }
             StreamWants::Nothing | StreamWants::Logits => {
                 let logits = logits.next().ok_or(RuntimeError::ForwardContract);
@@ -264,8 +256,14 @@ impl<B: ModelBackend> Kernels<'_, B> {
             }
             return Ok(Picked::Logits(all));
         }
-        let outs = step!(self.lin_group_rows(inputs, &[(&w, vocabulary)], hidden));
-        let outs = outs.into_iter().flatten().collect();
+        let outs = match inputs {
+            // A lone row keeps the single-row projection, as its logits do.
+            [only] => vec![step!(self.lin(only, &w, 0, vocabulary, hidden))],
+            _ => step!(self.lin_group_rows(inputs, &[(&w, vocabulary)], hidden))
+                .into_iter()
+                .flatten()
+                .collect(),
+        };
         let vocabulary = vocabulary as usize;
         if pick == Pick::Greedy && vocabulary > 0 {
             return self.pick_rows_f32(outs, vocabulary).map(Picked::Picks);

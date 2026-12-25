@@ -98,7 +98,10 @@ pub(super) fn picked_token(pick: GreedyPick) -> Result<TokenId, RuntimeError> {
 /// `select_next_token` over each row's logits.
 pub(super) fn picked_tokens(picked: Picked) -> Result<Vec<TokenId>, RuntimeError> {
     match picked {
-        Picked::Picks(picks) => picks.into_iter().map(picked_token).collect(),
+        Picked::Picks(picks) => picks
+            .into_iter()
+            .map(|(pick, _)| picked_token(pick))
+            .collect(),
         Picked::Tops(_) | Picked::Each(_) => Err(RuntimeError::ForwardContract),
         Picked::Logits(logits) => logits.iter().map(|row| select_next_token(row)).collect(),
     }

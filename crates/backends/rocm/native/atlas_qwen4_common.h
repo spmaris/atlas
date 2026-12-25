@@ -16,6 +16,27 @@
 
 constexpr uint32_t atlas_q4_threads = 256u;
 
+// `__shfl_xor(value, Mask, 32)`, for a mask of 1, 2, 4, 8 or 16 that is constant once its loop is unrolled: a DPP move
+// (row_xmask) below 16 and, across the two rows of 16 lanes, `v_permlanex16` with the identity select. Every lane of the
+// wave must be active.
+namespace {
+__device__ __forceinline__ uint32_t lane_xor(uint32_t value, uint32_t mask) {
+    switch (mask) {
+#if defined(__GFX11__)
+        case 1u: return __builtin_amdgcn_update_dpp(0u, value, 0x161, 0xF, 0xF, true);
+        case 2u: return __builtin_amdgcn_update_dpp(0u, value, 0x162, 0xF, 0xF, true);
+        case 4u: return __builtin_amdgcn_update_dpp(0u, value, 0x164, 0xF, 0xF, true);
+        case 8u: return __builtin_amdgcn_update_dpp(0u, value, 0x168, 0xF, 0xF, true);
+        case 16u: return __builtin_amdgcn_permlanex16(value, value, 0x76543210u, 0xFEDCBA98u, false, false);
+#endif
+        default: return static_cast<uint32_t>(__shfl_xor(static_cast<int>(value), static_cast<int>(mask), 32));
+    }
+}
+__device__ __forceinline__ float lane_xor(float value, uint32_t mask) {
+    return __uint_as_float(lane_xor(__float_as_uint(value), mask));
+}
+}  // namespace
+
 // A weight load. In a translation unit that defines ATLAS_Q4_NT_WEIGHTS it is non-temporal (on gfx11 `slc`: stream
 // policy in the GPU caches), otherwise, or with `Stream` false, a plain load.
 #ifndef ATLAS_Q4_NT_WEIGHTS

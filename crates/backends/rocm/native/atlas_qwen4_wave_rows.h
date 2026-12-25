@@ -146,7 +146,7 @@ __device__ inline void wave_rows_from(const float* const* inputs, uint32_t used,
             for (uint32_t k = 0; k < half; ++k) {
                 const float sent = upper ? items[k] : items[half + k];
                 const float kept = upper ? items[half + k] : items[k];
-                items[k] = __fadd_rn(kept, __shfl_xor(sent, static_cast<int>(s), static_cast<int>(kWaveLanes)));
+                items[k] = __fadd_rn(kept, lane_xor(sent, s));
             }
         }
         const uint32_t item = __builtin_bitreverse32(lane) >> 27u;

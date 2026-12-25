@@ -104,8 +104,8 @@ impl<B: ModelBackend> Runtime<B> {
         }
         let top = match result {
             Ok(Picked::Picks(picks)) => match picks.last() {
-                Some(GreedyPick::Token(token)) => Ok(Some((TokenId::new(*token), 1.0))),
-                Some(GreedyPick::NonFinite { .. }) => Ok(None),
+                Some((GreedyPick::Token(token), _)) => Ok(Some((TokenId::new(*token), 1.0))),
+                Some((GreedyPick::NonFinite { .. }, _)) => Ok(None),
                 None => Err(RuntimeError::ForwardContract),
             },
             Ok(Picked::Tops(tops)) => match tops.last() {

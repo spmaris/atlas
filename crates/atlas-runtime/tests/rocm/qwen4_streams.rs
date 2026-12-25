@@ -5,8 +5,8 @@ use atlas_backend::{
     AsyncF32ReadbackBackend, DeviceAllocationView, DeviceMemoryBackend, GreedyPick,
 };
 use atlas_backend_rocm::RocmDeviceMemory;
-use atlas_core::{LinearArithmetic, Summation, TokenId, TokenPosition};
-use atlas_runtime::{Runtime, RuntimeError, select_next_token};
+use atlas_core::{ExecutionTraceId, LinearArithmetic, Summation, TokenId, TokenPosition};
+use atlas_runtime::{GenerationRequest, Runtime, RuntimeError, select_next_token};
 use atlas_testkit::ok;
 use atlas_testkit::qwen4_fixture::{tiny_config_json, write_int8_qwen4_checkpoint};
 
@@ -188,9 +188,12 @@ fn rocm_device_picks_are_the_tokens_and_errors_of_the_host_pick() {
         ));
         let picks = ok(memory.greedy_rows(view, REAL_VOCABULARY, count));
         assert_eq!(picks.len(), count);
-        for (row, pick) in picks.into_iter().enumerate() {
+        for (row, (pick, logit)) in picks.into_iter().enumerate() {
             let same = match (select_next_token(&rows[first + row]), pick) {
-                (Ok(token), GreedyPick::Token(index)) => token.value() == index,
+                (Ok(token), GreedyPick::Token(index)) => {
+                    let value = rows[first + row][index as usize];
+                    token.value() == index && value.to_bits() == logit.to_bits()
+                }
                 (
                     Err(RuntimeError::NonFiniteLogit {
                         vocabulary_index,
@@ -332,4 +335,45 @@ fn rocm_fast_attention_reads_prompts_and_never_decodes() {
     assert_eq!(calls(&rt), before, "a decode step used the fast attention");
     ok(rt.release_qwen4_streams(streams));
     ok(rt.release_qwen4_state(state));
+}
+
+/// A greedy generation of one sequence reads back only the device's pick; one with digests
+/// reads every logit and picks on the host. Both give the same tokens, logits and errors.
+#[test]
+#[ignore = "needs ROCm"]
+fn rocm_a_lone_generation_picks_on_the_device_what_the_host_picks() {
+    let request = |digests: bool| {
+        let prompt = (1..12).map(TokenId::new).collect();
+        GenerationRequest::from_prompt(ExecutionTraceId::new(0), prompt, 9)
+            .with_logits_digests(digests)
+    };
+    for (packed, summations) in [
+        (false, &[Summation::Sequential][..]),
+        (true, &[Summation::Sequential, Summation::Parallel][..]),
+    ] {
+        for &summation in summations {
+            let directory = checkpoint(packed);
+            let mut rt = runtime(directory.path(), summation);
+            let (on, off) = (
+                ok(rt.generate(request(true))),
+                ok(rt.generate(request(false))),
+            );
+            assert_eq!(on.tokens(), off.tokens());
+            assert_eq!(on.steps().len(), off.steps().len());
+            for (a, b) in on.steps().iter().zip(off.steps()) {
+                assert!(a.logits_digest().is_some() && b.logits_digest().is_none());
+                assert_eq!(a.selected_logit().to_bits(), b.selected_logit().to_bits());
+            }
+        }
+    }
+    let directory = checkpoint(false);
+    poison_head(directory.path());
+    let mut rt = runtime(directory.path(), Summation::Sequential);
+    let error = |rt: &mut Runtime<RocmDeviceMemory>, digests| match rt.generate(request(digests)) {
+        Ok(_) => panic!("a non-finite logit gave a token"),
+        Err(error) => format!("{error:?}"),
+    };
+    let host = error(&mut rt, true);
+    assert!(host.contains("NonFiniteLogit"), "{host}");
+    assert_eq!(error(&mut rt, false), host);
 }
