@@ -303,3 +303,20 @@ fn plan_describes_deepseek_v41_without_the_shards_it_excludes() {
         "{text}"
     );
 }
+
+#[test]
+fn chat_answers_with_a_deepseek_v41_checkpoint() {
+    let tiny = atlas_testkit::deepseek_v41_chat_fixture::chat_checkpoint();
+    let output = require_ok(
+        Command::new(binary())
+            .args(["--log-level", "info", "chat", "--checkpoint"])
+            .arg(tiny.root())
+            .args(["--backend", "cpu", "--numerics", "qat", "--context", "256"])
+            .args(["--max-new-tokens", "8", "--prompt", "Hello there"])
+            .output(),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(output.stdout.len() > 1, "an empty reply");
+    assert!(stderr.contains("memory budget"), "{stderr}");
+}

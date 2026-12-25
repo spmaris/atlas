@@ -133,6 +133,7 @@ dependencies = [
  "atlas-checkpoint",
  "atlas-core",
  "atlas-models",
+ "atlas-oracle",
  "atlas-runtime",
  "atlas-testkit",
  "atlas-tokenizer",

@@ -171,6 +171,28 @@ pub fn budget_with(
     })
 }
 
+/// Reports the budgets a runtime is built with, and what one routed expert
+/// takes of the weight stores.
+pub fn log_budget(plan: &ModelPlan, context_rows: u64, budget: Budget) {
+    let experts: usize = plan
+        .operations()
+        .iter()
+        .filter_map(|operation| operation.routed_weight_groups())
+        .map(|routed| routed.candidates().len())
+        .sum();
+    tracing::info!(
+        plan = plan.name(),
+        context_rows,
+        host_bytes = budget.host_bytes,
+        device_weight_bytes = budget.device_weight_bytes,
+        activation_bytes = budget.activation_bytes,
+        state_bytes = budget.kv_cache_bytes,
+        routed_experts = experts,
+        routed_bytes = routed_weight_bytes(plan).ok(),
+        "memory budget"
+    );
+}
+
 pub fn parse_mem_available(meminfo: &str) -> Option<u64> {
     for line in meminfo.lines() {
         if let Some(rest) = line.strip_prefix("MemAvailable:") {

@@ -128,6 +128,16 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
+    if family == ModelFamily::DeepSeekV41 && (args.streams > 1 || args.pair_rows) {
+        return Err(CliError::BenchModeUnsupported {
+            option: if args.pair_rows {
+                "--pair-rows"
+            } else {
+                "--streams above 1"
+            },
+            family: family.description().name,
+        });
+    }
     let (tokenizer, stop_token) = match family.load_tokenizer(&args.checkpoint) {
         Ok(value) => value,
         Err(error) => return Err(error),

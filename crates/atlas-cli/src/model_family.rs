@@ -9,6 +9,7 @@ use atlas_core::{DynamicBlockFp8Ue8m0Policy, ModelPlan, OutputRounding, Quantize
 use atlas_models::{
     ModelAdapter,
     deepseek_v4::{DeepSeekV4FlashAdapter, DeepSeekV4FlashConfig},
+    deepseek_v41::{DeepSeekV41Adapter, DeepSeekV41Config, is_excluded_tensor},
     qwen4::{Qwen4Adapter, Qwen4Config},
 };
 use atlas_tokenizer::{ChatFormat, ChatRenderOptions, ThinkingMode, Tokenizer};
@@ -30,6 +31,8 @@ const DEEPSEEK_QAT_KV_BLOCK: u32 = 64;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ModelFamily {
     DeepSeekV4,
+    /// The text model; the vision tower and the drafter are left out.
+    DeepSeekV41,
     Qwen4,
 }
 
@@ -41,7 +44,8 @@ pub struct FamilyDescription {
     pub tokenizer_file: &'static str,
     pub chat_format: ChatFormat,
     pub thinking_mode: ThinkingMode,
-    /// `(activation block, KV block)` of the family's QAT numerics, if it has any.
+    /// `(activation block, KV block)` of the family's QAT numerics, if it has
+    /// any that its config does not name itself.
     pub qat_blocks: Option<(u32, u32)>,
 }
 
@@ -63,13 +67,6 @@ impl ModelFamily {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        // The runtime executes its plans, but chat, serve and bench have no
-        // description of the family (chat format, stop token, numerics) yet.
-        if probe.model_type.as_deref() == Some(DEEPSEEK_V41_MODEL_TYPE) {
-            return Err(CliError::ModelNotExecutable {
-                model: "DeepSeek-V4.1-Flash",
-            });
-        }
         match probe.model_type.as_deref().and_then(Self::from_model_type) {
             Some(family) => Ok(family),
             None => Err(CliError::UnknownModelFamily {
@@ -82,6 +79,7 @@ impl ModelFamily {
     fn from_model_type(model_type: &str) -> Option<Self> {
         match model_type {
             DEEPSEEK_MODEL_TYPE => Some(Self::DeepSeekV4),
+            DEEPSEEK_V41_MODEL_TYPE => Some(Self::DeepSeekV41),
             QWEN4_MODEL_TYPE => Some(Self::Qwen4),
             _ => None,
         }
@@ -95,6 +93,13 @@ impl ModelFamily {
                 chat_format: ChatFormat::DeepSeekV4,
                 thinking_mode: ThinkingMode::Chat,
                 qat_blocks: Some((DEEPSEEK_QAT_ACTIVATION_BLOCK, DEEPSEEK_QAT_KV_BLOCK)),
+            },
+            Self::DeepSeekV41 => FamilyDescription {
+                name: "DeepSeek-V4.1-Flash",
+                tokenizer_file: "tokenizer.json",
+                chat_format: ChatFormat::DeepSeekV41,
+                thinking_mode: ThinkingMode::Chat,
+                qat_blocks: None,
             },
             Self::Qwen4 => FamilyDescription {
                 name: "Qwen4",
@@ -118,6 +123,12 @@ impl ModelFamily {
     pub fn context_rows(self, root: &Path, requested: Option<u64>) -> Result<u64, CliError> {
         let limit = match self {
             Self::DeepSeekV4 => None,
+            Self::DeepSeekV41 => {
+                match cli::read_config::<DeepSeekV41Config>(&root.join("config.json")) {
+                    Ok(config) => Some(config.max_context()),
+                    Err(error) => return Err(error),
+                }
+            }
             Self::Qwen4 => match cli::read_config::<Qwen4Config>(&root.join("config.json")) {
                 Ok(config) => Some(u64::from(config.max_context())),
                 Err(error) => return Err(error),
@@ -163,6 +174,7 @@ impl ModelFamily {
     ) -> Result<(CheckpointIndex, ModelPlan), CliError> {
         let config_path = root.join("config.json");
         let (checkpoint, plan) = match self {
+            Self::DeepSeekV41 => return load_deepseek_v41(root, numerics),
             Self::DeepSeekV4 if gguf_model::is_gguf(root) => {
                 match gguf_model::load_deepseek_v4(root, None) {
                     Ok(value) => value,
@@ -225,4 +237,37 @@ impl ModelFamily {
 
 fn open_index(root: &Path) -> Result<CheckpointIndex, CliError> {
     cli::open_checkpoint(&root.join("model.safetensors.index.json"))
+}
+
+/// Shards that hold only tensors of the vision tower or the drafter may be
+/// missing. The config names the blocks of the quantisers.
+fn load_deepseek_v41(
+    root: &Path,
+    numerics: ChatNumerics,
+) -> Result<(CheckpointIndex, ModelPlan), CliError> {
+    let config = match cli::read_config::<DeepSeekV41Config>(&root.join("config.json")) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let manifest = root.join("model.safetensors.index.json");
+    let checkpoint = match cli::open_checkpoint_with_absent(&manifest, is_excluded_tensor) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let plan = match DeepSeekV41Adapter.build_plan(&config, &checkpoint) {
+        Ok(value) => value,
+        Err(source) => return Err(CliError::Model(source)),
+    };
+    match numerics {
+        ChatNumerics::F32 => Ok((checkpoint, plan)),
+        ChatNumerics::Qat => match config.quantized_input_policy() {
+            Ok(policy) => Ok((
+                checkpoint,
+                plan.with_quantized_input_policy(QuantizedInputPolicy::DynamicBlockFp8Ue8m0(
+                    policy,
+                )),
+            )),
+            Err(source) => Err(CliError::Numerics(source)),
+        },
+    }
 }

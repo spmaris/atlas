@@ -118,7 +118,8 @@ pub(crate) fn serve_on(
     }
 }
 
-pub fn run(args: &ServeArgs) -> Result<(), CliError> {
+/// The service `args` asks for; its launch reads the weights.
+fn service(args: &ServeArgs) -> Result<Service, CliError> {
     let family = match ModelFamily::detect(&args.checkpoint) {
         Ok(value) => value,
         Err(error) => return Err(error),
@@ -136,16 +137,6 @@ pub fn run(args: &ServeArgs) -> Result<(), CliError> {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let address = format!("{}:{}", args.host, args.port);
-    let listener = match TcpListener::bind(&address) {
-        Ok(value) => value,
-        Err(source) => return Err(CliError::ServeBind { address, source }),
-    };
-    if let Ok(bound) = listener.local_addr()
-        && !bound.ip().is_loopback()
-    {
-        tracing::warn!(address = %bound, "serving on a non-loopback address without authentication");
-    }
     let tokenizer = Arc::new(tokenizer);
     let model = Model {
         id: model_id(&args.checkpoint),
@@ -185,12 +176,30 @@ pub fn run(args: &ServeArgs) -> Result<(), CliError> {
             jobs(Engine::Single(generate))
         })
     });
-    let service = Service {
+    Ok(Service {
         model,
         queue: usize::try_from(args.queue).unwrap_or(usize::MAX),
         stop_token,
         launch,
+    })
+}
+
+pub fn run(args: &ServeArgs) -> Result<(), CliError> {
+    let service = match service(args) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
     };
+    let address = format!("{}:{}", args.host, args.port);
+    let listener = match TcpListener::bind(&address) {
+        Ok(value) => value,
+        Err(source) => return Err(CliError::ServeBind { address, source }),
+    };
+    if let Ok(bound) = listener.local_addr()
+        && !bound.ip().is_loopback()
+    {
+        tracing::warn!(address = %bound, "serving on a non-loopback address without authentication");
+    }
+    let context_rows = service.model.context_rows;
     let id = service.model.id.clone();
     serve_on(
         listener,

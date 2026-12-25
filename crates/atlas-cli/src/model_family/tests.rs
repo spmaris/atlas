@@ -268,14 +268,82 @@ fn both_families_plan_capacity_and_qwen4_reserves_its_state_bytes() {
 }
 
 #[test]
-fn deepseek_v41_is_recognized_but_not_run() {
+fn deepseek_v41_description_values() {
     let root = root_with(
         r#"{"model_type": "deepseek_v41", "text_config": {"model_type": "deepseek_v41_text"}}"#,
     );
+    let family = require_ok(ModelFamily::detect(root.path()));
+    assert_eq!(family, ModelFamily::DeepSeekV41);
+    let description = family.description();
+    assert_eq!(description.name, "DeepSeek-V4.1-Flash");
+    assert_eq!(description.tokenizer_file, "tokenizer.json");
+    assert_eq!(description.chat_format, ChatFormat::DeepSeekV41);
+    assert_eq!(description.thinking_mode, ThinkingMode::Chat);
+    assert_eq!(
+        description.chat_format.stop_tokens().first(),
+        Some(&atlas_tokenizer::END_OF_SENTENCE_TOKEN)
+    );
+}
+
+/// The released config and tensor headers, with holes for the weights.
+#[test]
+fn the_released_deepseek_v41_is_planned_and_budgeted_without_its_tables() {
+    use atlas_backend::MemoryModel;
+    use atlas_core::{KvQuantizationSpan, QuantizedInputPolicy};
+    use atlas_runtime::{generation_state_bytes, host_staging_bytes, routed_weight_bytes};
+    use atlas_testkit::deepseek_v41_fixture::Layout;
+
+    use crate::chat::{args::ChatNumerics, capacity::budget};
+
+    let layout = Layout::official();
+    let checkpoint = layout.write(&layout.excluded_shards());
+    let root = checkpoint.root();
+    let family = require_ok(ModelFamily::detect(root));
+    assert_eq!(require_ok(family.context_rows(root, None)), 4096);
+    assert_eq!(
+        require_ok(family.context_rows(root, Some(1 << 20))),
+        1 << 20
+    );
     assert!(matches!(
-        ModelFamily::detect(root.path()),
-        Err(CliError::ModelNotExecutable {
-            model: "DeepSeek-V4.1-Flash"
+        family.context_rows(root, Some((1 << 20) + 1)),
+        Err(CliError::ContextBeyondModel {
+            limit: 1_048_576,
+            ..
         })
     ));
+
+    let (_, plan) = require_ok(family.load_plan(root, ChatNumerics::Qat));
+    let QuantizedInputPolicy::DynamicBlockFp8Ue8m0(policy) = plan.quantized_input_policy() else {
+        panic!("the quantisers are off");
+    };
+    assert_eq!(policy.activation_block(), 32);
+    assert_eq!(policy.kv_span(), KvQuantizationSpan::WholeRow);
+    let (_, plain) = require_ok(family.load_plan(root, ChatNumerics::F32));
+    assert_eq!(
+        plain.quantized_input_policy(),
+        QuantizedInputPolicy::NoneF32
+    );
+
+    // 40 layers of 384 experts: 3 x 2304 x 5120 codes of 4 bits, and a scale
+    // byte per row and 32 columns.
+    let expert = 3 * (2304 * 5120 / 2) + (2 * 2304 * 160 + 5120 * 72);
+    assert_eq!(expert, 18_800_640);
+    assert_eq!(require_ok(routed_weight_bytes(&plan)), 40 * 384 * expert);
+    let state = |rows| require_ok(generation_state_bytes(&plan, rows));
+    assert_eq!(state(8192) - state(4096), 4096 * 100_608);
+
+    let tables: u64 = [384_006_168_u64, 384_016_682]
+        .map(|rows| rows * 264)
+        .iter()
+        .sum();
+    let staging = require_ok(host_staging_bytes(&plan));
+    assert!(staging < 4 << 30, "{staging}");
+    assert!(tables > 200_000_000_000);
+    let planned = require_ok(budget(&plan, 4096, 24 << 30, 64 << 30, MemoryModel::Split));
+    assert_eq!(planned.host_bytes, 60 << 30);
+    assert_eq!(planned.kv_cache_bytes, state(4096));
+    assert_eq!(
+        planned.device_weight_bytes,
+        (23 << 30) - planned.activation_bytes - planned.kv_cache_bytes
+    );
 }

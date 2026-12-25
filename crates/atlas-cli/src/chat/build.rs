@@ -384,6 +384,7 @@ fn run_mode(target: &Target<'_>, mode: Mode<'_, '_>) -> Result<(), CliError> {
                 budget,
                 target.draft.map(|d| d.policy.depth),
             )?;
+            capacity::log_budget(&plan, target.context_rows, budget);
             let capacity = match device_capacity(budget) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
@@ -457,6 +458,7 @@ fn run_rocm(
         budget,
         target.draft.map(|d| d.policy.depth),
     )?;
+    capacity::log_budget(&plan, target.context_rows, budget);
     let capacity = match device_capacity(budget) {
         Ok(value) => value,
         Err(error) => return Err(error),

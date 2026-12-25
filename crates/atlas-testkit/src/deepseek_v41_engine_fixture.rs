@@ -166,6 +166,16 @@ impl EngineTiny {
         Self { directory, config }
     }
 
+    pub fn root(&self) -> &std::path::Path {
+        self.directory.path()
+    }
+
+    /// Replaces `config.json` by its released form, which the engine reads.
+    pub fn write_released_config(&self) {
+        let released = released_config(&self.config).to_string();
+        ok(std::fs::write(self.root().join("config.json"), released));
+    }
+
     pub fn index(&self) -> CheckpointIndex {
         ok(CheckpointIndex::open(CheckpointSource::Manifest(
             self.directory.path().join(INDEX_FILE),

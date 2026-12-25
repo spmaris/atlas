@@ -54,8 +54,6 @@ pub enum CliError {
         "the tokenizer has {tokenizer} token classes, the plan's n-gram tables are hashed over {plan}"
     )]
     TokenClassCount { tokenizer: u32, plan: u32 },
-    #[error("Atlas can plan {model} but not run it yet")]
-    ModelNotExecutable { model: &'static str },
     #[error(
         "GGUF file {path} has architecture {architecture:?}; Atlas runs only deepseek4 from GGUF"
     )]
@@ -67,7 +65,7 @@ pub enum CliError {
         "{path} is missing: a GGUF file only names its pre-tokenizer, so the model's own tokenizer.json must lie beside it"
     )]
     MissingGgufTokenizer { path: PathBuf },
-    #[error("--numerics qat is defined only for DeepSeek-V4-Flash, not {model}")]
+    #[error("--numerics qat is defined only for DeepSeek checkpoints, not {model}")]
     QatUnsupported { model: &'static str },
     #[error("chat template could not render the conversation")]
     ChatTemplate(#[source] atlas_tokenizer::ChatTemplateError),
@@ -202,4 +200,9 @@ pub enum CliError {
     RawPromptsUnsupported,
     #[error("--streams above 1 needs a Qwen4 checkpoint, but this one is {family}")]
     ServeStreamsUnsupported { family: &'static str },
+    #[error("bench {option} needs a Qwen4 checkpoint, but this one is {family}")]
+    BenchModeUnsupported {
+        option: &'static str,
+        family: &'static str,
+    },
 }
