@@ -13,6 +13,7 @@ use super::lifecycle::need;
 use super::moe::select_experts;
 use super::moe_rows::expert_geometry;
 use super::row::{Row, Shared};
+use super::row_buffers::{part, part_mut};
 use super::state::Scratch;
 use crate::{Runtime, RuntimeError, TokenExecution, WeightSource};
 
@@ -420,7 +421,8 @@ impl<B: ModelBackend> Kernels<'_, B> {
         let (hidden, inter) = self.routed_geometry(table);
         // The selection scratch, then each row's activation scratch and output.
         let mut taken = vec![logits];
-        let sizes = std::iter::once(xs.len() as u64 * top_k as u64 * 8).chain(
+        let (rows, picked_row) = (xs.len() as u64, top_k as u64 * 8);
+        let sizes = std::iter::once(self.row_room(xs.len()) * picked_row).chain(
             xs.iter()
                 .flat_map(|_| [top_k as u64 * inter * 4, hidden * 4]),
         );
@@ -458,14 +460,14 @@ impl<B: ModelBackend> Kernels<'_, B> {
             }
             memory
                 .execute_routed_experts_rows(
-                    view(Site::Expert, op, logits)?,
+                    part(Site::Expert, op, logits, rows * table.candidates as u64 * 4)?,
                     table,
                     top_k,
                     &inputs,
                     hidden,
                     inter,
                     precision,
-                    view_mut(Site::Expert, op, selection)?,
+                    part_mut(Site::Expert, op, selection, rows * picked_row)?,
                     &mut activations,
                     &mut outputs,
                     match large.as_mut() {

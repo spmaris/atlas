@@ -7,6 +7,7 @@ use atlas_core::{GroupedAttentionPlan, TensorRole, WeightGroupId};
 use super::attention_rows::StreamCache;
 use super::kernels::{Kernels, Site, bk, step, undo, undo_bk, view, view_mut};
 use super::lifecycle::need;
+use super::row_buffers::part_mut;
 use crate::RuntimeError;
 
 pub(super) struct Selected<A> {
@@ -49,9 +50,10 @@ impl<B: ModelBackend> Kernels<'_, B> {
         let [_, pooled, ..] = &mut *cache.index else {
             return Err(RuntimeError::ForwardContract);
         };
-        // Sized by the capacity so that the pool sees one length per row count.
-        let mut scores = step!(self.take(Site::Attention, rows * ix.groups(capacity) * 4));
-        let mut groups = match self.take(Site::Attention, rows * budget * 4) {
+        // Sized by the capacity and the most rows so that the pool sees one length.
+        let room = self.row_room(pres.len());
+        let mut scores = step!(self.take(Site::Attention, room * ix.groups(capacity) * 4));
+        let mut groups = match self.take(Site::Attention, room * budget * 4) {
             Ok(a) => a,
             Err(e) => {
                 self.put(scores);
@@ -95,7 +97,7 @@ impl<B: ModelBackend> Kernels<'_, B> {
             Site::Attention,
             DeviceAllocationView::new(scores, 0, rows * geometry.groups() * 4)
         );
-        let target = view_mut(Site::Attention, self.op, groups)?;
+        let target = part_mut(Site::Attention, self.op, groups, rows * budget * 4)?;
         bk!(
             self,
             Site::Attention,

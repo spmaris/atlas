@@ -3,6 +3,7 @@ use atlas_core::{TensorRole, WeightGroupId};
 
 use super::kernels::{Kernels, Site, keep, step, undo, undo_bk, view, view_mut};
 use super::linear_group::members;
+use super::row_buffers::part_mut;
 use crate::RuntimeError;
 
 /// A begun router readback: buffer, pending copy, logits per row.
@@ -132,7 +133,8 @@ impl<B: ModelBackend> Kernels<'_, B> {
             _ => return Err(RuntimeError::ForwardContract),
         };
         let total = rows * inputs.len() as u64;
-        let mut joined = step!(self.take(Site::Router, total * 4));
+        let room = rows * self.row_room(inputs.len());
+        let mut joined = step!(self.take(Site::Router, room * 4));
         let (op, precision) = (self.op, self.precision);
         let memory = &mut *self.memory;
         let run = (|| {
@@ -140,7 +142,7 @@ impl<B: ModelBackend> Kernels<'_, B> {
             for input in inputs {
                 views.push(view(Site::Router, op, *input)?);
             }
-            let out = view_mut(Site::Router, op, &mut joined)?;
+            let out = part_mut(Site::Router, op, &mut joined, total * 4)?;
             memory
                 .execute_sequential_linear_rows_joined(
                     &views, w.view, w.scales, cols, rows, w.dtype, precision, out,

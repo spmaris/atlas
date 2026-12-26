@@ -38,7 +38,7 @@ impl<B: ModelBackend> Runtime<B> {
             position: 0,
             draft_position: self.draft.as_ref().map(|_| 0),
             layers: Vec::new(),
-            scratch: Scratch::default(),
+            scratch: Scratch::shared_by(1, context_capacity),
         };
         match self.fill_qwen4_state(&mut state) {
             Ok(()) => Ok(state),

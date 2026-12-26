@@ -150,7 +150,7 @@ impl<B: ModelBackend> Runtime<B> {
         let count = usize::try_from(streams).map_err(|_| RuntimeError::ForwardContract)?;
         let mut held = Qwen4Streams {
             states: Vec::with_capacity(count),
-            scratch: Scratch::default(),
+            scratch: Scratch::shared_by(streams, rows),
             reservation,
         };
         for _ in 0..count {

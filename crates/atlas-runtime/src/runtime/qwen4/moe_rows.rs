@@ -11,6 +11,7 @@ use super::kernels::{Kernels, Site, Weight, step, view, view_mut};
 use super::lifecycle::need;
 use super::linear_group::members;
 use super::row::{Row, Shared};
+use super::row_buffers::part_mut;
 use super::state::Scratch;
 use crate::{Runtime, RuntimeError, TokenExecution, WeightSource};
 
@@ -151,9 +152,11 @@ impl<B: ModelBackend> Kernels<'_, B> {
             _ => return Err(RuntimeError::ForwardContract),
         };
         let (rows, active) = (xs.len() as u64, top_k as u64);
+        let room = self.row_room(xs.len());
+        let (logit_row, picked_row) = (table.candidates as u64 * 4, active * 8);
         let mut sizes = vec![
-            (Site::Router, rows * table.candidates as u64 * 4),
-            (Site::Expert, rows * active * 8),
+            (Site::Router, room * logit_row),
+            (Site::Expert, room * picked_row),
         ];
         for _ in xs {
             sizes.extend([
@@ -199,8 +202,8 @@ impl<B: ModelBackend> Kernels<'_, B> {
                 return Err(RuntimeError::ForwardContract);
             };
             let mut targets = RoutedMoeRowsMut {
-                logits: view_mut(Site::Router, op, logits)?,
-                selection: view_mut(Site::Expert, op, selection)?,
+                logits: part_mut(Site::Router, op, logits, rows * logit_row)?,
+                selection: part_mut(Site::Expert, op, selection, rows * picked_row)?,
                 gates: Vec::with_capacity(xs.len()),
                 ups: Vec::with_capacity(xs.len()),
                 gate_logits: Vec::with_capacity(xs.len()),

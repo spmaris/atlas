@@ -7,6 +7,7 @@ use atlas_core::{
 use super::kernels::{Kernels, Site, bk, step, undo, undo_bk, view, view_mut};
 use super::lifecycle::need;
 use super::row::{Lane, Row, Shared};
+use super::row_buffers::NGRAM_CHUNK_ROWS;
 use super::state::{LayerState, Scratch};
 use crate::{Runtime, RuntimeError, TokenExecution};
 
@@ -99,7 +100,8 @@ impl<B: ModelBackend> Runtime<B> {
                 precision: shared_args.precision,
                 prompt_chunk: self.prompt_chunk,
             };
-            let uploaded = step!(k.upload(Site::Stream, &bytes));
+            let width = plan.stream_features() * 4;
+            let uploaded = step!(k.upload_ngram_rows(&bytes, spans.len(), width));
             let mut bundles = Vec::with_capacity(rows.len());
             for row in rows.iter() {
                 match row.bundle.as_ref() {
@@ -122,9 +124,6 @@ impl<B: ModelBackend> Runtime<B> {
         Ok(())
     }
 }
-
-/// Rows of one stream the n-gram embedding takes in one backend call.
-const NGRAM_CHUNK_ROWS: usize = 64;
 
 impl<B: ModelBackend> Kernels<'_, B> {
     /// `ngram` of several tokens in one backend call: row `n` reads `streams[n]`

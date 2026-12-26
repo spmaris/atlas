@@ -26,6 +26,7 @@ mod qwen4_fast_quality;
 mod qwen4_indexed;
 mod qwen4_linear_bench;
 mod qwen4_long;
+mod qwen4_pool;
 mod qwen4_profile;
 mod qwen4_profile_report;
 mod qwen4_q4;

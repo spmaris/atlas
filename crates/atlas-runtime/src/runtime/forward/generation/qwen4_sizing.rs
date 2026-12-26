@@ -1,10 +1,10 @@
 use atlas_backend::{
     FAST_LARGE_ROUTED_ROWS, MAX_FAST_LARGE_ROUTED_ROWS, large_routed_scratch_bytes,
 };
-use atlas_core::{AttentionPlan, ModelPlan, Operation};
+use atlas_core::{AttentionPlan, ModelPlan, Operation, OperationKind, TensorRole};
 
 use super::{generation_kv_bytes, plan_is_qwen4_kind};
-use crate::GenerationError;
+use crate::{GenerationError, runtime::qwen4::NGRAM_CHUNK_ROWS};
 
 /// Device bytes a generation of `rows` tokens reserves for sequence state:
 /// the Qwen4 state or the DeepSeek KV caches, by plan kind.
@@ -135,12 +135,45 @@ pub(super) fn qwen4_streams_bytes_over(
 ) -> Result<u64, GenerationError> {
     let state = qwen4_state_bytes_with(plan, rows, 1, draft)?;
     let pooled = qwen4_state_bytes_with(plan, rows, streams.max(chunk), draft)?;
+    // A decode step joins every stream's logits and n-gram rows. A lone stream's
+    // step joins nothing, and `pooled` has the n-gram rows of a prompt slice.
+    let slice = NGRAM_CHUNK_ROWS as u64;
+    let joined = match streams {
+        0 | 1 => Some(0),
+        _ => vocabulary(plan).checked_mul(4).and_then(|logits| {
+            let ngram = ngram_row_bytes(plan).checked_mul(streams.saturating_sub(slice))?;
+            logits.checked_mul(streams)?.checked_add(ngram)
+        }),
+    };
     pooled
         .checked_sub(state)
         .and_then(|pool| state.checked_mul(streams)?.checked_add(pool))
+        .and_then(|bytes| bytes.checked_add(joined?))
         .ok_or(GenerationError::AccountingOverflow {
             quantity: "Qwen4 stream bytes",
         })
+}
+
+/// Bytes of one token's n-gram rows as they are joined for the device.
+fn ngram_row_bytes(plan: &ModelPlan) -> u64 {
+    let rows = covered(plan, true).iter().filter_map(|operation| {
+        let ngram = operation.ngram_embedding()?;
+        ngram.stream_features().checked_mul(4)
+    });
+    rows.max().unwrap_or(0)
+}
+
+/// Logits of one row of the language-model head.
+fn vocabulary(plan: &ModelPlan) -> u64 {
+    plan.operations()
+        .iter()
+        .filter(|operation| operation.kind() == &OperationKind::LanguageModelHead)
+        .filter_map(|operation| operation.required_weight_groups().next())
+        .filter_map(|group| plan.weight_group(group))
+        .filter_map(|group| group.members().find(|m| m.role() == TensorRole::Weight))
+        .filter_map(|member| plan.tensor(member.tensor())?.shape().first().copied())
+        .max()
+        .unwrap_or(0)
 }
 
 /// `qwen4_streams_bytes_with` at the default prompt chunk.
@@ -161,7 +194,8 @@ pub(super) fn qwen4_state_bytes(plan: &ModelPlan, rows: u64) -> Result<u64, Gene
 /// Device bytes of a Qwen4 sequence state for `rows` tokens: recurrent and
 /// convolution states, grouped-attention keys and values, n-gram histories,
 /// and the buffers the extra rows of a prompt chunk of `chunk` rows hold (the
-/// bundle, the hidden-wide activations and the widest mixer's projections).
+/// bundle, the hidden-wide activations, the widest mixer's projections, and the
+/// joined router logits, chosen experts, block selection and n-gram rows).
 /// One row's scratch comes on top and is not counted: it depends on the
 /// plan's widths, not on `rows`, and stays far below the activation and
 /// device margins the CLI leaves. With `draft` the draft head's layer counts.
@@ -211,6 +245,18 @@ pub(super) fn qwen4_state_bytes_with(
         })
         .max()
         .unwrap_or(0);
+    // The router logits and the chosen experts of every row, side by side.
+    let routing = covered(plan, true)
+        .iter()
+        .filter_map(|operation| operation.routed_weight_groups())
+        .map(|routed| routed.candidates().len() as u64 + 2 * routed.max_active() as u64)
+        .max()
+        .unwrap_or(0);
+    let extra = chunk.min(rows).saturating_sub(1);
+    let ngram = extra
+        .min(NGRAM_CHUNK_ROWS as u64 - 1)
+        .checked_mul(ngram_row_bytes(plan))
+        .ok_or_else(overflow)?;
     let mut total = match plan
         .operations()
         .iter()
@@ -222,13 +268,15 @@ pub(super) fn qwen4_state_bytes_with(
             .and_then(|features| mix.hidden().checked_mul(8)?.checked_add(features))
             .and_then(|elements| elements.checked_add(mixer))
             .and_then(|elements| elements.checked_add(selection))
+            .and_then(|elements| elements.checked_add(routing))
             .and_then(|elements| elements.checked_mul(4))
-            .and_then(|row| row.checked_mul(chunk.min(rows).saturating_sub(1)))
+            .and_then(|row| row.checked_mul(extra))
             .ok_or_else(overflow)?,
         None => 0,
     };
     total = total
         .checked_add(large_experts_bytes(plan, chunk)?)
+        .and_then(|bytes| bytes.checked_add(ngram))
         .ok_or_else(overflow)?;
     for operation in covered(plan, draft) {
         let bytes = if let Some(mix) = operation.token_mix() {

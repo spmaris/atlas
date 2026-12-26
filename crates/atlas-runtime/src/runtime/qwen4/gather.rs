@@ -48,7 +48,8 @@ impl<B: ModelBackend> Kernels<'_, B> {
         if rows == 1 {
             return need(outs.pop());
         }
-        let joined = undo!(self, outs, self.take(Site::Router, bytes * rows as u64));
+        let room = self.logits_room(rows);
+        let joined = undo!(self, outs, self.take(Site::Router, bytes * room));
         let mut held = vec![joined];
         let mut copied = Ok(());
         for (index, out) in outs.iter().enumerate() {

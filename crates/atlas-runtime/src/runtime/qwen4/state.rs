@@ -17,6 +17,10 @@ pub(super) struct Scratch<A> {
     pub(super) deferred: bool,
     /// The host bytes a prompt chunk joins a batch of embedding rows in.
     pub(super) embedding_batch: Vec<u8>,
+    /// How many sequences use the pool, and the rows each has room for; both
+    /// zero in a pool that joins no rows.
+    pub(super) streams: u64,
+    pub(super) context: u64,
 }
 
 impl<A> Default for Scratch<A> {
@@ -27,6 +31,8 @@ impl<A> Default for Scratch<A> {
             routed: None,
             deferred: false,
             embedding_batch: Vec::new(),
+            streams: 0,
+            context: 0,
         }
     }
 }
