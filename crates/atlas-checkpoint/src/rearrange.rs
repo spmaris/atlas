@@ -13,22 +13,31 @@ pub(crate) const MXFP4_CODE_BYTES: usize = 16;
 const Q8_BLOCK: usize = Q8_BLOCK_BYTES as usize;
 const Q8_COLUMNS: usize = Q8_BLOCK_COLUMNS as usize;
 
-/// Joins the low nibbles of eight bytes to four bytes, the earlier byte in the
-/// low nibble.
-const fn pack_low_nibbles(bytes: u64) -> u64 {
-    let low = bytes & 0x0f0f_0f0f_0f0f_0f0f;
-    let pairs = (low | (low >> 4)) & 0x00ff_00ff_00ff_00ff;
-    let words = (pairs | (pairs >> 8)) & 0x0000_ffff_0000_ffff;
-    (words | (words >> 16)) & 0x0000_0000_ffff_ffff
+/// The codes of one block in the Atlas order. Works on eight byte pairs that
+/// do not depend on each other, a form the compiler can turn into vector code.
+fn reorder_mxfp4_codes(packed: &[u8; MXFP4_CODE_BYTES]) -> [u8; MXFP4_CODE_BYTES] {
+    let mut codes = [0; MXFP4_CODE_BYTES];
+    let (first, second) = codes.split_at_mut(MXFP4_CODE_BYTES / 2);
+    let (pairs, _) = packed.as_chunks::<2>();
+    for ((pair, first), second) in pairs.iter().zip(first).zip(second) {
+        // Nibbles from the lowest: codes 2i, 2i + 16, 2i + 1 and 2i + 17.
+        let pair = u16::from_le_bytes(*pair);
+        *first = ((pair & 0x000f) | ((pair >> 4) & 0x00f0)) as u8;
+        *second = (((pair >> 4) & 0x000f) | ((pair >> 8) & 0x00f0)) as u8;
+    }
+    codes
 }
 
-const fn reorder_mxfp4_codes(block: &[u8; MXFP4_CODE_BYTES]) -> [u8; MXFP4_CODE_BYTES] {
-    // Byte 0 is the least significant byte of the number.
-    let bytes = u128::from_le_bytes(*block);
-    let (first, second) = (bytes as u64, (bytes >> 64) as u64);
-    let low = pack_low_nibbles(first) | (pack_low_nibbles(second) << 32);
-    let high = pack_low_nibbles(first >> 4) | (pack_low_nibbles(second >> 4) << 32);
-    (low as u128 | ((high as u128) << 64)).to_le_bytes()
+/// Writes the codes and the scale bytes of whole MXFP4 blocks in one pass over
+/// the blocks. Same result as [`extract_mxfp4_codes`] and
+/// [`extract_mxfp4_scales`].
+pub(crate) fn extract_mxfp4_pair(blocks: &[u8], codes: &mut [u8], scales: &mut [u8]) {
+    let (blocks, _) = blocks.as_chunks::<MXFP4_BLOCK_BYTES>();
+    let (targets, _) = codes.as_chunks_mut::<MXFP4_CODE_BYTES>();
+    for (([first, packed @ ..], target), scale) in blocks.iter().zip(targets).zip(scales) {
+        *target = reorder_mxfp4_codes(packed);
+        *scale = *first;
+    }
 }
 
 /// Writes the codes of whole MXFP4 blocks to `codes`, 16 bytes per block.

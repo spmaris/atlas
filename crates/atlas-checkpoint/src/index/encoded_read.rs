@@ -14,8 +14,8 @@ use crate::{
     payload_read::{PayloadSpan, ShardFiles, read_payload_into},
     rearrange::{
         MXFP4_BLOCK_BYTES, MXFP4_CODE_BYTES, Q5_K_BLOCK_BYTES, Q5_K_COLUMNS, decode_q5_k_blocks,
-        decode_q8_blocks, extract_mxfp4_codes, extract_mxfp4_scales, split_q8_rows, widen_bf16,
-        widen_i32,
+        decode_q8_blocks, extract_mxfp4_codes, extract_mxfp4_pair, extract_mxfp4_scales,
+        split_q8_rows, widen_bf16, widen_i32,
     },
 };
 use atlas_core::{Q8_BLOCK_BYTES, Q8_BLOCK_COLUMNS};
@@ -152,6 +152,14 @@ impl CheckpointIndex {
         }
     }
 
+    /// True when a 4-bit tensor of this checkpoint is stored in blocks that a
+    /// read has to take apart, which keeps the reading thread busy.
+    #[must_use]
+    pub fn rearranges_blocks(&self) -> bool {
+        self.tensors()
+            .any(|tensor| tensor.encoding == SourceEncoding::Mxfp4Codes)
+    }
+
     /// Reads the one stored range of a codes tensor and its scales tensor and
     /// returns both payloads, each equal to its own read. `recycled` are the
     /// buffers to fill, as in `read_tensor_payload_exact_into`. `scratch`
@@ -187,31 +195,18 @@ impl CheckpointIndex {
             Err(error) => return Err(error),
         };
         let range = codes.location.absolute_range.clone();
-        let mut stored = match self.read_stored(codes, range, scratch.take()) {
+        let stored = match self.read_stored(codes, range, scratch.take()) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        let [codes_buffer, scales_buffer] = recycled;
-        let first = decode(
-            codes,
+        let result = decode_pair(
+            (codes, codes_length),
+            (scales, scales_length),
             &stored,
-            codes.shape.clone(),
-            codes_length,
-            codes_buffer,
-        );
-        stored.timing = PayloadReadTiming::default();
-        let second = decode(
-            scales,
-            &stored,
-            scales.shape.clone(),
-            scales_length,
-            scales_buffer,
+            recycled,
         );
         *scratch = Some(stored.buffer);
-        match (first, second) {
-            (Ok(first), Ok(second)) => Ok([first, second]),
-            (Err(error), _) | (_, Err(error)) => Err(error),
-        }
+        result
     }
 
     fn read_stored(
@@ -296,6 +291,88 @@ fn checked_length(indexed: &IndexedTensor, expected: u64) -> Result<u64, Checkpo
     }
 }
 
+/// Both payloads of one stored MXFP4 range. The time of the shared work is
+/// reported with the codes.
+fn decode_pair(
+    (codes, codes_length): (&IndexedTensor, u64),
+    (scales, scales_length): (&IndexedTensor, u64),
+    stored: &StoredRange,
+    [codes_buffer, scales_buffer]: [Option<PayloadBuffer>; 2],
+) -> Result<[TimedPayload; 2], CheckpointError> {
+    let mut codes_target = match DecodedBuffer::obtain(codes, codes_length, codes_buffer) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let mut scales_target = match DecodedBuffer::obtain(scales, scales_length, scales_buffer) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let started = Instant::now();
+    extract_mxfp4_pair(
+        stored.bytes(),
+        codes_target.bytes_mut(),
+        scales_target.bytes_mut(),
+    );
+    codes_target.add_work(stored.timing, started);
+    Ok([
+        codes_target.into_payload(codes, codes.shape.clone()),
+        scales_target.into_payload(scales, scales.shape.clone()),
+    ])
+}
+
+/// The buffer that takes a decoded payload, and the time spent on it.
+struct DecodedBuffer {
+    buffer: PayloadBuffer,
+    length: usize,
+    timing: PayloadReadTiming,
+}
+
+impl DecodedBuffer {
+    fn obtain(
+        indexed: &IndexedTensor,
+        length: u64,
+        recycled: Option<PayloadBuffer>,
+    ) -> Result<Self, CheckpointError> {
+        let name = indexed.name.as_str();
+        let bytes = match payload_length_to_usize(name, length) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let mut timing = PayloadReadTiming::default();
+        match obtain_payload_buffer(name, length, bytes, recycled, &mut timing) {
+            Ok(buffer) => Ok(Self {
+                buffer,
+                length: bytes,
+                timing,
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.buffer.window_mut()[..self.length]
+    }
+
+    /// Adds the read of the stored bytes and the decoding since `started`.
+    fn add_work(&mut self, read: PayloadReadTiming, started: Instant) {
+        self.timing.allocation_nanoseconds += read.allocation_nanoseconds;
+        self.timing.read_nanoseconds += read.read_nanoseconds + started.elapsed().as_nanos();
+    }
+
+    fn into_payload(self, indexed: &IndexedTensor, shape: Vec<u64>) -> TimedPayload {
+        let payload = OwnedTensorPayload::new(
+            indexed.name.clone(),
+            indexed.location.shard,
+            indexed.location.absolute_range.clone(),
+            indexed.dtype,
+            shape,
+            self.buffer,
+            0..self.length,
+        );
+        (payload, self.timing)
+    }
+}
+
 /// Rearranges stored bytes into a payload. The time counts as read time: the
 /// payload is not available before it.
 fn decode(
@@ -306,19 +383,13 @@ fn decode(
     recycled: Option<PayloadBuffer>,
 ) -> Result<TimedPayload, CheckpointError> {
     let name = indexed.name.as_str();
-    let length_usize = match payload_length_to_usize(name, length) {
+    let mut decoded = match DecodedBuffer::obtain(indexed, length, recycled) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let mut allocation = PayloadReadTiming::default();
-    let mut buffer =
-        match obtain_payload_buffer(name, length, length_usize, recycled, &mut allocation) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
     let started = Instant::now();
     let source = stored.bytes();
-    let target = &mut buffer.window_mut()[..length_usize];
+    let target = decoded.bytes_mut();
     match indexed.encoding {
         SourceEncoding::Plain => target.copy_from_slice(source),
         SourceEncoding::Q8Blocks { row_blocks } => {
@@ -334,19 +405,6 @@ fn decode(
         SourceEncoding::Mxfp4Codes => extract_mxfp4_codes(source, target),
         SourceEncoding::Mxfp4Scales => extract_mxfp4_scales(source, target),
     }
-    let timing = PayloadReadTiming {
-        allocation_nanoseconds: stored.timing.allocation_nanoseconds
-            + allocation.allocation_nanoseconds,
-        read_nanoseconds: stored.timing.read_nanoseconds + started.elapsed().as_nanos(),
-    };
-    let payload = OwnedTensorPayload::new(
-        indexed.name.clone(),
-        indexed.location.shard,
-        indexed.location.absolute_range.clone(),
-        indexed.dtype,
-        shape,
-        buffer,
-        0..length_usize,
-    );
-    Ok((payload, timing))
+    decoded.add_work(stored.timing, started);
+    Ok(decoded.into_payload(indexed, shape))
 }

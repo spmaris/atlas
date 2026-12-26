@@ -169,6 +169,16 @@ fn replies(index: Arc<CheckpointIndex>, jobs: Vec<ReadJob>) -> Vec<PayloadReply>
     replies
 }
 
+/// Only the number of threads is of interest: the file has no such tensor, so
+/// every job replies with an error.
+#[test]
+fn a_checkpoint_with_blocks_to_take_apart_gets_fewer_large_readers() {
+    let (_directory, index) = stacked_experts();
+    let mut readers = PayloadReaders::new(index);
+    run(&mut readers, (0..40).map(|_| job(TENSOR as u64)).collect());
+    assert_eq!(readers.thread_count(), REARRANGING_READER_THREADS);
+}
+
 #[test]
 fn one_job_replies_with_codes_and_scales_in_order() {
     let (_directory, index) = stacked_experts();

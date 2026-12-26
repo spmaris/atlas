@@ -180,6 +180,18 @@ fn views_have_atlas_names_types_and_bytes() {
     assert_eq!((payload.bytes(), payload.shape()), (&row[..], &[1, 64][..]));
 }
 
+#[test]
+fn only_block_stored_experts_need_their_blocks_taken_apart() {
+    let (_directory, all) = open(&all_views());
+    assert!(ok(all).rearranges_blocks());
+    let others: Vec<GgufView> = all_views()
+        .into_iter()
+        .filter(|view| view.source != "exps")
+        .collect();
+    let (_directory, others) = open(&others);
+    assert!(!ok(others).rearranges_blocks());
+}
+
 /// Two tables joined in one matrix, each read row by row as F32.
 #[test]
 fn views_of_rows_are_decoded_and_start_at_their_first_row() {

@@ -26,6 +26,14 @@ use atlas_checkpoint::{
 /// slow down with more than 8 in flight.
 pub(super) const MAX_LARGE_READER_THREADS: usize = 8;
 
+/// Reader threads for batches with any large read when the checkpoint stores
+/// its experts in blocks that each read takes apart (4-bit GGUF files).
+/// Measured with DeepSeek V4.1 on one PCIe 4.0 drive and a host store of
+/// 48 GiB: 4 threads give the first token about 10 % earlier than 8 and decode
+/// about 8 % faster; 3 are level with 4. Other drives may want another count,
+/// and DeepSeek V4 from GGUF was not measured.
+pub(super) const REARRANGING_READER_THREADS: usize = 4;
+
 /// Reader threads for batches of only small reads. Small row reads are
 /// latency-bound and need many more in flight.
 pub(super) const MAX_SMALL_READER_THREADS: usize = 32;
@@ -206,9 +214,13 @@ pub(super) struct PayloadReaders {
 
 impl PayloadReaders {
     pub(super) fn new(checkpoint: Arc<CheckpointIndex>) -> Self {
+        let large = match checkpoint.rearranges_blocks() {
+            true => REARRANGING_READER_THREADS,
+            false => MAX_LARGE_READER_THREADS,
+        };
         Self {
             checkpoint,
-            large: Lane::new(MAX_LARGE_READER_THREADS, false),
+            large: Lane::new(large, false),
             small: Lane::new(MAX_SMALL_READER_THREADS, true),
             backlog: Lane::new(MAX_BACKLOG_READER_THREADS, true),
         }

@@ -58,6 +58,46 @@ fn blocks_keep_their_order() {
     assert_eq!((moved, read_scales), (codes, scales));
 }
 
+/// The rearranging written as arithmetic on one 128-bit number, the form this
+/// module used before it worked on byte pairs.
+fn reorder_as_one_number(block: &[u8]) -> Vec<u8> {
+    let packed = (0..16).fold(0_u128, |all, j| all | u128::from(block[1 + j]) << (8 * j));
+    let code = |j: usize| match j {
+        0..16 => (packed >> (8 * j)) as u8 & 15,
+        _ => (packed >> (8 * (j - 16) + 4)) as u8 & 15,
+    };
+    (0..16)
+        .map(|i| code(2 * i) | code(2 * i + 1) << 4)
+        .collect()
+}
+
+/// One pass writes what two passes wrote, for any bytes and any number of
+/// blocks, and leaves bytes past the last whole block alone.
+#[test]
+fn one_pass_equals_two_passes_on_random_blocks() {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    for count in [0, 1, 2, 7, 64, 1001] {
+        let blocks: Vec<u8> = (0..count * MXFP4_BLOCK_BYTES)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 32) as u8
+            })
+            .collect();
+        let (mut codes, mut scales) = (vec![0xEE; count * 16 + 3], vec![0xEE; count]);
+        extract_mxfp4_codes(&blocks, &mut codes);
+        extract_mxfp4_scales(&blocks, &mut scales);
+        let (mut pair_codes, mut pair_scales) = (vec![0xEE; count * 16 + 3], vec![0xEE; count]);
+        extract_mxfp4_pair(&blocks, &mut pair_codes, &mut pair_scales);
+        assert_eq!((&pair_codes, &pair_scales), (&codes, &scales), "{count}");
+        let numbers = blocks.chunks(MXFP4_BLOCK_BYTES);
+        let mut expected: Vec<u8> = numbers.flat_map(reorder_as_one_number).collect();
+        expected.extend([0xEE; 3]);
+        assert_eq!(codes, expected, "{count}");
+    }
+}
+
 #[test]
 fn q8_rows_hold_codes_then_scales() {
     // Two rows of two blocks; every byte is distinct.
@@ -99,8 +139,7 @@ fn rearranging_an_expert_timing() {
     let mut scales = vec![0; 3 * 4096 * 2048 / 32];
     for _ in 0..5 {
         let started = std::time::Instant::now();
-        extract_mxfp4_codes(&blocks, &mut codes);
-        extract_mxfp4_scales(&blocks, &mut scales);
+        extract_mxfp4_pair(&blocks, &mut codes, &mut scales);
         let seconds = started.elapsed().as_secs_f64();
         println!(
             "{:.3} ms, {:.1} GB/s on one thread",
