@@ -1,7 +1,7 @@
-use atlas_runtime::GenerationControl;
+use atlas_runtime::{GenerationControl, GenerationObserver};
 
 use super::support::{STOP, ok, tokenizer};
-use crate::chat::stream::{TokenSink, TokenStream};
+use crate::chat::stream::{SinkObserver, TokenSink, TokenStream};
 
 fn feed(ids: &[u32]) -> (Vec<Vec<u8>>, String) {
     struct Chunks(Vec<Vec<u8>>);
@@ -137,4 +137,23 @@ fn an_interrupt_raised_while_polling_the_prompt_stops_the_run_and_fails_the_stre
     let mut stream = TokenStream::new(&tokenizer, STOP, &mut sink);
     assert!(matches!(stream.poll(), GenerationControl::Stop));
     assert!(stream.finish().is_err());
+}
+
+#[test]
+fn a_sink_that_wants_to_stop_stops_a_prompt_between_layers() {
+    struct Stopping;
+    impl TokenSink for Stopping {
+        fn accept(&mut self, _token: u64) -> GenerationControl {
+            GenerationControl::Continue
+        }
+        fn poll(&mut self) -> GenerationControl {
+            GenerationControl::Stop
+        }
+    }
+    let mut sink = Stopping;
+    let mut observer = SinkObserver {
+        sink: &mut sink,
+        window: None,
+    };
+    assert!(matches!(observer.prompt_layer(), GenerationControl::Stop));
 }

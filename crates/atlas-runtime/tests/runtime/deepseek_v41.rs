@@ -119,3 +119,13 @@ fn a_waiting_token_enters_its_group() {
 fn read_ahead_limits_change_nothing() {
     cases::read_ahead_limits_change_nothing(&exact_config(), &CPU);
 }
+
+#[test]
+fn prompt_lanes_change_nothing() {
+    cases::prompt_lanes_change_nothing(&with_engram(exact_config()), &CPU);
+}
+
+#[test]
+fn a_stopped_prompt_changes_no_later_one() {
+    cases::a_stopped_prompt_changes_no_later_one(&with_engram(exact_config()), &CPU);
+}

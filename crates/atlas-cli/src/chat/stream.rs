@@ -98,8 +98,8 @@ impl TokenSink for TokenStream<'_> {
     }
 }
 
-/// Hands generated tokens to a sink and asks it before each prompt token
-/// whether to stop.
+/// Hands generated tokens to a sink and asks it before and between prompt
+/// layers whether to stop.
 pub(super) struct SinkObserver<'a> {
     pub(super) sink: &'a mut dyn TokenSink,
     /// When the first and the latest generated token were reported.
@@ -114,6 +114,10 @@ impl GenerationObserver for SinkObserver<'_> {
     }
 
     fn prompt_token(&mut self, _position: u64) -> GenerationControl {
+        self.sink.poll()
+    }
+
+    fn prompt_layer(&mut self) -> GenerationControl {
         self.sink.poll()
     }
 }

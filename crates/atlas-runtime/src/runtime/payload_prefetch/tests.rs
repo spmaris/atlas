@@ -216,7 +216,8 @@ fn tiny_layer(limit: u64) -> (TinyRuntime, Vec<WeightGroupId>, u64) {
 
 fn tiny_layer_in(host_bytes: u64, limit: u64) -> (TinyRuntime, Vec<WeightGroupId>, u64) {
     use crate::{
-        ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, RuntimeDeviceCapacity,
+        ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, KvCacheStoreCapacity,
+        RuntimeDeviceCapacity,
     };
 
     let tiny = atlas_testkit::deepseek_adapter_fixture::adapter_tiny(1);
@@ -225,10 +226,13 @@ fn tiny_layer_in(host_bytes: u64, limit: u64) -> (TinyRuntime, Vec<WeightGroupId
         tiny.plan(&index),
         index,
         HostStoreCapacity::new(host_bytes),
-        require_ok(RuntimeDeviceCapacity::new(
-            DeviceStoreCapacity::new(1 << 26),
-            ActivationStoreCapacity::new(1 << 20),
-        )),
+        require_ok(
+            require_ok(RuntimeDeviceCapacity::new(
+                DeviceStoreCapacity::new(1 << 26),
+                ActivationStoreCapacity::new(1 << 20),
+            ))
+            .with_kv_caches(KvCacheStoreCapacity::new(1 << 20)),
+        ),
         atlas_backend_cpu::ReferenceDeviceMemory::with_reported_capacity(1 << 28),
     ))
     .with_read_ahead_bytes(limit);
@@ -365,4 +369,33 @@ fn ensure_host(group: WeightGroupId) -> crate::SchedulerAction {
             TokenPosition::new(0),
         ),
     }
+}
+
+/// A prompt stopped after its first pass over a layer drops what that pass read
+/// ahead and what still waits for room, and read-ahead is no longer kept.
+#[test]
+fn a_prompt_stopped_between_layers_leaves_no_read_ahead() {
+    use crate::{GenerationControl, GenerationObserver, GenerationRequest, GenerationStep};
+
+    struct StopAtOnce;
+    impl GenerationObserver for StopAtOnce {
+        fn generated(&mut self, _step: &GenerationStep) -> GenerationControl {
+            GenerationControl::Continue
+        }
+
+        fn prompt_layer(&mut self) -> GenerationControl {
+            GenerationControl::Stop
+        }
+    }
+
+    let (_, _, expert) = tiny_layer(0);
+    let (runtime, _, _) = tiny_layer(expert);
+    let mut runtime = runtime.with_prompt_lanes(4);
+    let prompt = (1..8).map(atlas_core::TokenId::new).collect();
+    let request = GenerationRequest::from_prompt(atlas_core::ExecutionTraceId::new(48), prompt, 2);
+    require_ok(runtime.generate_observed(request, &mut StopAtOnce));
+    assert!(runtime.read_ahead_peak_bytes() > 0);
+    assert!(runtime.payloads.prefetch.waiting.is_empty());
+    assert_eq!(held(&runtime), 0);
+    assert!(!runtime.payloads.prefetch.retain);
 }

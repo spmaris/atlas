@@ -14,6 +14,7 @@ mod qwen4_reuse;
 mod qwen4_run;
 mod qwen4_sizing;
 pub(in crate::runtime::forward) use self::caches::LayerCaches;
+use self::deepseek_reuse::Acquired;
 pub(crate) use self::deepseek_reuse::HeldCaches;
 pub use self::kv_sizing::{generation_kv_bytes, generation_kv_geometries};
 pub use self::qwen4_sizing::{
@@ -269,13 +270,7 @@ where
         let held = usize::try_from(reused).ok();
         let held = held.and_then(|held| request.prompt().get(..held));
         let looped = match self.restart_engram_history(held.unwrap_or_default()) {
-            Ok(()) => self.generation_loop(
-                request,
-                observer,
-                (&acquired.caches, reused),
-                &mut tokens,
-                &mut steps,
-            ),
+            Ok(()) => self.generation_loop(request, observer, &acquired, &mut tokens, &mut steps),
             Err(error) => Err((reused, error)),
         };
         // A stopped prompt leaves rows nobody reads any more.
@@ -303,14 +298,16 @@ where
     /// the failing position. The output vectors were reserved to the full
     /// count, so pushes never reallocate. Returns why the run ended and the
     /// nanoseconds of the logits-free prefill forwards. The observer is
-    /// polled before each prompt token's forward; a stop there ends the run as
+    /// polled before each prompt token's forward and between the layers of a
+    /// chunk of them; a stop there ends the run as
     /// [`GenerationStopReason::Observer`] with no generated step, and the
-    /// nanoseconds cover only the prefill done so far.
+    /// nanoseconds cover only the prefill done so far. After a stop between
+    /// layers every cache is cut back to the rows all layers hold.
     fn generation_loop(
         &mut self,
         request: &GenerationRequest,
         observer: &mut dyn GenerationObserver,
-        (caches, reused): (&[LayerCaches], u64),
+        acquired: &Acquired,
         tokens: &mut Vec<TokenId>,
         steps: &mut Vec<GenerationStep>,
     ) -> Result<(GenerationStopReason, u64), (u64, RuntimeError)> {
@@ -318,11 +315,12 @@ where
             Some(value) => value,
             None => return Err((0, RuntimeError::ForwardContract)),
         };
+        let (caches, reused) = (acquired.caches.as_slice(), acquired.reused);
         let prefill_started = Instant::now();
         let skip = usize::try_from(reused).unwrap_or(usize::MAX);
         let pending = earlier.get(skip..).unwrap_or_default();
         let positions: Vec<(u64, TokenId)> = (reused..).zip(pending.iter().copied()).collect();
-        for group in positions.chunks(super::prefill_batch::PREFILL_LANES) {
+        for group in positions.chunks(self.prompt_lanes) {
             let polled = group
                 .iter()
                 .take_while(|&&(position, _)| {
@@ -333,8 +331,18 @@ where
             // attention operation, so no logits exist to release.
             let mut ready = group.get(..polled).unwrap_or_default();
             while !ready.is_empty() {
-                let done = self.prefill_lanes(request, caches, ready)?;
-                ready = ready.get(done.max(1)..).unwrap_or_default();
+                let done = self.prefill_lanes(request, caches, ready, observer)?;
+                if done.stopped {
+                    let first = ready.first().map_or(reused, |&(position, _)| position);
+                    let kept = first.saturating_add(done.walked as u64);
+                    self.truncate_caches(caches, &acquired.ratios, kept)
+                        .map_err(|error| (kept, error))?;
+                    return Ok((
+                        GenerationStopReason::Observer,
+                        nanoseconds(prefill_started.elapsed()),
+                    ));
+                }
+                ready = ready.get(done.walked.max(1)..).unwrap_or_default();
             }
             if polled < group.len() {
                 return Ok((

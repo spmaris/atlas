@@ -10,12 +10,12 @@
 //! the work of earlier ones.
 
 use super::*;
-use crate::GenerationRequest;
 use crate::runtime::routing_execution::RoutingStage;
+use crate::{GenerationControl, GenerationObserver, GenerationRequest};
 use atlas_core::RoutingDecision;
 
-/// Prompt positions walked together.
-pub(super) const PREFILL_LANES: usize = 64;
+/// Prompt positions walked together unless the runtime is told otherwise.
+pub(in crate::runtime) const PREFILL_LANES: usize = 64;
 
 /// Where a walk of the plan resumes, and what it does at a routed operation.
 pub(super) struct PlanCursor {
@@ -39,6 +39,15 @@ impl PlanCursor {
     const fn paused(&self) -> bool {
         matches!(self.mode, CursorMode::Paused(_))
     }
+}
+
+/// What one call of [`Runtime::prefill_lanes`] did.
+pub(super) struct PrefilledLanes {
+    /// Leading positions whose rows every layer holds.
+    pub(super) walked: usize,
+    /// The observer stopped the run. Without a `walked` position, early layers
+    /// may hold rows of these positions that later layers lack.
+    pub(super) stopped: bool,
 }
 
 struct Lane {
@@ -112,17 +121,28 @@ where
         }
     }
 
+    /// Sets how many prompt positions are walked together, at least one. It
+    /// changes the order of the work, not the results: an expert that several
+    /// of them select is read once for all of them.
+    #[must_use]
+    pub fn with_prompt_lanes(mut self, lanes: usize) -> Self {
+        self.prompt_lanes = lanes.max(1);
+        self
+    }
+
     /// Prefills a leading run of `positions` (position, token) walked
-    /// together and returns how many it prefilled. Positions join while the
-    /// activations paused positions hold stay within half the free activation
-    /// capacity, so one walking position keeps the other half. An error
-    /// carries the failing position.
+    /// together. Positions join while the activations paused positions hold
+    /// stay within half the free activation capacity, so one walking position
+    /// keeps the other half. `observer` may stop the walk after every pass;
+    /// what the positions hold is then released behind the closing barrier,
+    /// as after a complete walk. An error carries the failing position.
     pub(super) fn prefill_lanes(
         &mut self,
         request: &GenerationRequest,
         caches: &[LayerCaches],
         positions: &[(u64, TokenId)],
-    ) -> Result<usize, (u64, RuntimeError)> {
+        observer: &mut dyn GenerationObserver,
+    ) -> Result<PrefilledLanes, (u64, RuntimeError)> {
         let start = self.weights.decision_clock().saturating_add(1);
         let per_position = self.prefill_decisions();
         let mut lanes: Vec<Lane> = positions
@@ -162,6 +182,7 @@ where
             / 2;
         let mut joined = 0;
         let mut joining = true;
+        let mut stopped = false;
         while failure.is_none() && lanes.iter().take(joined.max(1)).any(|lane| !lane.done) {
             for (index, lane) in lanes.iter_mut().enumerate() {
                 if joining && index >= joined {
@@ -181,9 +202,33 @@ where
                 }
             }
             joining = false;
+            if failure.is_none() && observer.prompt_layer() == GenerationControl::Stop {
+                stopped = true;
+                break;
+            }
         }
+        let walked = match lanes.iter().take(joined).all(|lane| lane.done) {
+            true => joined,
+            false => 0,
+        };
         self.payloads.retain_prefetch(false);
         self.weights.defer_use_times(false);
+        if joined < positions.len() && !stopped {
+            tracing::debug!(
+                joined,
+                asked = positions.len(),
+                "the activation store shortened a prompt chunk"
+            );
+        }
+        if stopped {
+            let mut drained = None;
+            for lane in &mut lanes {
+                drained = self.drain_forward_slots(&mut lane.slots, drained, &mut lane.token);
+            }
+            failure = drained
+                .or(self.release_engram_rows().err())
+                .map(|error| (first, error));
+        }
         let last_operation = self.plan.operations().len().saturating_sub(1);
         let failure = match failure {
             Some((position, primary)) => {
@@ -207,7 +252,7 @@ where
             let _ = lane.token.finish();
         }
         match (failure, flushed) {
-            (None, Ok(())) => Ok(joined),
+            (None, Ok(())) => Ok(PrefilledLanes { walked, stopped }),
             (None, Err(error)) => Err((first, error)),
             (Some(failure), Ok(())) => Err(failure),
             (Some(failure), Err(error)) => {

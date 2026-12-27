@@ -100,3 +100,15 @@ fn rocm_deepseek_v41_engram_prompt_equals_single_tokens() {
 fn rocm_deepseek_v41_read_ahead_limits_change_nothing() {
     cases::read_ahead_limits_change_nothing(&exact_config(), &ROCM);
 }
+
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_deepseek_v41_prompt_lanes_change_nothing() {
+    cases::prompt_lanes_change_nothing(&with_engram(exact_config()), &ROCM);
+}
+
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_deepseek_v41_a_stopped_prompt_changes_no_later_one() {
+    cases::a_stopped_prompt_changes_no_later_one(&with_engram(exact_config()), &ROCM);
+}

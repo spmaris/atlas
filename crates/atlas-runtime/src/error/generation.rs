@@ -27,6 +27,12 @@ pub enum GenerationError {
         #[source]
         source: KvCacheStoreError,
     },
+    #[error("a KV cache of layer {layer} holds {rows} rows where the sequence has {expected}")]
+    UnevenCaches {
+        layer: u32,
+        rows: u64,
+        expected: u64,
+    },
     #[error("KV caches need {requested} bytes but only {available} bytes are available")]
     KvCapacity { requested: u64, available: u64 },
     #[error(

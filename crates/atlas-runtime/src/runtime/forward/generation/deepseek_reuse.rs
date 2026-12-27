@@ -41,6 +41,26 @@ fn ratio(compressor: Option<&super::kv_sizing::CompressorGeometries>) -> u64 {
     compressor.map_or(0, |geometries| geometries.ratio)
 }
 
+/// Every cache of `layer` and the rows it holds for `rows` tokens: primary and
+/// pre-pool caches one per token, pooled caches one per group. `ratios` are
+/// those of the main and the indexer compressor.
+fn rows_of_caches(layer: &LayerCaches, ratios: (u64, u64), rows: u64) -> Vec<(KvCacheId, u64)> {
+    let mut targets = vec![(layer.primary, rows)];
+    for (compressor, ratio) in [(layer.main, ratios.0), (layer.indexer, ratios.1)] {
+        let Some(compressor) = compressor else {
+            continue;
+        };
+        targets.push((compressor.pre_pool, rows));
+        if let Some(pooled) = compressor.compressed {
+            targets.push((pooled, rows.checked_div(ratio).unwrap_or(0)));
+        }
+    }
+    for (id, tokens) in layer.owned_shared_caches() {
+        targets.push((id, rows.checked_div(tokens).unwrap_or(0)));
+    }
+    targets
+}
+
 impl<B: ModelBackend> Runtime<B> {
     /// The kept caches truncated to the prompt's shared prefix when they hold
     /// one and fit `rows`, else new caches sized for the reuse capacity.
@@ -89,7 +109,8 @@ impl<B: ModelBackend> Runtime<B> {
     }
 
     /// Keeps the caches and the tokens they hold for the next generation
-    /// when reuse is on and the run succeeded; releases them otherwise.
+    /// when reuse is on and the run succeeded; releases them otherwise. Caches
+    /// that disagree about the rows are released too, and reported.
     pub(super) fn keep_or_evict_caches(
         &mut self,
         acquired: Acquired,
@@ -103,6 +124,10 @@ impl<B: ModelBackend> Runtime<B> {
         };
         match committed {
             Ok((committed, _)) if keep && self.retained.capacity.is_some() => {
+                if let Err(uneven) = self.check_even_caches(&acquired, committed) {
+                    let (_, additional) = self.evict_generation_caches(&acquired.caches);
+                    return (Some(Box::new(uneven)), additional);
+                }
                 let length = usize::try_from(committed).unwrap_or(usize::MAX);
                 self.retained.caches = Some(HeldCaches {
                     caches: acquired.caches,
@@ -117,29 +142,35 @@ impl<B: ModelBackend> Runtime<B> {
         }
     }
 
-    /// Lowers every cache to the rows of the first `rows` tokens: primary and
-    /// pre-pool caches hold one row per token, pooled caches one per group.
-    fn truncate_caches(
+    /// Refuses caches that do not all hold the rows of the first `rows` tokens.
+    fn check_even_caches(&self, acquired: &Acquired, rows: u64) -> Result<(), RuntimeError> {
+        for (layer, ratios) in acquired.caches.iter().zip(&acquired.ratios) {
+            for (id, expected) in rows_of_caches(layer, *ratios, rows) {
+                let held = match self.kv_cache_store.cache(id) {
+                    Some(cache) => cache.committed_rows(),
+                    None => return Err(RuntimeError::ForwardContract),
+                };
+                if held != expected {
+                    return Err(failure(GenerationError::UnevenCaches {
+                        layer: layer.layer,
+                        rows: held,
+                        expected,
+                    }));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Lowers every cache to the rows of the first `rows` tokens.
+    pub(super) fn truncate_caches(
         &mut self,
         caches: &[LayerCaches],
         ratios: &[(u64, u64)],
         rows: u64,
     ) -> Result<(), RuntimeError> {
-        for (layer, (main, indexer)) in caches.iter().zip(ratios) {
-            let mut targets = vec![(layer.primary, rows)];
-            for (compressor, ratio) in [(layer.main, *main), (layer.indexer, *indexer)] {
-                let Some(compressor) = compressor else {
-                    continue;
-                };
-                targets.push((compressor.pre_pool, rows));
-                if let Some(pooled) = compressor.compressed {
-                    targets.push((pooled, rows.checked_div(ratio).unwrap_or(0)));
-                }
-            }
-            for (id, tokens) in layer.owned_shared_caches() {
-                targets.push((id, rows.checked_div(tokens).unwrap_or(0)));
-            }
-            for (id, kept) in targets {
+        for (layer, layer_ratios) in caches.iter().zip(ratios) {
+            for (id, kept) in rows_of_caches(layer, *layer_ratios, rows) {
                 self.kv_cache_store
                     .truncate_committed_rows(id, kept)
                     .map_err(|source| {

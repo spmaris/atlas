@@ -55,6 +55,7 @@ pub use self::generation::{
     sequence_reuse_bytes,
 };
 mod prefill_batch;
+pub(super) use prefill_batch::PREFILL_LANES;
 mod residual;
 mod token_forward;
 mod token_window;

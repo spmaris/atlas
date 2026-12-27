@@ -15,6 +15,8 @@ use atlas_testkit::hc_fixture as hc;
 use crate::adapter_fixture;
 use crate::fixture::ok;
 
+mod stop_cleanup_tests;
+
 type Rt = Runtime<ReferenceDeviceMemory>;
 
 const DEFERRED: StageSynchronization = StageSynchronization::Deferred {
@@ -172,4 +174,50 @@ fn deepseek_adapter_prefill_equals_the_complete_forward() {
 fn sampled_generation_after_prefill_equals_the_complete_forward() {
     assert_prefill_equals_complete_forward(Model::Synthetic, sampled());
     assert_prefill_equals_complete_forward(Model::DeepSeek, sampled());
+}
+
+#[test]
+fn prompts_are_walked_64_positions_together_unless_told_otherwise() {
+    let (_dir, runtime) = runtime(Model::DeepSeek, DEFERRED);
+    assert_eq!(runtime.prompt_lanes, 64);
+    assert_eq!(runtime.with_prompt_lanes(0).prompt_lanes, 1);
+}
+
+#[test]
+fn kept_caches_that_disagree_about_the_rows_are_released_and_reported() {
+    let (_dir, reused) = runtime(Model::DeepSeek, DEFERRED);
+    let mut reused = reused.with_sequence_reuse(16);
+    let (_fresh_dir, mut fresh) = runtime(Model::DeepSeek, DEFERRED);
+    let prompt: Vec<TokenId> = PROMPT.iter().copied().map(TokenId::new).collect();
+    ok(reused.generate(request(TokenSelection::Greedy)));
+
+    let acquired = ok(reused.acquire_caches(&prompt, 9));
+    assert_eq!(acquired.reused, PROMPT.len() as u64 - 1);
+    let last = acquired.caches.last().expect("a layer");
+    let (layer, primary) = (last.layer, last.primary);
+    ok(reused
+        .kv_cache_store
+        .truncate_committed_rows(primary, acquired.reused - 1));
+    let (error, additional) = reused.keep_or_evict_caches(acquired, prompt.into_iter(), true);
+    let uneven = error.map(|error| match *error {
+        RuntimeError::Generation(source) => match *source {
+            GenerationError::UnevenCaches {
+                layer,
+                rows,
+                expected,
+            } => (layer, rows, expected),
+            other => panic!("another generation error: {other:?}"),
+        },
+        other => panic!("another error: {other:?}"),
+    });
+    assert_eq!((uneven, additional), (Some((layer, 3, 4)), 0));
+
+    let after = ok(reused.generate(request(TokenSelection::Greedy)));
+    let expected = ok(fresh.generate(request(TokenSelection::Greedy)));
+    assert_eq!(after.reused_prompt_tokens(), 0);
+    let digests = |outcome: &GenerationOutcome| -> Vec<_> {
+        outcome.steps().iter().map(|s| s.logits_digest()).collect()
+    };
+    assert_eq!(after.tokens(), expected.tokens());
+    assert_eq!(digests(&after), digests(&expected));
 }

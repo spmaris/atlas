@@ -189,6 +189,21 @@ pub trait GenerationObserver {
     fn prompt_token(&mut self, _position: u64) -> GenerationControl {
         GenerationControl::Continue
     }
+
+    /// Asked only by prompts walked in lanes, so never by a Qwen4 prompt:
+    /// after each pass of such a walk over the layers. The first pass ends
+    /// when every position of the walk has chosen the experts of the first
+    /// routed layer and none has run; each later pass runs the chosen experts
+    /// and goes on to the next routed layer's choice, the last one to the end
+    /// of the walk, and is asked about too. A walk is one chunk of the prompt,
+    /// or a leading part of one that the activation store cannot hold whole. A
+    /// stop ends the run as [`GenerationStopReason::Observer`] without a
+    /// token. It drops the walk, so the sequence ends before the walk's first
+    /// position, unless the pass just made finished every position, which the
+    /// sequence then keeps.
+    fn prompt_layer(&mut self) -> GenerationControl {
+        GenerationControl::Continue
+    }
 }
 
 /// Test hook choosing a drafting step's second row: given the step's

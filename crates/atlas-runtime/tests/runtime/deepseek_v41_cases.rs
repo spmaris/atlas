@@ -14,9 +14,10 @@ use atlas_core::{
 use atlas_oracle::config::NumericsMode;
 use atlas_oracle::deepseek_v41::{DeepSeekV41Model, PositionTrace};
 use atlas_runtime::{
-    ActivationStoreCapacity, DeviceStoreCapacity, GenerationRequest, HostStoreCapacity,
-    KvCacheGeometry, KvCacheRole, KvCacheStoreCapacity, OperationInput, PositionSelections,
-    Runtime, RuntimeDeviceCapacity, SchedulerAction, SchedulerActionOutcome, SharedRowCaches,
+    ActivationStoreCapacity, DeviceStoreCapacity, GenerationControl, GenerationObserver,
+    GenerationRequest, GenerationStep, GenerationStopReason, HostStoreCapacity, KvCacheGeometry,
+    KvCacheRole, KvCacheStoreCapacity, OperationInput, PositionSelections, Runtime,
+    RuntimeDeviceCapacity, SchedulerAction, SchedulerActionOutcome, SharedRowCaches,
     TokenExecution, logits_digest,
 };
 use atlas_testkit::{
@@ -879,4 +880,137 @@ pub fn read_ahead_limits_change_nothing<B: ModelBackend>(config: &Value, device:
         Err(error) => assert!(format!("{error:?}").contains("TierNotReady"), "{error:?}"),
     }
     assert_eq!(steps(&mut open(expert)), expected);
+}
+
+/// Tokens and logits do not depend on how many prompt positions are walked
+/// together, for prompts shorter and longer than that and behind a reused
+/// prefix.
+pub fn prompt_lanes_change_nothing<B: ModelBackend>(config: &Value, device: &Device<B>) {
+    let tiny = EngineTiny::new(config.clone());
+    let steps = |lanes: usize| -> Vec<Vec<_>> {
+        let plan = tiny.plan(NumericsMode::UpstreamQat);
+        let mut runtime = runtime(&tiny, plan, (device.open)())
+            .with_prompt_lanes(lanes)
+            .with_sequence_reuse(64);
+        [5, 30, TINY_TOKENS.len()]
+            .iter()
+            .map(|&length| {
+                let tokens = TINY_TOKENS[..length].iter();
+                let tokens = tokens.map(|token| TokenId::new(u64::from(*token)));
+                let trace = ExecutionTraceId::new(46);
+                let request = GenerationRequest::from_prompt(trace, tokens.collect(), 4);
+                let outcome = ok(runtime.generate(request.with_logits_digests(true)));
+                let steps = outcome.steps().iter();
+                steps
+                    .map(|step| (step.selected_token(), step.logits_digest()))
+                    .collect()
+            })
+            .collect()
+    };
+    let one = steps(1);
+    assert_eq!(one.iter().map(Vec::len).collect::<Vec<_>>(), [4, 4, 4]);
+    for lanes in [3, 8, 64] {
+        assert_eq!(steps(lanes), one, "{lanes} positions together");
+    }
+}
+
+/// Counts the passes over the layers of a prompt and stops after `at` of them.
+#[derive(Default)]
+pub struct StopAfter {
+    pub at: Option<usize>,
+    pub passes: usize,
+}
+
+impl GenerationObserver for StopAfter {
+    fn generated(&mut self, _step: &GenerationStep) -> GenerationControl {
+        GenerationControl::Continue
+    }
+
+    fn prompt_layer(&mut self) -> GenerationControl {
+        self.passes += 1;
+        match self.at {
+            Some(at) if self.passes >= at => GenerationControl::Stop,
+            _ => GenerationControl::Continue,
+        }
+    }
+}
+
+/// A prompt stopped between two layers, behind a reused prefix of three tokens
+/// so that no chunk starts at a multiple of the group size: no token, nothing
+/// left in the activation store, and with NaN in every dropped row the next
+/// prompt equals a fresh runtime's.
+pub fn a_stopped_prompt_changes_no_later_one<B: ModelBackend>(config: &Value, device: &Device<B>) {
+    const SHARED: usize = 3;
+    const LANES: usize = 8;
+    let tiny = EngineTiny::new(config.clone());
+    let open = || {
+        let plan = tiny.plan(NumericsMode::UpstreamQat);
+        runtime(&tiny, plan, (device.open)())
+            .with_prompt_lanes(LANES)
+            .with_sequence_reuse(64)
+    };
+    let ids = |tokens: &[u32]| -> Vec<TokenId> {
+        let tokens = tokens.iter();
+        tokens.map(|id| TokenId::new(u64::from(*id))).collect()
+    };
+    let request = |tokens: &[TokenId]| {
+        GenerationRequest::from_prompt(ExecutionTraceId::new(47), tokens.to_vec(), 4)
+            .with_logits_digests(true)
+    };
+    let digests = |runtime: &mut Runtime<B>, tokens: &[TokenId]| -> (u64, Vec<_>) {
+        let outcome = ok(runtime.generate(request(tokens)));
+        let steps = outcome.steps().iter();
+        let steps = steps.map(|step| (step.selected_token(), step.logits_digest()));
+        (outcome.reused_prompt_tokens(), steps.collect())
+    };
+    let whole = ids(&TINY_TOKENS);
+    let mut first = whole[..SHARED].to_vec();
+    first.push(TokenId::new((whole[SHARED].value() + 1) % 60));
+    first.extend_from_slice(&whole[..4]);
+    let stopped = &whole[..30];
+    let mut different = whole[..14].to_vec();
+    different.extend((0..9).map(|index| TokenId::new((index * 7 + 5) % 60)));
+    let followers = [stopped.to_vec(), whole.clone(), different];
+    let fresh: Vec<_> = followers
+        .iter()
+        .map(|tokens| digests(&mut open(), tokens).1)
+        .collect();
+
+    let mut counted = StopAfter::default();
+    let mut runtime = open();
+    digests(&mut runtime, &first);
+    ok(runtime.generate_observed(request(stopped), &mut counted));
+    let passes = counted.passes;
+    let chunks = (stopped.len() - 1 - SHARED).div_ceil(LANES);
+    assert!(passes > 2 * chunks && passes.is_multiple_of(chunks));
+    let each = passes / chunks;
+
+    // The first pass, one within the second chunk, the last of that chunk,
+    // the last but one and the last of all.
+    for at in [1, each + each / 2, 2 * each, passes - 1, passes] {
+        for (tokens, expected) in followers.iter().zip(&fresh) {
+            let mut runtime = open();
+            digests(&mut runtime, &first);
+            let before = runtime.activation_store().resident_bytes();
+            let mut observer = StopAfter {
+                at: Some(at),
+                passes: 0,
+            };
+            let outcome = ok(runtime.generate_observed(request(stopped), &mut observer));
+            assert_eq!(outcome.stop_reason(), GenerationStopReason::Observer);
+            assert_eq!(outcome.reused_prompt_tokens(), SHARED as u64);
+            assert!(outcome.tokens().is_empty());
+            assert_eq!(observer.passes, at);
+            let store = runtime.activation_store();
+            assert_eq!(store.resident_bytes(), before, "stopped after {at}");
+            assert_eq!((store.reserved_bytes(), store.quarantined_bytes()), (0, 0));
+            let kept = (SHARED + at / each * LANES).min(stopped.len() - 1);
+            assert_eq!(runtime.retained_sequence_tokens(), kept as u64);
+            ok(runtime.poison_retained_caches(u64::MAX));
+            let (reused, steps) = digests(&mut runtime, tokens);
+            let shared = tokens.iter().zip(stopped).take_while(|(a, b)| a == b);
+            assert_eq!(reused, (kept.min(shared.count())) as u64);
+            assert_eq!(&steps, expected, "stopped after {at} of {passes}");
+        }
+    }
 }

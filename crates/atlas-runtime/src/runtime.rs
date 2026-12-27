@@ -126,6 +126,7 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     engram: engram::EngramState,
     retained: qwen4::RetainedSequence<B::Allocation>,
     prompt_chunk: u64,
+    prompt_lanes: usize,
     linear_arithmetic: atlas_core::LinearArithmetic,
     draft: Option<qwen4::DraftNorms<B::Allocation>>,
     draft_vocabulary: Option<qwen4::DraftVocabulary<B::Allocation>>,
@@ -229,6 +230,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             draft_stats: None,
             draft_walks: Vec::new(),
             prompt_chunk: forward::PROMPT_CHUNK_ROWS,
+            prompt_lanes: forward::PREFILL_LANES,
             linear_arithmetic: atlas_core::LinearArithmetic::Precise,
         })
     }

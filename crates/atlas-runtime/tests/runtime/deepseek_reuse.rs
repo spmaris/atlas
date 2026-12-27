@@ -5,13 +5,15 @@ use atlas_backend::NumericalPrimitive;
 use atlas_backend_cpu::ReferenceFaultPlan;
 use atlas_core::{ExecutionTraceId, TokenId};
 use atlas_runtime::{
-    GenerationOutcome, GenerationRequest, RuntimeError, SamplingConfig, TokenSelection,
+    GenerationOutcome, GenerationRequest, GenerationStopReason, RuntimeError, SamplingConfig,
+    TokenSelection,
 };
 use atlas_testkit::deepseek_adapter_fixture::{
     AdapterTiny, adapter_tiny, adapter_tiny_compressor_only,
 };
 use atlas_testkit::ok;
 
+use super::deepseek_v41_cases::StopAfter;
 use super::indexed_generation::{Rt, SEED, assert_clean, runtime_for};
 
 const CAPACITY: u64 = 64;
@@ -259,4 +261,39 @@ fn turning_reuse_off_releases_the_kept_caches() {
     let again = ok(runtime.generate(request(&base(), 3)));
     assert_eq!(again.reused_prompt_tokens(), 0);
     assert_clean(&runtime);
+}
+
+/// Stops after every possible pass over the layers of a 23 token prompt whose
+/// chunks of 5 start at no multiple of the group size.
+#[test]
+fn a_prompt_stopped_between_layers_leaves_a_sequence_like_a_shorter_one() {
+    let t = adapter_tiny(SEED);
+    let open = || {
+        runtime_for(&t, None, ReferenceFaultPlan::new())
+            .with_sequence_reuse(CAPACITY)
+            .with_prompt_lanes(5)
+    };
+    let prompt = filler(5, 23);
+    let mut counted = StopAfter::default();
+    let fresh = ok(open().generate_observed(request(&prompt, 4), &mut counted));
+    assert!(counted.passes > 5);
+    let mut kept = std::collections::BTreeSet::new();
+    for at in 1..=counted.passes {
+        let mut runtime = open();
+        let mut observer = StopAfter {
+            at: Some(at),
+            passes: 0,
+        };
+        let outcome = ok(runtime.generate_observed(request(&prompt, 4), &mut observer));
+        assert_eq!(outcome.stop_reason(), GenerationStopReason::Observer);
+        assert!(outcome.tokens().is_empty());
+        assert_eq!(runtime.activation_store().resident_bytes(), 0);
+        kept.insert(runtime.retained_sequence_tokens());
+        ok(runtime.poison_retained_caches(u64::MAX));
+        let again = ok(runtime.generate(request(&prompt, 4)));
+        assert_same(at, &again, &fresh);
+        ok(runtime.drop_retained_sequence());
+        assert_clean(&runtime);
+    }
+    assert_eq!(kept.into_iter().collect::<Vec<_>>(), [0, 5, 10, 15, 20, 22]);
 }

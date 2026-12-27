@@ -13,6 +13,7 @@ mod payload_pool;
 mod payload_prefetch;
 mod payload_prefetch_order;
 mod prefill_trace;
+mod prompt_lanes_eviction;
 mod routing_trace;
 mod runtime_attention;
 mod runtime_embedding;
