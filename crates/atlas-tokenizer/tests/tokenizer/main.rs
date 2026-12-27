@@ -14,6 +14,8 @@ mod compressed;
 mod control;
 mod golden;
 mod qwen;
+mod qwen_reply;
+mod qwen_tools;
 mod refusals;
 mod streaming;
 mod support;

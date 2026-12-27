@@ -213,21 +213,19 @@ fn what_the_format_does_not_render_is_refused() {
 }
 
 #[test]
-fn the_other_formats_still_refuse_tools() {
+fn the_deepseek_v4_format_still_refuses_tools() {
     let tool = ok(ToolDefinition::from_json(r#"{"function": {"name": "f"}}"#));
     let messages = [ChatMessage::system("s").with_tools(vec![tool])];
-    for format in [ChatFormat::DeepSeekV4, ChatFormat::ChatMl] {
-        let options = ChatRenderOptions {
-            format,
-            ..ChatRenderOptions::default()
-        };
-        assert_eq!(
-            render_chat(&messages, &options),
-            Err(ChatTemplateError::UnsupportedFeature {
-                feature: ChatFeature::Tools
-            })
-        );
-    }
+    let options = ChatRenderOptions {
+        format: ChatFormat::DeepSeekV4,
+        ..ChatRenderOptions::default()
+    };
+    assert_eq!(
+        render_chat(&messages, &options),
+        Err(ChatTemplateError::UnsupportedFeature {
+            feature: ChatFeature::Tools
+        })
+    );
 }
 
 #[test]
@@ -243,10 +241,7 @@ fn unusable_tool_definitions_are_refused() {
         field(r#"{"function": {"name": "f"}, "namespace": 3}"#),
         "namespace"
     );
-    for text in [
-        "{",
-        r#"{"function": {"name": "f", "x": 18446744073709551616}}"#,
-    ] {
+    for text in ["{", r#"{"function": {"name": "f", "x": 1e400}}"#] {
         assert!(matches!(
             ToolDefinition::from_json(text),
             Err(ToolDefinitionError::Json(_))

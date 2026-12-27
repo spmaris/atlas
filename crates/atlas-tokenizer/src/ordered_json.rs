@@ -2,21 +2,20 @@
 //! with `ensure_ascii=False`. Tool schemas and arguments are part of a prompt,
 //! so their text has to be the one the model was trained on.
 
-use std::fmt;
+use std::{collections::HashMap, fmt};
 
 use serde::{
-    Deserialize, Deserializer,
-    de::{Error, MapAccess, SeqAccess, Visitor},
+    Deserializer,
+    de::{DeserializeSeed, MapAccess, SeqAccess, Visitor},
 };
-
-/// Integers of this size arrive as floats, their last digits lost.
-const INTEGER_LIMIT: f64 = 18_446_744_073_709_551_616.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum OrderedJson {
     Null,
     Bool(bool),
     Integer(i128),
+    /// The digits of an integer beyond 64 bits, as they were written.
+    LongInteger(String),
     Float(f64),
     Text(String),
     Array(Vec<OrderedJson>),
@@ -24,6 +23,24 @@ pub(crate) enum OrderedJson {
 }
 
 impl OrderedJson {
+    /// Reads one JSON value. No integer loses digits.
+    pub(crate) fn parse(text: &str) -> Result<Self, serde_json::Error> {
+        let mut numbers = Numbers { rest: text };
+        let mut deserializer = serde_json::Deserializer::from_str(text);
+        let value = match (AnyValue {
+            numbers: &mut numbers,
+        })
+        .deserialize(&mut deserializer)
+        {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        match deserializer.end() {
+            Ok(()) => Ok(value),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) fn as_text(&self) -> Option<&str> {
         match self {
             Self::Text(text) => Some(text),
@@ -45,9 +62,52 @@ pub(crate) fn get<'a>(entries: &'a [(String, OrderedJson)], key: &str) -> Option
     entry.map(|(_, value)| value)
 }
 
-struct AnyValue;
+/// The number literals of a JSON text in order. A number beyond 64 bits
+/// reaches a visitor as a float, so its digits are read from the text.
+struct Numbers<'t> {
+    rest: &'t str,
+}
 
-impl<'de> Visitor<'de> for AnyValue {
+impl<'t> Numbers<'t> {
+    /// The next literal outside a string.
+    fn next(&mut self) -> &'t str {
+        let text = self.rest;
+        let mut in_string = false;
+        let mut escaped = false;
+        for (at, byte) in text.bytes().enumerate() {
+            match byte {
+                _ if escaped => escaped = false,
+                b'\\' if in_string => escaped = true,
+                b'"' => in_string = !in_string,
+                b'-' | b'0'..=b'9' if !in_string => {
+                    let part = |byte: u8| byte.is_ascii_digit() || b"-+.eE".contains(&byte);
+                    let tail = &text[at..];
+                    let length = tail.bytes().position(|byte| !part(byte));
+                    let (literal, rest) = tail.split_at(length.unwrap_or(tail.len()));
+                    self.rest = rest;
+                    return literal;
+                }
+                _ => {}
+            }
+        }
+        self.rest = "";
+        ""
+    }
+}
+
+struct AnyValue<'n, 't> {
+    numbers: &'n mut Numbers<'t>,
+}
+
+impl<'de> DeserializeSeed<'de> for AnyValue<'_, '_> {
+    type Value = OrderedJson;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<OrderedJson, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for AnyValue<'_, '_> {
     type Value = OrderedJson;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -63,18 +123,24 @@ impl<'de> Visitor<'de> for AnyValue {
     }
 
     fn visit_u64<E>(self, value: u64) -> Result<OrderedJson, E> {
+        self.numbers.next();
         Ok(OrderedJson::Integer(i128::from(value)))
     }
 
     fn visit_i64<E>(self, value: i64) -> Result<OrderedJson, E> {
+        self.numbers.next();
         Ok(OrderedJson::Integer(i128::from(value)))
     }
 
-    fn visit_f64<E: Error>(self, value: f64) -> Result<OrderedJson, E> {
-        if value.abs() >= INTEGER_LIMIT {
-            return Err(E::custom("a number of 2^64 or more is not supported"));
-        }
-        Ok(OrderedJson::Float(value))
+    fn visit_f64<E>(self, value: f64) -> Result<OrderedJson, E> {
+        let literal = self.numbers.next();
+        Ok(match literal.contains(['.', 'e', 'E']) {
+            // Correctly rounded, as Python reads it.
+            true => OrderedJson::Float(literal.parse().unwrap_or(value)),
+            // Python reads `-0` as the integer 0, not as a negative float.
+            false if literal == "-0" => OrderedJson::Integer(0),
+            false => OrderedJson::LongInteger(literal.to_owned()),
+        })
     }
 
     fn visit_str<E>(self, value: &str) -> Result<OrderedJson, E> {
@@ -84,7 +150,10 @@ impl<'de> Visitor<'de> for AnyValue {
     fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<OrderedJson, A::Error> {
         let mut array = Vec::new();
         loop {
-            match items.next_element() {
+            let item = AnyValue {
+                numbers: &mut *self.numbers,
+            };
+            match items.next_element_seed(item) {
                 Ok(Some(item)) => array.push(item),
                 Ok(None) => return Ok(OrderedJson::Array(array)),
                 Err(error) => return Err(error),
@@ -93,21 +162,41 @@ impl<'de> Visitor<'de> for AnyValue {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut items: A) -> Result<OrderedJson, A::Error> {
-        let mut entries = Vec::new();
+        let mut entries = Members::default();
         loop {
-            match items.next_entry::<String, OrderedJson>() {
-                // Like a Python dictionary, the last of equal keys counts.
-                Ok(Some((key, value))) => set(&mut entries, &key, value),
-                Ok(None) => return Ok(OrderedJson::Object(entries)),
+            let key = match items.next_key::<String>() {
+                Ok(Some(key)) => key,
+                Ok(None) => return Ok(OrderedJson::Object(entries.list)),
+                Err(error) => return Err(error),
+            };
+            let value = AnyValue {
+                numbers: &mut *self.numbers,
+            };
+            match items.next_value_seed(value) {
+                Ok(value) => entries.set(key, value),
                 Err(error) => return Err(error),
             }
         }
     }
 }
 
-impl<'de> Deserialize<'de> for OrderedJson {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(AnyValue)
+/// The members of an object being read. Like a Python dictionary, the last of
+/// equal keys counts, in the place of the first.
+#[derive(Default)]
+pub(crate) struct Members {
+    pub(crate) list: Vec<(String, OrderedJson)>,
+    places: HashMap<String, usize>,
+}
+
+impl Members {
+    pub(crate) fn set(&mut self, key: String, value: OrderedJson) {
+        match self.places.get(&key).and_then(|at| self.list.get_mut(*at)) {
+            Some((_, slot)) => *slot = value,
+            None => {
+                self.places.insert(key.clone(), self.list.len());
+                self.list.push((key, value));
+            }
+        }
     }
 }
 
@@ -117,6 +206,7 @@ impl fmt::Display for OrderedJson {
             Self::Null => formatter.write_str("null"),
             Self::Bool(value) => write!(formatter, "{value}"),
             Self::Integer(value) => write!(formatter, "{value}"),
+            Self::LongInteger(digits) => formatter.write_str(digits),
             Self::Float(value) => formatter.write_str(&float_text(*value)),
             Self::Text(text) => write_text(formatter, text),
             Self::Array(items) => {

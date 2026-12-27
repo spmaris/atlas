@@ -11,6 +11,8 @@ pub struct Job {
     pub max_tokens: u64,
     pub selection: TokenSelection,
     pub stops: Vec<String>,
+    /// The reply is read for tool calls, so their tags stay in its text.
+    pub tools: bool,
     pub events: UnboundedSender<Event>,
     pub submitted: Instant,
 }
@@ -18,6 +20,8 @@ pub struct Job {
 #[derive(Debug)]
 pub enum Event {
     Text(String),
+    /// Text of a think block in a reply that is read for tool calls.
+    Reasoning(String),
     Done(Finish),
     Failed(String),
 }
@@ -26,6 +30,7 @@ pub enum Event {
 pub enum FinishReason {
     Stop,
     Length,
+    ToolCalls,
 }
 
 impl FinishReason {
@@ -34,6 +39,7 @@ impl FinishReason {
         match self {
             Self::Stop => "stop",
             Self::Length => "length",
+            Self::ToolCalls => "tool_calls",
         }
     }
 }

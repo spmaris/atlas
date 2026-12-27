@@ -23,6 +23,8 @@ pub enum ToolDefinitionError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolDefinition {
     schema: String,
+    /// The whole tool as given, which ChatML prompts hold.
+    declaration: String,
 }
 
 impl ToolDefinition {
@@ -31,7 +33,7 @@ impl ToolDefinition {
     /// `description`) beside or inside `function`.
     pub fn from_json(text: &str) -> Result<Self, ToolDefinitionError> {
         let missing = |field| Err(ToolDefinitionError::Field { field });
-        let tool = match serde_json::from_str(text) {
+        let tool = match OrderedJson::parse(text) {
             Ok(OrderedJson::Object(entries)) => entries,
             Ok(_) => return missing("object"),
             Err(error) => return Err(ToolDefinitionError::Json(error)),
@@ -40,6 +42,17 @@ impl ToolDefinition {
             Some(OrderedJson::Object(entries)) => entries.clone(),
             _ => return missing("function"),
         };
+        // As `Qwen4ChatEncoder`: a tool that does not say it is a function
+        // is written as one.
+        let declared = get(&tool, "type").and_then(OrderedJson::as_text) == Some("function");
+        let declaration = match declared {
+            true => OrderedJson::Object(tool.clone()),
+            false => OrderedJson::Object(vec![
+                ("type".to_owned(), OrderedJson::Text("function".to_owned())),
+                ("function".to_owned(), OrderedJson::Object(function.clone())),
+            ]),
+        }
+        .to_string();
         let given = |entries| match get(entries, "namespace") {
             None | Some(OrderedJson::Null) => None,
             Some(value) => Some(value.clone()),
@@ -79,11 +92,16 @@ impl ToolDefinition {
         }
         Ok(Self {
             schema: OrderedJson::Object(function).to_string(),
+            declaration,
         })
     }
 
     pub(crate) fn schema(&self) -> &str {
         &self.schema
+    }
+
+    pub(crate) fn declaration(&self) -> &str {
+        &self.declaration
     }
 }
 
@@ -114,8 +132,8 @@ impl ToolCall {
     /// The arguments in order. As upstream, the text may be a JSON string that
     /// holds the object, and anything else becomes one argument `arguments`.
     pub(crate) fn arguments(&self) -> Vec<Argument> {
-        let parsed = match serde_json::from_str(&self.arguments) {
-            Ok(OrderedJson::Text(inner)) => serde_json::from_str(&inner),
+        let parsed = match OrderedJson::parse(&self.arguments) {
+            Ok(OrderedJson::Text(inner)) => OrderedJson::parse(&inner),
             other => other,
         };
         let entries = match parsed {

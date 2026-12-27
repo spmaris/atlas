@@ -1,7 +1,8 @@
 //! Chat prompt rendering. [`ChatFormat::DeepSeekV4`] is a port of
 //! `encode_messages` from the upstream `encoding_dsv4.py`; [`ChatFormat::ChatMl`]
-//! lives in `chat_ml`. Both are restricted to system, user and assistant
-//! messages. [`ChatFormat::DeepSeekV41`] in `chat_v41` also takes tools.
+//! lives in `chat_ml`. The first is restricted to system, user and assistant
+//! messages; `ChatMl` and [`ChatFormat::DeepSeekV41`] in `chat_v41` also take
+//! tools.
 //! Anything else upstream handles is refused with a typed error.
 
 use thiserror::Error;
@@ -115,6 +116,8 @@ pub enum ChatTemplateError {
     ImagePlaceholder,
     #[error("tool name {name:?} has more than one namespace, or one that contradicts it")]
     ToolNamespace { name: String },
+    #[error("the arguments of the call of {name:?} are not a JSON object")]
+    ToolArguments { name: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,6 +170,8 @@ impl ChatMessage {
     }
 
     /// Declares the tools the model may call, on a system message.
+    /// [`ChatFormat::ChatMl`] takes them from any message and writes them in
+    /// its first turn.
     pub fn with_tools(mut self, tools: Vec<ToolDefinition>) -> ChatMessage {
         self.tools = tools;
         self

@@ -1,20 +1,14 @@
 use atlas_runtime::{SamplingConfig, TokenSelection};
-use atlas_tokenizer::ChatMessage;
+use atlas_tokenizer::{ChatFormat, ChatMessage, ToolDefinition};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 
-use super::api_error::ApiError;
+use super::{
+    api_error::ApiError,
+    message::{self, RawMessage},
+};
 
 const MAX_STOPS: usize = 4;
-
-#[derive(Debug, Default, Deserialize)]
-struct RawMessage {
-    role: String,
-    #[serde(default)]
-    content: Value,
-    #[serde(default)]
-    tool_calls: Value,
-}
 
 #[derive(Debug, Default, Deserialize)]
 struct StreamOptions {
@@ -37,8 +31,8 @@ struct RawRequest {
     top_p: Option<f32>,
     seed: Option<u64>,
     n: Option<u64>,
-    #[serde(default)]
-    tools: Value,
+    /// Kept as text: the order of a tool's keys is part of the prompt.
+    tools: Option<Box<RawValue>>,
     #[serde(default)]
     tool_choice: Value,
     #[serde(default)]
@@ -63,6 +57,8 @@ pub struct ChatRequest {
     pub include_usage: bool,
     pub stops: Vec<String>,
     pub selection: TokenSelection,
+    /// The tools the reply may call; empty when it is not read for calls.
+    pub tools: Vec<ToolDefinition>,
 }
 
 fn is_absent(value: &Value) -> bool {
@@ -79,7 +75,6 @@ fn unsupported(field: &'static str) -> ApiError {
 
 fn refuse_unsupported(raw: &RawRequest) -> Result<(), ApiError> {
     for (field, value) in [
-        ("tools", &raw.tools),
         ("functions", &raw.functions),
         ("function_call", &raw.function_call),
         ("top_logprobs", &raw.top_logprobs),
@@ -87,9 +82,6 @@ fn refuse_unsupported(raw: &RawRequest) -> Result<(), ApiError> {
         if !is_absent(value) {
             return Err(unsupported(field));
         }
-    }
-    if !(is_absent(&raw.tool_choice) || raw.tool_choice == "none") {
-        return Err(unsupported("tool_choice"));
     }
     if raw.logprobs == Some(true) {
         return Err(unsupported("logprobs"));
@@ -112,44 +104,57 @@ fn refuse_unsupported(raw: &RawRequest) -> Result<(), ApiError> {
     }
 }
 
-fn message(raw: RawMessage) -> Result<ChatMessage, ApiError> {
-    if !is_absent(&raw.tool_calls) {
-        return Err(unsupported("tool_calls"));
-    }
-    let Value::String(content) = raw.content else {
-        return Err(ApiError::invalid(
-            "message content must be a string",
-            Some("messages"),
-        ));
+/// The tools the prompt declares. Nothing constrains the decoding, so a call
+/// cannot be required, and `none` leaves the tools out of the prompt.
+fn tools(raw: &RawRequest, tool_family: bool) -> Result<Vec<ToolDefinition>, ApiError> {
+    let invalid = |message: String| ApiError::invalid(message, Some("tools"));
+    let listed: Vec<Box<RawValue>> = match &raw.tools {
+        None => Vec::new(),
+        Some(value) => match serde_json::from_str(value.get()) {
+            Ok(value) => value,
+            Err(_) if !tool_family => return Err(unsupported("tools")),
+            Err(error) => return Err(invalid(format!("tools must be a list: {error}"))),
+        },
     };
-    match raw.role.as_str() {
-        "system" => Ok(ChatMessage::system(content)),
-        "user" => Ok(ChatMessage::user(content)),
-        "assistant" => Ok(ChatMessage::assistant(content, None)),
-        other => Err(ApiError::invalid(
-            format!("message role {other:?} is not supported; use system, user or assistant"),
-            Some("messages"),
-        )),
+    if !tool_family {
+        if !listed.is_empty() {
+            return Err(unsupported("tools"));
+        }
+        if !(is_absent(&raw.tool_choice) || raw.tool_choice == "none") {
+            return Err(unsupported("tool_choice"));
+        }
+        return Ok(Vec::new());
     }
-}
-
-fn messages(raw: Option<Vec<RawMessage>>) -> Result<Vec<ChatMessage>, ApiError> {
-    let raw = match raw {
-        Some(value) if !value.is_empty() => value,
+    let declared = match &raw.tool_choice {
+        choice if is_absent(choice) || choice == "auto" => true,
+        choice if choice == "none" => false,
         _ => {
             return Err(ApiError::invalid(
-                "messages must not be empty",
-                Some("messages"),
+                "tool_choice must be \"auto\" or \"none\": nothing constrains the decoding, \
+                 so a call cannot be required",
+                Some("tool_choice"),
             ));
         }
     };
-    if raw.last().is_none_or(|last| last.role != "user") {
-        return Err(ApiError::invalid(
-            "the last message must come from the user",
-            Some("messages"),
-        ));
+    let mut tools = Vec::with_capacity(listed.len());
+    for tool in &listed {
+        let kind = serde_json::from_str::<Value>(tool.get())
+            .ok()
+            .and_then(|tool| tool.get("type").cloned());
+        if kind.is_none_or(|kind| kind != "function") {
+            return Err(invalid(
+                "only tools of type function are supported".to_owned(),
+            ));
+        }
+        match ToolDefinition::from_json(tool.get()) {
+            Ok(value) => tools.push(value),
+            Err(error) => return Err(invalid(crate::error_reporting::format_error_chain(&error))),
+        }
     }
-    raw.into_iter().map(message).collect()
+    if !declared {
+        tools.clear();
+    }
+    Ok(tools)
 }
 
 fn stops(value: Value) -> Result<Vec<String>, ApiError> {
@@ -207,8 +212,10 @@ fn selection(raw: &RawRequest) -> Result<TokenSelection, ApiError> {
     }
 }
 
-/// Parses and checks a body; `model_id` is the only model name accepted.
-pub fn parse(body: &[u8], model_id: &str) -> Result<ChatRequest, ApiError> {
+/// Parses and checks a body; `model_id` is the only model name accepted, and
+/// `format` decides whether tools are.
+pub fn parse(body: &[u8], model_id: &str, format: ChatFormat) -> Result<ChatRequest, ApiError> {
+    let tool_family = format == ChatFormat::ChatMl;
     let mut raw: RawRequest = match serde_json::from_slice(body) {
         Ok(value) => value,
         Err(error) => {
@@ -227,6 +234,10 @@ pub fn parse(body: &[u8], model_id: &str) -> Result<ChatRequest, ApiError> {
         )
         .with_code("model_not_found"));
     }
+    let tools = match tools(&raw, tool_family) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
     if let Err(error) = refuse_unsupported(&raw) {
         return Err(error);
     }
@@ -250,10 +261,15 @@ pub fn parse(body: &[u8], model_id: &str) -> Result<ChatRequest, ApiError> {
         .stream_options
         .as_ref()
         .is_some_and(|options| options.include_usage);
-    let messages = match messages(raw.messages) {
+    let mut messages = match message::messages(raw.messages, tool_family) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
+    if !tools.is_empty()
+        && let Some(first) = messages.first_mut()
+    {
+        *first = first.clone().with_tools(tools.clone());
+    }
     Ok(ChatRequest {
         messages,
         max_tokens,
@@ -261,5 +277,6 @@ pub fn parse(body: &[u8], model_id: &str) -> Result<ChatRequest, ApiError> {
         include_usage,
         stops,
         selection,
+        tools,
     })
 }

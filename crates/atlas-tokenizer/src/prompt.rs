@@ -7,12 +7,16 @@ pub enum PromptSegment {
     Template(String),
     /// Message text supplied by a user, system prompt, or earlier reply.
     Content(String),
+    /// Text on either side is tokenised apart, as an encoder that tokenises
+    /// its pieces one by one does.
+    Boundary,
 }
 
 impl PromptSegment {
     pub fn text(&self) -> &str {
         match self {
             PromptSegment::Template(text) | PromptSegment::Content(text) => text,
+            PromptSegment::Boundary => "",
         }
     }
 }
@@ -43,6 +47,10 @@ impl PromptBuilder {
         } else {
             self.segments.push(PromptSegment::Content(text.to_owned()));
         }
+    }
+
+    pub(crate) fn boundary(&mut self) {
+        self.segments.push(PromptSegment::Boundary);
     }
 
     pub(crate) fn finish(self) -> Vec<PromptSegment> {

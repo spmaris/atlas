@@ -125,6 +125,13 @@ impl Tokenizer {
         for segment in segments {
             match segment {
                 PromptSegment::Content(text) => run.push_str(text),
+                PromptSegment::Boundary => {
+                    match self.encode_ordinary(&run, &mut ids) {
+                        Ok(()) => {}
+                        Err(error) => return Err(error),
+                    }
+                    run.clear();
+                }
                 PromptSegment::Template(text) => {
                     for piece in self.added.split(text) {
                         match piece {

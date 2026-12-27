@@ -175,7 +175,7 @@ fn run_job(
     .with_stop_token(TokenId::new(u64::from(stop_token)))
     .with_selection(job.selection);
     let stops = std::mem::take(&mut job.stops);
-    let mut sink = JobSink::new(&job.events, tokenizer, stop_token, stops);
+    let mut sink = JobSink::new(&job.events, tokenizer, stop_token, stops).reading_calls(job.tools);
     let turn = match generate(request, &mut sink) {
         Ok(value) => value,
         Err(error) => return fail(&job.events, trace, format_error_chain(&error)),

@@ -81,6 +81,24 @@ pub fn tokenizer_json() -> Value {
     })
 }
 
+/// The control tokens of tool calls, after the others.
+pub const TOOL_CALL: u32 = 261;
+pub const TOOL_CALL_END: u32 = 262;
+pub const THINK: u32 = 259;
+pub const THINK_END: u32 = 260;
+
+/// As `tokenizer`, with the tool-call tags as special tokens.
+pub fn tools_tokenizer() -> Tokenizer {
+    let mut json = tokenizer_json();
+    if let Some(added) = json["added_tokens"].as_array_mut() {
+        for (id, content) in [(TOOL_CALL, "<tool_call>"), (TOOL_CALL_END, "</tool_call>")] {
+            added.push(json!({"id": id, "content": content, "single_word": false,
+                "lstrip": false, "rstrip": false, "normalized": false, "special": true}));
+        }
+    }
+    ok(Tokenizer::from_json_bytes(json.to_string().as_bytes()))
+}
+
 pub fn tokenizer() -> Tokenizer {
     ok(Tokenizer::from_json_bytes(
         tokenizer_json().to_string().as_bytes(),

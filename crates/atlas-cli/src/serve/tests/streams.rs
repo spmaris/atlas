@@ -183,6 +183,7 @@ fn calls_with(rows: &[usize], later: &[usize]) -> Vec<Call> {
             max_tokens: 60,
             selection: TokenSelection::Greedy,
             stops: Vec::new(),
+            tools: false,
             events,
             submitted: Instant::now(),
         });
@@ -445,6 +446,7 @@ fn only_sampled_rows_want_logits_and_a_bad_row_fails_alone() {
             max_tokens: 5,
             selection,
             stops: Vec::new(),
+            tools: false,
             events,
             submitted: Instant::now(),
         }));

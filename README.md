@@ -105,7 +105,17 @@ The routes are `GET /health`, `GET /v1/models` and `POST /v1/chat/completions`.
 The chat route returns either one JSON reply or, with `"stream": true`,
 server-sent events. It accepts `max_tokens`, `stop`, `temperature`, `top_p`
 and `seed` (greedy unless a temperature above 0 or a `top_p` asks for
-sampling); tools, log probabilities, `n` above 1 and penalties are refused.
+sampling); log probabilities, `n` above 1 and penalties are refused. A
+`max_tokens` above what the context has left is cut to it; a prompt that does
+not fit gets `context_length_exceeded`.
+
+For Qwen4 the chat route also takes OpenAI-style function tools: `tools`,
+assistant `tool_calls`, `tool` results and text content parts. Calls come back
+as `tool_calls` with `finish_reason` `tool_calls`. Nothing constrains the
+decoding, so `tool_choice` is `auto` (the default) or `none`. A reply that ends
+inside a call keeps that text in `content`, and `stop` strings apply to the text
+before it is read for calls. DeepSeek checkpoints refuse tools.
+
 `--streams` (1 to 64, more than 1 for Qwen4 only) sets how many requests decode
 together, `--queue` (default 32) how many may wait behind them before further
 ones get HTTP 429, and `--default-max-tokens` (default 1024) the reply length

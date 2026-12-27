@@ -1,18 +1,26 @@
 use atlas_runtime::TokenSelection;
-use atlas_tokenizer::ChatMessage;
+use atlas_tokenizer::{ChatFormat, ChatMessage};
 use serde_json::{Value, json};
 
 use crate::serve::request::{ChatRequest, parse};
 
 fn parsed(body: &Value) -> ChatRequest {
-    match parse(body.to_string().as_bytes(), "model-a") {
+    match parse(
+        body.to_string().as_bytes(),
+        "model-a",
+        ChatFormat::DeepSeekV4,
+    ) {
         Ok(value) => value,
         Err(error) => panic!("{body} was refused: {error:?}"),
     }
 }
 
 fn refused(body: &Value) -> (Option<&'static str>, String) {
-    match parse(body.to_string().as_bytes(), "model-a") {
+    match parse(
+        body.to_string().as_bytes(),
+        "model-a",
+        ChatFormat::DeepSeekV4,
+    ) {
         Ok(value) => panic!("{body} was accepted: {value:?}"),
         Err(error) => {
             assert_eq!(error.status, 400);
@@ -145,7 +153,8 @@ fn unsupported_features_are_refused_by_name() {
 fn message_shapes_are_checked() {
     for messages in [
         json!([]),
-        json!([{"role": "user", "content": [{"type": "text", "text": "hi"}]}]),
+        json!([{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}]),
+        json!([{"role": "user", "content": null}]),
         json!([{"role": "user"}]),
         json!([{"role": "developer", "content": "x"}, {"role": "user", "content": "hi"}]),
         json!([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "x"}]),
@@ -164,6 +173,7 @@ fn model_must_match_when_given() {
             .to_string()
             .as_bytes(),
         "model-a",
+        ChatFormat::DeepSeekV4,
     ) {
         Err(error) => error,
         Ok(_) => panic!("accepted"),
@@ -184,6 +194,7 @@ fn bodies_that_are_not_requests_are_refused() {
         r#"{"messages": "hi"}"#,
         r#"{"stream": "yes", "messages": []}"#,
     ] {
-        assert!(parse(body.as_bytes(), "model-a").is_err(), "{body}");
+        let parsed = parse(body.as_bytes(), "model-a", ChatFormat::DeepSeekV4);
+        assert!(parsed.is_err(), "{body}");
     }
 }

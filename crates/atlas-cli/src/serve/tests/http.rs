@@ -133,14 +133,12 @@ fn bad_bodies_are_refused_with_openai_errors() {
         json!("not an object").to_string(),
         "{".to_owned(),
         json!({"messages": []}).to_string(),
-        json!({"messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]})
-            .to_string(),
+        json!({"messages": [{"role": "user", "content": [{"type": "image_url"}]}]}).to_string(),
         json!({"messages": [{"role": "tool", "content": "hi"}]}).to_string(),
         json!({"model": "other", "messages": [{"role": "user", "content": "hi"}]}).to_string(),
         json!({"messages": [{"role": "user", "content": "hi"}], "tools": [{"type": "function"}]})
             .to_string(),
         json!({"messages": [{"role": "user", "content": long}]}).to_string(),
-        json!({"messages": [{"role": "user", "content": "hi"}], "max_tokens": CONTEXT}).to_string(),
         json!({"messages": [{"role": "user", "content": "hi"}], "temperature": -1.0}).to_string(),
     ];
     for body in cases {

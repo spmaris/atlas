@@ -1,7 +1,9 @@
 pub(crate) mod api_error;
 pub(crate) mod args;
 pub(crate) mod job;
+mod message;
 mod prompt_plan;
+mod reply;
 pub(crate) mod request;
 pub(crate) mod response;
 pub(crate) mod routes;

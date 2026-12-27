@@ -96,12 +96,6 @@ fn developer_is_a_system_turn_and_not_merged_with_the_effort_turn() {
 fn unsupported_requests_are_refused() {
     let chat = options(ThinkingMode::Chat);
     assert_eq!(
-        render_chat(&[ChatMessage::new(ChatRole::Tool, "x")], &chat),
-        Err(ChatTemplateError::UnsupportedFeature {
-            feature: ChatFeature::ToolResults
-        })
-    );
-    assert_eq!(
         render_chat(&[ChatMessage::new(ChatRole::LatestReminder, "x")], &chat),
         Err(ChatTemplateError::UnsupportedRole {
             role: ChatRole::LatestReminder
