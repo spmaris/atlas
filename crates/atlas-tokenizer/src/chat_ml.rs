@@ -10,7 +10,8 @@ use std::collections::HashMap;
 
 use crate::{
     chat::{
-        ChatFeature, ChatMessage, ChatRenderOptions, ChatRole, ChatTemplateError, ThinkingMode,
+        ChatFeature, ChatMessage, ChatRenderOptions, ChatRole, ChatTemplateError, ReasoningEffort,
+        ThinkingMode,
     },
     ordered_json::OrderedJson,
     prompt::{PromptBuilder, PromptSegment},
@@ -185,20 +186,33 @@ fn order_tool_results(messages: &[ChatMessage]) -> Vec<&ChatMessage> {
     ordered
 }
 
+/// The level the system turn names: "off" in chat mode, which takes none.
+fn effort(options: &ChatRenderOptions) -> Result<&'static str, ChatTemplateError> {
+    match (options.thinking_mode, options.reasoning_effort) {
+        (ThinkingMode::Chat, None) => Ok("off"),
+        (ThinkingMode::Thinking, Some(ReasoningEffort::Low)) => Ok("low"),
+        (ThinkingMode::Thinking, None | Some(ReasoningEffort::High)) => Ok("high"),
+        (ThinkingMode::Thinking, Some(ReasoningEffort::XHigh)) => Ok("xhigh"),
+        _ => Err(ChatTemplateError::UnsupportedFeature {
+            feature: ChatFeature::ReasoningEffort,
+        }),
+    }
+}
+
+/// Refuses what the encoder would; returns the reasoning effort.
 fn validate(
     messages: &[ChatMessage],
     options: &ChatRenderOptions,
-) -> Result<(), ChatTemplateError> {
+) -> Result<&'static str, ChatTemplateError> {
     if !options.context.is_empty() {
         return Err(ChatTemplateError::UnsupportedFeature {
             feature: ChatFeature::Context,
         });
     }
-    if options.reasoning_effort.is_some() {
-        return Err(ChatTemplateError::UnsupportedFeature {
-            feature: ChatFeature::ReasoningEffort,
-        });
-    }
+    let effort = match effort(options) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
     for message in messages {
         if let Some(feature) = message.requested_features.first() {
             return Err(ChatTemplateError::UnsupportedFeature { feature: *feature });
@@ -212,24 +226,25 @@ fn validate(
             return Err(ChatTemplateError::UnsupportedRole { role: message.role });
         }
     }
-    Ok(())
+    Ok(effort)
 }
 
 /// A system turn stating the reasoning effort always comes first, even before a
 /// caller's own system message, and holds the tools. Thinking mode means effort
-/// "high" and an open `<think>`; chat mode means effort "off" and an already
-/// closed one. Assistant turns carry a tight `<think>reasoning</think>` block,
-/// then their text and calls; with `drop_thinking` the reasoning of turns
-/// before the last user message is emptied. A generation prompt follows unless
-/// the conversation ends in an assistant turn.
+/// "low", "high" or "xhigh" and an open `<think>`; chat mode means effort "off"
+/// and an already closed one. Assistant turns carry a tight
+/// `<think>reasoning</think>` block, then their text and calls; with
+/// `drop_thinking` the reasoning of turns before the last user message is
+/// emptied. A generation prompt follows unless the conversation ends in an
+/// assistant turn.
 pub(crate) fn render(
     messages: &[ChatMessage],
     options: &ChatRenderOptions,
 ) -> Result<Vec<PromptSegment>, ChatTemplateError> {
-    match validate(messages, options) {
-        Ok(()) => {}
+    let effort = match validate(messages, options) {
+        Ok(value) => value,
         Err(error) => return Err(error),
-    }
+    };
     let thinking = options.thinking_mode == ThinkingMode::Thinking;
     let messages = order_tool_results(messages);
     let last_user = messages
@@ -243,7 +258,6 @@ pub(crate) fn render(
                 .iter()
                 .any(|message| message.role == ChatRole::Tool || !message.tool_calls.is_empty()),
     };
-    let effort = if thinking { "high" } else { "off" };
     turns.open("system");
     turns.content(&format!("Reasoning effort is set to {effort}."));
     if !tools.is_empty() {

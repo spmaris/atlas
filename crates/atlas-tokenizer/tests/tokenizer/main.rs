@@ -15,6 +15,7 @@ mod control;
 mod golden;
 mod qwen;
 mod qwen_reply;
+mod qwen_thinking;
 mod qwen_tools;
 mod refusals;
 mod streaming;

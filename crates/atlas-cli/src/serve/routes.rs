@@ -27,6 +27,7 @@ use super::{
     reply::{Message, Reply},
     request::{self, ChatRequest},
     response::{self, Header},
+    thinking,
 };
 use crate::{chat::conversation::Conversation, error::CliError};
 
@@ -95,7 +96,8 @@ async fn models(State(state): State<AppState>) -> Response {
 }
 
 fn prompt(model: &Model, request: &ChatRequest) -> Result<Vec<TokenId>, ApiError> {
-    let mut conversation = Conversation::with_options(None, model.render.clone());
+    let options = thinking::render_options(&model.render, request.thinking);
+    let mut conversation = Conversation::with_options(None, options);
     for message in &request.messages {
         conversation.push(message.clone());
     }
@@ -166,6 +168,7 @@ fn submit(
         selection: request.selection,
         stops: std::mem::take(&mut request.stops),
         tools: !request.tools.is_empty(),
+        thinking: request.thinking.is_some(),
         events,
         submitted: Instant::now(),
     };

@@ -333,7 +333,7 @@ impl<'t> Loop<'_, 't> {
         let job = &mut admitted.job;
         let stops = std::mem::take(&mut job.stops);
         let sink = JobSink::new(&job.events, self.tokenizer, self.stop_token, stops)
-            .reading_calls(job.tools);
+            .reading(job.tools, job.thinking);
         let next = job.prompt[job.prompt.len() - 1];
         let sampler = TokenSampler::new(job.selection);
         self.slots[slot] = Slot::Decoding(Box::new(Decoding {

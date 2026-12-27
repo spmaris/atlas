@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// The tokens of a reply: text as its bytes, tags as their control tokens.
-fn tokens(reply: &str) -> Vec<u64> {
+pub(super) fn tokens(reply: &str) -> Vec<u64> {
     let tags = [
         ("<tool_call>", TOOL_CALL),
         ("</tool_call>", TOOL_CALL_END),
@@ -53,11 +53,11 @@ fn tokens(reply: &str) -> Vec<u64> {
 
 /// A server whose model answers each request with the next reply, ending in
 /// the stop token, or cut off by the reply's budget.
-fn scripted(replies: &[&str]) -> TestServer {
+pub(super) fn scripted(replies: &[&str]) -> TestServer {
     scripted_tokens(replies.iter().map(|reply| tokens(reply)).collect())
 }
 
-fn scripted_tokens(replies: VecDeque<Vec<u64>>) -> TestServer {
+pub(super) fn scripted_tokens(replies: VecDeque<Vec<u64>>) -> TestServer {
     let replies = Arc::new(Mutex::new(replies));
     let launch: Launch = Box::new(move |jobs: &mut JobLoop<'_>| {
         let mut generate = |request: GenerationRequest, sink: &mut dyn TokenSink| {
@@ -94,7 +94,7 @@ fn scripted_tokens(replies: VecDeque<Vec<u64>>) -> TestServer {
 }
 
 /// A server with the tool-call tags in its tokenizer.
-fn serving(launch: Launch) -> TestServer {
+pub(super) fn serving(launch: Launch) -> TestServer {
     TestServer::start(move || {
         let mut model = model("fake", 4096);
         model.tokenizer = Arc::new(tools_tokenizer());
@@ -108,7 +108,7 @@ fn serving(launch: Launch) -> TestServer {
     })
 }
 
-fn tools() -> Value {
+pub(super) fn tools() -> Value {
     json!([{"type": "function", "function": {"name": "read", "parameters": {
         "type": "object",
         "properties": {"path": {"type": "string"}, "limit": {"type": "integer"}},
@@ -124,7 +124,7 @@ const CALL: &str = "Looking.\n<tool_call>\n<function=read>\n<parameter=path>\n\u
 </parameter>\n<parameter=limit>\n5\n</parameter>\n</function>\n</tool_call>\n\
 <tool_call>\n<function=read>\n<parameter=path>\nb\n</parameter>\n</function>\n</tool_call>";
 
-fn chunks(body: &[String]) -> Vec<Value> {
+pub(super) fn chunks(body: &[String]) -> Vec<Value> {
     assert_eq!(body.last().map(String::as_str), Some("[DONE]"));
     body[..body.len() - 1]
         .iter()
@@ -133,7 +133,7 @@ fn chunks(body: &[String]) -> Vec<Value> {
 }
 
 /// The deltas of a stream, added up as a client does.
-fn assembled(chunks: &[Value]) -> (String, String, Vec<Value>, Value) {
+pub(super) fn assembled(chunks: &[Value]) -> (String, String, Vec<Value>, Value) {
     let (mut content, mut reasoning, mut calls) = (String::new(), String::new(), Vec::new());
     let mut reason = Value::Null;
     for chunk in chunks {
@@ -298,8 +298,8 @@ fn bytes_of_a_cut_character_stay_ahead_of_a_tag() {
 }
 
 /// A set of one slot that answers with the tokens of `script`.
-struct ScriptedSet {
-    script: VecDeque<u64>,
+pub(super) struct ScriptedSet {
+    pub(super) script: VecDeque<u64>,
 }
 
 impl StreamSet for ScriptedSet {

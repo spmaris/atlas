@@ -116,6 +116,19 @@ decoding, so `tool_choice` is `auto` (the default) or `none`. A reply that ends
 inside a call keeps that text in `content`, and `stop` strings apply to the text
 before it is read for calls. DeepSeek checkpoints refuse tools.
 
+Qwen4 thinking is off unless a request asks for it. `reasoning_effort` takes
+`none` or `off` (off), `minimal` or `low` (low), `medium` or `high` (high) and
+`xhigh` or `max` (xhigh); any other value is refused.
+`chat_template_kwargs.enable_thinking` set to `true` without an effort means
+high, `false` means off, and a value that contradicts the effort is refused.
+With thinking on, the reply's reasoning comes as `reasoning_content`, ahead of
+`content`; `stop` strings and tool calls are read from `content` only. Thinking
+counts toward `max_tokens`, so a reply cut while thinking has empty `content`
+and `finish_reason` `length`. Send `reasoning_content` back with the assistant
+turn to keep it in the history. The first line of the prompt names the level, so
+changing it within a conversation reads that conversation in full again.
+DeepSeek checkpoints ignore both fields.
+
 `--streams` (1 to 64, more than 1 for Qwen4 only) sets how many requests decode
 together, `--queue` (default 32) how many may wait behind them before further
 ones get HTTP 429, and `--default-max-tokens` (default 1024) the reply length

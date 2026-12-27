@@ -13,9 +13,10 @@ pub enum SinkState {
     Failed(String),
 }
 
-/// The control tokens a reply that is read for tool calls must not lose.
+/// The control tokens a reply that thinks or is read for tool calls must not lose.
 struct Tags {
-    calls: [(Option<u32>, &'static str); 2],
+    /// `None` unless the reply is read for tool calls.
+    calls: Option<[(Option<u32>, &'static str); 2]>,
     think_start: Option<u32>,
     think_end: Option<u32>,
 }
@@ -55,16 +56,19 @@ impl<'a> JobSink<'a> {
         }
     }
 
-    /// Keeps the tool-call tags in the text and sends think blocks apart, for
-    /// a reply that is read for tool calls.
+    /// Sends think blocks apart, for a reply that is read for tool `calls`,
+    /// whose tags stay in its text, or that starts in a think block
+    /// (`thinking`).
     #[must_use]
-    pub fn reading_calls(mut self, reading: bool) -> Self {
+    pub fn reading(mut self, calls: bool, thinking: bool) -> Self {
         let id = |text| self.tokenizer.token_id(text);
-        self.tags = reading.then(|| Tags {
-            calls: [TOOL_CALL_START_TOKEN, TOOL_CALL_END_TOKEN].map(|tag| (id(tag), tag)),
+        self.tags = (calls || thinking).then(|| Tags {
+            calls: calls
+                .then(|| [TOOL_CALL_START_TOKEN, TOOL_CALL_END_TOKEN].map(|tag| (id(tag), tag))),
             think_start: id("<think>"),
             think_end: id("</think>"),
         });
+        self.thinking = thinking;
         self
     }
 
@@ -104,8 +108,7 @@ impl<'a> JobSink<'a> {
         GenerationControl::Continue
     }
 
-    /// Handles a tag of a reply that is read for tool calls; `None` for any
-    /// other token.
+    /// Handles a tag the reply is read for; `None` for any other token.
     fn tag(&mut self, id: u32) -> Option<GenerationControl> {
         let tags = self.tags.as_ref()?;
         let token = Some(id);
@@ -115,7 +118,8 @@ impl<'a> JobSink<'a> {
             self.thinking = thinking;
             return Some(control);
         }
-        let (_, text) = *tags.calls.iter().find(|(call, _)| *call == token)?;
+        let mut calls = tags.calls.iter().flatten();
+        let (_, text) = *calls.find(|(call, _)| *call == token)?;
         let tail = self.decoder.finish() + text;
         Some(self.forward(&tail))
     }

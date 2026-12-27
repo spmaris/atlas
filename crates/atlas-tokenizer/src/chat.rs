@@ -99,6 +99,8 @@ impl ChatFeature {
 pub enum ReasoningEffort {
     Low,
     High,
+    /// For [`ChatFormat::ChatMl`] only.
+    XHigh,
     Max,
     /// A budget from 1 to 100.
     Budget(u8),
@@ -213,8 +215,9 @@ pub struct ChatRenderOptions {
     pub add_bos: bool,
     /// Preceding context messages. Any entry is refused.
     pub context: Vec<ChatMessage>,
-    /// Reasoning effort, for [`ChatFormat::DeepSeekV41`] only: `None` means
-    /// high there, and the other formats refuse any value.
+    /// Reasoning effort: `None` means high. [`ChatFormat::DeepSeekV41`] takes
+    /// every value but `XHigh`; [`ChatFormat::ChatMl`] takes low, high and
+    /// xhigh, in thinking mode only; [`ChatFormat::DeepSeekV4`] takes none.
     pub reasoning_effort: Option<ReasoningEffort>,
 }
 

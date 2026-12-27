@@ -6,6 +6,8 @@ mod request;
 mod shaping;
 mod streams;
 mod support;
+mod thinking;
+mod thinking_requests;
 mod tool_replies;
 mod tool_requests;
 mod v41;

@@ -12,6 +12,7 @@ pub(crate) mod stops;
 pub(crate) mod streams;
 #[cfg(test)]
 mod tests;
+mod thinking;
 pub(crate) mod worker;
 
 use std::{

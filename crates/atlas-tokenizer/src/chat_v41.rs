@@ -92,6 +92,9 @@ fn budget(effort: Option<ReasoningEffort>) -> Result<u8, ChatTemplateError> {
         Some(ReasoningEffort::Max) => Ok(100),
         Some(ReasoningEffort::Budget(budget @ 1..=100)) => Ok(budget),
         Some(ReasoningEffort::Budget(budget)) => Err(ChatTemplateError::ReasoningBudget { budget }),
+        Some(ReasoningEffort::XHigh) => Err(ChatTemplateError::UnsupportedFeature {
+            feature: ChatFeature::ReasoningEffort,
+        }),
     }
 }
 

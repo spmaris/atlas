@@ -13,6 +13,8 @@ pub struct Job {
     pub stops: Vec<String>,
     /// The reply is read for tool calls, so their tags stay in its text.
     pub tools: bool,
+    /// The reply starts inside a think block.
+    pub thinking: bool,
     pub events: UnboundedSender<Event>,
     pub submitted: Instant,
 }
@@ -20,7 +22,7 @@ pub struct Job {
 #[derive(Debug)]
 pub enum Event {
     Text(String),
-    /// Text of a think block in a reply that is read for tool calls.
+    /// Text of a think block, in a reply that thinks or is read for tool calls.
     Reasoning(String),
     Done(Finish),
     Failed(String),

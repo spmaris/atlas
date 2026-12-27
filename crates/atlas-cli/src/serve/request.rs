@@ -1,11 +1,12 @@
 use atlas_runtime::{SamplingConfig, TokenSelection};
-use atlas_tokenizer::{ChatFormat, ChatMessage, ToolDefinition};
+use atlas_tokenizer::{ChatFormat, ChatMessage, ReasoningEffort, ToolDefinition};
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 
 use super::{
     api_error::ApiError,
     message::{self, RawMessage},
+    thinking,
 };
 
 const MAX_STOPS: usize = 4;
@@ -46,6 +47,10 @@ struct RawRequest {
     frequency_penalty: Option<f32>,
     #[serde(default)]
     response_format: Value,
+    #[serde(default)]
+    reasoning_effort: Value,
+    #[serde(default)]
+    chat_template_kwargs: Value,
 }
 
 /// A validated chat completion request.
@@ -59,6 +64,9 @@ pub struct ChatRequest {
     pub selection: TokenSelection,
     /// The tools the reply may call; empty when it is not read for calls.
     pub tools: Vec<ToolDefinition>,
+    /// The level of a reply that starts in a think block; `None` is off, as
+    /// it always is for the DeepSeek families.
+    pub thinking: Option<ReasoningEffort>,
 }
 
 fn is_absent(value: &Value) -> bool {
@@ -213,7 +221,7 @@ fn selection(raw: &RawRequest) -> Result<TokenSelection, ApiError> {
 }
 
 /// Parses and checks a body; `model_id` is the only model name accepted, and
-/// `format` decides whether tools are.
+/// `format` decides whether tools and the thinking switch are.
 pub fn parse(body: &[u8], model_id: &str, format: ChatFormat) -> Result<ChatRequest, ApiError> {
     let tool_family = format == ChatFormat::ChatMl;
     let mut raw: RawRequest = match serde_json::from_slice(body) {
@@ -248,6 +256,13 @@ pub fn parse(body: &[u8], model_id: &str, format: ChatFormat) -> Result<ChatRequ
             Some("max_tokens"),
         ));
     }
+    let thinking = match tool_family {
+        true => match thinking::level(&raw.reasoning_effort, &raw.chat_template_kwargs) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        },
+        false => None,
+    };
     let selection = match selection(&raw) {
         Ok(value) => value,
         Err(error) => return Err(error),
@@ -278,5 +293,6 @@ pub fn parse(body: &[u8], model_id: &str, format: ChatFormat) -> Result<ChatRequ
         stops,
         selection,
         tools,
+        thinking,
     })
 }
