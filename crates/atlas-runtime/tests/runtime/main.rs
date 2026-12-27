@@ -12,6 +12,7 @@ mod deepseek_v41_gguf_cases;
 mod embedding_source;
 mod engram_generation;
 mod execution_context;
+mod failed_load_recovery;
 mod forward_hyper_connection;
 mod forward_scored_routing;
 mod generation_prefill_lanes;

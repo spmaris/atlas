@@ -39,6 +39,7 @@ mod engram;
 pub use self::embedding_source::EmbeddingSource;
 mod embedding_rows;
 mod eviction;
+mod host_recovery;
 mod host_residency;
 mod host_staging;
 mod hyper_connection_execution;

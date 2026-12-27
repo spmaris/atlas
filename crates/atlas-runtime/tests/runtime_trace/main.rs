@@ -5,6 +5,7 @@ mod deferred_synchronization;
 mod deferred_token_synchronization;
 mod device_spares;
 mod expert_failure_trace;
+mod failed_load_trace;
 mod forward_synthetic;
 mod generation_trace;
 mod host_release;

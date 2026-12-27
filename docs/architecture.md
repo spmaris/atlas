@@ -76,6 +76,18 @@ Weight groups come in two kinds:
 A group evicted from the host is read again from the checkpoint the next time
 it is selected. A group evicted from the GPU usually still has its host copy.
 
+### When a read fails
+
+A group whose read from the checkpoint fails ends the request with an error that
+names the file and the tensor, and its host tier becomes `Failed`. The next
+request gives it one new attempt at its start. Nothing is tried again inside a
+request. If the file is still broken, that request reports the failed read too.
+
+A failed eviction from the host and every failure of the GPU tier are not
+retried. Memory may still be owned there, or the state of the device is
+uncertain, so the group stays failed until Atlas is restarted. Parallel streams
+(`atlas-cli serve --streams` above one) do not make the new attempt either.
+
 ### Memory budget
 
 `atlas-cli` sizes the stores from free memory at start-up. On a discrete GPU the

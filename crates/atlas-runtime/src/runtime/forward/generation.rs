@@ -246,6 +246,11 @@ where
                 }));
             }
         };
+        // A host load that failed earlier gets one new attempt with this request.
+        match self.recover_failed_host_loads() {
+            Ok(_) => {}
+            Err(error) => return Err(error),
+        }
         if plan_is_qwen4_kind(&self.plan) {
             return self.run_qwen4_generation(
                 request,

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use atlas_core::WeightGroupId;
 
@@ -105,6 +105,9 @@ pub enum ResidencyTransition {
 
 pub struct ResidencyManager {
     states: BTreeMap<WeightGroupId, ResidencyState>,
+    /// Groups whose host tier is `Failed` with kind `Load`. Only `apply`
+    /// changes a state, and it keeps this in step.
+    failed_host_loads: BTreeSet<WeightGroupId>,
 }
 
 impl ResidencyManager {
@@ -114,12 +117,17 @@ impl ResidencyManager {
             ResidencyState::new(BackingState::Present, TierState::Absent, TierState::Absent);
         Self {
             states: groups.into_iter().map(|group| (group, initial)).collect(),
+            failed_host_loads: BTreeSet::new(),
         }
     }
 
     #[must_use]
     pub fn state(&self, group: WeightGroupId) -> Option<ResidencyState> {
         self.states.get(&group).copied()
+    }
+
+    pub(crate) const fn failed_host_loads(&self) -> &BTreeSet<WeightGroupId> {
+        &self.failed_host_loads
     }
 
     pub fn apply(
@@ -222,6 +230,13 @@ impl ResidencyManager {
                 });
             }
         };
+        let failed_load =
+            TierState::Failed(TierFailure::new(ResidencyTier::Host, FailureKind::Load));
+        if next.host == failed_load {
+            self.failed_host_loads.insert(group);
+        } else if state.host == failed_load {
+            self.failed_host_loads.remove(&group);
+        }
         self.states.insert(group, next);
         Ok(())
     }

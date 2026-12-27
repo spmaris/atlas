@@ -9,16 +9,16 @@ use atlas_checkpoint::CheckpointIndex;
 use atlas_core::{
     ActivationId, DynamicBlockFp8Ue8m0Policy, ExecutionContext, ExecutionTraceId, KvCacheId,
     KvQuantizationSpan, ModelPlan, Operation, OperationKind, OutputRounding, QuantizedInputPolicy,
-    StoredDType, TokenId, TokenPosition, WeightGroup, WeightGroupKind,
+    StoredDType, TokenId, TokenPosition, WeightGroup, WeightGroupId, WeightGroupKind,
 };
 use atlas_oracle::config::NumericsMode;
 use atlas_oracle::deepseek_v41::{DeepSeekV41Model, PositionTrace};
 use atlas_runtime::{
-    ActivationStoreCapacity, DeviceStoreCapacity, GenerationControl, GenerationObserver,
-    GenerationRequest, GenerationStep, GenerationStopReason, HostStoreCapacity, KvCacheGeometry,
-    KvCacheRole, KvCacheStoreCapacity, OperationInput, PositionSelections, Runtime,
-    RuntimeDeviceCapacity, SchedulerAction, SchedulerActionOutcome, SharedRowCaches,
-    TokenExecution, logits_digest,
+    ActivationStoreCapacity, DeviceStoreCapacity, FailureKind, GenerationControl,
+    GenerationObserver, GenerationRequest, GenerationStep, GenerationStopReason, HostStoreCapacity,
+    KvCacheGeometry, KvCacheRole, KvCacheStoreCapacity, OperationInput, PositionSelections,
+    ResidencyTier, Runtime, RuntimeDeviceCapacity, RuntimeError, SchedulerAction,
+    SchedulerActionOutcome, SharedRowCaches, TierFailure, TierState, TokenExecution, logits_digest,
 };
 use atlas_testkit::{
     deepseek_v41_engine_fixture::EngineTiny, deepseek_v41_tiny_fixture::TINY_TOKENS,
@@ -822,8 +822,9 @@ pub fn every_limit_shows<B: ModelBackend>(config: &Value, device: &Device<B>) {
     assert_eq!(digest(&open, 5), expected(5));
 }
 
-/// Tokens and logits do not depend on how much is read ahead, and a failed
-/// read while other experts wait for room ends in the error of that read.
+/// Tokens and logits do not depend on how much is read ahead, a failed read
+/// while other experts wait for room ends in the error of that read, and the
+/// next request reads the expert again.
 pub fn read_ahead_limits_change_nothing<B: ModelBackend>(config: &Value, device: &Device<B>) {
     let tiny = EngineTiny::new(config.clone());
     let open = |limit| {
@@ -857,29 +858,79 @@ pub fn read_ahead_limits_change_nothing<B: ModelBackend>(config: &Value, device:
 
     let mut broken = open(expert);
     ok(broken.generate(request(1)));
-    let files: Vec<_> = ok(std::fs::read_dir(tiny.root()))
-        .map(|entry| ok(entry).path())
-        .filter(|path| path.extension().is_some_and(|name| name == "safetensors"))
-        .map(|path| (ok(std::fs::read(&path)), path))
-        .collect();
-    assert!(!files.is_empty());
-    for (_, path) in &files {
-        ok(ok(std::fs::OpenOptions::new().write(true).open(path)).set_len(0));
+    let files = BrokenFiles::empty(tiny.root());
+    // The second request finds the files still broken: it reads again and
+    // reports the read, not the failed state the first one left.
+    for attempt in ["first", "second"] {
+        match broken.generate(request(30)) {
+            Ok(_) => panic!("empty files were read"),
+            Err(error) => assert_read_error(&error, attempt),
+        }
+        assert_nothing_left(&broken);
     }
-    match broken.generate(request(30)) {
-        Ok(_) => panic!("empty files were read"),
-        Err(error) => assert!(format!("{error:?}").contains("Checkpoint"), "{error:?}"),
-    }
-    for (bytes, path) in &files {
-        ok(std::fs::write(path, bytes));
-    }
-    // An expert whose load failed stays failed for the life of the runtime,
-    // which says so instead of waiting for it.
-    match broken.generate(request(30)) {
-        Ok(_) => panic!("a failed expert was used"),
-        Err(error) => assert!(format!("{error:?}").contains("TierNotReady"), "{error:?}"),
-    }
+    files.restore();
+    assert_eq!(steps(&mut broken), expected);
+    assert!(failed_loads(&broken).is_empty());
     assert_eq!(steps(&mut open(expert)), expected);
+}
+
+/// The weight files of a checkpoint directory, emptied until restored.
+pub struct BrokenFiles(Vec<(Vec<u8>, std::path::PathBuf)>);
+
+impl BrokenFiles {
+    pub fn empty(root: &std::path::Path) -> Self {
+        let files: Vec<_> = ok(std::fs::read_dir(root))
+            .map(|entry| ok(entry).path())
+            .filter(|path| path.extension().is_some_and(|name| name == "safetensors"))
+            .map(|path| (ok(std::fs::read(&path)), path))
+            .collect();
+        assert!(!files.is_empty());
+        for (_, path) in &files {
+            ok(ok(std::fs::OpenOptions::new().write(true).open(path)).set_len(0));
+        }
+        Self(files)
+    }
+
+    pub fn restore(&self) {
+        for (bytes, path) in &self.0 {
+            ok(std::fs::write(path, bytes));
+        }
+    }
+}
+
+/// The error of a failed checkpoint read, which names the file and the tensor.
+pub fn assert_read_error(error: &RuntimeError, attempt: &str) {
+    let text = format!("{error:?}");
+    for part in ["Checkpoint", ".safetensors", "tensor"] {
+        assert!(text.contains(part), "{attempt}: no {part} in {text}");
+    }
+}
+
+/// The groups whose host load is failed.
+pub fn failed_loads<B: ModelBackend>(runtime: &Runtime<B>) -> Vec<WeightGroupId> {
+    let failed = TierState::Failed(TierFailure::new(ResidencyTier::Host, FailureKind::Load));
+    let groups = runtime.plan().weight_groups().map(|group| group.id());
+    groups
+        .filter(|group| {
+            let state = runtime.residency_state(*group);
+            state.is_some_and(|state| state.host() == failed)
+        })
+        .collect()
+}
+
+/// A failed request leaves one failed load and holds nothing for it or for
+/// the request.
+pub fn assert_nothing_left<B: ModelBackend>(runtime: &Runtime<B>) {
+    let failed = failed_loads(runtime);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(runtime.host_store().group(failed[0]).is_none());
+    assert!(runtime.device_store().group(failed[0]).is_none());
+    assert_eq!(runtime.host_store().reserved_bytes(), 0);
+    assert_eq!(runtime.device_store().reserved_bytes(), 0);
+    assert_eq!(runtime.activation_store().resident_bytes(), 0);
+    assert_eq!(runtime.activation_store().reserved_bytes(), 0);
+    assert_eq!(runtime.kv_cache_store().resident_bytes(), 0);
+    assert_eq!(runtime.kv_cache_store().reserved_bytes(), 0);
 }
 
 /// Tokens and logits do not depend on how many prompt positions are walked
