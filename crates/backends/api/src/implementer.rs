@@ -54,6 +54,9 @@ pub mod qwen4 {
     pub use crate::sequential_linear_group::{group_width, validate_sequential_linear_group};
 }
 
+pub mod host_copy {
+    pub use crate::host_copy::validate;
+}
 pub mod readback {
     pub use crate::readback::validate;
 }

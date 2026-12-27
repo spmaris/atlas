@@ -16,6 +16,7 @@ use atlas_core::{StoredDType, TokenId};
 mod async_readback;
 mod device_memory_backend;
 mod greedy_rows;
+mod host_copy;
 mod linear;
 mod numerical_execution;
 mod release;

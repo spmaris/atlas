@@ -152,7 +152,8 @@ where
         + atlas_backend::PackedRoutedExpertsBackend
         + atlas_backend::Qwen4RowsBackend
         + atlas_backend::AsyncF32ReadbackBackend
-        + atlas_backend::BoundedF32ReadbackBackend,
+        + atlas_backend::BoundedF32ReadbackBackend
+        + atlas_backend::HostCopyBackend,
 {
     let kind = runtime.plan().operations()[operation].kind().clone();
     let mut outcome = None;

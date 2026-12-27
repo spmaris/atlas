@@ -1,4 +1,5 @@
 mod http;
+mod parking;
 mod prompt_plan;
 mod queue;
 mod request;

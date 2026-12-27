@@ -137,6 +137,7 @@ fn chat(
         arithmetic,
         context_rows: CONTEXT,
         reuse: true,
+        parking_bytes: None,
         draft: None,
     };
     let mut turns = Vec::new();

@@ -47,6 +47,7 @@ pub enum DeviceMemoryOperation {
     Bind,
     Allocate,
     PopulateFromHost,
+    CopyToHost,
     Synchronize,
     Release,
     VerificationReadback,

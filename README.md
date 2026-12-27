@@ -119,7 +119,12 @@ before it is read for calls. DeepSeek checkpoints refuse tools.
 `--streams` (1 to 64, more than 1 for Qwen4 only) sets how many requests decode
 together, `--queue` (default 32) how many may wait behind them before further
 ones get HTTP 429, and `--default-max-tokens` (default 1024) the reply length
-when a request names none. `--host` defaults to 127.0.0.1 and `--port` to 8080.
+when a request names none. With one stream the server keeps the conversation of
+the previous request and reads only what a follow-up adds. `--park-ram <GiB>`
+(Qwen4, one stream, off by default) also keeps earlier conversations in host
+memory, so that several clients can take turns; at the limit conversations
+under 4,096 tokens are dropped first, then the least recently used, and a
+dropped one is read in full at its next request. `--host` defaults to 127.0.0.1 and `--port` to 8080.
 The server has no authentication: any `--host` other than loopback makes the
 model reachable by everyone who can reach that address.
 

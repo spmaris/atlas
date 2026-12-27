@@ -168,6 +168,11 @@ pub enum BackendError {
         expected: DeviceId,
         actual: DeviceId,
     },
+    #[error("cannot copy {source_bytes} device bytes to {destination_bytes} host bytes")]
+    HostCopyLength {
+        source_bytes: u64,
+        destination_bytes: usize,
+    },
     #[error("reference device memory failed {operation:?} on call {call} by configuration")]
     ReferenceMemoryFault {
         operation: DeviceMemoryOperation,

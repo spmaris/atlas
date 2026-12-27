@@ -17,6 +17,7 @@ mod engram_hash;
 mod expert;
 mod gated_product;
 mod hadamard_fp4;
+mod host_copy;
 mod hyper_connection;
 mod indexer_score;
 mod latent_attention;

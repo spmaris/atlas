@@ -208,6 +208,21 @@ pub fn tiny_service(root: &Path, context_rows: u64) -> Service {
 
 /// As `tiny_service`, decoding up to `streams` requests together.
 pub fn tiny_streams_service(root: &Path, context_rows: u64, streams: u64, queue: usize) -> Service {
+    tiny_service_with(root, context_rows, streams, queue, None)
+}
+
+/// As `tiny_service`, keeping `parking_bytes` of idle conversations.
+pub fn tiny_parking_service(root: &Path, context_rows: u64, parking_bytes: u64) -> Service {
+    tiny_service_with(root, context_rows, 1, 4, Some(parking_bytes))
+}
+
+fn tiny_service_with(
+    root: &Path,
+    context_rows: u64,
+    streams: u64,
+    queue: usize,
+    parking_bytes: Option<u64>,
+) -> Service {
     let checkpoint = root.to_path_buf();
     let launch: Launch = Box::new(move |jobs: &mut JobLoop<'_>| {
         let target = crate::chat::build::Target {
@@ -221,6 +236,7 @@ pub fn tiny_streams_service(root: &Path, context_rows: u64, streams: u64, queue:
             arithmetic: atlas_core::LinearArithmetic::Precise,
             context_rows,
             reuse: streams == 1,
+            parking_bytes,
             draft: None,
         };
         if streams > 1 {

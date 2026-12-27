@@ -1,6 +1,6 @@
 use super::qwen4_sizing::sequence_reuse_bytes_over;
 use super::*;
-use crate::runtime::qwen4::Held;
+use crate::runtime::qwen4::{Cut, Held, usable_cut};
 
 pub(super) fn reservation_failure(source: crate::KvCacheStoreError) -> RuntimeError {
     failure(GenerationError::KvGeometry { layer: 0, source })
@@ -9,16 +9,22 @@ pub(super) fn reservation_failure(source: crate::KvCacheStoreError) -> RuntimeEr
 impl<B: ModelBackend> Runtime<B> {
     /// A state of `capacity` rows positioned for `prompt`: the retained one
     /// continued, rewound to its mark or reset, else a new one reserving
-    /// `bytes`. Returns it with the number of prompt tokens it already holds.
+    /// `bytes`; a parked conversation that `prompt` goes on with is copied into
+    /// it. Returns it with the number of prompt tokens it already holds.
     pub(super) fn acquire_sequence(
         &mut self,
         prompt: &[TokenId],
         capacity: u64,
         bytes: u64,
     ) -> Result<(Held<B::Allocation>, u64), RuntimeError> {
+        let mut returning = self.make_way_for(prompt);
         if let Some(mut held) = self.retained.held.take() {
             if held.state.context_capacity() == capacity {
-                match self.rewind_held(&mut held, prompt) {
+                let positioned = match returning.take() {
+                    Some(parked) => self.land_returning(&mut held, parked),
+                    None => self.rewind_held(&mut held, prompt),
+                };
+                match positioned {
                     Ok(reused) => return Ok((held, reused)),
                     Err(error) => {
                         self.release_held(held)?;
@@ -54,15 +60,24 @@ impl<B: ModelBackend> Runtime<B> {
             }
         });
         match created {
-            Ok((state, mark)) => Ok((
-                Held {
+            Ok((state, mark)) => {
+                let mut held = Held {
                     state,
                     ids: Vec::new(),
                     mark,
                     reservation,
-                },
-                0,
-            )),
+                };
+                let Some(parked) = returning else {
+                    return Ok((held, 0));
+                };
+                match self.land_returning(&mut held, parked) {
+                    Ok(reused) => Ok((held, reused)),
+                    Err(error) => {
+                        self.release_held(held)?;
+                        Err(error)
+                    }
+                }
+            }
             Err(primary) => {
                 let cancelled = self.kv_cache_store.cancel_reservation(reservation);
                 Err(failure(GenerationError::StateCreation {
@@ -80,28 +95,32 @@ impl<B: ModelBackend> Runtime<B> {
         held: &mut Held<B::Allocation>,
         prompt: &[TokenId],
     ) -> Result<u64, RuntimeError> {
-        let live = held.ids.len();
-        if live < prompt.len() && prompt.starts_with(&held.ids) {
-            return u64::try_from(live).map_err(|_| RuntimeError::ForwardContract);
-        }
         let marked = held.mark.as_ref().and_then(|mark| mark.position);
-        if let Some(position) = marked
-            && let Ok(at) = usize::try_from(position)
-            && at < prompt.len()
-            && at <= live
-            && held.ids[..at] == prompt[..at]
-            && let Some(mark) = held.mark.as_ref()
-        {
-            self.restore_qwen4_mark(&mut held.state, mark)?;
-            held.ids.truncate(at);
-            return Ok(position);
+        match (usable_cut(&held.ids, marked, prompt), held.mark.as_ref()) {
+            (Some(Cut::Whole(tokens)), _) => return Ok(tokens),
+            (Some(Cut::Mark(position)), Some(mark)) => {
+                self.restore_qwen4_mark(&mut held.state, mark)?;
+                let kept = usize::try_from(position).map_err(|_| RuntimeError::ForwardContract)?;
+                held.ids.truncate(kept);
+                return Ok(position);
+            }
+            _ => {}
         }
+        self.clear_held(held)?;
+        Ok(0)
+    }
+
+    /// Returns `held` to position zero, as a fresh state would be.
+    pub(crate) fn clear_held(
+        &mut self,
+        held: &mut Held<B::Allocation>,
+    ) -> Result<(), RuntimeError> {
         self.reset_qwen4_state(&mut held.state)?;
         held.ids.clear();
         if let Some(mark) = held.mark.as_mut() {
             mark.position = None;
         }
-        Ok(0)
+        Ok(())
     }
 
     /// Releases a sequence state, its mark and its reservation.

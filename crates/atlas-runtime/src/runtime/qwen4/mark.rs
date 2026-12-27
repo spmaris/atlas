@@ -10,7 +10,7 @@ use crate::{Runtime, RuntimeError};
 pub struct Qwen4Mark<A> {
     pub(crate) position: Option<u64>,
     draft_position: Option<u64>,
-    copies: Vec<A>,
+    pub(super) copies: Vec<A>,
 }
 
 impl<A> Qwen4Mark<A> {
@@ -19,7 +19,8 @@ impl<A> Qwen4Mark<A> {
     }
 }
 
-fn fixed<A: DeviceAllocation>(layers: &mut [LayerState<A>]) -> Vec<&mut A> {
+/// The pieces of one size however long the sequence.
+pub(super) fn fixed<A: DeviceAllocation>(layers: &mut [LayerState<A>]) -> Vec<&mut A> {
     let mut pieces = Vec::new();
     for layer in layers {
         match layer {

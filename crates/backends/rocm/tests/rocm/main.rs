@@ -13,6 +13,7 @@ mod engram_gate;
 mod exp_rounded;
 mod expert;
 mod gated_product;
+mod host_copy;
 mod hyper_connection;
 mod indexer_ops;
 mod latent_attention;

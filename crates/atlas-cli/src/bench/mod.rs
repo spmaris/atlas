@@ -166,6 +166,7 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
         arithmetic: arithmetic_of(args.precise),
         context_rows,
         reuse: false,
+        parking_bytes: None,
         draft: None,
     };
     let mut finished: Option<Report> = None;

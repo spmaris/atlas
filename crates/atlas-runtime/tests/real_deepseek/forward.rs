@@ -1107,6 +1107,7 @@ pub(crate) trait ForwardBackend:
     + atlas_backend::CompressorPoolExecutionBackend
     + atlas_backend::DeviceCopyExecutionBackend
     + BoundedF32ReadbackBackend
+    + atlas_backend::HostCopyBackend
     + atlas_backend::OverlappedCompressorPoolExecutionBackend
     + atlas_backend::HadamardFp4ExecutionBackend
     + atlas_backend::IndexerScoreExecutionBackend
@@ -1152,6 +1153,7 @@ impl<T> ForwardBackend for T where
         + atlas_backend::CompressorPoolExecutionBackend
         + atlas_backend::DeviceCopyExecutionBackend
         + BoundedF32ReadbackBackend
+        + atlas_backend::HostCopyBackend
         + atlas_backend::OverlappedCompressorPoolExecutionBackend
         + atlas_backend::HadamardFp4ExecutionBackend
         + atlas_backend::IndexerScoreExecutionBackend

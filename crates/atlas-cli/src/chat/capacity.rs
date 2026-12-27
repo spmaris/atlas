@@ -175,6 +175,43 @@ pub fn budget_with(
     })
 }
 
+/// The host memory left for everything else once parked conversations may take
+/// `parking` bytes of the `available` ones; all of it without parking. Refused
+/// when the margin and the weight staging no longer fit beside them.
+pub fn beside_parking(
+    plan: &ModelPlan,
+    available: u64,
+    parking: Option<u64>,
+) -> Result<u64, CliError> {
+    let Some(wanted) = parking else {
+        return Ok(available);
+    };
+    let overflow = CliError::BudgetOverflow {
+        quantity: "host staging bytes",
+    };
+    let staging = match host_staging_bytes(plan) {
+        Ok(value) => value,
+        Err(_) => return Err(overflow),
+    };
+    let Some(reserved) = HOST_MARGIN_BYTES.checked_add(staging) else {
+        return Err(overflow);
+    };
+    let free = available.saturating_sub(reserved);
+    if wanted > free {
+        return Err(CliError::ParkingDoesNotFit {
+            wanted,
+            available: free,
+            reserved,
+        });
+    }
+    tracing::info!(
+        parking_bytes = wanted,
+        host_available = available,
+        "idle conversations are kept in host memory"
+    );
+    Ok(available - wanted)
+}
+
 /// Reports the budgets a runtime is built with, and what one routed expert
 /// takes of the weight stores.
 pub fn log_budget(plan: &ModelPlan, context_rows: u64, budget: Budget) {

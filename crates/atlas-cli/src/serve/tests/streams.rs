@@ -663,6 +663,7 @@ fn recording_service(root: &std::path::Path, streams: u64, calls: Calls) -> Serv
             arithmetic: atlas_core::LinearArithmetic::Precise,
             context_rows: CONTEXT,
             reuse: false,
+            parking_bytes: None,
             draft: None,
         };
         crate::chat::build::run_streams_target(&target, streams, &mut |set, _| {
@@ -785,6 +786,7 @@ fn streams_above_one_refuse_a_deepseek_checkpoint_at_startup() {
         host: "127.0.0.1".to_owned(),
         port: 0,
         streams: 2,
+        park_ram: None,
         queue: 32,
         default_max_tokens: 16,
     };

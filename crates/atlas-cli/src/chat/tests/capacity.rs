@@ -13,7 +13,10 @@ use atlas_testkit::deepseek_adapter_fixture as adapter_fixture;
 use atlas_testkit::qwen4_fixture::{tiny_config_json, write_packed_qwen4_checkpoint};
 
 use super::support::ok;
-use crate::chat::capacity::{Budget, CONTEXT_ROWS, budget, parse_mem_available, with_prompt_chunk};
+use crate::chat::capacity::{
+    Budget, CONTEXT_ROWS, beside_parking, budget, parse_mem_available, with_prompt_chunk,
+};
+use crate::error::CliError;
 
 const ACTIVATION: u64 = 256 << 20;
 const DEVICE_MARGIN: u64 = 1 << 30;
@@ -257,4 +260,56 @@ fn a_packed_plan_whose_experts_do_not_all_fit_the_device_is_refused() {
         }) => assert_eq!((got, state_bytes), (rows, state)),
         other => panic!("expected the context refusal, got {other:?}"),
     }
+}
+
+#[test]
+fn parked_conversations_leave_the_margin_and_the_staging_free() {
+    let plan = packed_plan();
+    let reserved = HOST_MARGIN + ok(host_staging_bytes(&plan));
+    let limit = 24 << 30;
+    assert_eq!(
+        ok(beside_parking(&plan, reserved + limit, Some(limit))),
+        reserved
+    );
+    match beside_parking(&plan, reserved + limit - 1, Some(limit)) {
+        Err(CliError::ParkingDoesNotFit {
+            wanted,
+            available,
+            reserved: kept,
+        }) => assert_eq!((wanted, available, kept), (limit, limit - 1, reserved)),
+        other => panic!("expected the parking refusal, got {other:?}"),
+    }
+    assert!(beside_parking(&plan, 0, Some(1)).is_err());
+}
+
+#[test]
+fn without_parking_the_budget_does_not_change() {
+    let plan = packed_plan();
+    for available in [0, HOST_MARGIN, 62 << 30] {
+        assert_eq!(ok(beside_parking(&plan, available, None)), available);
+    }
+}
+
+#[test]
+fn parking_takes_host_memory_from_the_weight_store_only() {
+    let plan = packed_plan();
+    let sized = |parking| {
+        let host = ok(beside_parking(&plan, 62 << 30, parking));
+        ok(budget(
+            &plan,
+            CONTEXT_ROWS,
+            24 << 30,
+            host,
+            MemoryModel::Split,
+        ))
+    };
+    let (off, on) = (sized(None), sized(Some(24 << 30)));
+    assert_eq!(on.host_bytes + (24 << 30), off.host_bytes);
+    assert_eq!(
+        Budget {
+            host_bytes: off.host_bytes,
+            ..on
+        },
+        off
+    );
 }

@@ -14,6 +14,7 @@ const LINEAR_ACCUMULATION_BLOCK: usize = 128;
 
 mod async_readback;
 mod device_memory_backend;
+mod host_copy;
 mod journal;
 mod linear_embedding;
 mod numerical_execution;
@@ -95,6 +96,7 @@ pub struct ReferenceDeviceMemory {
     next_serial: u64,
     allocate_calls: u64,
     populate_calls: u64,
+    copy_to_host_calls: u64,
     wait_calls: u64,
     release_calls: u64,
     execute_embedding_calls: u64,
@@ -138,6 +140,7 @@ impl ReferenceDeviceMemory {
             next_serial: 0,
             allocate_calls: 0,
             populate_calls: 0,
+            copy_to_host_calls: 0,
             wait_calls: 0,
             release_calls: 0,
             execute_embedding_calls: 0,

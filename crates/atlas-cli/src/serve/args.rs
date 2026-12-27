@@ -43,6 +43,12 @@ pub struct ServeArgs {
     /// reuses the prompt prefix of the previous request.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=64))]
     pub streams: u64,
+    /// GiB of host memory for idle conversations (Qwen4 only, one stream). A
+    /// request that goes on with an earlier conversation then reads only its new
+    /// tokens, also after other requests; those under 4,096
+    /// tokens are dropped first, then the least recently used. Without it only the previous request's conversation is kept.
+    #[arg(long, value_name = "GIB", value_parser = clap::value_parser!(u64).range(1..))]
+    pub park_ram: Option<u64>,
     /// Requests that may wait behind the running ones; more are refused with 429.
     #[arg(long, default_value_t = 32, value_parser = clap::value_parser!(u64).range(1..=4096))]
     pub queue: u64,

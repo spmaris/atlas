@@ -90,6 +90,9 @@ pub struct Target<'a> {
     pub context_rows: u64,
     /// Keep the sequence state between generations (chat) or not (bench).
     pub reuse: bool,
+    /// Host bytes for conversations that are not the retained one; `None`
+    /// keeps no others.
+    pub parking_bytes: Option<u64>,
     /// Draft with the multi-token-prediction head this way.
     pub draft: Option<Drafting>,
 }
@@ -210,6 +213,7 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
     } else {
         runtime
     };
+    let runtime = runtime.with_conversation_parking(target.parking_bytes);
     let packed = runtime.plan().holds_packed_experts();
     let summation = resolved_summation(arithmetic, target.summation, packed);
     let mut runtime = match runtime.with_summation(summation) {
@@ -327,6 +331,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         arithmetic: arithmetic_of(args.precise),
         context_rows,
         reuse: true,
+        parking_bytes: None,
         draft,
     };
     run_target(&target, &mut |generate, device, _preload, _resident| {
@@ -356,7 +361,9 @@ fn run_mode(target: &Target<'_>, mode: Mode<'_, '_>) -> Result<(), CliError> {
     if target.draft.is_some() {
         capacity::check_draft(&plan)?;
     }
-    let host_available = match capacity::available_host_bytes() {
+    let host_available = match capacity::available_host_bytes()
+        .and_then(|free| capacity::beside_parking(&plan, free, target.parking_bytes))
+    {
         Ok(value) => value,
         Err(error) => return Err(error),
     };

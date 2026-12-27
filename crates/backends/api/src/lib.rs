@@ -23,6 +23,7 @@ mod glu_linear_gated_add;
 mod greedy;
 mod grouped_attention;
 mod hadamard_fp4;
+mod host_copy;
 mod hyper_connection;
 mod indexer_score;
 mod latent_attention;
@@ -91,6 +92,7 @@ pub use hadamard_fp4::{
     FP4_QUANT_BLOCK, HadamardFp4ExecutionBackend, HadamardFp4Geometry, IndexerNumerics,
     MAX_HADAMARD_ROW,
 };
+pub use host_copy::HostCopyBackend;
 pub use hyper_connection::{
     HyperConnectionExecutionBackend, HyperConnectionGeometry, StreamCollapseGeometry,
 };

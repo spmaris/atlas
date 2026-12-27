@@ -33,6 +33,8 @@ mod qwen4_draft_path;
 mod qwen4_embedding_batch;
 mod qwen4_indexed;
 mod qwen4_parallel_sum;
+mod qwen4_parking;
+mod qwen4_parking_cases;
 mod qwen4_pool;
 mod qwen4_pool_cases;
 mod qwen4_resident;

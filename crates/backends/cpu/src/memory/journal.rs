@@ -119,6 +119,7 @@ pub struct ReferenceFaultPlan {
     pub(super) numerical: [Option<u64>; numerical::NUMERICAL_PRIMITIVE_COUNT],
     pub(super) allocate: Option<u64>,
     pub(super) populate: Option<u64>,
+    pub(super) copy_to_host: Option<u64>,
     pub(super) wait: Option<u64>,
     pub(super) release: Option<u64>,
     pub(super) execute_embedding: Option<u64>,
@@ -158,6 +159,7 @@ impl ReferenceFaultPlan {
             router_readback: None,
             allocate: None,
             populate: None,
+            copy_to_host: None,
             wait: None,
             release: None,
             execute_embedding: None,
@@ -174,6 +176,12 @@ impl ReferenceFaultPlan {
     #[must_use]
     pub const fn fail_populate_on_call(mut self, call: u64) -> Self {
         self.populate = Some(call);
+        self
+    }
+
+    #[must_use]
+    pub const fn fail_copy_to_host_on_call(mut self, call: u64) -> Self {
+        self.copy_to_host = Some(call);
         self
     }
 

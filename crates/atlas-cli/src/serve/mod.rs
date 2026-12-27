@@ -121,6 +121,25 @@ pub(crate) fn serve_on(
     }
 }
 
+/// The host bytes `--park-ram` asks for, refused where nothing could be parked.
+fn parking_bytes(args: &ServeArgs, family: ModelFamily) -> Result<Option<u64>, CliError> {
+    let Some(gibibytes) = args.park_ram else {
+        return Ok(None);
+    };
+    if family != ModelFamily::Qwen4 {
+        return Err(CliError::ParkingUnavailable("a Qwen4 checkpoint"));
+    }
+    if args.streams > 1 {
+        return Err(CliError::ParkingUnavailable("--streams 1"));
+    }
+    match gibibytes.checked_mul(1 << 30) {
+        Some(bytes) => Ok(Some(bytes)),
+        None => Err(CliError::BudgetOverflow {
+            quantity: "--park-ram",
+        }),
+    }
+}
+
 /// The service `args` asks for; its launch reads the weights.
 fn service(args: &ServeArgs) -> Result<Service, CliError> {
     let family = match ModelFamily::detect(args.files()) {
@@ -132,6 +151,10 @@ fn service(args: &ServeArgs) -> Result<Service, CliError> {
             family: family.description().name,
         });
     }
+    let parking_bytes = match parking_bytes(args, family) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
     let (tokenizer, stop_token) = match family.load_tokenizer(args.files()) {
         Ok(value) => value,
         Err(error) => return Err(error),
@@ -166,6 +189,7 @@ fn service(args: &ServeArgs) -> Result<Service, CliError> {
             arithmetic,
             context_rows,
             reuse: streams == 1,
+            parking_bytes,
             draft: None,
         };
         if streams > 1 {

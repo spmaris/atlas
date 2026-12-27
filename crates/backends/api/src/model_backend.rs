@@ -3,8 +3,9 @@ use crate::{
     BlockScaledE2m1LinearBackend, BlockScaledFp8LinearBackend, BoundedF32ReadbackBackend,
     CompressorPoolExecutionBackend, DeviceCopyExecutionBackend, EmbeddingExecutionBackend,
     GatedDeltaNetExecutionBackend, GatedProductExecutionBackend, GluLinearGatedAddBackend,
-    GroupedAttentionExecutionBackend, HadamardFp4ExecutionBackend, HyperConnectionExecutionBackend,
-    IndexerScoreExecutionBackend, KvFakeQuantizationExecutionBackend, LinearExecutionBackend,
+    GroupedAttentionExecutionBackend, HadamardFp4ExecutionBackend, HostCopyBackend,
+    HyperConnectionExecutionBackend, IndexerScoreExecutionBackend,
+    KvFakeQuantizationExecutionBackend, LinearExecutionBackend,
     LowRankHyperConnectionExecutionBackend, MultiplyExecutionBackend,
     NgramEmbeddingExecutionBackend, OverlappedCompressorPoolExecutionBackend,
     PackedF4ExecutionBackend, PackedRoutedExpertsBackend, PrefixAttentionExecutionBackend,
@@ -27,6 +28,7 @@ pub trait ModelBackend:
     + EmbeddingExecutionBackend
     + GatedProductExecutionBackend
     + HadamardFp4ExecutionBackend
+    + HostCopyBackend
     + HyperConnectionExecutionBackend
     + IndexerScoreExecutionBackend
     + KvFakeQuantizationExecutionBackend
@@ -71,6 +73,7 @@ impl<T> ModelBackend for T where
         + EmbeddingExecutionBackend
         + GatedProductExecutionBackend
         + HadamardFp4ExecutionBackend
+        + HostCopyBackend
         + HyperConnectionExecutionBackend
         + IndexerScoreExecutionBackend
         + KvFakeQuantizationExecutionBackend

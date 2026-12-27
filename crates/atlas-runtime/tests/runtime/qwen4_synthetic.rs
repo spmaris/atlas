@@ -30,7 +30,7 @@ const PROMPT: [u64; 4] = [3, 7, 1, 12];
 const NEW_TOKENS: u64 = 4;
 const ROWS: u64 = 8;
 pub(super) const BIG: u64 = 1 << 24;
-const STATE_BYTES: u64 = 1 << 20;
+const STATE_BYTES: u64 = 1 << 22;
 
 pub(super) type Rt = Runtime<ReferenceDeviceMemory>;
 

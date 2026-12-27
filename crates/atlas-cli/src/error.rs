@@ -212,6 +212,16 @@ pub enum CliError {
     RawPromptsUnsupported,
     #[error("--streams above 1 needs a Qwen4 checkpoint, but this one is {family}")]
     ServeStreamsUnsupported { family: &'static str },
+    #[error("--park-ram needs {0}")]
+    ParkingUnavailable(&'static str),
+    #[error(
+        "--park-ram asks for {wanted} bytes of host memory, but only {available} are free beside the {reserved} the server itself needs (pass a smaller --park-ram)"
+    )]
+    ParkingDoesNotFit {
+        wanted: u64,
+        available: u64,
+        reserved: u64,
+    },
     #[error("bench {option} needs a Qwen4 checkpoint, but this one is {family}")]
     BenchModeUnsupported {
         option: &'static str,

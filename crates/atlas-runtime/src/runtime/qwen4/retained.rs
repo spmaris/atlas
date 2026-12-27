@@ -3,6 +3,7 @@ use atlas_core::{KvCacheId, TokenId};
 
 use super::kernels::Site;
 use super::mark::{Qwen4Mark, row_addressed};
+use super::parking::Parking;
 use super::state::Qwen4State;
 use crate::runtime::forward::HeldCaches;
 use crate::{Runtime, RuntimeError};
@@ -23,6 +24,8 @@ pub(crate) struct RetainedSequence<A> {
     pub(crate) capacity: Option<u64>,
     pub(crate) held: Option<Held<A>>,
     pub(crate) caches: Option<HeldCaches>,
+    /// Qwen4 conversations that left the device; `None` when parking is off.
+    pub(crate) parking: Option<Parking>,
 }
 
 impl<A> Default for RetainedSequence<A> {
@@ -31,6 +34,7 @@ impl<A> Default for RetainedSequence<A> {
             capacity: None,
             held: None,
             caches: None,
+            parking: None,
         }
     }
 }
@@ -51,8 +55,12 @@ impl<B: ModelBackend> Runtime<B> {
         dropped
     }
 
-    /// Releases the retained sequence state, if any, and its reservation.
+    /// Releases the retained sequence state, if any, and its reservation, and
+    /// drops every parked conversation.
     pub fn drop_retained_sequence(&mut self) -> Result<(), RuntimeError> {
+        if let Some(parking) = self.retained.parking.as_mut() {
+            parking.clear();
+        }
         let caches = match self.retained.caches.take() {
             Some(held) => self.release_held_caches(held),
             None => Ok(()),

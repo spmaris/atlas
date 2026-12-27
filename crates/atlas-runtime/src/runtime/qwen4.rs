@@ -26,6 +26,8 @@ mod moe_rows;
 mod ngram;
 mod ngram_rows;
 mod packed;
+mod parked;
+mod parking;
 mod prefetch;
 mod read_store;
 mod reads;
@@ -44,6 +46,7 @@ mod walk;
 pub use draft::{Qwen4Hidden, draft_top1};
 pub(crate) use draft_input::DraftNorms;
 pub(crate) use draft_vocabulary::DraftVocabulary;
+pub(crate) use parking::{Cut, usable_cut};
 pub(super) use read_store::ReadStore;
 pub(super) use reads::Reads;
 pub(crate) use retained::{Held, RetainedSequence};
@@ -52,5 +55,7 @@ pub use split::Qwen4Split;
 pub use state::Qwen4State;
 pub use streams::{Qwen4Streams, StreamOutput, StreamToken, StreamWants};
 
+#[cfg(test)]
+mod parking_tests;
 #[cfg(test)]
 mod read_store_tests;

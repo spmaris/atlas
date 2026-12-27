@@ -128,6 +128,7 @@ where
         + atlas_backend::Qwen4RowsBackend
         + atlas_backend::AsyncF32ReadbackBackend
         + atlas_backend::BoundedF32ReadbackBackend
+        + atlas_backend::HostCopyBackend
         + atlas_backend::ModelBackend,
 {
     let mut trace = StepTrace {
