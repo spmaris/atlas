@@ -84,6 +84,30 @@ device store gets free device memory less the KV cache, an activation budget
 a 4 GiB margin. On a device that shares host memory, the host store is only a
 staging area and the device store gets the rest.
 
+A model whose experts move between disk, host and GPU gets two more deductions.
+Experts read ahead of their use lie beside the host store: at most 1 GiB of them
+are queued, being read or unclaimed at a time, the others wait in the order the
+walk needs them. An expert that is needed while it still waits is read at once
+by the thread that needs it. Buffers of evicted experts are kept for the next
+reads, up to a fixed 1 GiB of their own; what does not fit is freed. The cap is
+that large because the buffers of evicted experts come back while no new read
+takes them once a layer's reads end; kept, they serve the next layer.
+
+The host store leaves 1 GiB plus 224 MiB for both, beside the 4 GiB margin. The
+two bounds are 1 GiB each, but the buffers trade places: a read takes a kept one
+and an evicted expert gives one back. Measured with DeepSeek V4.1 Flash and a
+48 GiB store over 12 prompts of 96 tokens: no buffer dropped, and everything
+beside the store flat at 1.52 GB, so about 4 GB of the 5.6 GB reserve stay free.
+If both were full they would take 2 GiB, 0.78 GiB of it out of the 4 GiB margin.
+DeepSeek V4 gets the same reserve; what the smaller store costs it is not
+measured.
+
+The device store counts each expert with what the driver hands out for its
+tensors, as reported by the backend (`allocation_footprint`), not with what they
+contain. Models whose packed experts all stay on the GPU keep the budget above.
+Nothing is reserved for their kept read buffers, so those are capped at 224 MiB,
+out of the 4 GiB margin.
+
 ## The life of a token
 
 ![Token flow](diagrams/token-flow.png)

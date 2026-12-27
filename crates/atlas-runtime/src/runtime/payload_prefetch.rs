@@ -12,9 +12,16 @@
 //! nothing else: reservation, admission, eviction, commit, logging and
 //! measurement all stay on the calling thread, so every observable decision is
 //! unchanged.
+//!
+//! What is read ahead is bounded: the groups queued on the readers, being read
+//! or read and not yet claimed take at most `READ_AHEAD_BYTES`, or one group if
+//! that is larger. The other groups wait here, in the order the walk asked for
+//! them, and are queued as earlier ones are claimed. A group claimed while it
+//! still waits is read by the claiming thread itself, so no load ever depends
+//! on room in the queue.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Range,
     sync::mpsc::Receiver,
     time::Instant,
@@ -24,7 +31,24 @@ use atlas_core::WeightGroupId;
 
 use super::payload_readers::{Companion, PayloadRead, PayloadReply, ReadJob};
 use super::payload_source::PayloadSource;
+use super::weight_residency::WeightResidency;
 use super::*;
+
+/// Bytes of weight groups that may be read ahead of their use at once. They lie
+/// beside the host store, so a memory budget has to count them.
+const READ_AHEAD_BYTES: u64 = 1 << 30;
+
+/// Host bytes a memory budget leaves for payload buffers beside the host store
+/// of a plan that pages its experts, 1 GiB + 224 MiB. Other plans get no such
+/// reserve, and their pool a smaller cap.
+///
+/// The reads ahead and the buffers kept for the next reads
+/// (`payload_buffer_pool`) then each have a bound of 1 GiB, but they trade
+/// places: a read takes a kept buffer and an evicted expert gives one back. The
+/// measured peak of everything beside the store was 1.52 GB, so about 4 GB of
+/// the 5.6 GB reserve (this and the 4 GiB margin) stay free. If both were full
+/// they would take 2 GiB, 0.78 GiB of it out of the 4 GiB margin.
+pub const PAYLOAD_BUFFER_BYTES: u64 = (1 << 30) + (224 << 20);
 
 struct InFlight {
     results: Receiver<PayloadReply>,
@@ -79,16 +103,37 @@ impl InFlight {
 
 /// Read-ahead results keyed by group, one slot per tensor in group order. A
 /// `None` slot was not read ahead and is read serially by its consumer.
-#[derive(Default)]
 pub(super) struct PayloadPrefetch {
     groups: BTreeMap<WeightGroupId, VecDeque<Option<PayloadRead>>>,
     in_flight: Option<InFlight>,
     /// Earlier batches still in flight while read-ahead is retained across
     /// routed operations.
     earlier: Vec<InFlight>,
+    /// Groups to queue once there is room, in the order of the walk. Each group
+    /// is here at most once, so the plan's group count bounds the length.
+    waiting: VecDeque<WeightGroupId>,
+    /// See `READ_AHEAD_BYTES`.
+    limit: u64,
+    /// Most bytes ever read ahead at once.
+    peak: u64,
     /// Keeps unclaimed read-ahead across routed operations until released.
     retain: bool,
     nanoseconds: u128,
+}
+
+impl Default for PayloadPrefetch {
+    fn default() -> Self {
+        Self {
+            groups: BTreeMap::new(),
+            in_flight: None,
+            earlier: Vec::new(),
+            waiting: VecDeque::new(),
+            limit: READ_AHEAD_BYTES,
+            peak: 0,
+            retain: false,
+            nanoseconds: 0,
+        }
+    }
 }
 
 impl PayloadPrefetch {
@@ -111,7 +156,10 @@ impl PayloadPrefetch {
         self.add_nanoseconds(started);
     }
 
+    /// The reads of `group`, waiting for those in flight. Empty for a group
+    /// that was never queued, which then waits no longer either.
     pub(super) fn take_group(&mut self, group: WeightGroupId) -> VecDeque<Option<PayloadRead>> {
+        self.waiting.retain(|waiting| *waiting != group);
         if let Some(slots) = Self::take_from(&mut self.in_flight, group, &mut self.nanoseconds) {
             return slots;
         }
@@ -151,7 +199,7 @@ impl PayloadPrefetch {
         Some(slots)
     }
 
-    /// Groups read ahead and not yet taken.
+    /// Groups queued, being read or read, and not yet taken.
     fn pending(&self) -> impl Iterator<Item = WeightGroupId> + '_ {
         self.in_flight
             .iter()
@@ -176,53 +224,87 @@ impl PayloadPrefetch {
 }
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
-    /// Starts reading ahead the payloads of the longest prefix of `groups`
-    /// (storage misses, in action order) that the host store could admit, and
-    /// returns without waiting. Bytes beyond `host_admission_bound` are left
-    /// to the serial path, so no read-ahead holds bytes the store would
-    /// refuse.
+    /// Sets how many bytes may be read ahead of their use at once.
+    #[must_use]
+    pub fn with_read_ahead_bytes(mut self, bytes: u64) -> Self {
+        self.payloads.prefetch.limit = bytes;
+        self
+    }
+
+    /// Asks for the payloads of `groups` (storage misses, in action order) to
+    /// be read ahead, starts as many reads as the limit and the host store
+    /// allow, and returns without waiting.
     pub(super) fn prefetch_group_payloads(&mut self, groups: &[WeightGroupId]) {
         if !self.payloads.prefetch.retain {
             self.payloads.clear_prefetch();
         }
-        let pending: Vec<WeightGroupId> = self.payloads.prefetch.pending().collect();
-        let held = pending
-            .iter()
-            .filter_map(|group| self.weights.expected_groups.get(group))
-            .fold(0_u64, |sum, expected| sum.saturating_add(expected.byte_len));
-        // The selection below never spends more than this, so the bound only
-        // needs to be exact up to it. Bytes already read ahead and not yet
-        // taken will need admission too.
-        let mut wanted: u64 = held;
+        let prefetch = &self.payloads.prefetch;
+        let mut known: BTreeSet<WeightGroupId> = prefetch.pending().collect();
+        known.extend(&prefetch.waiting);
         for group in groups {
-            let Some(expected) = self.weights.expected_groups.get(group) else {
-                break;
-            };
-            if self.weights.host_store.group(*group).is_none() {
-                wanted = wanted.saturating_add(expected.byte_len);
+            if self.weights.host_store.group(*group).is_none() && known.insert(*group) {
+                self.payloads.prefetch.waiting.push_back(*group);
             }
         }
-        let mut budget = self
-            .weights
-            .host_admission_bound(wanted)
-            .saturating_sub(held);
+        self.payloads.queue_waiting_reads(&self.weights);
+    }
+
+    /// Most bytes of weight groups that were read ahead of their use at once.
+    #[must_use]
+    pub const fn read_ahead_peak_bytes(&self) -> u64 {
+        self.payloads.prefetch.peak
+    }
+
+    #[must_use]
+    pub fn payload_reader_threads(&self) -> usize {
+        self.payloads.reader_threads()
+    }
+}
+
+impl PayloadSource {
+    /// Takes what was read ahead of `group` and queues waiting groups in the
+    /// room it leaves.
+    pub(super) fn claim_read_ahead<A>(
+        &mut self,
+        weights: &WeightResidency<A>,
+        group: WeightGroupId,
+    ) -> VecDeque<Option<PayloadRead>> {
+        let slots = self.prefetch.take_group(group);
+        self.queue_waiting_reads(weights);
+        slots
+    }
+
+    /// Queues waiting groups in order while the bytes read ahead stay within
+    /// the limit and the host store could admit them all. A single group may
+    /// exceed the limit. A group the store would refuse keeps waiting.
+    fn queue_waiting_reads<A>(&mut self, weights: &WeightResidency<A>) {
+        if self.prefetch.waiting.is_empty() {
+            return;
+        }
+        let pending = self.prefetch.pending();
+        let mut held = pending
+            .filter_map(|group| weights.expected_groups.get(&group))
+            .fold(0_u64, |sum, expected| sum.saturating_add(expected.byte_len));
+        let alone = held == 0;
         let mut selected: Vec<(WeightGroupId, usize)> = Vec::new();
         let mut tasks: Vec<ReadJob> = Vec::new();
-        for group in groups {
-            let Some(expected) = self.weights.expected_groups.get(group) else {
-                break;
+        while let Some(group) = self.prefetch.waiting.front().copied() {
+            let expected = match weights.expected_groups.get(&group) {
+                Some(value) if weights.host_store.group(group).is_none() => value,
+                Some(_) | None => {
+                    self.prefetch.waiting.pop_front();
+                    continue;
+                }
             };
-            if self.weights.host_store.group(*group).is_some()
-                || selected.iter().any(|(id, _)| id == group)
-                || pending.contains(group)
+            let wanted = held.saturating_add(expected.byte_len);
+            if (held > 0 && wanted > self.prefetch.limit)
+                || weights.host_admission_bound(wanted) < wanted
             {
-                continue;
+                break;
             }
-            budget = match budget.checked_sub(expected.byte_len) {
-                Some(value) => value,
-                None => break,
-            };
-            selected.push((*group, expected.tensors.len()));
+            self.prefetch.waiting.pop_front();
+            held = wanted;
+            selected.push((group, expected.tensors.len()));
             let mut members = expected.tensors.iter();
             while let Some(tensor) = members.next() {
                 let companion = if tensor.shares_range_with_next {
@@ -245,9 +327,12 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 });
             }
         }
-        if tasks.len() < 2 {
+        // One read with nothing beside it gains nothing from a reader thread.
+        let lone = tasks.len() == 1 && alone && self.prefetch.waiting.is_empty();
+        if tasks.is_empty() || lone {
             return;
         }
+        self.prefetch.peak = self.prefetch.peak.max(held);
         let started = Instant::now();
         // Buffers are taken here, on the calling thread, and moved into the
         // jobs; a read that fails returns none, which only costs a later fresh
@@ -256,18 +341,18 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let jobs: Vec<ReadJob> = tasks
             .into_iter()
             .map(|job| ReadJob {
-                buffer: self.payloads.pool.take(job.byte_len),
+                buffer: self.pool.take(job.byte_len),
                 companion: job.companion.map(|companion| Companion {
-                    buffer: self.payloads.pool.take(companion.byte_len),
+                    buffer: self.pool.take(companion.byte_len),
                     ..companion
                 }),
                 ..job
             })
             .collect();
-        match self.payloads.readers.submit(jobs) {
+        match self.readers.submit(jobs) {
             Ok(results) => {
                 let batch = Some(InFlight::new(results, selected, reads));
-                let prefetch = &mut self.payloads.prefetch;
+                let prefetch = &mut self.prefetch;
                 if let Some(earlier) = std::mem::replace(&mut prefetch.in_flight, batch) {
                     prefetch.earlier.push(earlier);
                 }
@@ -276,31 +361,22 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 for job in returned {
                     let companion = job.companion.and_then(|companion| companion.buffer);
                     for buffer in [job.buffer, companion].into_iter().flatten() {
-                        self.payloads.pool.give(buffer);
+                        self.pool.give(buffer);
                     }
                 }
             }
         }
         let submitted = started.elapsed().as_nanos();
-        let prefetch = &mut self.payloads.prefetch;
-        prefetch.nanoseconds = if prefetch.retain {
-            prefetch.nanoseconds.saturating_add(submitted)
-        } else {
-            submitted
-        };
+        let prefetch = &mut self.prefetch;
+        prefetch.nanoseconds = prefetch.nanoseconds.saturating_add(submitted);
     }
 
-    #[must_use]
-    pub fn payload_reader_threads(&self) -> usize {
-        self.payloads.reader_threads()
-    }
-}
-
-impl PayloadSource {
-    /// Waits for any in-flight batch, so no reader is writing into a buffer
-    /// that is about to be dropped or reused, then discards unclaimed results;
-    /// buffers of successful unclaimed reads go back to the pool.
+    /// Forgets the groups that wait for room and waits for any in-flight batch,
+    /// so no reader is writing into a buffer that is about to be dropped or
+    /// reused, then discards unclaimed results; buffers of successful unclaimed
+    /// reads go back to the pool.
     pub(super) fn clear_prefetch(&mut self) {
+        self.prefetch.waiting.clear();
         self.prefetch.collect();
         for (_, slots) in std::mem::take(&mut self.prefetch.groups) {
             for (payload, _) in slots.into_iter().flatten().flatten() {

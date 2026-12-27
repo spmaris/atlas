@@ -820,3 +820,63 @@ pub fn every_limit_shows<B: ModelBackend>(config: &Value, device: &Device<B>) {
     let open = [("window_size", 64), ("candidate_topk_blocks", 64)];
     assert_eq!(digest(&open, 5), expected(5));
 }
+
+/// Tokens and logits do not depend on how much is read ahead, and a failed
+/// read while other experts wait for room ends in the error of that read.
+pub fn read_ahead_limits_change_nothing<B: ModelBackend>(config: &Value, device: &Device<B>) {
+    let tiny = EngineTiny::new(config.clone());
+    let open = |limit| {
+        let plan = tiny.plan(NumericsMode::UpstreamQat);
+        runtime(&tiny, plan, (device.open)()).with_read_ahead_bytes(limit)
+    };
+    let request = |length: usize| {
+        let tokens = TINY_TOKENS[..length].iter();
+        let tokens = tokens.map(|token| TokenId::new(u64::from(*token)));
+        GenerationRequest::from_prompt(ExecutionTraceId::new(45), tokens.collect(), 6)
+            .with_logits_digests(true)
+    };
+    let steps = |runtime: &mut Runtime<B>| -> Vec<_> {
+        let outcome = ok(runtime.generate(request(30)));
+        let steps = outcome.steps().iter();
+        steps
+            .map(|step| (step.selected_token(), step.logits_digest()))
+            .collect()
+    };
+    let mut free = open(u64::MAX);
+    let expected = steps(&mut free);
+    assert_eq!(expected.len(), 6);
+    let unbounded = free.read_ahead_peak_bytes();
+    let mut tight = open(1);
+    assert_eq!(steps(&mut tight), expected);
+    let expert = tight.read_ahead_peak_bytes();
+    assert!(expert > 0 && unbounded > 2 * expert);
+    let mut two = open(2 * expert);
+    assert_eq!(steps(&mut two), expected);
+    assert_eq!(two.read_ahead_peak_bytes(), 2 * expert);
+
+    let mut broken = open(expert);
+    ok(broken.generate(request(1)));
+    let files: Vec<_> = ok(std::fs::read_dir(tiny.root()))
+        .map(|entry| ok(entry).path())
+        .filter(|path| path.extension().is_some_and(|name| name == "safetensors"))
+        .map(|path| (ok(std::fs::read(&path)), path))
+        .collect();
+    assert!(!files.is_empty());
+    for (_, path) in &files {
+        ok(ok(std::fs::OpenOptions::new().write(true).open(path)).set_len(0));
+    }
+    match broken.generate(request(30)) {
+        Ok(_) => panic!("empty files were read"),
+        Err(error) => assert!(format!("{error:?}").contains("Checkpoint"), "{error:?}"),
+    }
+    for (bytes, path) in &files {
+        ok(std::fs::write(path, bytes));
+    }
+    // An expert whose load failed stays failed for the life of the runtime,
+    // which says so instead of waiting for it.
+    match broken.generate(request(30)) {
+        Ok(_) => panic!("a failed expert was used"),
+        Err(error) => assert!(format!("{error:?}").contains("TierNotReady"), "{error:?}"),
+    }
+    assert_eq!(steps(&mut open(expert)), expected);
+}

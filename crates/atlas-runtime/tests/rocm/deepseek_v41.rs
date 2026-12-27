@@ -94,3 +94,9 @@ fn rocm_deepseek_v41_engram_prompt_equals_single_tokens() {
         cases::reuse_equals_fresh_runs(&config, mode, &ROCM);
     }
 }
+
+#[test]
+#[ignore = "requires ROCm ordinal 0 and /dev/kfd"]
+fn rocm_deepseek_v41_read_ahead_limits_change_nothing() {
+    cases::read_ahead_limits_change_nothing(&exact_config(), &ROCM);
+}

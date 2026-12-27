@@ -144,6 +144,17 @@ impl ModelPlan {
                 .any(|member| member.role() == crate::TensorRole::ExpertGateUpTensorScale)
         })
     }
+    /// Whether experts move between the checkpoint, the host and the device
+    /// while the model runs: there are routed groups, and they are not packed
+    /// ones, which all stay resident.
+    #[must_use]
+    pub fn pages_experts(&self) -> bool {
+        !self.holds_packed_experts()
+            && self
+                .operations()
+                .iter()
+                .any(|operation| operation.routed_weight_groups().is_some())
+    }
     #[must_use]
     pub fn operations(&self) -> &[Operation] {
         &self.operations[..self.trunk_len]

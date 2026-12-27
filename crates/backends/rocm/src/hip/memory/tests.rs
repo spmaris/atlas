@@ -32,3 +32,22 @@ fn hip_embedding_status_translation_preserves_status_and_execution_boundary() {
         }
     ));
 }
+
+/// Lengths of the expert tensors of DeepSeek V4.1 and V4, and the bytes the
+/// card counted for each of many such allocations.
+#[test]
+fn allocation_footprints_are_those_the_card_counted() {
+    let footprint =
+        <super::RocmDeviceMemory as atlas_backend::DeviceMemoryBackend>::allocation_footprint;
+    assert_eq!(footprint(5_898_240), 3 << 21);
+    assert_eq!(footprint(368_640), (2 << 20) / 5);
+    assert_eq!(footprint(4 << 20), 4 << 20);
+    assert_eq!(footprint(256 << 10), 256 << 10);
+    assert_eq!(footprint((1 << 20) + 1), 2 << 20);
+    assert_eq!(footprint(2 << 20), 2 << 20);
+    assert_eq!(footprint((2 << 20) - 1), 2 << 20);
+    assert_eq!(footprint(1), 4 << 10);
+    for byte_len in (1..40 << 20).step_by(77_777) {
+        assert!(footprint(byte_len) >= byte_len);
+    }
+}

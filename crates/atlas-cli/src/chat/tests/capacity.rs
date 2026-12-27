@@ -6,21 +6,25 @@ use atlas_models::{
     qwen4::{Qwen4Adapter, Qwen4Config},
 };
 use atlas_runtime::{
-    LARGE_PROMPT_CHUNK_ROWS, PROMPT_CHUNK_ROWS, generation_kv_bytes, generation_state_bytes,
-    host_staging_bytes, qwen4_streams_bytes_with, resident_weight_bytes, routed_weight_bytes,
+    LARGE_PROMPT_CHUNK_ROWS, PAYLOAD_BUFFER_BYTES, PROMPT_CHUNK_ROWS, generation_kv_bytes,
+    generation_state_bytes, host_staging_bytes, qwen4_streams_bytes_with, resident_weight_bytes,
+    routed_weight_bytes,
 };
 use atlas_testkit::deepseek_adapter_fixture as adapter_fixture;
 use atlas_testkit::qwen4_fixture::{tiny_config_json, write_packed_qwen4_checkpoint};
 
 use super::support::ok;
 use crate::chat::capacity::{
-    Budget, CONTEXT_ROWS, beside_parking, budget, parse_mem_available, with_prompt_chunk,
+    Budget, CONTEXT_ROWS, beside_parking, budget, budget_with, parse_mem_available,
+    with_allocation_footprint, with_prompt_chunk,
 };
 use crate::error::CliError;
 
 const ACTIVATION: u64 = 256 << 20;
 const DEVICE_MARGIN: u64 = 1 << 30;
 const HOST_MARGIN: u64 = 4 << 30;
+/// What a plan that pages its experts leaves free on the host.
+const PAGING_HOST_MARGIN: u64 = HOST_MARGIN + PAYLOAD_BUFFER_BYTES;
 
 #[test]
 fn mem_available_is_read_in_bytes() {
@@ -130,7 +134,7 @@ fn unified_memory_never_budgets_more_than_the_host_has() {
         + got.activation_bytes
         + got.kv_cache_bytes
         + DEVICE_MARGIN;
-    assert_eq!(total, host_available - HOST_MARGIN);
+    assert_eq!(total, host_available - PAGING_HOST_MARGIN);
     assert_eq!(got.activation_bytes, ACTIVATION);
 }
 
@@ -160,7 +164,7 @@ fn unified_memory_too_small_for_the_staging_area_is_refused() {
     let plan = t.plan(&index);
     let staging = ok(host_staging_bytes(&plan));
     assert!(staging > 0);
-    let host_available = HOST_MARGIN + staging - 1;
+    let host_available = PAGING_HOST_MARGIN + staging - 1;
     assert!(matches!(
         budget(
             &plan,
@@ -312,4 +316,229 @@ fn parking_takes_host_memory_from_the_weight_store_only() {
         },
         off
     );
+}
+
+/// Room for `count` experts and one byte less than the next, counted with
+/// allocations of whole 64 KiB.
+#[test]
+fn a_paging_plan_is_budgeted_by_what_its_allocations_take() {
+    fn whole(byte_len: u64) -> u64 {
+        byte_len.div_ceil(1 << 16) << 16
+    }
+    let t = adapter_fixture::adapter_tiny(0x5eed_adab);
+    let index = t.index();
+    let plan = t.plan(&index);
+    assert!(plan.pages_experts());
+    let given = |device_weight_bytes| Budget {
+        host_bytes: 1,
+        device_weight_bytes,
+        activation_bytes: 2,
+        kv_cache_bytes: 3,
+        prompt_chunk_rows: PROMPT_CHUNK_ROWS,
+    };
+    let sized = |bytes, footprint| {
+        ok(with_allocation_footprint(
+            &plan,
+            given(bytes),
+            false,
+            footprint,
+        ))
+    };
+    // Nothing is lost where the allocator hands out what was asked for.
+    let expert = ok(routed_weight_bytes(&plan))
+        / plan
+            .operations()
+            .iter()
+            .filter_map(|operation| operation.routed_weight_groups())
+            .map(|routed| routed.candidates().len() as u64)
+            .sum::<u64>();
+    let exact = sized(1 << 30, |bytes| bytes).device_weight_bytes;
+    assert!(exact <= 1 << 30 && exact + expert > 1 << 30, "{exact}");
+    let rounded = sized(1 << 30, whole);
+    assert!(rounded.device_weight_bytes < exact);
+    assert_eq!(
+        Budget {
+            device_weight_bytes: 0,
+            ..rounded
+        },
+        given(0)
+    );
+    // One more allocation unit never buys less, and a store too small for the
+    // fixed weights stays small, so that the runtime refuses it.
+    assert!(sized((1 << 30) + (1 << 20), whole).device_weight_bytes >= rounded.device_weight_bytes);
+    assert_eq!(sized(1, whole).device_weight_bytes, 1);
+}
+
+#[test]
+fn packed_experts_keep_their_budget() {
+    let plan = packed_plan();
+    assert!(!plan.pages_experts());
+    let given = ok(budget(
+        &plan,
+        CONTEXT_ROWS,
+        1 << 40,
+        1 << 40,
+        MemoryModel::Split,
+    ));
+    assert_eq!(given.host_bytes, (1 << 40) - HOST_MARGIN);
+    assert_eq!(
+        ok(with_allocation_footprint(&plan, given, false, |bytes| 2 * bytes)),
+        given
+    );
+}
+
+#[test]
+fn reads_ahead_of_their_use_are_counted_beside_the_store() {
+    let t = adapter_fixture::adapter_tiny(0x5eed_adab);
+    let index = t.index();
+    let plan = t.plan(&index);
+    let given = ok(budget(
+        &plan,
+        CONTEXT_ROWS,
+        1 << 40,
+        1 << 40,
+        MemoryModel::Split,
+    ));
+    assert_eq!(given.host_bytes, (1 << 40) - PAGING_HOST_MARGIN);
+}
+
+const PACKED_AVAILABLE: u64 = 62 << 30;
+/// The largest parking size `PACKED_AVAILABLE` takes: all but the margin and
+/// the 11,536 bytes of staging.
+const PACKED_PARKING_LIMIT: u64 = 62_277_014_256;
+
+/// Parking size, host memory left beside it, then the budget.
+const PACKED_SPLIT: [(Option<u64>, u64, Budget); 3] = [
+    (None, 66_571_993_088, packed_budget(62_277_025_792)),
+    (
+        Some(24 << 30),
+        40_802_189_312,
+        packed_budget(36_507_222_016),
+    ),
+    (
+        Some(PACKED_PARKING_LIMIT),
+        4_294_978_832,
+        packed_budget(11_536),
+    ),
+];
+
+const fn packed_budget(host_bytes: u64) -> Budget {
+    Budget {
+        host_bytes,
+        device_weight_bytes: 24_423_544_904,
+        activation_bytes: 268_435_456,
+        kv_cache_bytes: 4_081_592,
+        prompt_chunk_rows: 512,
+    }
+}
+
+fn packed_sized(
+    plan: &ModelPlan,
+    host_available: u64,
+    memory: MemoryModel,
+) -> Result<Budget, CliError> {
+    budget_with(plan, (CONTEXT_ROWS, true), 24 << 30, host_available, memory)
+}
+
+#[test]
+fn packed_experts_with_parking_have_these_budgets() {
+    let plan = packed_plan();
+    for (parking, host, budget) in PACKED_SPLIT {
+        assert_eq!(
+            ok(beside_parking(&plan, PACKED_AVAILABLE, parking)),
+            host,
+            "{parking:?}"
+        );
+        assert_eq!(
+            ok(packed_sized(&plan, host, MemoryModel::Split)),
+            budget,
+            "{parking:?}"
+        );
+    }
+    // Unified: the device draws on what the host has left beside the parking.
+    let host = ok(beside_parking(&plan, PACKED_AVAILABLE, Some(46 << 30)));
+    assert_eq!(host, 16 << 30);
+    assert_eq!(
+        ok(packed_sized(&plan, host, MemoryModel::Unified)),
+        Budget {
+            host_bytes: 11_536,
+            device_weight_bytes: 11_538_631_480,
+            ..packed_budget(0)
+        }
+    );
+    let host = ok(beside_parking(
+        &plan,
+        PACKED_AVAILABLE,
+        Some(PACKED_PARKING_LIMIT),
+    ));
+    match packed_sized(&plan, host, MemoryModel::Unified) {
+        Err(CliError::NotEnoughMemory {
+            what: "device memory",
+            available,
+            margin,
+        }) => assert_eq!((available, margin), (0, 1_346_258_872)),
+        other => panic!("expected the device refusal, got {other:?}"),
+    }
+    match beside_parking(&plan, PACKED_AVAILABLE, Some(PACKED_PARKING_LIMIT + 1)) {
+        Err(CliError::ParkingDoesNotFit {
+            wanted,
+            available,
+            reserved,
+        }) => assert_eq!(
+            (wanted, available, reserved),
+            (62_277_014_257, 62_277_014_256, 4_294_978_832)
+        ),
+        other => panic!("expected the parking refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn packed_budgets_stay_after_the_allocation_footprint() {
+    let plan = packed_plan();
+    for (parking, host, budget) in PACKED_SPLIT {
+        let sized = ok(packed_sized(&plan, host, MemoryModel::Split));
+        let whole = |bytes: u64| bytes.div_ceil(1 << 16) << 16;
+        for draft in [false, true] {
+            assert_eq!(
+                ok(with_allocation_footprint(&plan, sized, draft, whole)),
+                budget,
+                "{parking:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn parking_leaves_a_paging_plan_the_margin_its_budget_takes() {
+    let t = adapter_fixture::adapter_tiny(0x5eed_adab);
+    let index = t.index();
+    let plan = t.plan(&index);
+    assert!(plan.pages_experts());
+    let staging = ok(host_staging_bytes(&plan));
+    let reserved = PAGING_HOST_MARGIN + staging;
+    let limit = 24 << 30;
+    let host = ok(beside_parking(&plan, reserved + limit, Some(limit)));
+    assert_eq!(host, reserved);
+    for memory in [MemoryModel::Split, MemoryModel::Unified] {
+        let sized = budget_with(&plan, (CONTEXT_ROWS, true), 24 << 30, host, memory);
+        match memory {
+            MemoryModel::Split => assert_eq!(ok(sized).host_bytes, staging),
+            // The device draws on the host, which has nothing left for it.
+            MemoryModel::Unified => assert!(matches!(
+                sized,
+                Err(CliError::NotEnoughMemory {
+                    what: "device memory",
+                    ..
+                })
+            )),
+        }
+    }
+    match beside_parking(&plan, reserved + limit - 1, Some(limit)) {
+        Err(CliError::ParkingDoesNotFit {
+            wanted,
+            available,
+            reserved: kept,
+        }) => assert_eq!((wanted, available, kept), (limit, limit - 1, reserved)),
+        other => panic!("expected the parking refusal, got {other:?}"),
+    }
 }

@@ -340,7 +340,10 @@ fn the_released_deepseek_v41_is_planned_and_budgeted_without_its_tables() {
     assert!(staging < 4 << 30, "{staging}");
     assert!(tables > 200_000_000_000);
     let planned = require_ok(budget(&plan, 4096, 24 << 30, 64 << 30, MemoryModel::Split));
-    assert_eq!(planned.host_bytes, 60 << 30);
+    // Experts are paged: the buffers beside the store come off as well as the
+    // 4 GiB margin.
+    let beside = (4 << 30) + atlas_runtime::PAYLOAD_BUFFER_BYTES;
+    assert_eq!(planned.host_bytes, (64 << 30) - beside);
     assert_eq!(planned.kv_cache_bytes, state(4096));
     assert_eq!(
         planned.device_weight_bytes,

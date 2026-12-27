@@ -1,6 +1,7 @@
 use std::sync::{Arc, mpsc::channel};
 
-use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
+use atlas_checkpoint::{CheckpointIndex, CheckpointSource, PayloadBuffer};
+use atlas_core::{ExecutionContext, ExecutionTraceId, TokenId, TokenPosition};
 use tempfile::TempDir;
 
 use super::*;
@@ -203,5 +204,165 @@ fn an_expert_of_a_gguf_is_three_reads() {
             }
         }
         assert_eq!(experts, 24);
+    }
+}
+
+type TinyRuntime = Runtime<atlas_backend_cpu::ReferenceDeviceMemory>;
+
+/// The tiny V4 model and the experts of its first routed layer.
+fn tiny_layer(limit: u64) -> (TinyRuntime, Vec<WeightGroupId>, u64) {
+    tiny_layer_in(1 << 26, limit)
+}
+
+fn tiny_layer_in(host_bytes: u64, limit: u64) -> (TinyRuntime, Vec<WeightGroupId>, u64) {
+    use crate::{
+        ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, RuntimeDeviceCapacity,
+    };
+
+    let tiny = atlas_testkit::deepseek_adapter_fixture::adapter_tiny(1);
+    let index = tiny.index();
+    let runtime = require_ok(Runtime::new(
+        tiny.plan(&index),
+        index,
+        HostStoreCapacity::new(host_bytes),
+        require_ok(RuntimeDeviceCapacity::new(
+            DeviceStoreCapacity::new(1 << 26),
+            ActivationStoreCapacity::new(1 << 20),
+        )),
+        atlas_backend_cpu::ReferenceDeviceMemory::with_reported_capacity(1 << 28),
+    ))
+    .with_read_ahead_bytes(limit);
+    let experts: Vec<WeightGroupId> = runtime
+        .plan
+        .operations()
+        .iter()
+        .find_map(|operation| operation.routed_weight_groups())
+        .map(|routed| routed.candidates().collect())
+        .unwrap_or_default();
+    assert!(experts.len() > 4);
+    let expert = runtime.weights.expected_groups[&experts[0]].byte_len;
+    (runtime, experts, expert)
+}
+
+fn held(runtime: &TinyRuntime) -> u64 {
+    let pending = runtime.payloads.prefetch.pending();
+    pending
+        .map(|group| runtime.weights.expected_groups[&group].byte_len)
+        .sum()
+}
+
+fn claim(runtime: &mut TinyRuntime, group: WeightGroupId) -> VecDeque<Option<PayloadRead>> {
+    runtime.payloads.claim_read_ahead(&runtime.weights, group)
+}
+
+/// A whole layer asked for at once, claimed in the order of the walk: every
+/// read arrives and what lies beside the store stays within the limit, or
+/// within one expert if the limit is smaller than that.
+#[test]
+fn read_ahead_of_a_whole_layer_stays_within_its_limit() {
+    let (_, _, expert) = tiny_layer(0);
+    for (limit, most) in [
+        (0, 1),
+        (expert - 1, 1),
+        (expert, 1),
+        (3 * expert, 3),
+        (u64::MAX, u64::MAX),
+    ] {
+        let (mut runtime, experts, _) = tiny_layer(limit);
+        let most = most.min(experts.len() as u64) * expert;
+        runtime.payloads.retain_prefetch(true);
+        runtime.prefetch_group_payloads(&experts);
+        for (claimed, group) in experts.iter().enumerate() {
+            let left = (experts.len() - claimed) as u64 * expert;
+            assert_eq!(held(&runtime), most.min(left), "limit {limit}");
+            let slots = claim(&mut runtime, *group);
+            assert!(slots.iter().flatten().all(Result::is_ok));
+            assert!(slots.iter().any(Option::is_some), "limit {limit}");
+        }
+        assert!(runtime.payloads.prefetch.waiting.is_empty());
+        assert_eq!(runtime.read_ahead_peak_bytes(), most);
+    }
+}
+
+/// The queue is full of experts that nobody claims yet: one that waits is
+/// needed now, comes back unread for its consumer to read, and is not queued
+/// again behind it.
+#[test]
+fn a_group_needed_while_it_waits_never_waits_for_room() {
+    let (_, _, expert) = tiny_layer(0);
+    let (mut runtime, experts, _) = tiny_layer(expert);
+    runtime.payloads.retain_prefetch(true);
+    runtime.prefetch_group_payloads(&experts);
+    for group in experts[1..].iter().rev() {
+        assert!(claim(&mut runtime, *group).is_empty());
+        assert_eq!(held(&runtime), expert);
+    }
+    assert!(runtime.payloads.prefetch.waiting.is_empty());
+    assert!(!claim(&mut runtime, experts[0]).is_empty());
+    assert_eq!(held(&runtime), 0);
+}
+
+/// Asking again does not queue twice, and ending the retention forgets what
+/// still waits.
+#[test]
+fn waiting_groups_are_kept_once_and_forgotten_together() {
+    let (_, _, expert) = tiny_layer(0);
+    let (mut runtime, experts, _) = tiny_layer(expert);
+    runtime.payloads.retain_prefetch(true);
+    runtime.prefetch_group_payloads(&experts);
+    runtime.prefetch_group_payloads(&experts);
+    assert_eq!(runtime.payloads.prefetch.waiting.len(), experts.len() - 1);
+    runtime.payloads.retain_prefetch(false);
+    assert!(runtime.payloads.prefetch.waiting.is_empty());
+    assert_eq!(held(&runtime), 0);
+}
+
+/// However high the limit, nothing is read ahead that the host store would
+/// refuse: the rest keeps waiting.
+#[test]
+fn read_ahead_stops_at_what_the_host_store_could_admit() {
+    let (_, _, expert) = tiny_layer(0);
+    let (mut runtime, experts, _) = tiny_layer_in(5 * expert / 2, u64::MAX);
+    runtime.payloads.retain_prefetch(true);
+    runtime.prefetch_group_payloads(&experts);
+    assert_eq!(held(&runtime), 2 * expert);
+    assert_eq!(runtime.payloads.prefetch.waiting.len(), experts.len() - 2);
+}
+
+/// The pool has a bound of its own: an evicted expert is kept up to it, however
+/// much is being read ahead, and what goes beyond it is dropped.
+#[test]
+fn evicted_buffers_are_kept_up_to_the_pool_cap_whatever_is_read_ahead() {
+    let (_, _, expert) = tiny_layer(0);
+    for limit in [0, expert, u64::MAX] {
+        let (mut runtime, experts, _) = tiny_layer(limit);
+        for group in &experts[..2] {
+            require_ok(runtime.execute_scheduler_action(ensure_host(*group)));
+        }
+        runtime.payloads.retain_prefetch(true);
+        runtime.prefetch_group_payloads(&experts[2..]);
+        assert!(held(&runtime) > 0);
+        let tensors = &runtime.weights.expected_groups[&experts[0]].tensors;
+        let one: usize = tensors
+            .iter()
+            .filter_map(|tensor| PayloadBuffer::capacity_for(tensor.byte_len))
+            .sum();
+        runtime.payloads.pool = PayloadBufferPool::with_cap(one);
+        for group in &experts[..2] {
+            require_ok(runtime.evict_host_group(*group));
+            assert_eq!(runtime.payload_pool_bytes(), one, "limit {limit}");
+        }
+    }
+}
+
+fn ensure_host(group: WeightGroupId) -> crate::SchedulerAction {
+    crate::SchedulerAction::EnsureHost {
+        group,
+        operation_index: 0,
+        execution: ExecutionContext::new(
+            ExecutionTraceId::new(1),
+            TokenId::new(0),
+            TokenPosition::new(0),
+        ),
     }
 }

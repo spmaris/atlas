@@ -60,7 +60,10 @@ mod summation;
 mod weight_eviction;
 mod weight_ordering;
 mod weight_residency;
-pub use self::host_staging::{host_staging_bytes, resident_weight_bytes, routed_weight_bytes};
+pub use self::host_staging::{
+    device_weight_bytes_within, host_staging_bytes, resident_weight_bytes, routed_weight_bytes,
+};
+pub use self::payload_prefetch::PAYLOAD_BUFFER_BYTES;
 pub use self::stage_synchronization::StageSynchronization;
 pub(crate) use self::stage_synchronization::wait_unless_deferred;
 pub use self::weight_eviction::WeightEvictionPolicy;
@@ -195,6 +198,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         let device_id = device_memory.device().id();
         let checkpoint = Arc::new(checkpoint);
         let payload_readers = payload_readers::PayloadReaders::new(Arc::clone(&checkpoint));
+        let pool = payload_buffer_pool::PayloadBufferPool::for_plan(&plan);
         Ok(Self {
             engram: engram::EngramState::new(&plan),
             plan: Arc::new(plan),
@@ -213,7 +217,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 checkpoint,
                 prefetch: payload_prefetch::PayloadPrefetch::default(),
                 readers: payload_readers,
-                pool: payload_buffer_pool::PayloadBufferPool::default(),
+                pool,
                 reads: qwen4::ReadStore::default(),
                 embedding_rows: embedding_rows::EmbeddingRowCache::default(),
             },

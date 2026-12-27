@@ -114,3 +114,8 @@ fn every_size_limit_takes_effect() {
 fn a_waiting_token_enters_its_group() {
     cases::a_waiting_token_enters_its_group(&exact_config(), &CPU);
 }
+
+#[test]
+fn read_ahead_limits_change_nothing() {
+    cases::read_ahead_limits_change_nothing(&exact_config(), &CPU);
+}

@@ -112,7 +112,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             "starting host weight-group load"
         );
         let mut buffers = Vec::with_capacity(expected.tensors.len());
-        let mut prefetched = self.payloads.prefetch.take_group(group);
+        let mut prefetched = self.payloads.claim_read_ahead(&self.weights, group);
         for (position, tensor) in expected.tensors.iter().enumerate() {
             tracing::debug!(
                 execution_trace_id = execution.execution_trace_id().value(),

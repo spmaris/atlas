@@ -124,14 +124,10 @@ pub fn routed_weight_bytes(plan: &ModelPlan) -> Result<u64, RuntimeError> {
     Ok(total)
 }
 
-/// Bytes of all weights a run with resident experts keeps on the device: the
-/// required and the routed groups of every operation, those of the draft head
-/// too with `draft`, but not the token embeddings, which are read by row.
-pub fn resident_weight_bytes(plan: &ModelPlan, draft: bool) -> Result<u64, RuntimeError> {
-    let expected = match build_expected_groups(plan) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+/// The groups a run with resident experts keeps on the device: the required
+/// and the routed groups of every operation, those of the draft head too with
+/// `draft`, but not the token embeddings, which are read by row.
+fn resident_groups(plan: &ModelPlan, draft: bool) -> BTreeSet<WeightGroupId> {
     let operations = match draft {
         true => plan.walk_operations(),
         false => plan.operations(),
@@ -150,8 +146,19 @@ pub fn resident_weight_bytes(plan: &ModelPlan, draft: bool) -> Result<u64, Runti
     if let Some(group) = embeddings {
         resident.remove(&group);
     }
+    resident
+}
+
+/// Bytes of all weights a run with resident experts keeps on the device: the
+/// required and the routed groups of every operation, those of the draft head
+/// too with `draft`, but not the token embeddings, which are read by row.
+pub fn resident_weight_bytes(plan: &ModelPlan, draft: bool) -> Result<u64, RuntimeError> {
+    let expected = match build_expected_groups(plan) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
     let mut total = 0_u64;
-    for group in resident {
+    for group in resident_groups(plan, draft) {
         let bytes = match expected.get(&group) {
             Some(value) => value.byte_len,
             None => return Err(RuntimeError::UnknownWeightGroup { group }),
@@ -163,3 +170,75 @@ pub fn resident_weight_bytes(plan: &ModelPlan, draft: bool) -> Result<u64, Runti
     }
     Ok(total)
 }
+
+/// Weight bytes a device store may hold so that its allocations, each counted
+/// as `footprint` of its length, take at most `available` bytes.
+///
+/// The store counts the bytes of its groups, the device what its allocator
+/// hands out, and every tensor is an allocation of its own. The groups every
+/// walk needs are taken as resident, those of the draft head only with `draft`
+/// and never the token embeddings, which are read by row; then as many bytes of
+/// routed groups as fit whichever of them the store holds. A plan without routed
+/// groups gets `available` less the difference for its other groups.
+pub fn device_weight_bytes_within(
+    plan: &ModelPlan,
+    draft: bool,
+    available: u64,
+    footprint: fn(u64) -> u64,
+) -> Result<u64, RuntimeError> {
+    let expected = match build_expected_groups(plan) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    let mut routed = BTreeSet::new();
+    for operation in plan.walk_operations() {
+        if let Some(groups) = operation.routed_weight_groups() {
+            routed.extend(groups.candidates());
+        }
+    }
+    let (mut fixed, mut fixed_taken) = (0_u64, 0_u64);
+    let mut experts = Vec::new();
+    for id in resident_groups(plan, draft) {
+        let group = match expected.get(&id) {
+            Some(value) => value,
+            None => return Err(RuntimeError::UnknownWeightGroup { group: id }),
+        };
+        let mut taken = 0_u64;
+        for tensor in &group.tensors {
+            taken = match taken.checked_add(footprint(tensor.byte_len)) {
+                Some(value) => value,
+                None => return Err(RuntimeError::GroupByteLengthOverflow { group: id }),
+            };
+        }
+        if routed.contains(&id) {
+            experts.push((taken, group.byte_len));
+            continue;
+        }
+        (fixed, fixed_taken) = match (
+            fixed.checked_add(group.byte_len),
+            fixed_taken.checked_add(taken),
+        ) {
+            (Some(bytes), Some(taken)) => (bytes, taken),
+            _ => return Err(RuntimeError::GroupByteLengthOverflow { group: id }),
+        };
+    }
+    let rest = available.saturating_sub(fixed_taken);
+    Ok(available.min(fixed.saturating_add(routed_bytes_within(rest, &experts))))
+}
+
+/// Bytes of routed groups that may be held so that their allocations fit `rest`,
+/// whichever groups they are. Each group is given as what its allocations take
+/// and what it holds. The one that takes the most per byte held decides: a small
+/// group may be that one without having the largest footprint. `rest` without
+/// any group.
+fn routed_bytes_within(rest: u64, groups: &[(u64, u64)]) -> u64 {
+    groups
+        .iter()
+        .filter_map(|&(taken, bytes)| Some(rest.checked_div(taken)?.saturating_mul(bytes)))
+        .min()
+        .unwrap_or(rest)
+}
+
+#[cfg(test)]
+#[path = "host_staging_tests.rs"]
+mod tests;

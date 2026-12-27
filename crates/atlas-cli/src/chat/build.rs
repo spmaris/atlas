@@ -10,10 +10,10 @@ use atlas_backend_rocm::{ROCM_BACKEND, RocmBackend, RocmDeviceMemory};
 use atlas_checkpoint::CheckpointIndex;
 use atlas_core::{LinearArithmetic, ModelPlan, Summation};
 use atlas_runtime::{
-    ActivationStoreCapacity, DeviceStoreCapacity, EmbeddingSource, GenerationControl,
-    GenerationObserver, GenerationOutcome, GenerationRequest, GenerationStep, HostStoreCapacity,
-    KvCacheStoreCapacity, RequiredPreloadSummary, Runtime, RuntimeDeviceCapacity, RuntimeError,
-    StageSynchronization, TokenSelection, WeightEvictionPolicy,
+    ActivationStoreCapacity, DeviceStoreCapacity, EmbeddingSource, GenerationOutcome,
+    GenerationRequest, HostStoreCapacity, KvCacheStoreCapacity, RequiredPreloadSummary, Runtime,
+    RuntimeDeviceCapacity, RuntimeError, StageSynchronization, TokenSelection,
+    WeightEvictionPolicy,
 };
 use atlas_tokenizer::Tokenizer;
 
@@ -24,7 +24,7 @@ use super::{
     },
     capacity::{self, Budget},
     session::{GenerateFn, Settings, StepRecord, TurnStats},
-    stream::TokenSink,
+    stream::{SinkObserver, TokenSink},
     stream_set::{RuntimeStreams, StreamSet},
     token_classes,
 };
@@ -35,24 +35,6 @@ const CHAT_SYNCHRONIZATION: StageSynchronization = StageSynchronization::Deferre
     experts: true,
     rest: true,
 };
-
-struct SinkObserver<'a> {
-    sink: &'a mut dyn TokenSink,
-    /// When the first and the latest generated token were reported.
-    window: Option<(Instant, Instant)>,
-}
-
-impl GenerationObserver for SinkObserver<'_> {
-    fn generated(&mut self, step: &GenerationStep) -> GenerationControl {
-        let now = Instant::now();
-        self.window = Some((self.window.map_or(now, |(first, _)| first), now));
-        self.sink.accept(step.selected_token().value())
-    }
-
-    fn prompt_token(&mut self, _position: u64) -> GenerationControl {
-        self.sink.poll()
-    }
-}
 
 fn stats(outcome: &GenerationOutcome, generated_window: Option<(Instant, Instant)>) -> TurnStats {
     TurnStats {
@@ -457,6 +439,12 @@ fn run_rocm(
         Ok(value) => value,
         Err(error) => return Err(error),
     };
+    let budget = capacity::with_allocation_footprint(
+        &plan,
+        budget,
+        target.draft.is_some(),
+        <RocmDeviceMemory as atlas_backend::DeviceMemoryBackend>::allocation_footprint,
+    )?;
     let budget = match mode.budget(&plan, target.context_rows, budget) {
         Ok(value) => value,
         Err(error) => return Err(error),

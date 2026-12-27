@@ -17,6 +17,17 @@ pub trait DeviceMemoryBackend {
 
     fn allocate_device_bytes(&mut self, byte_len: u64) -> Result<Self::Allocation, BackendError>;
 
+    /// Device memory that one allocation of `byte_len` bytes takes, on average
+    /// over many of that length. A backend whose allocator hands out more than
+    /// was asked for says so here, so that a memory budget can count it.
+    #[must_use]
+    fn allocation_footprint(byte_len: u64) -> u64
+    where
+        Self: Sized,
+    {
+        byte_len
+    }
+
     fn populate_device_allocation_from_host(
         &mut self,
         allocation: &mut Self::Allocation,

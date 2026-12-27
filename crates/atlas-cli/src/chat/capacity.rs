@@ -5,9 +5,9 @@
 use atlas_backend::MemoryModel;
 use atlas_core::{LinearArithmetic, ModelPlan};
 use atlas_runtime::{
-    LARGE_PROMPT_CHUNK_ROWS, PROMPT_CHUNK_ROWS, generation_state_bytes, host_staging_bytes,
-    qwen4_draft_bytes, qwen4_streams_bytes_with, resident_weight_bytes, routed_weight_bytes,
-    sequence_reuse_bytes,
+    LARGE_PROMPT_CHUNK_ROWS, PAYLOAD_BUFFER_BYTES, PROMPT_CHUNK_ROWS, device_weight_bytes_within,
+    generation_state_bytes, host_staging_bytes, qwen4_draft_bytes, qwen4_streams_bytes_with,
+    resident_weight_bytes, routed_weight_bytes, sequence_reuse_bytes,
 };
 
 use crate::error::CliError;
@@ -28,6 +28,44 @@ pub struct Budget {
     pub kv_cache_bytes: u64,
     /// Prompt rows walked together, which the KV store has room for.
     pub prompt_chunk_rows: u64,
+}
+
+/// Host memory the store must leave. Experts read ahead of their use, and the
+/// buffers kept for the next reads, lie beside the store for as long as the
+/// model runs, so a plan that pages them leaves `PAYLOAD_BUFFER_BYTES` for them
+/// as well.
+fn host_margin_bytes(plan: &ModelPlan) -> u64 {
+    match plan.pages_experts() {
+        true => HOST_MARGIN_BYTES + PAYLOAD_BUFFER_BYTES,
+        false => HOST_MARGIN_BYTES,
+    }
+}
+
+/// `budget` with a device weight store whose allocations, each counted as
+/// `footprint` of its length, fit the bytes the store was given. Packed experts
+/// are all resident or refused, so their budget stays as it is.
+#[cfg_attr(
+    not(feature = "rocm"),
+    allow(dead_code, reason = "the CPU reference allocates what is asked for")
+)]
+pub fn with_allocation_footprint(
+    plan: &ModelPlan,
+    budget: Budget,
+    draft: bool,
+    footprint: fn(u64) -> u64,
+) -> Result<Budget, CliError> {
+    if !plan.pages_experts() {
+        return Ok(budget);
+    }
+    match device_weight_bytes_within(plan, draft, budget.device_weight_bytes, footprint) {
+        Ok(device_weight_bytes) => Ok(Budget {
+            device_weight_bytes,
+            ..budget
+        }),
+        Err(_) => Err(CliError::BudgetOverflow {
+            quantity: "device allocations",
+        }),
+    }
 }
 
 /// Splits the memory the machine offers into the four budgets.
@@ -63,13 +101,14 @@ pub fn budget_with(
     host_available: u64,
     memory: MemoryModel,
 ) -> Result<Budget, CliError> {
-    let host_usable = match host_available.checked_sub(HOST_MARGIN_BYTES) {
+    let host_margin = host_margin_bytes(plan);
+    let host_usable = match host_available.checked_sub(host_margin) {
         Some(value) => value,
         None => {
             return Err(CliError::NotEnoughMemory {
                 what: "host memory",
                 available: host_available,
-                margin: HOST_MARGIN_BYTES,
+                margin: host_margin,
             });
         }
     };
@@ -193,7 +232,7 @@ pub fn beside_parking(
         Ok(value) => value,
         Err(_) => return Err(overflow),
     };
-    let Some(reserved) = HOST_MARGIN_BYTES.checked_add(staging) else {
+    let Some(reserved) = host_margin_bytes(plan).checked_add(staging) else {
         return Err(overflow);
     };
     let free = available.saturating_sub(reserved);

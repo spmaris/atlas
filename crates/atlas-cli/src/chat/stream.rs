@@ -1,6 +1,6 @@
-use std::io::Write;
+use std::{io::Write, time::Instant};
 
-use atlas_runtime::GenerationControl;
+use atlas_runtime::{GenerationControl, GenerationObserver, GenerationStep};
 use atlas_tokenizer::{DecodeStream, Tokenizer};
 
 use crate::error::CliError;
@@ -95,5 +95,25 @@ impl TokenSink for TokenStream<'_> {
                 GenerationControl::Stop
             }
         }
+    }
+}
+
+/// Hands generated tokens to a sink and asks it before each prompt token
+/// whether to stop.
+pub(super) struct SinkObserver<'a> {
+    pub(super) sink: &'a mut dyn TokenSink,
+    /// When the first and the latest generated token were reported.
+    pub(super) window: Option<(Instant, Instant)>,
+}
+
+impl GenerationObserver for SinkObserver<'_> {
+    fn generated(&mut self, step: &GenerationStep) -> GenerationControl {
+        let now = Instant::now();
+        self.window = Some((self.window.map_or(now, |(first, _)| first), now));
+        self.sink.accept(step.selected_token().value())
+    }
+
+    fn prompt_token(&mut self, _position: u64) -> GenerationControl {
+        self.sink.poll()
     }
 }

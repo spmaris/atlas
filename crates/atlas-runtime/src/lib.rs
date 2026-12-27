@@ -74,9 +74,12 @@ pub use runtime::{
     Runtime, RuntimeDeviceCapacity, SchedulerActionOutcome,
 };
 pub use runtime::{LayerSelection, PositionSelections};
+pub use runtime::{
+    PAYLOAD_BUFFER_BYTES, device_weight_bytes_within, host_staging_bytes, resident_weight_bytes,
+    routed_weight_bytes,
+};
 pub use runtime::{Qwen4Hidden, Qwen4Streams, StreamOutput, StreamToken, StreamWants, draft_top1};
 pub use runtime::{Qwen4Split, Qwen4State};
-pub use runtime::{host_staging_bytes, resident_weight_bytes, routed_weight_bytes};
 pub use sampling::{
     SamplingConfig, SamplingError, TokenChoice, TokenSampler, TokenSelection, sample_token,
 };

@@ -329,6 +329,12 @@ fn run_rocm(
         host_available,
         device.kind().memory_model(),
     )?;
+    let base = capacity::with_allocation_footprint(
+        &loaded.1,
+        base,
+        draft.is_some(),
+        <RocmDeviceMemory as atlas_backend::DeviceMemoryBackend>::allocation_footprint,
+    )?;
     let budget = budget(&loaded.1, context_rows, args.streams, base)?;
     let budget = capacity::with_draft(
         &loaded.1,
