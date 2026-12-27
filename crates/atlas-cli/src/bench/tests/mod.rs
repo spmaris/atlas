@@ -9,5 +9,6 @@ mod sensors;
 mod stats;
 mod streams_alone;
 mod support;
+mod tables;
 mod transient;
 mod v41;

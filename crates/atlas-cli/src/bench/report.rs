@@ -173,6 +173,10 @@ pub struct Run {
     pub wall_tok_s: Option<f64>,
     /// FNV-1a 64 over the generated token ids as little-endian u64, hex.
     pub token_digest: String,
+    /// FNV-1a 64 over the logits digests of all steps in order, hex. `None`
+    /// unless every step has one: equal tokens do not show equal logits.
+    #[serde(default)]
+    pub logits_digest: Option<String>,
     pub text: String,
     pub token_ids: Vec<u64>,
     pub token_latencies_ms: Vec<f64>,
@@ -180,6 +184,15 @@ pub struct Run {
     /// One entry per generated token, in step order (same indexing as token_latencies_ms).
     #[serde(default)]
     pub routing_series: Vec<Routing>,
+}
+
+/// The digest over the logits of every step, if each step has its own.
+fn chained_logits_digest(turn: &TurnStats) -> Option<String> {
+    let steps: Option<Vec<u64>> = turn.steps.iter().map(|step| step.logits_digest).collect();
+    match steps {
+        Some(digests) if !digests.is_empty() => Some(stats::hex(stats::fnv1a(&digests))),
+        _ => None,
+    }
 }
 
 /// Wall-clock decode window of a turn in milliseconds, when two or more
@@ -240,6 +253,7 @@ impl Run {
             wall_tok_s: wall_decode_ms
                 .and_then(|window| wall_tokens_per_second(turn.generated_tokens, window)),
             token_digest: stats::hex(stats::fnv1a(&token_ids)),
+            logits_digest: chained_logits_digest(turn),
             text,
             token_ids,
             token_latencies_ms,
@@ -262,8 +276,11 @@ pub struct Summary {
     /// their wall decode windows.
     #[serde(default)]
     pub wall_tok_s: Option<f64>,
-    /// FNV-1a 64 over the run token digests in order, hex.
+    /// FNV-1a 64 over the run token digests in order, hex. Token ids only.
     pub digest: String,
+    /// The same over the runs' logits digests; `None` unless every run has one.
+    #[serde(default)]
+    pub logits_digest: Option<String>,
 }
 
 impl Summary {
@@ -283,6 +300,14 @@ impl Summary {
         let digests: Vec<u64> = runs
             .iter()
             .map(|run| u64::from_str_radix(&run.token_digest, 16).unwrap_or(0))
+            .collect();
+        let logits_digests: Option<Vec<u64>> = runs
+            .iter()
+            .map(|run| match &run.logits_digest {
+                // A digest that does not parse counts as absent.
+                Some(digest) => u64::from_str_radix(digest, 16).ok(),
+                None => None,
+            })
             .collect();
         let (wall_tokens, wall_ms) = runs
             .iter()
@@ -307,6 +332,10 @@ impl Summary {
             warm_tokens_per_second: stats::tokens_per_second(&pooled_warm),
             wall_tok_s: wall_tokens_per_second(wall_tokens.saturating_add(1), wall_ms),
             digest: stats::hex(stats::fnv1a(&digests)),
+            logits_digest: match logits_digests {
+                Some(digests) if !digests.is_empty() => Some(stats::hex(stats::fnv1a(&digests))),
+                _ => None,
+            },
         }
     }
 }
@@ -324,12 +353,12 @@ pub fn table(report: &Report) -> String {
         report.meta.summation, report.meta.arithmetic
     );
     text.push_str(
-        "run  prompt  rep  prompt_tok  gen_tok  ttft_ms  warm_p50_ms  warm_p90_ms  tok/s  warm_tok/s  wall_tok/s  digest\n",
+        "run  prompt  rep  prompt_tok  gen_tok  ttft_ms  warm_p50_ms  warm_p90_ms  tok/s  warm_tok/s  wall_tok/s  token_digest      logits_digest\n",
     );
     for (index, run) in report.runs.iter().enumerate() {
         let warm = run.warm_token_latency_ms.as_ref();
         text.push_str(&format!(
-            "{index:<4} {:<7} {:<4} {:<11} {:<8} {:<8} {:<12} {:<12} {:<6} {:<11} {:<11} {}\n",
+            "{index:<4} {:<7} {:<4} {:<11} {:<8} {:<8} {:<12} {:<12} {:<6} {:<11} {:<11} {:<17} {}\n",
             run.prompt_index,
             run.repeat,
             run.prompt_tokens,
@@ -341,12 +370,13 @@ pub fn table(report: &Report) -> String {
             cell(run.warm_tokens_per_second),
             cell(run.wall_tok_s),
             run.token_digest,
+            run.logits_digest.as_deref().unwrap_or("-"),
         ));
     }
     let summary = &report.summary;
     let warm = summary.warm_token_latency_ms.as_ref();
     text.push_str(&format!(
-        "all  runs={} prompt_tok={} gen_tok={} ttft_ms={} warm_p50_ms={} warm_p90_ms={} warm_p99_ms={} tok/s={} wall_tok/s={} warm_tok/s={} logits_digests={} digest={}",
+        "all  runs={} prompt_tok={} gen_tok={} ttft_ms={} warm_p50_ms={} warm_p90_ms={} warm_p99_ms={} tok/s={} wall_tok/s={} warm_tok/s={} logits_digests={} token_digest={}",
         summary.runs,
         summary.total_prompt_tokens,
         summary.total_generated_tokens,
@@ -360,5 +390,8 @@ pub fn table(report: &Report) -> String {
         if report.logits_digests { "on" } else { "off" },
         summary.digest,
     ));
+    if let Some(digest) = &summary.logits_digest {
+        text.push_str(&format!(" logits_digest={digest}"));
+    }
     text
 }

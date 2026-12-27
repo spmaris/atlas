@@ -39,8 +39,11 @@ fn the_draft_line_and_json_state_the_digest_setting() {
         };
         let line = table(&report);
         assert!(line.contains("mtp_draft policy=adaptive "), "{line}");
+        assert!(line.contains("gen_tok  token_digest      equal"), "{line}");
         assert!(
-            line.contains(&format!("all_equal=true logits_digests={word} digest=00")),
+            line.contains(&format!(
+                "all_equal=true logits_digests={word} token_digest=00"
+            )),
             "{line}"
         );
         let value = match serde_json::to_value(&report) {

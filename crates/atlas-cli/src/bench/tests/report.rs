@@ -1,7 +1,7 @@
 use super::support::{report, run, step, turn};
 use crate::{
     bench::report::{Report, Routing, Run},
-    chat::tests::support::ok,
+    chat::{session::StepRecord, tests::support::ok},
 };
 
 #[test]
@@ -61,6 +61,68 @@ fn the_token_digest_is_fnv_over_the_ids_and_the_summary_chains_the_runs() {
     let a = report(vec![first.clone(), third.clone()]);
     let b = report(vec![third, first]);
     assert_ne!(a.summary.digest, b.summary.digest);
+}
+
+#[test]
+fn equal_tokens_with_different_logits_differ_in_the_logits_digest_only() {
+    let one = |digests: [Option<u64>; 2]| {
+        let steps = digests
+            .into_iter()
+            .map(|logits_digest| StepRecord {
+                logits_digest,
+                ..step(7, 1_000_000, 0)
+            })
+            .collect();
+        Run::from_turn(0, 0, "p", String::new(), &turn(steps, 0), 0)
+    };
+    let with = |digests| report(vec![one(digests)]);
+    let base = with([Some(1), Some(2)]);
+    let other = with([Some(1), Some(3)]);
+    assert_eq!(base.summary.digest, other.summary.digest);
+    assert_eq!(base.runs[0].token_digest, other.runs[0].token_digest);
+    assert_ne!(base.runs[0].logits_digest, other.runs[0].logits_digest);
+    assert_ne!(base.summary.logits_digest, other.summary.logits_digest);
+    let digest = ok(base.summary.logits_digest.clone().ok_or("none"));
+    let line = super::super::report::table(&base);
+    assert!(
+        line.ends_with(&format!(" logits_digest={digest}")),
+        "{line}"
+    );
+
+    // One step without a digest: no value for the run, and none is printed.
+    let partial = with([Some(1), None]);
+    assert_eq!(partial.runs[0].logits_digest, None);
+    assert_eq!(partial.summary.logits_digest, None);
+    assert!(!super::super::report::table(&partial).contains("logits_digest="));
+    let row = ok(super::super::report::table(&partial)
+        .lines()
+        .find(|line| line.starts_with("0 "))
+        .map(str::to_owned)
+        .ok_or("no row"));
+    assert!(row.ends_with(" -"), "{row}");
+
+    // The summary chains every run, and one run without a value leaves none.
+    let first = one([Some(1), Some(2)]);
+    let second = one([Some(3), Some(4)]);
+    let third = one([Some(3), Some(5)]);
+    let chained = report(vec![first.clone(), second.clone()]);
+    assert_ne!(
+        chained.summary.logits_digest,
+        report(vec![first.clone(), third]).summary.logits_digest
+    );
+    assert_ne!(
+        chained.summary.logits_digest,
+        report(vec![second, first.clone()]).summary.logits_digest
+    );
+    let digest = ok(first.logits_digest.clone().ok_or("none"));
+    let line = super::super::report::table(&chained);
+    assert!(
+        line.lines()
+            .any(|row| row.starts_with("0 ") && row.ends_with(&digest)),
+        "{line}"
+    );
+    let mixed = report(vec![first, one([Some(1), None])]);
+    assert_eq!(mixed.summary.logits_digest, None);
 }
 
 #[test]
@@ -230,10 +292,13 @@ fn the_summary_line_states_the_wall_rate_and_the_digest_setting() {
         line.contains("tok/s=1000.00 wall_tok/s=20.00 warm_tok/s="),
         "{line}"
     );
-    assert!(line.contains("logits_digests=on digest="), "{line}");
-    assert!(line.contains("wall_tok/s  digest\n"), "{line}");
+    assert!(line.contains("logits_digests=on token_digest="), "{line}");
+    assert!(
+        line.contains("wall_tok/s  token_digest      logits_digest\n"),
+        "{line}"
+    );
     report.logits_digests = false;
-    assert!(super::super::report::table(&report).contains("logits_digests=off digest="));
+    assert!(super::super::report::table(&report).contains("logits_digests=off token_digest="));
     let value: serde_json::Value = ok(serde_json::to_value(&report));
     assert_eq!(value["logits_digests"], serde_json::json!(false));
     assert_eq!(value["summary"]["wall_tok_s"], serde_json::json!(20.0));

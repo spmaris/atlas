@@ -278,7 +278,7 @@ pub fn table(report: &DraftReport) -> String {
     let p50 = |stats: &Option<LatencyStats>| stats.as_ref().map_or(f64::NAN, |s| s.p50);
     let value = |value: Option<f64>| value.unwrap_or(f64::NAN);
     let mut text = String::from(
-        "prompt  prompt_tok  gen_tok  digest            equal  drafted  accepted  walks\n",
+        "prompt  prompt_tok  gen_tok  token_digest      equal  drafted  accepted  walks\n",
     );
     for (index, run) in report.prompts.iter().enumerate() {
         text.push_str(&format!(
@@ -294,7 +294,7 @@ pub fn table(report: &DraftReport) -> String {
     }
     let t = &report.totals;
     text.push_str(&format!(
-        "mtp_draft policy={} tau={} plain_tok/s={:.1} draft_tok/s={:.1} plain_p50_ms={:.2} draft_p50_ms={:.2} walk_mean_ms={:.2} walk_p50_ms={:.2} draft_rate={:.3} acceptance={:.3} tok/walk={:.3} head_ms={:.2} rollbacks={} all_equal={} logits_digests={} digest={} depth={} p_min={} walks_by_drafts={:?} drafted_by_depth={:?} accepted_by_depth={:?} walks_by_emitted={:?}",
+        "mtp_draft policy={} tau={} plain_tok/s={:.1} draft_tok/s={:.1} plain_p50_ms={:.2} draft_p50_ms={:.2} walk_mean_ms={:.2} walk_p50_ms={:.2} draft_rate={:.3} acceptance={:.3} tok/walk={:.3} head_ms={:.2} rollbacks={} all_equal={} logits_digests={} token_digest={} depth={} p_min={} walks_by_drafts={:?} drafted_by_depth={:?} accepted_by_depth={:?} walks_by_emitted={:?}",
         t.policy,
         t.tau,
         value(t.plain_tokens_per_second),

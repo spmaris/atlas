@@ -269,7 +269,7 @@ pub fn table(report: &PairReport) -> String {
         ));
     }
     text.push_str(&format!(
-        "pair_rows prompts={} plain_step_p50_ms={:.2} pair_step_p50_ms={:.2} pair_extra_ms={:.2} plain_tok/s={:.1} paired_tok/s={:.1} pair_steps={} all_equal={} digest={}",
+        "pair_rows prompts={} plain_step_p50_ms={:.2} pair_step_p50_ms={:.2} pair_extra_ms={:.2} plain_tok/s={:.1} paired_tok/s={:.1} pair_steps={} all_equal={} token_digest={}",
         report.prompts.len(),
         ms(&totals.plain_step_ms),
         ms(&totals.pair_step_ms),

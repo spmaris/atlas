@@ -236,7 +236,7 @@ pub fn write(path: &Path, report: &StreamsReport) -> Result<(), CliError> {
 
 pub fn table(report: &StreamsReport) -> String {
     let ms = |stats: &Option<LatencyStats>| stats.as_ref().map_or(f64::NAN, |s| s.p50);
-    let mut text = String::from("stream  prompt_tok  gen_tok  digest\n");
+    let mut text = String::from("stream  prompt_tok  gen_tok  token_digest\n");
     for (slot, run) in report.runs.iter().enumerate() {
         text.push_str(&format!(
             "{slot:>6}  {:>10}  {:>7}  {}\n",
@@ -246,7 +246,7 @@ pub fn table(report: &StreamsReport) -> String {
         ));
     }
     text.push_str(&format!(
-        "streams={} gen_tok={} tok/s={:.1} per_stream_tok/s={:.1} full_step_p50_ms={:.2} full_steps={} alone_step_p50_ms={:.2} marginal_ms={:.2} alone_equal={} peak_used_bytes={} prefill_ms={:.0} digest={}",
+        "streams={} gen_tok={} tok/s={:.1} per_stream_tok/s={:.1} full_step_p50_ms={:.2} full_steps={} alone_step_p50_ms={:.2} marginal_ms={:.2} alone_equal={} peak_used_bytes={} prefill_ms={:.0} token_digest={}",
         report.streams,
         report.generated_tokens,
         report.tokens_per_second,

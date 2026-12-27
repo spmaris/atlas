@@ -83,7 +83,7 @@ Top level: `schema` (currently 1), `meta`, `runs`, `summary`.
   `stop_reason`, `prefill_ms` (prompt forwards whose logits are discarded),
   `time_to_first_token_ms` (prefill plus the first step), `token_latency_ms` and
   `warm_token_latency_ms` (`mean`, `p50`, `p90`, `p99`, `max`; nearest-rank percentiles),
-  `tokens_per_second`, `warm_tokens_per_second`, `token_digest`, `text`, `token_ids`,
+  `tokens_per_second`, `warm_tokens_per_second`, `token_digest`, `logits_digest`, `text`, `token_ids`,
   `token_latencies_ms`, `routing_per_token`.
 - `routing_per_token`: mean per generated token of `storage_hits`, `ram_hits`, `vram_hits`,
   `device_evictions`, `host_evictions`, `checkpoint_bytes`, `h2d_bytes` and the stage
@@ -91,9 +91,15 @@ Top level: `schema` (currently 1), `meta`, `runs`, `summary`.
   `execution`, `synchronization`, `barrier`, `logits_readback`). Prefill tokens are not
   included, only generated ones.
 - `summary`: `runs`, token totals, `mean_time_to_first_token_ms`, pooled
-  `warm_token_latency_ms`, `tokens_per_second`, `warm_tokens_per_second`, `digest`.
+  `warm_token_latency_ms`, `tokens_per_second`, `warm_tokens_per_second`, `digest`,
+  `logits_digest`.
 - `token_digest` is FNV-1a 64 over the generated token ids (each as little-endian u64),
-  hex. `summary.digest` chains the run digests.
+  hex. `summary.digest` chains the run digests and is printed as `token_digest=`. Equal
+  values show equal tokens, not equal logits.
+- `logits_digest` is FNV-1a 64 over the digests of all logits of every step, hex, and
+  `summary.logits_digest` chains the runs. It is null, and not printed, unless every step
+  has a digest (`--no-logits-digest` turns them off). The streams, pair-rows and drafting
+  reports print `token_digest=` only.
 
 ### Streams report (`--streams N`, N above 1)
 
