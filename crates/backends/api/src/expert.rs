@@ -2,6 +2,7 @@ use crate::numerical::{check_read, check_write, f32_bytes};
 use crate::{
     BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
     DeviceMemoryBackend, NumericalOperand, NumericalPrimitive,
+    execute_gated_product_rows_individually,
 };
 /// Upper-clamped gate then SiLU. A zero limit disables clamping.
 pub trait SiluExecutionBackend: DeviceMemoryBackend {
@@ -46,6 +47,19 @@ pub trait GatedProductExecutionBackend: DeviceMemoryBackend {
         scale: Option<f32>,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
+    /// The same for `scales.len()` consecutive rows of `features` values, row `k`
+    /// with `scales[k]`. Bits equal those of one call per row.
+    fn execute_gated_product_rows(
+        &mut self,
+        gate: DeviceAllocationView<'_, Self::Allocation>,
+        up: DeviceAllocationView<'_, Self::Allocation>,
+        features: u64,
+        limit: f32,
+        scales: &[f32],
+        output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        execute_gated_product_rows_individually(self, &gate, &up, features, limit, scales, output)
+    }
 }
 pub fn validate_gated_product<A: DeviceAllocation>(
     device: DeviceId,

@@ -58,4 +58,15 @@ impl GatedProductExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::GatedProduct, Stage::Execute, value)
     }
+    fn execute_gated_product_rows(
+        &mut self,
+        gate: DeviceAllocationView<'_, Self::Allocation>,
+        up: DeviceAllocationView<'_, Self::Allocation>,
+        features: u64,
+        limit: f32,
+        scales: &[f32],
+        output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        self.gated_product_rows(&gate, &up, features, limit, scales, output)
+    }
 }

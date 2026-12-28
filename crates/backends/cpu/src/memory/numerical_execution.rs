@@ -183,6 +183,7 @@ mod cache_operations;
 mod expert_kernels;
 mod hyper_connection;
 mod qwen4_kernels;
+mod row_accumulation;
 mod tail_kernels;
 use atlas_backend::implementer::expert;
 use atlas_backend::{NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive};

@@ -85,6 +85,7 @@ trait Backend:
     + atlas_backend::OverlappedCompressorPoolExecutionBackend
     + atlas_backend::HadamardFp4ExecutionBackend
     + atlas_backend::IndexerScoreExecutionBackend
+    + atlas_backend::RowAccumulationExecutionBackend
     + atlas_backend::RowGatherExecutionBackend
     + atlas_backend::GatedDeltaNetExecutionBackend
     + atlas_backend::GroupedAttentionExecutionBackend
@@ -131,6 +132,7 @@ impl<T> Backend for T where
         + atlas_backend::OverlappedCompressorPoolExecutionBackend
         + atlas_backend::HadamardFp4ExecutionBackend
         + atlas_backend::IndexerScoreExecutionBackend
+        + atlas_backend::RowAccumulationExecutionBackend
         + atlas_backend::RowGatherExecutionBackend
         + atlas_backend::GatedDeltaNetExecutionBackend
         + atlas_backend::GroupedAttentionExecutionBackend

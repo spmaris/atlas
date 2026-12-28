@@ -15,6 +15,7 @@ mod embedding;
 mod engram_gate;
 mod engram_hash;
 mod expert;
+mod expert_rows;
 mod gated_product;
 mod hadamard_fp4;
 mod host_copy;

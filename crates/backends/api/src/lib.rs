@@ -19,6 +19,7 @@ mod engram_gate;
 mod error;
 mod expert;
 mod gated_delta_net;
+mod gated_product_rows;
 mod glu_linear_gated_add;
 mod greedy;
 mod grouped_attention;
@@ -37,6 +38,7 @@ mod normalization;
 mod numerical;
 mod overlapped_compressor_pool;
 mod packed_f4;
+mod packed_f4_rows;
 mod packed_routed_experts;
 mod prefix_attention;
 mod quantization;
@@ -48,6 +50,7 @@ mod rotary;
 mod rounded_elementwise;
 mod routed_moe_rows;
 mod routing;
+mod row_accumulation;
 mod row_gather;
 mod selection;
 mod sequential_linear;
@@ -81,6 +84,7 @@ pub use gated_delta_net::{
     GatedDeltaNetExecutionBackend, GatedDeltaNetGeometry, GatedDeltaNetInputs, GatedDeltaNetState,
     GatedDeltaNetWeights,
 };
+pub use gated_product_rows::execute_gated_product_rows_individually;
 pub use glu_linear_gated_add::GluLinearGatedAddBackend;
 pub use greedy::{GreedyPick, pick_greedy, pick_greedy_logit, pick_top1};
 pub use grouped_attention::{
@@ -120,6 +124,10 @@ pub use overlapped_compressor_pool::{
     OverlappedCompressorPoolExecutionBackend, OverlappedCompressorPoolGeometry, PreviousPoolGroup,
 };
 pub use packed_f4::{PackedF4ExecutionBackend, PackedF4Geometry};
+pub use packed_f4_rows::{
+    ActivationScaleRows, MAX_EXPERT_ROWS, PackedF4RowInput, PackedF4RowsGeometry,
+    execute_packed_f4_rows_individually,
+};
 pub use packed_routed_experts::{
     FAST_LARGE_ROUTED_ROWS, LARGE_ROUTED_ROWS, MAX_FAST_LARGE_ROUTED_ROWS, MAX_LARGE_ROUTED_ROWS,
     MAX_PACKED_ROUTED_EXPERTS, PackedExpertTable, PackedExpertViews, PackedMatrixViews,
@@ -142,6 +150,9 @@ pub use rotary::{RotaryExecutionBackend, RotaryParameters};
 pub use rounded_elementwise::RoundedElementwiseExecutionBackend;
 pub use routed_moe_rows::{MAX_ROUTED_MOE_ROWS, RoutedMoeRows, RoutedMoeRowsMut, StoredMatrix};
 pub use routing::{RouterReadbackOperation, RouterScoreReadbackBackend};
+pub use row_accumulation::{
+    RowAccumulationExecutionBackend, RowAccumulationGeometry, RowContribution,
+};
 pub use row_gather::{MAX_GATHER_ROWS, RowGatherExecutionBackend, RowGatherGeometry};
 pub use selection::select_device;
 pub use sequential_linear::SequentialLinearExecutionBackend;

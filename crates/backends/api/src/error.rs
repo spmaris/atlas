@@ -16,6 +16,10 @@ pub enum BackendError {
     PackedF4Geometry,
     #[error("expert pointwise scalar is invalid")]
     ExpertScalar,
+    #[error("row {row} is outside the {rows} rows of the block")]
+    ExpertRowOutOfRange { row: u32, rows: u64 },
+    #[error("sum row {row} is named twice in one accumulation")]
+    RepeatedSumRow { row: u32 },
     #[error("router score count is zero or overflows byte geometry")]
     RouterScoreGeometry,
     #[error("reference router readback {operation:?} failed on call {call}")]

@@ -1139,6 +1139,47 @@ unsafe extern "C" {
         output: *mut c_void,
         output_offset: u64,
     ) -> i32;
+    pub(crate) fn atlas_hip_packed_f4_rows_v1(
+        input: *const c_void,
+        input_offset: u64,
+        activation_scales: *const c_void,
+        activation_scale_offset: u64,
+        activation_block: u64,
+        weights: *const c_void,
+        weight_offset: u64,
+        scales: *const c_void,
+        scale_offset: u64,
+        columns: u64,
+        rows: u64,
+        input_rows: u64,
+        numbers: *const u32,
+        used: u32,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_gated_product_rows_v1(
+        gate: *const c_void,
+        gate_offset: u64,
+        up: *const c_void,
+        up_offset: u64,
+        features: u64,
+        row_scales: *const f32,
+        rows: u32,
+        limit: f32,
+        output: *mut c_void,
+        output_offset: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_accumulate_rows_v1(
+        contributions: *const c_void,
+        contribution_offset: u64,
+        features: u64,
+        targets: *const u32,
+        first: u64,
+        rows: u32,
+        sums: *mut c_void,
+        sum_offset: u64,
+        sum_rows: u64,
+    ) -> i32;
     pub(crate) fn atlas_hip_expert_pointwise_v1(
         kind: u32,
         input: *const c_void,

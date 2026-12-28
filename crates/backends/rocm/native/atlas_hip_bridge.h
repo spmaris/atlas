@@ -27,6 +27,15 @@ int32_t atlas_hip_bf16_round_v1(void* span,uint64_t offset,uint64_t elements);
 int32_t atlas_hip_block_scaled_fp8_linear_scaled_v1(const void* input,uint64_t input_offset,const void* activation_scales,uint64_t activation_scale_offset,const void* weights,uint64_t weight_offset,const void* scales,uint64_t scale_offset,uint64_t block_edge,uint64_t columns,uint64_t rows,void* output,uint64_t output_offset);
 int32_t atlas_hip_packed_f4_scaled_v1(const void* input,uint64_t input_offset,const void* activation_scales,uint64_t activation_scale_offset,uint64_t activation_block,const void* weights,uint64_t weight_offset,const void* scales,uint64_t scale_offset,uint64_t columns,uint64_t rows,void* output,uint64_t output_offset);
 
+/* One FP4 matrix over the `used` rows (at most 64) of `input` that `numbers` lists, output row k from row numbers[k].
+ * `activation_scales` is null for an unquantized activation. Bits equal the single-row products. */
+int32_t atlas_hip_packed_f4_rows_v1(const void* input,uint64_t input_offset,const void* activation_scales,uint64_t activation_scale_offset,uint64_t activation_block,const void* weights,uint64_t weight_offset,const void* scales,uint64_t scale_offset,uint64_t columns,uint64_t rows,uint64_t input_rows,const uint32_t* numbers,uint32_t used,void* output,uint64_t output_offset);
+/* The gated product of `rows` rows (at most 64) with one scale per row. */
+int32_t atlas_hip_gated_product_rows_v1(const void* gate,uint64_t gate_offset,const void* up,uint64_t up_offset,uint64_t features,const float* row_scales,uint32_t rows,float limit,void* output,uint64_t output_offset);
+/* Row k of `contributions` is copied to sum row targets[k] when bit k of `first` is set, else added to it. The targets
+ * (at most 64) are distinct. */
+int32_t atlas_hip_accumulate_rows_v1(const void* contributions,uint64_t contribution_offset,uint64_t features,const uint32_t* targets,uint64_t first,uint32_t rows,void* sums,uint64_t sum_offset,uint64_t sum_rows);
+
 /* mHC data-plane kernels. F32 only; every span, offset, geometry product and
  * epsilon is checked by safe Rust and re-checked here. Coefficients are
  * `pre[streams]`, `post[streams]`, then row-major `comb[j][k]`. */

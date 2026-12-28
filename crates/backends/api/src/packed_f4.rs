@@ -1,7 +1,8 @@
 use crate::numerical::{check_read, check_write};
 use crate::{
     BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
-    DeviceMemoryBackend, NumericalOperand,
+    DeviceMemoryBackend, NumericalOperand, PackedF4RowInput, PackedF4RowsGeometry,
+    execute_packed_f4_rows_individually,
 };
 /// Row-major E2M1 low/high nibbles, E8M0 scales for each row and 32 columns.
 /// F32 activation and accumulation. No activation quantization is implied.
@@ -148,4 +149,17 @@ pub trait PackedF4ExecutionBackend: DeviceMemoryBackend {
         geometry: PackedF4Geometry,
         output: DeviceAllocationViewMut<'_, Self::Allocation>,
     ) -> Result<(), BackendError>;
+    /// The products of one matrix with the input rows that `input.rows` lists, output
+    /// row `k` from input row `input.rows[k]`. Every output bit equals that of the
+    /// single-row calls above, whatever other rows the call has.
+    fn execute_packed_f4_rows_to_f32(
+        &mut self,
+        input: PackedF4RowInput<'_, Self::Allocation>,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        scales: DeviceAllocationView<'_, Self::Allocation>,
+        geometry: PackedF4RowsGeometry,
+        output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        execute_packed_f4_rows_individually(self, &input, &weights, &scales, geometry, output)
+    }
 }

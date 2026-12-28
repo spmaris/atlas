@@ -24,6 +24,10 @@ pub mod expert {
     pub use crate::expert::{validate, validate_gated_product};
 }
 
+pub mod expert_rows {
+    pub use crate::gated_product_rows::validate_gated_product_rows;
+}
+
 pub mod normalization {
     pub use crate::normalization::validate;
 }

@@ -122,6 +122,16 @@ impl PackedF4ExecutionBackend for RocmDeviceMemory {
         };
         status(Primitive::PackedF4, Stage::Execute, value)
     }
+    fn execute_packed_f4_rows_to_f32(
+        &mut self,
+        input: PackedF4RowInput<'_, Self::Allocation>,
+        weights: DeviceAllocationView<'_, Self::Allocation>,
+        scales: DeviceAllocationView<'_, Self::Allocation>,
+        g: PackedF4RowsGeometry,
+        output: DeviceAllocationViewMut<'_, Self::Allocation>,
+    ) -> Result<(), BackendError> {
+        self.packed_f4_rows(&input, &weights, &scales, g, output)
+    }
 }
 
 impl BlockScaledFp8LinearBackend for RocmDeviceMemory {

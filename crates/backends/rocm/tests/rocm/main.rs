@@ -12,6 +12,7 @@ mod embedding;
 mod engram_gate;
 mod exp_rounded;
 mod expert;
+mod expert_rows;
 mod gated_product;
 mod host_copy;
 mod hyper_connection;
