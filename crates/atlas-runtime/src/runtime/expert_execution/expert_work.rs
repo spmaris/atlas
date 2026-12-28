@@ -183,7 +183,6 @@ where
             Err(err) => return Err(backend(op, Phase::Execute, err)),
         };
         let start = Instant::now();
-        let mut projection = ProjectionKind::Dense;
         let result = match work {
             Work::Quantize(..) => return Err(contract(op)),
             Work::Project {
@@ -206,98 +205,37 @@ where
                     Some(v) => v,
                     None => return Err(contract(op)),
                 };
-                let (x, activation_scales, block) = if quantized {
+                let (x, activation) = if quantized {
                     let block = match self.qat_mode() {
                         Some(mode) => mode.activation_block,
                         None => return Err(contract(op)),
                     };
                     match quantized_views(&self.activation_store, input, columns, block, device, op)
                     {
-                        Ok((values, scales)) => (values, Some(scales), block),
+                        Ok((values, scales)) => (values, Some((scales, block))),
                         Err(e) => return Err(e),
                     }
                 } else {
                     match av(input, columns) {
-                        Ok(v) => (v, None, 0),
+                        Ok(v) => (v, None),
                         Err(e) => return Err(e),
                     }
                 };
-                let w = match weight(&self.weights.device_store, group, id, op) {
-                    Ok(v) => v,
+                let input = ProjectionInput {
+                    values: x,
+                    activation,
+                };
+                match launch_projection(
+                    &mut self.device_memory,
+                    &self.weights.device_store,
+                    (op, group),
+                    spec,
+                    input,
+                    [columns, rows],
+                    output,
+                ) {
+                    Ok(result) => result,
                     Err(e) => return Err(e),
-                };
-                if spec.packed_layout().is_some() {
-                    projection = ProjectionKind::PackedF4;
-                    let scale_id = match spec.quantization().and_then(|q| q.scale()) {
-                        Some(v) => v,
-                        None => return Err(contract(op)),
-                    };
-                    let scales = match weight(&self.weights.device_store, group, scale_id, op) {
-                        Ok(v) => v,
-                        Err(e) => return Err(e),
-                    };
-                    let geometry = match atlas_backend::PackedF4Geometry::new(columns, rows) {
-                        Ok(v) => v,
-                        Err(e) => return Err(backend(op, Phase::Execute, e)),
-                    };
-                    match activation_scales {
-                        Some(a) => self
-                            .device_memory
-                            .execute_packed_f4_with_activation_scales_to_f32(
-                                x, a, block, w, scales, geometry, output,
-                            ),
-                        None => self
-                            .device_memory
-                            .execute_packed_f4_to_f32(x, w, scales, geometry, output),
-                    }
-                } else if spec.stored_dtype() == StoredDType::F8E4M3 {
-                    projection = ProjectionKind::BlockScaledFp8;
-                    let scale_id = match spec.quantization().and_then(|q| q.scale()) {
-                        Some(v) => v,
-                        None => return Err(contract(op)),
-                    };
-                    let scales = match weight(&self.weights.device_store, group, scale_id, op) {
-                        Ok(v) => v,
-                        Err(e) => return Err(e),
-                    };
-                    let geometry = match fp8_geometry(op, spec, columns, rows) {
-                        Ok(v) => v,
-                        Err(e) => return Err(e),
-                    };
-                    match activation_scales {
-                        Some(a) => self
-                            .device_memory
-                            .execute_block_scaled_fp8_linear_with_activation_scales_to_f32(
-                                x, a, w, scales, geometry, output,
-                            ),
-                        None => self
-                            .device_memory
-                            .execute_block_scaled_fp8_linear_to_f32(x, w, scales, geometry, output),
-                    }
-                } else {
-                    match activation_scales {
-                        // Per group, as the reference scales its FP8 products.
-                        Some(a) => self
-                            .device_memory
-                            .execute_linear_with_activation_scales_to_f32(
-                                x,
-                                a,
-                                w,
-                                block,
-                                columns,
-                                rows,
-                                spec.stored_dtype(),
-                                output,
-                            ),
-                        None => self.device_memory.execute_linear_to_f32(
-                            x,
-                            w,
-                            columns,
-                            rows,
-                            spec.stored_dtype(),
-                            output,
-                        ),
-                    }
                 }
             }
             Work::GatedProduct(gate, up, n, limit, scale) => {
@@ -342,17 +280,10 @@ where
         };
         let defer = self.defers_expert_wait(op);
         let start = Instant::now();
-        let sync = match work {
-            _ if defer => Ok(()),
-            Work::Quantize(..) => self.device_memory.wait(),
-            Work::Project { .. } => match projection {
-                ProjectionKind::PackedF4 => self.device_memory.wait(),
-                ProjectionKind::BlockScaledFp8 => self.device_memory.wait(),
-                ProjectionKind::Dense => self.device_memory.wait(),
-            },
-            Work::GatedProduct(..) => self.device_memory.wait(),
-            Work::Scale(..) => self.device_memory.wait(),
-            Work::Add(..) => self.device_memory.wait(),
+        let sync = if defer {
+            Ok(())
+        } else {
+            self.device_memory.wait()
         };
         crate::observability::add_time(
             &mut m.synchronization_nanoseconds,
@@ -397,6 +328,79 @@ where
             }
         }
     }
+}
+
+/// One activation row of a projection.
+pub(super) struct ProjectionInput<'a, A: DeviceAllocation> {
+    pub(super) values: DeviceAllocationView<'a, A>,
+    /// The scales of a quantized row and how many values share one.
+    pub(super) activation: Option<(DeviceAllocationView<'a, A>, u64)>,
+}
+
+/// Launches the product of one activation row and the expert matrix `spec` of
+/// `group`, in the kernel its storage asks for. The inner result is the launch's
+/// own; the outer error means that the plan and the stored weights disagree.
+pub(super) fn launch_projection<B: ModelBackend>(
+    device_memory: &mut B,
+    weights: &DeviceStore<B::Allocation>,
+    (op, group): (usize, WeightGroupId),
+    spec: &TensorSpec,
+    input: ProjectionInput<'_, B::Allocation>,
+    [columns, rows]: [u64; 2],
+    output: DeviceAllocationViewMut<'_, B::Allocation>,
+) -> Result<Result<(), BackendError>, RuntimeError> {
+    let ProjectionInput {
+        values: x,
+        activation,
+    } = input;
+    let w = match weight(weights, group, spec.id(), op) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let packed = spec.packed_layout().is_some();
+    if !packed && spec.stored_dtype() != StoredDType::F8E4M3 {
+        let dtype = spec.stored_dtype();
+        return Ok(match activation {
+            // Per group, as the reference scales its FP8 products.
+            Some((a, block)) => device_memory.execute_linear_with_activation_scales_to_f32(
+                x, a, w, block, columns, rows, dtype, output,
+            ),
+            None => device_memory.execute_linear_to_f32(x, w, columns, rows, dtype, output),
+        });
+    }
+    let scale_id = match spec.quantization().and_then(|q| q.scale()) {
+        Some(v) => v,
+        None => return Err(contract(op)),
+    };
+    let scales = match weight(weights, group, scale_id, op) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    if packed {
+        let geometry = match atlas_backend::PackedF4Geometry::new(columns, rows) {
+            Ok(v) => v,
+            Err(e) => return Err(backend(op, Phase::Execute, e)),
+        };
+        return Ok(match activation {
+            Some((a, block)) => device_memory.execute_packed_f4_with_activation_scales_to_f32(
+                x, a, block, w, scales, geometry, output,
+            ),
+            None => device_memory.execute_packed_f4_to_f32(x, w, scales, geometry, output),
+        });
+    }
+    let geometry = match fp8_geometry(op, spec, columns, rows) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(match activation {
+        Some((a, _)) => device_memory
+            .execute_block_scaled_fp8_linear_with_activation_scales_to_f32(
+                x, a, w, scales, geometry, output,
+            ),
+        None => {
+            device_memory.execute_block_scaled_fp8_linear_to_f32(x, w, scales, geometry, output)
+        }
+    })
 }
 
 /// The product over the FP8 matrix `spec` in the scale blocks it declares.

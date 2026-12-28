@@ -132,12 +132,6 @@ impl Work {
         }
     }
 }
-#[derive(Clone, Copy)]
-enum ProjectionKind {
-    Dense,
-    PackedF4,
-    BlockScaledFp8,
-}
 fn contract(operation: usize) -> RuntimeError {
     RuntimeError::ExpertContract { operation }
 }
