@@ -7,7 +7,9 @@
 //! experts and walks on to the following routed operation. Positions run in
 //! order within a pass, so each attention operation still sees every earlier
 //! position's rows of its layer, while the reads of later positions overlap
-//! the work of earlier ones.
+//! the work of earlier ones. The experts of paused positions are kept in their
+//! tiers as far as possible, and finished reads move into the host store after
+//! every position, so that the drive keeps working.
 
 use super::*;
 use crate::runtime::routing_execution::RoutingStage;
@@ -110,16 +112,26 @@ where
                     .map(|selection| selection.group())
                     .filter(|group| self.weights.device_store.group(*group).is_none())
                     .collect();
+                self.weights
+                    .keep_for_row(decision.selections().map(|selection| selection.group()));
                 self.prefetch_group_payloads(&absent);
                 cursor.index = router;
                 cursor.mode = CursorMode::Paused(decision);
                 return Ok(None);
             }
         };
+        let ran: Vec<WeightGroupId> = match &stage {
+            RoutingStage::Resolve(decision) => decision
+                .selections()
+                .map(|selection| selection.group())
+                .collect(),
+            RoutingStage::Whole | RoutingStage::Decide => Vec::new(),
+        };
         self.weights.set_decision_time(cursor.decision);
         cursor.decision = cursor.decision.map(|next| next.saturating_add(1));
         let resolved = token.route_and_execute_stage(self, (router, routed), input, stage);
         self.weights.set_decision_time(None);
+        self.weights.release_kept(ran);
         match resolved {
             Ok((_, outcome)) => Ok(Some(outcome)),
             Err(error) => Err(error),
@@ -201,7 +213,11 @@ where
                 if index >= joined || lane.done {
                     continue;
                 }
-                if let Err(error) = self.walk_lane(lane, caches) {
+                let walked = match self.walk_lane(lane, caches) {
+                    Ok(()) => self.admit_for_lane(lane),
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = walked {
                     failure = Some((lane.position, error));
                     break;
                 }
@@ -217,6 +233,7 @@ where
             false => 0,
         };
         self.payloads.retain_prefetch(false);
+        self.weights.clear_kept();
         self.weights.defer_use_times(false);
         if joined < positions.len() && !stopped {
             tracing::debug!(
@@ -281,6 +298,15 @@ where
             .filter(|operation| matches!(operation.kind(), OperationKind::Routing { .. }))
             .count();
         u64::try_from(routed).unwrap_or(u64::MAX)
+    }
+
+    /// Loads finished reads into the host store, on the account of `lane`.
+    fn admit_for_lane(&mut self, lane: &mut Lane) -> Result<(), RuntimeError> {
+        let mut measurements = PreparationMeasurements::default();
+        let admitted =
+            self.admit_arrived_reads(lane.cursor.index, lane.execution, &mut measurements);
+        lane.token.record_preparation(measurements);
+        admitted
     }
 
     fn walk_lane(&mut self, lane: &mut Lane, caches: &[LayerCaches]) -> Result<(), RuntimeError> {

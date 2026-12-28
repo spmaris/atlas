@@ -9,6 +9,7 @@
 use super::weight_ordering::EvictionOrder;
 use super::*;
 
+mod kept;
 mod protection;
 
 #[non_exhaustive]
@@ -41,10 +42,20 @@ pub(super) struct WeightEvictionState {
     /// released once the group is device-resident. Empty under `Refuse`.
     host_released: BTreeSet<WeightGroupId>,
     protected: BTreeSet<WeightGroupId>,
+    kept: kept::KeptGroups,
     order: EvictionOrder,
     /// Every routed group is device resident and stays so: nothing routed is
     /// a victim and decisions record no use.
     routed_resident: bool,
+    /// Kept groups chosen as victims, device and host, for tests.
+    #[cfg(test)]
+    kept_victims: [usize; 2],
+    /// Groups still kept when all were given up, for tests.
+    #[cfg(test)]
+    kept_unreleased: usize,
+    /// Keeps groups beyond half of a store, for tests.
+    #[cfg(test)]
+    keep_without_limit: bool,
 }
 
 impl WeightEvictionState {
@@ -306,3 +317,6 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod kept_tests;

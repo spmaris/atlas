@@ -404,5 +404,6 @@ impl PayloadSource {
     }
 }
 
+mod admission;
 #[cfg(test)]
 mod tests;

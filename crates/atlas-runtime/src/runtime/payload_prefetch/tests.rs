@@ -399,3 +399,120 @@ fn a_prompt_stopped_between_layers_leaves_no_read_ahead() {
     assert_eq!(held(&runtime), 0);
     assert!(!runtime.payloads.prefetch.retain);
 }
+
+fn admit(runtime: &mut TinyRuntime) {
+    let execution = ExecutionContext::new(
+        ExecutionTraceId::new(1),
+        TokenId::new(0),
+        TokenPosition::new(0),
+    );
+    let mut measurements = crate::PreparationMeasurements::default();
+    require_ok(runtime.admit_arrived_reads(0, execution, &mut measurements));
+}
+
+fn admitted(runtime: &TinyRuntime, experts: &[WeightGroupId]) -> Vec<bool> {
+    let experts = experts.iter();
+    experts
+        .map(|&group| runtime.host_store().group(group).is_some())
+        .collect()
+}
+
+/// Waits until every read queued so far has replied.
+fn settle_reads(runtime: &mut TinyRuntime) {
+    let started = Instant::now();
+    while runtime.payloads.prefetch.arrived_groups().len()
+        < runtime.payloads.prefetch.pending().count()
+    {
+        assert!(started.elapsed().as_secs() < 60, "a read never replied");
+        std::thread::yield_now();
+    }
+}
+
+const EVICTS: crate::WeightEvictionPolicy = crate::WeightEvictionPolicy::LeastRecentlyUsed;
+
+/// Finished reads of kept experts go into the host store and make room for the
+/// ones that wait; what no row needs stays where it is.
+#[test]
+fn finished_reads_of_kept_experts_move_into_the_host_store() {
+    let (_, _, expert) = tiny_layer(0);
+    let (runtime, experts, _) = tiny_layer(2 * expert);
+    let mut runtime = runtime.with_weight_eviction(EVICTS);
+    runtime.payloads.retain_prefetch(true);
+    runtime.weights.keep_for_row([experts[0], experts[2]]);
+    runtime.prefetch_group_payloads(&experts[..4]);
+    let started = Instant::now();
+    while !admitted(&runtime, &experts[2..3])[0] {
+        assert!(
+            started.elapsed().as_secs() < 60,
+            "a finished read is not admitted"
+        );
+        admit(&mut runtime);
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        admitted(&runtime, &experts[..4]),
+        [true, false, true, false]
+    );
+    assert_eq!(held(&runtime), 2 * expert);
+    assert!(runtime.payloads.prefetch.waiting.is_empty());
+    assert_eq!(runtime.read_ahead_peak_bytes(), 2 * expert);
+}
+
+/// Replies come through a channel the test holds, so nothing depends on time.
+#[test]
+fn a_missing_or_failed_read_is_left_for_the_load_that_needs_it() {
+    let (_dir, index) = fixture();
+    let (runtime, experts, _) = tiny_layer(u64::MAX);
+    let mut runtime = runtime.with_weight_eviction(EVICTS);
+    runtime.payloads.retain_prefetch(true);
+    runtime.weights.keep_for_row(experts[..3].iter().copied());
+    let (sender, results) = std::sync::mpsc::channel();
+    let selected = vec![(experts[0], 2), (experts[1], 1), (experts[2], 1)];
+    runtime.payloads.prefetch.in_flight = Some(InFlight::new(results, selected, 4));
+    let failed = || {
+        Err(atlas_checkpoint::CheckpointError::MissingWeightMap {
+            path: "gone".into(),
+        })
+    };
+    // One of two reads of the first group, a failure and the lost half of a pair.
+    require_ok(sender.send((0, Some(read_of(&index)))));
+    require_ok(sender.send((2, Some(failed()))));
+    require_ok(sender.send((3, None)));
+    assert!(runtime.payloads.prefetch.arrived_groups().is_empty());
+    admit(&mut runtime);
+    assert_eq!(admitted(&runtime, &experts[..3]), [false; 3]);
+    require_ok(sender.send((1, Some(read_of(&index)))));
+    assert_eq!(runtime.payloads.prefetch.arrived_groups(), [experts[0]]);
+    drop(sender);
+    let slots = claim(&mut runtime, experts[1]);
+    assert!(matches!(slots.front(), Some(Some(Err(_)))));
+}
+
+/// An early load never drives out what a row still needs.
+#[test]
+fn finished_reads_wait_where_only_kept_experts_could_make_room() {
+    let (_, _, expert) = tiny_layer(0);
+    let (runtime, experts, _) = tiny_layer_in(4 * expert, u64::MAX);
+    let mut runtime = runtime.with_weight_eviction(EVICTS);
+    for group in &experts[..4] {
+        require_ok(runtime.execute_scheduler_action(ensure_host(*group)));
+    }
+    runtime.payloads.retain_prefetch(true);
+    runtime.weights.keep_for_row([experts[0], experts[4]]);
+    runtime.prefetch_group_payloads(&experts[4..5]);
+    settle_reads(&mut runtime);
+    runtime
+        .weights
+        .protect_weight_groups(experts[1..4].iter().copied());
+    admit(&mut runtime);
+    assert_eq!(
+        admitted(&runtime, &experts[..5]),
+        [true, true, true, true, false]
+    );
+    runtime.weights.clear_weight_protection();
+    admit(&mut runtime);
+    assert_eq!(
+        admitted(&runtime, &experts[..5]),
+        [true, false, true, true, true]
+    );
+}

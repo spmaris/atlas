@@ -16,7 +16,6 @@ use atlas_testkit::ok;
 use super::TEST_LOCK;
 use super::capture::{Event, capture};
 
-const LENGTH: usize = 100;
 const SMALL_HOST: u64 = 1 << 16;
 const SMALL_DEVICE: u64 = 10 << 16;
 const MOVEMENTS: [&str; 4] = [
@@ -38,7 +37,7 @@ fn field(event: &Event, key: &str) -> String {
     event.get(key).cloned().unwrap_or_default()
 }
 
-fn run(tiny: &EngineTiny, experts: bool, lanes: usize) -> Run {
+fn run(tiny: &EngineTiny, experts: bool, lanes: usize, [length, new]: [usize; 2]) -> Run {
     let capacity = ok(ok(RuntimeDeviceCapacity::new(
         DeviceStoreCapacity::new(SMALL_DEVICE),
         ActivationStoreCapacity::new(1 << 22),
@@ -61,10 +60,10 @@ fn run(tiny: &EngineTiny, experts: bool, lanes: usize) -> Run {
     let prompt = TINY_TOKENS
         .iter()
         .cycle()
-        .take(LENGTH)
+        .take(length)
         .map(|token| TokenId::new(u64::from(*token)))
         .collect();
-    let request = GenerationRequest::from_prompt(ExecutionTraceId::new(50), prompt, 8)
+    let request = GenerationRequest::from_prompt(ExecutionTraceId::new(50), prompt, new as u64)
         .with_logits_digests(true);
     let (outcome, events) = capture(|| ok(runtime.generate(request)));
     let movements = events
@@ -88,21 +87,41 @@ fn run(tiny: &EngineTiny, experts: bool, lanes: usize) -> Run {
     }
 }
 
+impl Run {
+    /// The uploads and the device evictions in order.
+    fn on_device(&self) -> Vec<&(String, String)> {
+        let movements = self.movements.iter();
+        movements
+            .filter(|(message, _)| message.starts_with("completed device"))
+            .collect()
+    }
+}
+
+fn compare(tiny: &EngineTiny, lanes: usize, lengths: [usize; 2]) -> [Run; 2] {
+    let today = run(tiny, false, lanes, lengths);
+    let early = run(tiny, true, lanes, lengths);
+    assert!(
+        today
+            .movements
+            .iter()
+            .any(|(message, _)| message == "completed device weight-group eviction")
+    );
+    assert_ne!(early.launches, today.launches, "no expert launched early");
+    assert_eq!(early.steps, today.steps, "{lanes}");
+    [today, early]
+}
+
 #[test]
 fn early_launches_keep_every_victim_read_and_upload() {
     let _guard = ok(TEST_LOCK.lock());
     let tiny = EngineTiny::new(with_engram(exact_config()));
+    // Finished reads enter the host store between prompt rows as they arrive,
+    // so its order depends on the reader threads there, that of the device not.
     for lanes in [1, 7, 64] {
-        let today = run(&tiny, false, lanes);
-        let early = run(&tiny, true, lanes);
-        assert!(
-            today
-                .movements
-                .iter()
-                .any(|(message, _)| message == "completed device weight-group eviction")
-        );
-        assert_ne!(early.launches, today.launches, "no expert launched early");
-        assert_eq!(early.steps, today.steps, "{lanes}");
-        assert_eq!(early.movements, today.movements, "{lanes}");
+        let [today, early] = compare(&tiny, lanes, [100, 8]);
+        assert_eq!(early.on_device(), today.on_device(), "{lanes}");
     }
+    // One prompt token has no such rows: every movement is in a fixed order.
+    let [today, early] = compare(&tiny, 1, [1, 60]);
+    assert_eq!(early.movements, today.movements);
 }

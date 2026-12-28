@@ -35,6 +35,7 @@ impl<A> WeightResidency<A> {
     /// free space plus, under eviction, every unprotected routed host-resident
     /// group an eviction could release. Never smaller than what admission can
     /// actually achieve, so bytes read ahead within it are never refused.
+    /// Kept groups count as releasable, as `choose_victim` falls back to them.
     /// Exact whenever it is below `wanted`; otherwise it is some value at
     /// least `wanted`, computed only as far as `wanted`.
     pub(in crate::runtime) fn host_admission_bound(&self, wanted: u64) -> u64 {
@@ -102,6 +103,8 @@ impl<A> WeightResidency<A> {
     /// other tier does not matter, except that a host victim is never one
     /// whose device copy is `Loading` or `Evicting`. Walks the tier's ordering index; if that finds nothing it
     /// falls back to a full scan and repairs the index.
+    /// A group that prompt rows still need (`kept`) is chosen only when no other
+    /// is left, in the same order: keeping never makes a load fail.
     pub(super) fn choose_victim(
         &mut self,
         tier: Tier,
@@ -111,11 +114,37 @@ impl<A> WeightResidency<A> {
         if self.eviction.routed_resident {
             return None;
         }
+        match self.choose_among(tier, wanted, chosen, false) {
+            Some(victim) => Some(victim),
+            None if self.eviction.kept.any(tier) => {
+                let victim = self.choose_among(tier, wanted, chosen, true);
+                #[cfg(test)]
+                {
+                    let slot = usize::from(tier == Tier::Host);
+                    self.eviction.kept_victims[slot] += usize::from(victim.is_some());
+                }
+                victim
+            }
+            None => None,
+        }
+    }
+
+    /// `choose_victim` with or without the kept groups.
+    fn choose_among(
+        &mut self,
+        tier: Tier,
+        wanted: WeightGroupId,
+        chosen: &[WeightGroupId],
+        kept: bool,
+    ) -> Option<WeightGroupId> {
         let state = &self.eviction;
         let mut stale = Vec::new();
         let mut found = None;
         for &(stamp, group) in state.order.indexed(tier) {
             if group == wanted || state.protected.contains(&group) || chosen.contains(&group) {
+                continue;
+            }
+            if !kept && state.kept.holds(tier, group) {
                 continue;
             }
             let Some(residency) = self.residency.state(group) else {
@@ -147,7 +176,7 @@ impl<A> WeightResidency<A> {
         if found.is_some() {
             return found;
         }
-        let scanned = match self.scan_for_victim(tier, wanted, chosen) {
+        let scanned = match self.scan_for_victim(tier, wanted, chosen, kept) {
             Some(value) => value,
             None => return None,
         };
@@ -161,11 +190,15 @@ impl<A> WeightResidency<A> {
         tier: Tier,
         wanted: WeightGroupId,
         chosen: &[WeightGroupId],
+        kept: bool,
     ) -> Option<WeightGroupId> {
         let state = &self.eviction;
         let mut best: Option<(u64, WeightGroupId)> = None;
         for &group in &state.routed {
             if group == wanted || state.protected.contains(&group) || chosen.contains(&group) {
+                continue;
+            }
+            if !kept && state.kept.holds(tier, group) {
                 continue;
             }
             let Some(residency) = self.residency.state(group) else {

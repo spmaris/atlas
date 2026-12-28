@@ -3,6 +3,7 @@
 //! looked at before there is one.
 
 use super::*;
+use crate::runtime::weight_eviction::Tier;
 use crate::{GenerationControl, GenerationObserver, WeightEvictionPolicy};
 
 /// Stops after `at` passes over the layers of a prompt.
@@ -99,6 +100,12 @@ fn a_prompt_stopped_between_layers_closes_all_it_opened() {
         stops += 1;
         assert!(outcome.tokens().is_empty());
         assert!(runtime.read_ahead_peak_bytes() > 0);
+        assert!(
+            !experts
+                .iter()
+                .any(|&group| runtime.weights.keeps(Tier::Host, group)),
+            "stopped after {at}: experts still kept"
+        );
         assert_read_ahead_closed(&mut runtime, &experts, at);
         assert!(
             !runtime.token_deferral_open(),
