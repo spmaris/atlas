@@ -47,14 +47,14 @@ pub fn synthetic_tensor_values(name: &str, shape: &[u64]) -> Vec<f32> {
         }
     } else if name == "layers.0.router.weight" {
         // Make experts 5 and 2 clearly win on layer 0 for token 3 at position 4.
-        for expert in 0..8 {
+        for expert in 0..shape[0] {
             let boost = match expert {
                 5 => 3.0_f32,
                 2 => 2.0_f32,
                 7 => 0.5_f32,
                 _ => -0.25_f32 * (expert as f32 + 1.0),
             };
-            for col in 0..8 {
+            for col in 0..shape[1] {
                 values.push(if col == 0 {
                     boost
                 } else {
@@ -64,14 +64,14 @@ pub fn synthetic_tensor_values(name: &str, shape: &[u64]) -> Vec<f32> {
         }
     } else if name == "layers.1.router.weight" {
         // Make experts 6 and 1 clearly win on layer 1.
-        for expert in 0..8 {
+        for expert in 0..shape[0] {
             let boost = match expert {
                 6 => 3.5_f32,
                 1 => 1.75_f32,
                 4 => 0.25_f32,
                 _ => -0.3_f32 * (expert as f32 + 1.0),
             };
-            for col in 0..8 {
+            for col in 0..shape[1] {
                 values.push(if col == 0 {
                     boost
                 } else {
@@ -113,8 +113,8 @@ pub fn synthetic_tensor_values(name: &str, shape: &[u64]) -> Vec<f32> {
             values.push(1.0 + 0.1 * (index as f32));
         }
     } else if name == "lm_head.weight" {
-        for vocab in 0..16 {
-            for col in 0..8 {
+        for vocab in 0..shape[0] {
+            for col in 0..shape[1] {
                 // Make vocabulary entry 11 have a strong positive alignment
                 let scale = if vocab == 11 {
                     2.5_f32

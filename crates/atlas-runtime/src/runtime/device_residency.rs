@@ -160,6 +160,15 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 ));
             }
         }
+        // In a token window earlier launches may be unfinished. The copies run
+        // beside them: these allocations are new or spares of victims that
+        // `wait_before_reuse` has cleared. Only later launches are ordered
+        // after the copies, once for the whole group.
+        let idle = self.token_deferral_open();
+        #[cfg(test)]
+        {
+            self.stage_sync.idle_groups += u64::from(idle);
+        }
         let device_id = self.device_memory.device().id();
         let mut staged = StagedDeviceWeightGroup::new(group);
         for tensor in &expected.tensors {
@@ -216,9 +225,13 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 &mut measurements.measurement_saturated,
             );
             let copy_started = Instant::now();
-            let copy_result =
+            let copy_result = if idle {
                 self.device_memory
-                    .populate_device_allocation_from_host(&mut allocation, 0, bytes);
+                    .populate_idle_allocation_from_host(&mut allocation, 0, bytes)
+            } else {
+                self.device_memory
+                    .populate_device_allocation_from_host(&mut allocation, 0, bytes)
+            };
             crate::observability::add_elapsed(
                 &mut measurements.h2d_copy_nanoseconds,
                 copy_started,
@@ -286,7 +299,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             });
         }
         let synchronization_started = Instant::now();
-        let synchronization_result = self.device_memory.wait();
+        let synchronization_result = if idle {
+            self.device_memory.order_launches_after_copies()
+        } else {
+            self.device_memory.wait()
+        };
         crate::observability::add_time(
             &mut measurements.synchronization_nanoseconds,
             synchronization_started.elapsed().as_nanos(),

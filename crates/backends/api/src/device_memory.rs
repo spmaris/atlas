@@ -35,6 +35,27 @@ pub trait DeviceMemoryBackend {
         source: &[u8],
     ) -> Result<(), BackendError>;
 
+    /// Like `populate_device_allocation_from_host`, but the copy may run beside
+    /// launched work. The caller guarantees that no launched, unfinished work
+    /// reads or writes the allocation, and that no launch uses it before
+    /// `order_launches_after_copies` returned `Ok`. Returns when `source` is no
+    /// longer read.
+    fn populate_idle_allocation_from_host(
+        &mut self,
+        allocation: &mut Self::Allocation,
+        destination_offset: u64,
+        source: &[u8],
+    ) -> Result<(), BackendError> {
+        self.populate_device_allocation_from_host(allocation, destination_offset, source)
+    }
+
+    /// Makes every later launch see all bytes of the idle copies made before.
+    /// It need not wait for earlier launches and reports no failure of theirs;
+    /// the default waits, which is stronger.
+    fn order_launches_after_copies(&mut self) -> Result<(), BackendError> {
+        self.wait()
+    }
+
     /// Blocks until every operation submitted on this backend (host-to-device
     /// transfers and the launches of every operation trait) has completed, and
     /// reports a device failure deferred from any of them. This is the only

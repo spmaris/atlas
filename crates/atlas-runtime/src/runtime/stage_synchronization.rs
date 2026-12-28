@@ -11,6 +11,7 @@
 //! deferral. A device free may itself wait for the device, so releases must
 //! not run earlier than a barrier.
 
+use super::launched_weights::LaunchedWeights;
 use super::*;
 use crate::{DeviceActivation, ExpertMeasurements};
 
@@ -39,6 +40,10 @@ pub(super) struct StageSynchronizationState<A> {
     barrier_failed: bool,
     range: Option<(usize, usize)>,
     retiring: Vec<RetiringActivation<A>>,
+    pub(super) launched: LaunchedWeights,
+    /// Groups staged by idle copies, for tests.
+    #[cfg(test)]
+    pub(super) idle_groups: u64,
 }
 
 impl<A> StageSynchronizationState<A> {
@@ -51,6 +56,9 @@ impl<A> StageSynchronizationState<A> {
             barrier_failed: false,
             range: None,
             retiring: Vec::new(),
+            launched: LaunchedWeights::new(),
+            #[cfg(test)]
+            idle_groups: 0,
         }
     }
 }
@@ -151,8 +159,38 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         outcome
     }
 
-    /// One barrier before device weights are staged or evicted, when a token
-    /// window has something deferred. Does nothing otherwise.
+    /// Records that launches read `group`'s weights. Without a window every
+    /// launch is waited for, so nothing is recorded.
+    pub(super) fn mark_weight_group_launched(&mut self, group: WeightGroupId) {
+        if self.stage_sync.expert_window || self.stage_sync.token_window {
+            self.stage_sync.launched.insert(group);
+        }
+    }
+
+    /// A real wait before the allocations of `victims` are overwritten, when a
+    /// launch has read one of them since the last wait that succeeded. Not
+    /// `flush_outstanding`, which skips the wait after a failed barrier and
+    /// when nothing is recorded as deferred.
+    pub(super) fn wait_before_reuse(
+        &mut self,
+        victims: &[WeightGroupId],
+        op: usize,
+    ) -> Result<(), RuntimeError> {
+        if !self.stage_sync.launched.contains_any(victims) {
+            return Ok(());
+        }
+        let start = Instant::now();
+        let outcome = self.flush_barrier_and_release(op);
+        self.stage_sync.token_barrier_nanoseconds = self
+            .stage_sync
+            .token_barrier_nanoseconds
+            .saturating_add(start.elapsed().as_nanos());
+        outcome
+    }
+
+    /// One barrier before a token window's walk starts or before the embedding
+    /// row is overwritten, when the window has something deferred. Does nothing
+    /// otherwise. Staging weight groups needs none: see `wait_before_reuse`.
     pub(super) fn flush_before_staging(&mut self, op: usize) -> Result<(), RuntimeError> {
         if !self.stage_sync.token_window {
             return Ok(());
@@ -163,9 +201,11 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     /// A real wait (a host readback) just succeeded: the device is idle, so
     /// what is retiring can be released without another barrier.
     pub(super) fn release_after_wait(&mut self) -> Result<(), RuntimeError> {
-        if self.stage_sync.barrier_failed
-            || (self.stage_sync.range.is_none() && self.stage_sync.retiring.is_empty())
-        {
+        if self.stage_sync.barrier_failed {
+            return Ok(());
+        }
+        if self.stage_sync.range.is_none() && self.stage_sync.retiring.is_empty() {
+            self.stage_sync.launched.clear();
             return Ok(());
         }
         let start = Instant::now();
@@ -297,7 +337,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         self.release_retiring()
     }
 
+    /// Only after a wait that succeeded.
     pub(super) fn release_retiring(&mut self) -> Result<(), RuntimeError> {
+        self.stage_sync.launched.clear();
         self.stage_sync.range = None;
         let mut first: Option<RuntimeError> = None;
         for item in std::mem::take(&mut self.stage_sync.retiring) {

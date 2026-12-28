@@ -6,6 +6,7 @@
 
 #include <cstring>
 #include <limits>
+#include <map>
 #include <mutex>
 
 FlowState& atlas_flow_state() {
@@ -113,6 +114,68 @@ bool upload_staged(unsigned char* target, const void* source, size_t byte_len, i
     *status = static_cast<int32_t>(result);
     return true;
 }
+
+constexpr unsigned copy_event_count = 64;
+
+// The stream of the idle copies of one device and the events that order stream 0 after it, used in turn.
+struct CopyStream {
+    hipStream_t stream = nullptr;
+    hipEvent_t events[copy_event_count] = {};
+    unsigned next = 0;
+};
+
+// Keyed by device ordinal. Entries are never destroyed, like the upload slots: HIP objects must not be
+// destroyed in static destructors.
+struct CopyStreams {
+    std::mutex lock;
+    std::map<int, CopyStream> devices;
+};
+
+CopyStreams& copy_streams() {
+    static CopyStreams streams;
+    return streams;
+}
+
+// Makes the stream and all its events, or nothing.
+hipError_t make_copy_stream(CopyStream& made) {
+    hipError_t status = hipStreamCreateWithFlags(&made.stream, hipStreamNonBlocking);
+    if (status != hipSuccess) {
+        return status;
+    }
+    for (unsigned i = 0; i < copy_event_count; ++i) {
+        status = hipEventCreateWithFlags(&made.events[i], hipEventDisableTiming);
+        if (status != hipSuccess) {
+            for (unsigned j = 0; j < i; ++j) {
+                static_cast<void>(hipEventDestroy(made.events[j]));
+            }
+            static_cast<void>(hipStreamDestroy(made.stream));
+            return status;
+        }
+    }
+    return hipSuccess;
+}
+
+// The copy stream of the current device, made on first use. The handle stays valid for the process.
+hipError_t current_copy_stream(hipStream_t* stream) {
+    int device = -1;
+    const hipError_t found = hipGetDevice(&device);
+    if (found != hipSuccess) {
+        return found;
+    }
+    CopyStreams& streams = copy_streams();
+    std::lock_guard<std::mutex> guard(streams.lock);
+    auto entry = streams.devices.find(device);
+    if (entry == streams.devices.end()) {
+        CopyStream made;
+        const hipError_t status = make_copy_stream(made);
+        if (status != hipSuccess) {
+            return status;
+        }
+        entry = streams.devices.emplace(device, made).first;
+    }
+    *stream = entry->second.stream;
+    return hipSuccess;
+}
 }
 
 extern "C" int32_t atlas_hip_device_count_v1(uint32_t* count) {
@@ -208,6 +271,56 @@ extern "C" int32_t atlas_hip_copy_h2d_v1(void* destination, uint64_t destination
     AtlasHipProfileScope profile("copy_h2d");
     return static_cast<int32_t>(atlas_flow_plain(
         [&]() { return hipMemcpy(target, source, static_cast<size_t>(byte_len), hipMemcpyHostToDevice); }));
+}
+
+extern "C" int32_t atlas_hip_copy_h2d_idle_v1(void* destination, uint64_t destination_offset,
+                                              const void* source, uint64_t byte_len) {
+    if (destination == nullptr || source == nullptr || byte_len == 0) {
+        return static_cast<int32_t>(hipErrorInvalidValue);
+    }
+    if (!fits_size_t(byte_len) || !fits_size_t(destination_offset)) {
+        return static_cast<int32_t>(hipErrorInvalidValue);
+    }
+    unsigned char* target = static_cast<unsigned char*>(destination) + destination_offset;
+    AtlasHipProfileScope profile("copy_h2d_idle");
+    hipStream_t stream = nullptr;
+    const hipError_t status = current_copy_stream(&stream);
+    if (status != hipSuccess) {
+        return static_cast<int32_t>(status);
+    }
+    // Not on stream 0, so no flow lock: launches go on while this copy blocks.
+    return static_cast<int32_t>(
+        hipMemcpyWithStream(target, source, static_cast<size_t>(byte_len), hipMemcpyHostToDevice, stream));
+}
+
+extern "C" int32_t atlas_hip_order_copies_v1(void) {
+    AtlasHipProfileScope profile("order_copies");
+    int device = -1;
+    const hipError_t found = hipGetDevice(&device);
+    if (found != hipSuccess) {
+        return static_cast<int32_t>(found);
+    }
+    CopyStreams& streams = copy_streams();
+    // Held over record and wait, so that no other thread records this event in between.
+    std::lock_guard<std::mutex> guard(streams.lock);
+    const auto entry = streams.devices.find(device);
+    if (entry == streams.devices.end()) {
+        return static_cast<int32_t>(hipSuccess);  // no idle copy yet: nothing to order
+    }
+    CopyStream& copies = entry->second;
+    hipEvent_t event = copies.events[copies.next];
+    copies.next = (copies.next + 1) % copy_event_count;
+    const hipError_t recorded = hipEventRecord(event, copies.stream);
+    if (recorded != hipSuccess) {
+        return static_cast<int32_t>(recorded);
+    }
+    // The blocking copy has returned, but no HIP documentation orders "copy returned on another stream"
+    // before "kernel launched afterwards on the default stream"; hipMemcpyWithStream is only described as
+    // akin to hipMemcpyAsync plus hipStreamSynchronize. hipStreamWaitEvent is documented
+    // (hip_runtime_api.h): all future work of the waiting stream starts after the event completed. A record
+    // without hipEventDisableSystemFence keeps its release. A stress test found no stale byte, which proves
+    // nothing about the ordering.
+    return static_cast<int32_t>(atlas_flow_plain([&]() { return hipStreamWaitEvent(nullptr, event, 0); }));
 }
 
 extern "C" int32_t atlas_hip_synchronize_v1(void) {

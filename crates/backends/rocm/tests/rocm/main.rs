@@ -16,6 +16,7 @@ mod expert_rows;
 mod gated_product;
 mod host_copy;
 mod hyper_connection;
+mod idle_copy;
 mod indexer_ops;
 mod latent_attention;
 mod linear;

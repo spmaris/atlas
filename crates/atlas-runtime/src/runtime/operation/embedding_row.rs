@@ -34,9 +34,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     /// any read.
     ///
     /// The upload overwrites the buffer the previous token's lookup read, so
-    /// every deferred launch is waited for first, exactly as before staging
-    /// device weights. That wait is a no-op unless a token window holds
-    /// something deferred, which the start of a token has already flushed.
+    /// every deferred launch is waited for first. That wait is a no-op unless a
+    /// token window holds something deferred, which the start of a token has
+    /// already flushed.
     pub(super) fn load_embedding_row(
         &mut self,
         operation_index: usize,

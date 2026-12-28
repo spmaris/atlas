@@ -1389,6 +1389,13 @@ unsafe extern "C" {
         source: *const u8,
         byte_len: u64,
     ) -> i32;
+    pub(crate) fn atlas_hip_copy_h2d_idle_v1(
+        destination: *mut c_void,
+        destination_offset: u64,
+        source: *const u8,
+        byte_len: u64,
+    ) -> i32;
+    pub(crate) fn atlas_hip_order_copies_v1() -> i32;
     pub(crate) fn atlas_hip_synchronize_v1() -> i32;
     pub(crate) fn atlas_hip_release_v1(pointer: *mut c_void) -> i32;
     pub(crate) fn atlas_hip_copy_d2h_v1(

@@ -10,7 +10,7 @@ use atlas_oracle::config::NumericsMode;
 use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, GenerationControl, GenerationObserver,
     GenerationRequest, GenerationStep, HostStoreCapacity, KvCacheStoreCapacity, Runtime,
-    RuntimeDeviceCapacity, WeightEvictionPolicy,
+    RuntimeDeviceCapacity, StageSynchronization, WeightEvictionPolicy,
 };
 use atlas_testkit::deepseek_v41_engine_fixture::{EngineTiny, exact_config, with_engram};
 use atlas_testkit::deepseek_v41_tiny_fixture::TINY_TOKENS;
@@ -89,6 +89,16 @@ fn read_again(events: &[Event], experts: &BTreeSet<String>, left: &str, came: &s
 }
 
 fn run(tiny: &EngineTiny, host: u64, device: u64, lanes: usize) -> Run {
+    run_as(tiny, host, device, lanes, StageSynchronization::PerStage)
+}
+
+fn run_as(
+    tiny: &EngineTiny,
+    host: u64,
+    device: u64,
+    lanes: usize,
+    synchronization: StageSynchronization,
+) -> Run {
     let capacity = ok(ok(RuntimeDeviceCapacity::new(
         DeviceStoreCapacity::new(device),
         ActivationStoreCapacity::new(1 << 22),
@@ -103,6 +113,7 @@ fn run(tiny: &EngineTiny, host: u64, device: u64, lanes: usize) -> Run {
     ));
     let mut runtime = ok(runtime.with_token_classes(tiny.token_classes()))
         .with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed)
+        .with_stage_synchronization(synchronization)
         .with_prompt_lanes(lanes);
     let experts: BTreeSet<String> = runtime
         .plan()
@@ -172,4 +183,23 @@ fn v41_prompt_chunks_change_nothing_while_experts_are_read_again() {
         passes.windows(2).all(|pair| pair[0] > pair[1]),
         "the chunk sizes did not differ: {passes:?}"
     );
+}
+
+#[test]
+fn v41_deferred_waits_change_nothing_while_experts_are_evicted() {
+    let _guard = ok(TEST_LOCK.lock());
+    let tiny = EngineTiny::new(with_engram(exact_config()));
+    let expected = run(&tiny, SMALL_HOST, SMALL_DEVICE, 1);
+    assert!(expected.again.iter().all(|&experts| experts > 0));
+    for (experts, rest) in [(true, true), (true, false), (false, true)] {
+        let synchronization = StageSynchronization::Deferred { experts, rest };
+        for lanes in [1, 64] {
+            let actual = run_as(&tiny, SMALL_HOST, SMALL_DEVICE, lanes, synchronization);
+            assert!(actual.again.iter().all(|&experts| experts > 0));
+            assert_eq!(
+                actual.steps, expected.steps,
+                "{synchronization:?}, {lanes} positions together"
+            );
+        }
+    }
 }

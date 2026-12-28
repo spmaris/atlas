@@ -226,6 +226,13 @@ int32_t atlas_hip_set_device_v1(uint32_t ordinal);
 int32_t atlas_hip_allocate_v1(uint64_t byte_len, void** out_pointer);
 int32_t atlas_hip_copy_h2d_v1(void* destination, uint64_t destination_offset,
                               const void* source, uint64_t byte_len);
+/* Upload on a stream of its own (one per device), beside whatever runs on stream 0. The caller
+ * guarantees that no launched, unfinished work uses the destination. Returns when the source is no
+ * longer read. A later launch may use the bytes only after `atlas_hip_order_copies_v1` succeeded;
+ * it makes stream 0 wait for the copies made before on the current device. */
+int32_t atlas_hip_copy_h2d_idle_v1(void* destination, uint64_t destination_offset,
+                                   const void* source, uint64_t byte_len);
+int32_t atlas_hip_order_copies_v1(void);
 int32_t atlas_hip_synchronize_v1(void);
 int32_t atlas_hip_release_v1(void* pointer);
 int32_t atlas_hip_copy_d2h_v1(void* destination, const void* source, uint64_t source_offset,

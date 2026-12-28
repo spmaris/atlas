@@ -56,6 +56,7 @@ mod resident_routed;
 mod scheduler_actions;
 pub use self::required_preload::RequiredPreloadSummary;
 pub use self::scheduler_actions::SchedulerActionOutcome;
+mod launched_weights;
 mod stage_synchronization;
 mod summation;
 mod weight_eviction;
@@ -301,3 +302,12 @@ mod payload_buffer_pool_tests;
 
 #[cfg(test)]
 mod weight_ordering_tests;
+
+#[cfg(test)]
+mod launched_weights_tests;
+
+#[cfg(test)]
+mod launched_weights_stage_tests;
+
+#[cfg(all(test, feature = "rocm"))]
+mod launched_weights_rocm_tests;

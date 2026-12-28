@@ -95,6 +95,9 @@ where
             };
         }
         let projection_input = quantize!(input, h);
+        // Before the first launch that reads the weights, so that a failure of
+        // a later one leaves the group recorded.
+        self.mark_weight_group_launched(group);
         for (i, role) in [TensorRole::ExpertGateWeight, TensorRole::ExpertUpWeight]
             .into_iter()
             .enumerate()

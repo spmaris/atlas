@@ -10,7 +10,7 @@ use atlas_oracle::sequence::{ForwardSequenceOptions, forward_sequence};
 use atlas_runtime::{
     ActivationStoreCapacity, DeviceStoreCapacity, GenerationError, GenerationOutcome,
     GenerationRequest, HostStoreCapacity, KvCacheStoreCapacity, Runtime, RuntimeDeviceCapacity,
-    RuntimeError, WeightEvictionPolicy, host_staging_bytes, logits_digest,
+    RuntimeError, StageSynchronization, WeightEvictionPolicy, host_staging_bytes, logits_digest,
 };
 use fixture::ok;
 
@@ -35,6 +35,24 @@ fn generate(
     device: u64,
     host: u64,
     policy: WeightEvictionPolicy,
+) -> Run {
+    let request = GenerationRequest::new(
+        ExecutionTraceId::new(6291),
+        TokenId::new(INITIAL),
+        TokenPosition::new(0),
+        POSITIONS,
+    );
+    let synchronization = StageSynchronization::PerStage;
+    generate_request(t, device, host, policy, synchronization, request)
+}
+
+fn generate_request(
+    t: &adapter_fixture::AdapterTiny,
+    device: u64,
+    host: u64,
+    policy: WeightEvictionPolicy,
+    synchronization: StageSynchronization,
+    request: GenerationRequest,
 ) -> Run {
     let index = t.index();
     let plan = t.plan(&index);
@@ -63,16 +81,10 @@ fn generate(
         capacity,
         ReferenceDeviceMemory::with_reported_capacity(1 << 28),
     ));
-    runtime = runtime.with_weight_eviction(policy);
-    let outcome = runtime.generate(
-        GenerationRequest::new(
-            ExecutionTraceId::new(6291),
-            TokenId::new(INITIAL),
-            TokenPosition::new(0),
-            POSITIONS,
-        )
-        .with_logits_digests(true),
-    );
+    runtime = runtime
+        .with_weight_eviction(policy)
+        .with_stage_synchronization(synchronization);
+    let outcome = runtime.generate(request.with_logits_digests(true));
     let (mut device_evictions, mut host_evictions) = (0, 0);
     if let Ok(done) = &outcome {
         for step in done.steps() {
@@ -231,4 +243,36 @@ fn lru_generation_with_exactly_the_staging_bytes_of_host_equals_the_oracle() {
     assert_oracle(&t, &outcome);
     assert!(tight.device_evictions > 0);
     assert!(tight.host_resident <= host);
+}
+
+#[test]
+fn deferred_waits_under_eviction_change_no_prompt_or_decode_step() {
+    let t = adapter_fixture::adapter_tiny(SEED);
+    let ample = generate(&t, 1 << 26, 1 << 26, WeightEvictionPolicy::Refuse);
+    let device = ample.non_routed_bytes + ample.top_k * ample.largest_expert;
+    let run = |synchronization| {
+        let prompt = [INITIAL, 7, 1, 12, 5].map(TokenId::new).to_vec();
+        let request =
+            GenerationRequest::from_prompt(ExecutionTraceId::new(6292), prompt, POSITIONS);
+        let run = generate_request(
+            &t,
+            device,
+            1 << 26,
+            WeightEvictionPolicy::LeastRecentlyUsed,
+            synchronization,
+            request,
+        );
+        assert!(run.device_evictions > 0, "{synchronization:?}");
+        ok(run.outcome)
+            .steps()
+            .iter()
+            .map(|step| (step.selected_token(), step.logits_digest()))
+            .collect::<Vec<_>>()
+    };
+    let expected = run(StageSynchronization::PerStage);
+    assert_eq!(expected.len(), POSITIONS as usize);
+    for (experts, rest) in [(true, true), (true, false), (false, true)] {
+        let synchronization = StageSynchronization::Deferred { experts, rest };
+        assert_eq!(run(synchronization), expected, "{synchronization:?}");
+    }
 }

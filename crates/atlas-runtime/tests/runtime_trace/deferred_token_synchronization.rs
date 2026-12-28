@@ -135,12 +135,12 @@ fn a_tight_activation_capacity_flushes_and_retries_instead_of_failing() {
 }
 
 #[test]
-fn weights_are_staged_only_after_a_barrier() {
+fn weights_staged_beside_launches_are_ordered_before_the_next_launch() {
     let _guard = ok(TEST_LOCK.lock());
     let mut r = runtime(STAGE_B, 256, ReferenceFaultPlan::new());
     ok(r.execute_single_token_forward(context()));
-    let mut launched = false;
-    let mut waited = true;
+    // On this backend ordering the launches after the copies is a wait.
+    let (mut launched, mut unordered, mut beside) = (false, false, false);
     for op in timeline(&r) {
         match op {
             ReferenceOperation::Numerical {
@@ -149,19 +149,20 @@ fn weights_are_staged_only_after_a_barrier() {
             }
             | ReferenceOperation::ExecuteEmbedding
             | ReferenceOperation::ExecuteLinear => {
+                assert!(!unordered, "a launch may overtake a weight copy");
                 launched = true;
-                waited = false;
             }
-            ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize) => waited = true,
+            ReferenceOperation::Memory(DeviceMemoryOperation::Synchronize) => {
+                (launched, unordered) = (false, false);
+            }
             ReferenceOperation::Memory(DeviceMemoryOperation::PopulateFromHost) => {
-                assert!(
-                    !launched || waited,
-                    "weights staged with launches in flight"
-                );
+                beside |= launched;
+                unordered = true;
             }
             _ => {}
         }
     }
+    assert!(beside, "no weights were staged beside launched work");
 }
 
 #[test]

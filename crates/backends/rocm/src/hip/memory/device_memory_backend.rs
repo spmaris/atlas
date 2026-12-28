@@ -1,6 +1,60 @@
 use super::*;
-use crate::hip::ffi::{atlas_hip_allocate_v1, atlas_hip_copy_h2d_v1, atlas_hip_synchronize_v1};
+use crate::hip::ffi::{
+    atlas_hip_allocate_v1, atlas_hip_copy_h2d_idle_v1, atlas_hip_copy_h2d_v1,
+    atlas_hip_order_copies_v1, atlas_hip_synchronize_v1,
+};
 use atlas_backend::DeviceMemoryBackend;
+
+/// A host-to-device copy that passed every check, on the bound device.
+struct CheckedUpload {
+    pointer: *mut c_void,
+    byte_len: u64,
+}
+
+impl RocmDeviceMemory {
+    /// The checks of both uploads; `None` for an empty source, which copies
+    /// nothing.
+    fn checked_upload(
+        &self,
+        allocation: &RocmAllocation,
+        destination_offset: u64,
+        source: &[u8],
+    ) -> Result<Option<CheckedUpload>, BackendError> {
+        match self.validate_allocation_device(allocation) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        let source_len = match u64::try_from(source.len()) {
+            Ok(value) => value,
+            Err(_) => {
+                return Err(BackendError::DeviceLengthConversion { byte_len: u64::MAX });
+            }
+        };
+        if source_len == 0 {
+            return Ok(None);
+        }
+        let resource = match allocation.resource.as_ref() {
+            Some(value) => value,
+            None => {
+                return Err(BackendError::AllocationAlreadyReleased {
+                    device: allocation.device,
+                });
+            }
+        };
+        match checked_span_end(destination_offset, source_len, allocation.byte_len) {
+            Ok(_) => {}
+            Err(error) => return Err(error),
+        }
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(Some(CheckedUpload {
+            pointer: resource.pointer,
+            byte_len: source_len,
+        }))
+    }
+}
 
 impl DeviceMemoryBackend for RocmDeviceMemory {
     type Allocation = RocmAllocation;
@@ -61,52 +115,78 @@ impl DeviceMemoryBackend for RocmDeviceMemory {
         destination_offset: u64,
         source: &[u8],
     ) -> Result<(), BackendError> {
-        match self.validate_allocation_device(allocation) {
-            Ok(()) => {}
+        let upload = match self.checked_upload(allocation, destination_offset, source) {
+            Ok(Some(value)) => value,
+            Ok(None) => return Ok(()),
             Err(error) => return Err(error),
-        }
-        let source_len = match u64::try_from(source.len()) {
-            Ok(value) => value,
-            Err(_) => {
-                return Err(BackendError::DeviceLengthConversion { byte_len: u64::MAX });
-            }
         };
-        if source_len == 0 {
-            return Ok(());
-        }
-        let resource = match allocation.resource.as_ref() {
-            Some(value) => value,
-            None => {
-                return Err(BackendError::AllocationAlreadyReleased {
-                    device: allocation.device,
-                });
-            }
-        };
-        match checked_span_end(destination_offset, source_len, allocation.byte_len) {
-            Ok(_) => {}
-            Err(error) => return Err(error),
-        }
-        match bind_device(self.ordinal) {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
         // SAFETY: `source` is borrowed for the whole call and is readable for
-        // exactly `source_len` bytes. The destination span
-        // `destination_offset..destination_offset + source_len` was proven to
-        // lie inside the allocation by `checked_span_end`, and
-        // `resource.pointer` is live because the allocation still owns it. The
-        // copy is synchronous, so neither buffer moves during the transfer.
+        // exactly `upload.byte_len` bytes. `checked_upload` proved the
+        // destination span inside the allocation, which still owns
+        // `upload.pointer`. The bridge returns only when it no longer reads
+        // `source`.
         let status = unsafe {
             atlas_hip_copy_h2d_v1(
-                resource.pointer,
+                upload.pointer,
                 destination_offset,
                 source.as_ptr(),
-                source_len,
+                upload.byte_len,
             )
         };
         if status != 0 {
             return Err(hip_memory_status(
                 DeviceMemoryOperation::PopulateFromHost,
+                status,
+            ));
+        }
+        Ok(())
+    }
+
+    fn populate_idle_allocation_from_host(
+        &mut self,
+        allocation: &mut Self::Allocation,
+        destination_offset: u64,
+        source: &[u8],
+    ) -> Result<(), BackendError> {
+        let upload = match self.checked_upload(allocation, destination_offset, source) {
+            Ok(Some(value)) => value,
+            Ok(None) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        // SAFETY: `source` is borrowed for the whole call, is readable for
+        // exactly `upload.byte_len` bytes, and the call blocks until the copy
+        // no longer reads it. `checked_upload` proved the destination span
+        // inside the allocation, which still owns `upload.pointer`. That no
+        // launched work uses the allocation is the caller's contract; breaking
+        // it gives wrong numbers in device memory, not a host memory error.
+        let status = unsafe {
+            atlas_hip_copy_h2d_idle_v1(
+                upload.pointer,
+                destination_offset,
+                source.as_ptr(),
+                upload.byte_len,
+            )
+        };
+        if status != 0 {
+            return Err(hip_memory_status(
+                DeviceMemoryOperation::PopulateFromHost,
+                status,
+            ));
+        }
+        Ok(())
+    }
+
+    fn order_launches_after_copies(&mut self) -> Result<(), BackendError> {
+        match bind_device(self.ordinal) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        // SAFETY: `atlas_hip_order_copies_v1` takes no arguments and only
+        // enqueues a wait for the copy stream of the bound device.
+        let status = unsafe { atlas_hip_order_copies_v1() };
+        if status != 0 {
+            return Err(hip_memory_status(
+                DeviceMemoryOperation::Synchronize,
                 status,
             ));
         }

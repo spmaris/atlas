@@ -112,14 +112,6 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         execution: atlas_core::ExecutionContext,
         measurements: &mut crate::PreparationMeasurements,
     ) -> Result<SchedulerActionOutcome, RuntimeError> {
-        if tier == Tier::Device && self.weights.device_store.group(group).is_none() {
-            // Staging overwrites or frees device weights: every deferred
-            // launch must have finished first.
-            match self.flush_before_staging(operation_index) {
-                Ok(()) => {}
-                Err(error) => return Err(error),
-            }
-        }
         let mut evicted = false;
         loop {
             let result = match tier {
@@ -152,7 +144,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 }
             };
             let deficit = self.capacity_deficit(tier, required);
-            match self.evict_victims(tier, group, deficit, measurements) {
+            match self.evict_victims(tier, group, deficit, operation_index, measurements) {
                 Ok(true) => evicted = true,
                 Ok(false) => return Err(error),
                 Err(source) => return Err(source),
@@ -252,6 +244,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         tier: Tier,
         wanted: WeightGroupId,
         deficit: u64,
+        operation_index: usize,
         measurements: &mut crate::PreparationMeasurements,
     ) -> Result<bool, RuntimeError> {
         let started = Instant::now();
@@ -275,6 +268,12 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             };
             freed = freed.saturating_add(bytes);
             victims.push(victim);
+        }
+        // A victim's allocations become spares that the next upload overwrites.
+        if tier == Tier::Device
+            && let Err(error) = self.wait_before_reuse(&victims, operation_index)
+        {
+            return Err(error);
         }
         for victim in victims {
             let result = match tier {
