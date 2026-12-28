@@ -39,7 +39,31 @@ impl PayloadPrefetch {
     }
 }
 
+impl PayloadPrefetch {
+    /// Orders the waiting reads of one layer as its experts will run. `experts`
+    /// are the layer's candidates in ascending order; reads that wait for an
+    /// earlier layer stay in front, as they were.
+    fn order_waiting(&mut self, experts: impl Iterator<Item = WeightGroupId>) {
+        if self.waiting.len() < 2 {
+            return;
+        }
+        let ordinals: BTreeMap<WeightGroupId, usize> = experts.zip(0..).collect();
+        // Stable, and a group of another layer (`None`) sorts first.
+        let waiting = self.waiting.make_contiguous();
+        waiting.sort_by_key(|group| ordinals.get(group).copied());
+    }
+}
+
 impl<B: DeviceMemoryBackend> Runtime<B> {
+    /// Puts the reads that wait for the experts of `operation_index` into the
+    /// order of the experts. Reads already queued keep their place.
+    pub(in crate::runtime) fn order_waiting_reads(&mut self, operation_index: usize) {
+        let operation = self.plan.operations().get(operation_index);
+        if let Some(routed) = operation.and_then(|operation| operation.routed_weight_groups()) {
+            self.payloads.prefetch.order_waiting(routed.candidates());
+        }
+    }
+
     /// Loads the groups whose reads have finished into the host store, which
     /// leaves room for reads that wait. Only groups that rows still need are
     /// loaded, and only while no protected or kept group has to leave for them.

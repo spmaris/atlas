@@ -115,6 +115,7 @@ where
                 self.weights
                     .keep_for_row(decision.selections().map(|selection| selection.group()));
                 self.prefetch_group_payloads(&absent);
+                self.order_waiting_reads(routed);
                 cursor.index = router;
                 cursor.mode = CursorMode::Paused(decision);
                 return Ok(None);

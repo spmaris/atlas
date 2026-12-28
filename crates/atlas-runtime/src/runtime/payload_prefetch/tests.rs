@@ -516,3 +516,38 @@ fn finished_reads_wait_where_only_kept_experts_could_make_room() {
         [true, false, true, true, true]
     );
 }
+
+/// What waits for one layer is read in the order of its experts, behind what
+/// waits for an earlier layer; what is queued already stays queued.
+#[test]
+fn waiting_reads_of_a_layer_stand_in_the_order_of_its_experts() {
+    let (_, _, expert) = tiny_layer(0);
+    let (mut runtime, experts, _) = tiny_layer(expert);
+    let mut layers = Vec::new();
+    for (index, operation) in runtime.plan.operations().iter().enumerate() {
+        if let Some(routed) = operation.routed_weight_groups() {
+            layers.push((index, routed.candidates().collect::<Vec<_>>()));
+        }
+    }
+    let [(_, first), (operation, second)] = [layers[0].clone(), layers[1].clone()];
+    assert_eq!(first, experts);
+    runtime.payloads.retain_prefetch(true);
+    let before = runtime.weights.decision_clock();
+    // One group is queued, the others wait: two of the first layer, three of the second.
+    let asked = [
+        first[4], first[3], first[1], second[4], second[0], second[2],
+    ];
+    runtime.prefetch_group_payloads(&asked);
+    runtime.order_waiting_reads(operation);
+    let waiting: Vec<_> = runtime.payloads.prefetch.waiting.iter().copied().collect();
+    assert_eq!(
+        waiting,
+        [first[3], first[1], second[0], second[2], second[4]]
+    );
+    let pending: Vec<_> = runtime.payloads.prefetch.pending().collect();
+    assert_eq!(pending, [first[4]]);
+    // An operation without experts changes nothing.
+    runtime.order_waiting_reads(0);
+    assert_eq!(runtime.payloads.prefetch.waiting, waiting);
+    assert_eq!(runtime.weights.decision_clock(), before);
+}
