@@ -311,3 +311,9 @@ mod launched_weights_stage_tests;
 
 #[cfg(all(test, feature = "rocm"))]
 mod launched_weights_rocm_tests;
+
+#[cfg(test)]
+mod early_launch_tests;
+
+#[cfg(all(test, feature = "rocm"))]
+mod early_launch_rocm_tests;

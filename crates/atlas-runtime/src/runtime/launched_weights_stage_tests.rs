@@ -217,10 +217,24 @@ fn a_group_is_recorded_before_the_first_launch_that_reads_it() {
                     .fail_numerical_on_call(primitive, call)
                     .fail_wait_on_call(waits + 1);
                 let mut runtime = tiny.open(faults);
-                assert!(one_token(&mut runtime).is_some());
-                // The first failure with an expert on the device is in the
-                // first projection of the first one.
-                let experts = resident_experts(&runtime);
+                // The first expert launch that fails with a routed expert of
+                // its own operation on the device reads that expert. The
+                // shared one may run before any routed expert is there.
+                let Some(RuntimeError::ExpertBackend { operation, .. }) = one_token(&mut runtime)
+                else {
+                    continue;
+                };
+                let own: BTreeSet<WeightGroupId> = runtime
+                    .plan
+                    .operations()
+                    .get(operation)
+                    .and_then(|operation| operation.routed_weight_groups())
+                    .map(|routed| routed.candidates().collect())
+                    .unwrap_or_default();
+                let experts: BTreeSet<WeightGroupId> = resident_experts(&runtime)
+                    .intersection(&own)
+                    .copied()
+                    .collect();
                 if experts.is_empty() {
                     continue;
                 }

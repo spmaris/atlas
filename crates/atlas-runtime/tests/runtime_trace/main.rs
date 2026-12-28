@@ -4,6 +4,7 @@ mod capture;
 mod deferred_synchronization;
 mod deferred_token_synchronization;
 mod device_spares;
+mod early_launch_trace;
 mod expert_failure_trace;
 mod failed_load_trace;
 mod forward_synthetic;

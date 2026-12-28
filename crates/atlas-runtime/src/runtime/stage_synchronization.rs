@@ -44,6 +44,10 @@ pub(super) struct StageSynchronizationState<A> {
     /// Groups staged by idle copies, for tests.
     #[cfg(test)]
     pub(super) idle_groups: u64,
+    /// For every stage that launched early: the places of its contributions in
+    /// the order they were added, for tests.
+    #[cfg(test)]
+    pub(super) early_stages: Vec<Vec<usize>>,
 }
 
 impl<A> StageSynchronizationState<A> {
@@ -59,6 +63,8 @@ impl<A> StageSynchronizationState<A> {
             launched: LaunchedWeights::new(),
             #[cfg(test)]
             idle_groups: 0,
+            #[cfg(test)]
+            early_stages: Vec::new(),
         }
     }
 }

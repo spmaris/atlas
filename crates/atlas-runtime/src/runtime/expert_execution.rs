@@ -33,6 +33,14 @@ impl crate::TokenExecution {
     where
         B: ModelBackend,
     {
+        if runtime.may_launch_early() {
+            return self.route_and_launch_early(
+                runtime,
+                (router_operation, routed_operation),
+                input,
+                stage,
+            );
+        }
         let decision =
             match self.route_stage(runtime, (router_operation, routed_operation), input, stage) {
                 Ok(v) => v,
@@ -113,6 +121,9 @@ use atlas_core::{
     RoutingWeightSource,
 };
 mod contribution;
+mod early_launch;
+#[cfg(test)]
+pub(in crate::runtime) use early_launch::early_launch_bytes;
 mod expert_work;
 mod scheduler_action;
 mod validation;
