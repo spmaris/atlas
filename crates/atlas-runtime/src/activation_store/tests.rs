@@ -260,3 +260,42 @@ fn rows_view_preserves_the_backend_error_as_source() {
     assert!(matches!(error, ActivationRowsViewError::View(_)));
     assert!(std::error::Error::source(&error).is_some());
 }
+
+#[test]
+fn an_activation_written_in_place_is_no_input_and_comes_back() {
+    let (device, mut store, input) = fixture();
+    let output = committed_at(&mut store, device, 8);
+    let bytes = store.resident_bytes();
+    let written = store.write_in_place(output, |store, allocation, span| {
+        assert!(store.rows_view(input).is_ok());
+        assert!(matches!(
+            store.rows_view(output),
+            Err(ActivationRowsViewError::UnknownActivation { id }) if id == output
+        ));
+        assert_eq!(store.resident_bytes(), bytes);
+        assert_eq!(
+            (allocation.bytes, span.offset(), span.length()),
+            (24, 8, 16)
+        );
+        Err::<(), &str>("the launch failed")
+    });
+    assert!(matches!(written, Ok(Err("the launch failed"))));
+    assert_eq!(store.resident_bytes(), bytes);
+    assert!(store.rows_view(output).is_ok());
+    assert!(store.remove(output).is_ok());
+
+    let gone = store.write_in_place(output, |_, _, _| ());
+    assert!(matches!(gone, Err(ActivationStoreError::UnknownActivation { id }) if id == output));
+}
+
+#[test]
+fn an_activation_without_its_allocation_is_refused_and_kept() {
+    let (_, mut store, id) = fixture();
+    tamper(&mut store, id).allocations.clear();
+    let written = store.write_in_place(id, |_, _, _| panic!("written without an allocation"));
+    assert!(matches!(
+        written,
+        Err(ActivationStoreError::MissingAllocation { index: 0 })
+    ));
+    assert!(store.activation(id).is_some());
+}

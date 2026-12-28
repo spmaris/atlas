@@ -117,6 +117,30 @@ impl<A: DeviceAllocation> DeviceActivationStore<A> {
         self.fail_next_commit = Some(successful_commits);
     }
 
+    /// Lets `write` launch work that reads other activations of this store and
+    /// writes the committed activation `id`. `write` gets the store without
+    /// `id`, so that no input can be the output, the allocation `id` lies in,
+    /// and its place there. The activation keeps its bytes throughout and is
+    /// back in the store whatever `write` returns.
+    pub fn write_in_place<T>(
+        &mut self,
+        id: ActivationId,
+        write: impl FnOnce(&Self, &mut A, DeviceActivationSpan) -> T,
+    ) -> Result<T, ActivationStoreError> {
+        let mut target = match self.activations.remove(&id) {
+            Some(value) => value,
+            None => return Err(ActivationStoreError::UnknownActivation { id }),
+        };
+        let span = target.span;
+        let index = span.allocation_index();
+        let written = match target.allocations.get_mut(index) {
+            Some(owned) => Ok(write(self, owned.allocation_mut(), span)),
+            None => Err(ActivationStoreError::MissingAllocation { index }),
+        };
+        self.activations.insert(id, target);
+        written
+    }
+
     pub fn remove(
         &mut self,
         id: ActivationId,
