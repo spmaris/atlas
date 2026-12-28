@@ -114,7 +114,9 @@ fn run_as(
     let mut runtime = ok(runtime.with_token_classes(tiny.token_classes()))
         .with_weight_eviction(WeightEvictionPolicy::LeastRecentlyUsed)
         .with_stage_synchronization(synchronization)
-        .with_prompt_lanes(lanes);
+        .with_prompt_lanes(lanes)
+        // Chunks of 128 run their experts once for all rows.
+        .with_grouped_prompt_rows(128);
     let experts: BTreeSet<String> = runtime
         .plan()
         .operations()
@@ -193,7 +195,7 @@ fn v41_deferred_waits_change_nothing_while_experts_are_evicted() {
     assert!(expected.again.iter().all(|&experts| experts > 0));
     for (experts, rest) in [(true, true), (true, false), (false, true)] {
         let synchronization = StageSynchronization::Deferred { experts, rest };
-        for lanes in [1, 64] {
+        for lanes in [1, 64, 128] {
             let actual = run_as(&tiny, SMALL_HOST, SMALL_DEVICE, lanes, synchronization);
             assert!(actual.again.iter().all(|&experts| experts > 0));
             assert_eq!(

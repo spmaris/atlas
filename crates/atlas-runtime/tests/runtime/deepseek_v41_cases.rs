@@ -938,10 +938,11 @@ pub fn assert_nothing_left<B: ModelBackend>(runtime: &Runtime<B>) {
 /// prefix.
 pub fn prompt_lanes_change_nothing<B: ModelBackend>(config: &Value, device: &Device<B>) {
     let tiny = EngineTiny::new(config.clone());
-    let steps = |lanes: usize| -> Vec<Vec<_>> {
+    let steps = |lanes: usize, grouped_from: usize| -> Vec<Vec<_>> {
         let plan = tiny.plan(NumericsMode::UpstreamQat);
         let mut runtime = runtime(&tiny, plan, (device.open)())
             .with_prompt_lanes(lanes)
+            .with_grouped_prompt_rows(grouped_from)
             .with_sequence_reuse(64);
         [5, 30, TINY_TOKENS.len()]
             .iter()
@@ -958,10 +959,13 @@ pub fn prompt_lanes_change_nothing<B: ModelBackend>(config: &Value, device: &Dev
             })
             .collect()
     };
-    let one = steps(1);
+    let one = steps(1, 2);
     assert_eq!(one.iter().map(Vec::len).collect::<Vec<_>>(), [4, 4, 4]);
     for lanes in [3, 8, 64] {
-        assert_eq!(steps(lanes), one, "{lanes} positions together");
+        for grouped_from in [2, usize::MAX] {
+            let steps = steps(lanes, grouped_from);
+            assert_eq!(steps, one, "{lanes} together, grouped from {grouped_from}");
+        }
     }
 }
 
@@ -998,6 +1002,7 @@ pub fn a_stopped_prompt_changes_no_later_one<B: ModelBackend>(config: &Value, de
         let plan = tiny.plan(NumericsMode::UpstreamQat);
         runtime(&tiny, plan, (device.open)())
             .with_prompt_lanes(LANES)
+            .with_grouped_prompt_rows(2)
             .with_sequence_reuse(64)
     };
     let ids = |tokens: &[u32]| -> Vec<TokenId> {

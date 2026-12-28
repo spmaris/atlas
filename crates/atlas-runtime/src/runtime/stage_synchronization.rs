@@ -48,6 +48,19 @@ pub(super) struct StageSynchronizationState<A> {
     /// the order they were added, for tests.
     #[cfg(test)]
     pub(super) early_stages: Vec<Vec<usize>>,
+    /// Rows of every slice of grouped experts, for tests.
+    #[cfg(test)]
+    pub(super) grouped_slices: Vec<usize>,
+    /// Whether paused rows with their grouped outputs ever held more than half
+    /// the free activation capacity, for tests.
+    #[cfg(test)]
+    pub(super) grouped_over_half: bool,
+    /// How often waiting reads were put into the order of the experts, for tests.
+    #[cfg(test)]
+    pub(super) ordered_reads: usize,
+    /// Leaves launched groups unrecorded, for the control of the card tests.
+    #[cfg(test)]
+    pub(super) never_marked: bool,
 }
 
 impl<A> StageSynchronizationState<A> {
@@ -65,6 +78,14 @@ impl<A> StageSynchronizationState<A> {
             idle_groups: 0,
             #[cfg(test)]
             early_stages: Vec::new(),
+            #[cfg(test)]
+            grouped_slices: Vec::new(),
+            #[cfg(test)]
+            grouped_over_half: false,
+            #[cfg(test)]
+            ordered_reads: 0,
+            #[cfg(test)]
+            never_marked: false,
         }
     }
 }
@@ -168,6 +189,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     /// Records that launches read `group`'s weights. Without a window every
     /// launch is waited for, so nothing is recorded.
     pub(super) fn mark_weight_group_launched(&mut self, group: WeightGroupId) {
+        #[cfg(test)]
+        if self.stage_sync.never_marked {
+            return;
+        }
         if self.stage_sync.expert_window || self.stage_sync.token_window {
             self.stage_sync.launched.insert(group);
         }

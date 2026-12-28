@@ -9,12 +9,18 @@
 //! position's rows of its layer, while the reads of later positions overlap
 //! the work of earlier ones. The experts of paused positions are kept in their
 //! tiers as far as possible, and finished reads move into the host store after
-//! every position, so that the drive keeps working.
+//! every position, so that waiting reads get their room.
+//!
+//! In a chunk of enough positions (`GROUPED_PROMPT_ROWS`), the pass first runs
+//! the experts of all paused positions together, each expert once over all
+//! positions that chose it (`group`).
 
 use super::*;
 use crate::runtime::routing_execution::RoutingStage;
 use crate::{GenerationControl, GenerationObserver, GenerationRequest};
 use atlas_core::RoutingDecision;
+
+mod group;
 
 /// Prompt positions walked together unless the runtime is told otherwise.
 ///
@@ -24,6 +30,16 @@ use atlas_core::RoutingDecision;
 /// memory (48 GiB host store, 2.5 GiB VRAM margin set by hand).
 pub(in crate::runtime) const PREFILL_LANES: usize = 512;
 
+/// Rows of a chunk from which its experts run once for all rows instead of row
+/// by row. The last, short chunk of a long prompt counts by its own rows.
+///
+/// DeepSeek V4.1 Flash, 48 GiB host store, rows together against one by one:
+/// the first token of prompts of 521 and 267 tokens comes 26 % and 9 % earlier,
+/// that of 153 and 134 tokens 6 % later. 266 rows, the 267-token prompt without
+/// its last token, are the smallest measured number that gains. Why fewer rows
+/// are faster one by one is not measured.
+pub(in crate::runtime) const GROUPED_PROMPT_ROWS: usize = 266;
+
 /// Where a walk of the plan resumes, and what it does at a routed operation.
 pub(super) struct PlanCursor {
     pub(super) index: usize,
@@ -31,6 +47,8 @@ pub(super) struct PlanCursor {
     /// The decision the next resolution's uses are replayed at: the one it
     /// would have had with positions run one after another.
     decision: Option<u64>,
+    /// The experts of this chunk run once for all its rows.
+    grouped: bool,
 }
 
 enum CursorMode {
@@ -38,13 +56,18 @@ enum CursorMode {
     Whole,
     /// Pause after deciding the selection.
     Decide,
-    /// Paused at `index` with this selection decided.
-    Paused(RoutingDecision),
+    /// Paused at `index` with this selection decided for `input`.
+    Paused {
+        decision: RoutingDecision,
+        input: ActivationId,
+    },
+    /// Paused at `index`; its experts have run and their output waits here.
+    Executed(ActivationId),
 }
 
 impl PlanCursor {
     const fn paused(&self) -> bool {
-        matches!(self.mode, CursorMode::Paused(_))
+        matches!(self.mode, CursorMode::Paused { .. })
     }
 }
 
@@ -82,6 +105,7 @@ where
             index: 0,
             mode: CursorMode::Whole,
             decision: None,
+            grouped: false,
         };
         self.walk_forward_plan((execution, token), slots, caches, prefill, &mut cursor)
     }
@@ -100,7 +124,8 @@ where
                 cursor.mode = CursorMode::Whole;
                 RoutingStage::Whole
             }
-            CursorMode::Paused(decision) => RoutingStage::Resolve(decision),
+            CursorMode::Paused { decision, .. } => RoutingStage::Resolve(decision),
+            CursorMode::Executed(output) => return self.grouped_outcome(routed, output),
             CursorMode::Decide => {
                 let decision =
                     match token.route_stage(self, (router, routed), input, RoutingStage::Decide) {
@@ -115,9 +140,13 @@ where
                 self.weights
                     .keep_for_row(decision.selections().map(|selection| selection.group()));
                 self.prefetch_group_payloads(&absent);
-                self.order_waiting_reads(routed);
+                // Rows by themselves need their experts row by row, in the
+                // order the reads were queued.
+                if cursor.grouped {
+                    self.order_waiting_reads(routed);
+                }
                 cursor.index = router;
-                cursor.mode = CursorMode::Paused(decision);
+                cursor.mode = CursorMode::Paused { decision, input };
                 return Ok(None);
             }
         };
@@ -148,10 +177,19 @@ where
         self
     }
 
+    /// Sets from how many rows a prompt chunk runs each expert once for all
+    /// rows that chose it, at least two. It changes the speed, not the results.
+    #[must_use]
+    pub fn with_grouped_prompt_rows(mut self, rows: usize) -> Self {
+        self.grouped_prompt_rows = rows.max(2);
+        self
+    }
+
     /// Prefills a leading run of `positions` (position, token) walked
-    /// together. Positions join while the activations paused positions hold
-    /// stay within half the free activation capacity, so one walking position
-    /// keeps the other half. `observer` may stop the walk after every pass;
+    /// together. Positions join while the activations paused positions hold,
+    /// with the expert output each gets before a grouped chunk walks on, stay
+    /// within half the free activation capacity, so one walking position keeps
+    /// the other half. `observer` may stop the walk after every pass;
     /// what the positions hold is then released behind the closing barrier,
     /// as after a complete walk. An error carries the failing position.
     pub(super) fn prefill_lanes(
@@ -163,6 +201,7 @@ where
     ) -> Result<PrefilledLanes, (u64, RuntimeError)> {
         let start = self.weights.decision_clock().saturating_add(1);
         let per_position = self.prefill_decisions();
+        let grouped = self.groups_experts_of(positions.len());
         let mut lanes: Vec<Lane> = positions
             .iter()
             .zip(0_u64..)
@@ -178,6 +217,7 @@ where
                         index: 0,
                         mode: CursorMode::Decide,
                         decision: Some(start.saturating_add(lane.saturating_mul(per_position))),
+                        grouped,
                     },
                     done: false,
                 }
@@ -198,15 +238,30 @@ where
         let room = (self.activation_store.available_bytes())
             .saturating_add(self.activation_store.retiring_bytes())
             / 2;
+        let output = match grouped {
+            true => self.grouped_output_bytes(),
+            false => 0,
+        };
         let mut joined = 0;
         let mut joining = true;
         let mut stopped = false;
         while failure.is_none() && lanes.iter().take(joined.max(1)).any(|lane| !lane.done) {
+            if let Err(error) = self.run_paused_experts(&mut lanes) {
+                failure = Some(error);
+                break;
+            }
+            #[cfg(test)]
+            if (lanes.iter()).any(|lane| matches!(lane.cursor.mode, CursorMode::Executed(_))) {
+                let held = self.activation_store.resident_bytes().saturating_sub(base);
+                self.stage_sync.grouped_over_half |= held > room;
+            }
             for (index, lane) in lanes.iter_mut().enumerate() {
                 if joining && index >= joined {
                     let held = self.activation_store.resident_bytes().saturating_sub(base);
                     let each = held / u64::try_from(joined.max(1)).unwrap_or(u64::MAX);
-                    if index > 0 && held.saturating_add(each) > room {
+                    let outputs = output.saturating_mul(index as u64 + 1);
+                    let wanted = held.saturating_add(each).saturating_add(outputs);
+                    if index > 0 && wanted > room {
                         break;
                     }
                     joined = index + 1;
@@ -221,6 +276,11 @@ where
                 if let Err(error) = walked {
                     failure = Some((lane.position, error));
                     break;
+                }
+            }
+            if joining && joined < self.grouped_prompt_rows {
+                for lane in &mut lanes {
+                    lane.cursor.grouped = false;
                 }
             }
             joining = false;
@@ -246,7 +306,7 @@ where
         if stopped {
             let mut drained = None;
             for lane in &mut lanes {
-                drained = self.drain_forward_slots(&mut lane.slots, drained, &mut lane.token);
+                drained = self.drain_lane(lane, drained);
             }
             failure = drained
                 .or(self.release_engram_rows().err())
@@ -257,7 +317,7 @@ where
             Some((position, primary)) => {
                 let mut primary = Some(primary);
                 for lane in &mut lanes {
-                    primary = self.drain_forward_slots(&mut lane.slots, primary, &mut lane.token);
+                    primary = self.drain_lane(lane, primary);
                 }
                 let primary = primary.unwrap_or(RuntimeError::ForwardContract);
                 Some((position, self.release_engram_rows_after(primary)))

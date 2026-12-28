@@ -56,6 +56,9 @@ pub(super) struct WeightEvictionState {
     /// Keeps groups beyond half of a store, for tests.
     #[cfg(test)]
     keep_without_limit: bool,
+    /// The routed groups of every counted decision, for tests.
+    #[cfg(test)]
+    decisions: Vec<BTreeSet<WeightGroupId>>,
 }
 
 impl WeightEvictionState {
@@ -319,4 +322,4 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
 }
 
 #[cfg(test)]
-mod kept_tests;
+pub(in crate::runtime) mod kept_tests;

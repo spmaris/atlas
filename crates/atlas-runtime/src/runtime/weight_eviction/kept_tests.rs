@@ -22,7 +22,7 @@ const EVICTING: [WeightEvictionPolicy; 2] = [
     WeightEvictionPolicy::DecayedFrequency,
 ];
 
-enum Tiny {
+pub(in crate::runtime) enum Tiny {
     V4(AdapterTiny),
     /// V4 with quantized expert inputs and BF16 rounding.
     V4Quantized(AdapterTiny),
@@ -30,7 +30,7 @@ enum Tiny {
 }
 
 impl Tiny {
-    fn all() -> [Self; 3] {
+    pub(in crate::runtime) fn all() -> [Self; 3] {
         [
             Self::V4(adapter_tiny(1)),
             Self::V4Quantized(adapter_tiny(1)),
@@ -38,7 +38,7 @@ impl Tiny {
         ]
     }
 
-    const fn name(&self) -> &'static str {
+    pub(in crate::runtime) const fn name(&self) -> &'static str {
         match self {
             Self::V4(_) => "V4",
             Self::V4Quantized(_) => "V4 quantized",
@@ -46,14 +46,34 @@ impl Tiny {
         }
     }
 
-    fn open(&self, [host, device]: [u64; 2], policy: WeightEvictionPolicy) -> Rt {
+    fn open(&self, stores: [u64; 2], policy: WeightEvictionPolicy) -> Rt {
+        self.open_with(stores, 1 << 22, policy)
+    }
+
+    /// `activations` is the size of the activation store.
+    pub(in crate::runtime) fn open_with(
+        &self,
+        [host, device]: [u64; 2],
+        activations: u64,
+        policy: WeightEvictionPolicy,
+    ) -> Rt {
+        let backend = ReferenceDeviceMemory::with_reported_capacity(1 << 28);
+        self.open_on(backend, [host, device], activations, policy)
+    }
+
+    pub(in crate::runtime) fn open_on<B: atlas_backend::ModelBackend>(
+        &self,
+        backend: B,
+        [host, device]: [u64; 2],
+        activations: u64,
+        policy: WeightEvictionPolicy,
+    ) -> Runtime<B> {
         let capacity = ok(ok(RuntimeDeviceCapacity::new(
             DeviceStoreCapacity::new(device),
-            ActivationStoreCapacity::new(1 << 22),
+            ActivationStoreCapacity::new(activations),
         ))
         .with_kv_caches(KvCacheStoreCapacity::new(1 << 22)));
         let host = HostStoreCapacity::new(host);
-        let backend = ReferenceDeviceMemory::with_reported_capacity(1 << 28);
         let runtime = match self {
             Self::V4(tiny) => {
                 let index = tiny.index();
@@ -79,6 +99,45 @@ impl Tiny {
         };
         runtime.with_weight_eviction(policy)
     }
+}
+
+/// The decision clock and the eviction key of every routed expert.
+pub(in crate::runtime) fn expert_use(runtime: &Rt) -> (u64, Vec<u64>) {
+    let eviction = &runtime.weights.eviction;
+    let keys = eviction.routed.iter().map(|&one| eviction.order.key(one));
+    (runtime.weights.decision_clock(), keys.collect())
+}
+
+/// How many experts are kept right now.
+pub(in crate::runtime) fn kept_now(runtime: &Rt) -> usize {
+    runtime.weights.eviction.kept.groups.len()
+}
+
+/// The experts of the first routed layer in candidate order, each with those
+/// of the first `rows` decisions of that layer that chose it.
+pub(in crate::runtime) fn choosing_rows(
+    runtime: &Rt,
+    rows: usize,
+) -> Vec<(WeightGroupId, Vec<u64>)> {
+    let experts = experts(runtime.plan());
+    let decisions: Vec<_> = runtime
+        .weights
+        .eviction
+        .decisions
+        .iter()
+        .filter(|groups| groups.iter().any(|group| experts.contains(group)))
+        .take(rows)
+        .collect();
+    assert_eq!(decisions.len(), rows);
+    experts
+        .iter()
+        .map(|expert| {
+            let rows = (0_u64..).zip(&decisions);
+            let rows = rows.filter(|(_, one)| one.contains(expert));
+            (*expert, rows.map(|(row, _)| row).collect())
+        })
+        .filter(|(_, rows): &(_, Vec<u64>)| !rows.is_empty())
+        .collect()
 }
 
 /// The experts of the first routed layer.
@@ -278,6 +337,49 @@ type WeightResidencyOf = crate::runtime::weight_residency::WeightResidency<
     <ReferenceDeviceMemory as DeviceMemoryBackend>::Allocation,
 >;
 
+/// The host and the device store with room for exactly the experts of one row
+/// beside `staying_on_device`, the bytes of the groups that never leave.
+pub(in crate::runtime) fn tight_stores(tiny: &Tiny, staying_on_device: u64) -> [u64; 2] {
+    let probe = tiny.open([AMPLE, AMPLE], WeightEvictionPolicy::LeastRecentlyUsed);
+    let mut most_active = 0;
+    let mut fixed = BTreeSet::new();
+    for operation in probe.plan().operations() {
+        fixed.extend(operation.required_weight_groups());
+        if let Some(routed) = operation.routed_weight_groups() {
+            most_active = most_active.max(routed.max_active());
+        }
+    }
+    let bytes = |group: &WeightGroupId| probe.weights.expected_groups[group].byte_len;
+    let expert = experts(probe.plan()).iter().map(bytes).max().unwrap_or(0);
+    // Exactly the experts of one row.
+    let room = most_active as u64 * expert;
+    let largest = fixed.iter().map(bytes).max().unwrap_or(0);
+    // Groups an execution reads from the host never leave it.
+    let host_read = crate::runtime::host_staging::host_read_groups(probe.plan());
+    let staying: u64 = host_read.iter().map(bytes).sum();
+    [staying + largest.max(2 * expert), staying_on_device + room]
+}
+
+/// The bytes in the device store that belong to no expert.
+pub(in crate::runtime) fn bytes_beside_experts(runtime: &Rt) -> u64 {
+    let weights = &runtime.weights;
+    let groups = weights.expected_groups.iter();
+    groups
+        .filter(|(group, _)| !weights.eviction.routed.contains(group))
+        .filter(|(group, _)| weights.device_store.group(**group).is_some())
+        .map(|(_, expected)| expected.byte_len)
+        .sum()
+}
+
+/// How many experts are in the device store.
+pub(in crate::runtime) fn experts_on_device(runtime: &Rt) -> usize {
+    let weights = &runtime.weights;
+    let routed = weights.eviction.routed.iter();
+    routed
+        .filter(|group| weights.device_store.group(**group).is_some())
+        .count()
+}
+
 /// Whole prompts in stores so small that every expert that could leave is
 /// kept: loads fall back to kept experts and the results are those of ample
 /// stores.
@@ -287,8 +389,10 @@ fn prompts_give_equal_results_where_only_kept_experts_can_leave() {
     let mut fell_back = Vec::new();
     for tiny in Tiny::all() {
         for policy in EVICTING {
-            let run = |capacity, lanes| {
-                let mut runtime = tiny.open(capacity, policy).with_prompt_lanes(lanes);
+            let run = |capacity, lanes, row_by_row| {
+                let from = if row_by_row { usize::MAX } else { 2 };
+                let runtime = tiny.open(capacity, policy).with_prompt_lanes(lanes);
+                let mut runtime = runtime.with_grouped_prompt_rows(from);
                 // In a tiny store half of it is too little to keep every expert.
                 runtime.weights.eviction.keep_without_limit = true;
                 let prompt: Vec<_> = (0..LENGTH)
@@ -307,41 +411,20 @@ fn prompts_give_equal_results_where_only_kept_experts_can_leave() {
                 });
                 assert!(runtime.weights.eviction.kept.groups.is_empty());
                 assert_eq!(runtime.weights.eviction.kept_unreleased, 0);
-                // What stays in the device store beside the experts.
-                let weights = &runtime.weights;
-                let fixed: u64 = weights
-                    .expected_groups
-                    .iter()
-                    .filter(|(group, _)| !weights.eviction.routed.contains(group))
-                    .filter(|(group, _)| weights.device_store.group(**group).is_some())
-                    .map(|(_, expected)| expected.byte_len)
-                    .sum();
+                let fixed = bytes_beside_experts(&runtime);
                 (steps, runtime.weights.eviction.kept_victims, fixed)
             };
-            let (expected, none, staying_on_device) = run([AMPLE, AMPLE], 1);
+            let (expected, none, staying_on_device) = run([AMPLE, AMPLE], 1, true);
             assert_eq!(none, [0, 0]);
-            let probe = tiny.open([AMPLE, AMPLE], policy);
-            let mut most_active = 0;
-            let mut fixed = BTreeSet::new();
-            for operation in probe.plan().operations() {
-                fixed.extend(operation.required_weight_groups());
-                if let Some(routed) = operation.routed_weight_groups() {
-                    most_active = most_active.max(routed.max_active());
-                }
-            }
-            let bytes = |group: &WeightGroupId| probe.weights.expected_groups[group].byte_len;
-            let expert = experts(probe.plan()).iter().map(bytes).max().unwrap_or(0);
-            // Exactly the experts of one row.
-            let room = most_active as u64 * expert;
-            let largest = fixed.iter().map(bytes).max().unwrap_or(0);
-            // Groups an execution reads from the host never leave it.
-            let host_read = crate::runtime::host_staging::host_read_groups(probe.plan());
-            let staying: u64 = host_read.iter().map(bytes).sum();
-            let small = [staying + largest.max(2 * expert), staying_on_device + room];
+            let small = tight_stores(&tiny, staying_on_device);
             let mut fallbacks = [0; 2];
             for lanes in [1, 8, 64] {
-                let (steps, victims, _) = run(small, lanes);
-                assert_eq!(steps, expected, "{lanes} positions together");
+                // Grouped rows release an expert as soon as it has run, so a
+                // later one finds room without a kept group leaving.
+                let (steps, _, _) = run(small, lanes, false);
+                assert_eq!(steps, expected, "{lanes} positions grouped");
+                let (steps, victims, _) = run(small, lanes, true);
+                assert_eq!(steps, expected, "{lanes} positions row by row");
                 fallbacks = [0, 1].map(|tier| fallbacks[tier] + victims[tier]);
             }
             fell_back.push((tiny.name(), policy, fallbacks));

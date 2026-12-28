@@ -411,7 +411,7 @@ fn append_residency_actions(
     Ok(())
 }
 
-fn work_from_tiers(
+pub(crate) fn work_from_tiers(
     operation: usize,
     group: WeightGroupId,
     host: TierState,

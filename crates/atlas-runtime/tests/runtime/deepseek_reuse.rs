@@ -272,6 +272,7 @@ fn a_prompt_stopped_between_layers_leaves_a_sequence_like_a_shorter_one() {
         runtime_for(&t, None, ReferenceFaultPlan::new())
             .with_sequence_reuse(CAPACITY)
             .with_prompt_lanes(5)
+            .with_grouped_prompt_rows(2)
     };
     let prompt = filler(5, 23);
     let mut counted = StopAfter::default();

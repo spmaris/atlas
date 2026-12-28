@@ -125,8 +125,14 @@ mod early_launch;
 #[cfg(test)]
 pub(in crate::runtime) use early_launch::early_launch_bytes;
 mod expert_work;
+mod grouped;
+mod grouped_buffers;
+mod grouped_launches;
+mod grouped_projection;
+mod grouped_slice;
 mod scheduler_action;
 mod validation;
+pub(super) use self::grouped::GroupedRow;
 
 /// Ownership slots of one expert contribution: gate, up, SiLU, product, weighted product,
 /// the accumulator, and the quantized input of a quantized-input policy.
@@ -370,3 +376,18 @@ fn routing_weight(p: ExpertPlan, s: ExpertSelection) -> Option<f32> {
         None
     }
 }
+
+#[cfg(test)]
+mod grouped_tests;
+
+#[cfg(test)]
+mod grouped_failure_tests;
+
+#[cfg(test)]
+mod grouped_buffers_tests;
+
+#[cfg(test)]
+mod grouped_piece_tests;
+
+#[cfg(all(test, feature = "rocm"))]
+mod grouped_launched_rocm_tests;

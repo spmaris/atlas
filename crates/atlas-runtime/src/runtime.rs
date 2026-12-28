@@ -129,6 +129,7 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     retained: qwen4::RetainedSequence<B::Allocation>,
     prompt_chunk: u64,
     prompt_lanes: usize,
+    grouped_prompt_rows: usize,
     linear_arithmetic: atlas_core::LinearArithmetic,
     draft: Option<qwen4::DraftNorms<B::Allocation>>,
     draft_vocabulary: Option<qwen4::DraftVocabulary<B::Allocation>>,
@@ -233,6 +234,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             draft_walks: Vec::new(),
             prompt_chunk: forward::PROMPT_CHUNK_ROWS,
             prompt_lanes: forward::PREFILL_LANES,
+            grouped_prompt_rows: forward::GROUPED_PROMPT_ROWS,
             linear_arithmetic: atlas_core::LinearArithmetic::Precise,
         })
     }

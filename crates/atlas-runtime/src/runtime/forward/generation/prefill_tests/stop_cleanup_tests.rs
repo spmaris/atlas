@@ -42,7 +42,8 @@ fn stoppable() -> (tempfile::TempDir, Rt, Vec<WeightGroupId>) {
     let runtime = runtime
         .with_weight_eviction(WeightEvictionPolicy::DecayedFrequency)
         .with_read_ahead_bytes(expert)
-        .with_prompt_lanes(3);
+        .with_prompt_lanes(3)
+        .with_grouped_prompt_rows(2);
     (dir, runtime, experts)
 }
 

@@ -17,18 +17,26 @@ impl<A> WeightResidency<A> {
         groups: impl IntoIterator<Item = WeightGroupId>,
     ) {
         self.eviction.protected = groups.into_iter().collect();
-        if self.eviction.policy == WeightEvictionPolicy::DecayedFrequency
-            && !self.eviction.routed_resident
-        {
-            let state = &mut self.eviction;
-            state.order.record_decision(
-                state
-                    .protected
-                    .iter()
-                    .copied()
-                    .filter(|group| state.routed.contains(group)),
-            );
+        let protected: Vec<WeightGroupId> = self.eviction.protected.iter().copied().collect();
+        self.record_decision_uses(protected);
+    }
+
+    /// Counts one use of each routed group of one decision.
+    pub(in crate::runtime) fn record_decision_uses(
+        &mut self,
+        groups: impl IntoIterator<Item = WeightGroupId>,
+    ) {
+        let state = &mut self.eviction;
+        if state.policy != WeightEvictionPolicy::DecayedFrequency || state.routed_resident {
+            return;
         }
+        let used = groups.into_iter().collect::<BTreeSet<_>>();
+        #[cfg(test)]
+        state.decisions.push(used.clone());
+        let routed = &state.routed;
+        state
+            .order
+            .record_decision(used.into_iter().filter(|group| routed.contains(group)));
     }
 
     /// Upper bound on the bytes the host store could admit right now: its

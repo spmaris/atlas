@@ -1,8 +1,8 @@
 //! Moves finished reads into the host store before their expert's turn.
 //!
 //! Prompt rows decide the experts of a layer long before the first of them
-//! runs. Without this, finished reads would fill the read-ahead and the drive
-//! would stand still until the experts run.
+//! runs. Without this, finished reads would keep their room in the read-ahead
+//! until the experts run, and waiting reads could not start.
 
 use super::*;
 
@@ -58,6 +58,10 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     /// Puts the reads that wait for the experts of `operation_index` into the
     /// order of the experts. Reads already queued keep their place.
     pub(in crate::runtime) fn order_waiting_reads(&mut self, operation_index: usize) {
+        #[cfg(test)]
+        {
+            self.stage_sync.ordered_reads += 1;
+        }
         let operation = self.plan.operations().get(operation_index);
         if let Some(routed) = operation.and_then(|operation| operation.routed_weight_groups()) {
             self.payloads.prefetch.order_waiting(routed.candidates());
