@@ -1,7 +1,8 @@
 use super::*;
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
-    fn validate_expert_group(
+    /// Whether every tensor of `group` lies in the device store as the plan says.
+    pub(super) fn validate_expert_group(
         &self,
         operation: usize,
         p: ExpertPlan,
@@ -118,7 +119,9 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         Ok(())
     }
 
-    pub(super) fn validate_expert_input(
+    /// Everything of [`Self::validate_expert_input`] that does not depend on
+    /// where the weights are: the operation, the selections and the input row.
+    pub(super) fn validate_expert_decision(
         &self,
         operation: usize,
         input: OperationInput,
@@ -140,24 +143,12 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             Some(v) => v,
             None => return Err(contract(operation)),
         };
-        let execution = input.execution();
         let input = match input {
             OperationInput::Activation { activation, .. } => activation,
             _ => return Err(contract(operation)),
         };
         if decision.selections().len() == 0 || decision.selections().len() > routed.max_active() {
             return Err(contract(operation));
-        }
-        match self.next_actions(
-            operation,
-            Some(OperationInput::Activation {
-                activation: input,
-                execution,
-            }),
-            Some(decision),
-        ) {
-            Ok(_) => {}
-            Err(e) => return Err(e),
         }
         for (rank, s) in decision.selections().enumerate() {
             if s.rank() != rank
@@ -174,6 +165,35 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 Some(_) => {}
                 None => return Err(contract(operation)),
             };
+        }
+        match view(
+            &self.activation_store,
+            input,
+            p.hidden_size(),
+            self.device_memory.device().id(),
+            operation,
+        ) {
+            Ok(_) => Ok((p, layer, input)),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(super) fn validate_expert_input(
+        &self,
+        operation: usize,
+        input: OperationInput,
+        decision: &RoutingDecision,
+    ) -> Result<(ExpertPlan, u32, ActivationId), RuntimeError> {
+        let (p, layer, activation) = match self.validate_expert_decision(operation, input, decision)
+        {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        match self.next_actions(operation, Some(input), Some(decision)) {
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+        for s in decision.selections() {
             match self.validate_expert_group(operation, p, s.group(), false) {
                 Ok(()) => {}
                 Err(e) => return Err(e),
@@ -187,15 +207,6 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
                 Err(e) => return Err(e),
             }
         }
-        match view(
-            &self.activation_store,
-            input,
-            p.hidden_size(),
-            self.device_memory.device().id(),
-            operation,
-        ) {
-            Ok(_) => Ok((p, layer, input)),
-            Err(e) => Err(e),
-        }
+        Ok((p, layer, activation))
     }
 }

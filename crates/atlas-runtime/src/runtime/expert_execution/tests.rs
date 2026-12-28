@@ -522,6 +522,38 @@ fn invalid_selected_metadata_refuses_before_backend_work() {
         assert_eq!(r.activation_store.resident_bytes(), 8);
     }
 }
+/// Refused before anything asks where the experts are.
+#[test]
+fn a_decision_the_operation_does_not_allow_is_refused() {
+    let (_d, r, input, decision) = fixture(80, ReferenceFaultPlan::new());
+    let input = OperationInput::Activation {
+        execution: context(1),
+        activation: input,
+    };
+    let valid: Vec<ExpertSelection> = decision.selections().collect();
+    assert_eq!(valid.len(), 2);
+    assert!(r.validate_expert_decision(1, input, &decision).is_ok());
+    let [first, second] = [valid[0], valid[1]];
+    let with = |group, rank, score| {
+        let changed = ExpertSelection::new(group, rank, score, second.normalized_weight());
+        RoutingDecision::new(vec![first, changed])
+    };
+    let (group, rank, score) = (second.group(), second.rank(), second.raw_score());
+    assert!(
+        r.validate_expert_decision(1, input, &with(group, rank, score))
+            .is_ok()
+    );
+    for (what, refused) in [
+        ("no selection", RoutingDecision::new(Vec::new())),
+        ("a rank twice", with(group, 0, score)),
+        ("a score that is no number", with(group, rank, f32::NAN)),
+        ("no expert", with(WeightGroupId::new(0), rank, score)),
+        ("an expert twice", with(first.group(), rank, score)),
+    ] {
+        let result = r.validate_expert_decision(1, input, &refused);
+        assert!(result.is_err(), "{what}");
+    }
+}
 #[test]
 fn all_intermediate_and_final_commit_failures_preserve_input_and_publish_no_output() {
     for successful in 0..12 {
