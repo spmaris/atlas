@@ -1,4 +1,6 @@
+use super::token_routing::RoutingScope;
 use super::*;
+use crate::SchedulerAction;
 
 impl<B: DeviceMemoryBackend> Runtime<B> {
     pub fn resolve_selected_weights(
@@ -146,6 +148,105 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
         match self.ensure_weight_group(Tier::Device, group, operation, execution, measurements) {
             Ok(_) => Ok(()),
             Err(e) => Err(e),
+        }
+    }
+}
+
+impl crate::TokenExecution {
+    /// Resolves every action of a decision in order and ends the preparation.
+    pub(in crate::runtime) fn resolve_all<
+        B: LinearExecutionBackend + RouterScoreReadbackBackend,
+    >(
+        &mut self,
+        runtime: &mut Runtime<B>,
+        router_operation: usize,
+        actions: Vec<SchedulerAction>,
+        scope: &mut RoutingScope,
+    ) -> Result<(), RuntimeError> {
+        let mut primary = None;
+        for action in actions {
+            match self.resolve_action(runtime, router_operation, action, primary.is_none(), scope) {
+                Ok(()) => {}
+                Err(e) => primary = Some(e),
+            }
+        }
+        runtime.payloads.finish_prefetch();
+        runtime.weights.clear_weight_protection();
+        match primary {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    /// One action of a resolution. With `attempt` false an earlier one failed:
+    /// a selected group is only observed as not attempted.
+    pub(in crate::runtime) fn resolve_action<
+        B: LinearExecutionBackend + RouterScoreReadbackBackend,
+    >(
+        &mut self,
+        runtime: &mut Runtime<B>,
+        router_operation: usize,
+        action: SchedulerAction,
+        attempt: bool,
+        scope: &mut RoutingScope,
+    ) -> Result<(), RuntimeError> {
+        match action {
+            SchedulerAction::PrepareSelectedGroup {
+                operation_index,
+                execution,
+                layer,
+                selection,
+                initial_source,
+                work,
+            } => {
+                if !attempt {
+                    let observation = WeightResolution {
+                        execution,
+                        operation_index,
+                        layer,
+                        selection,
+                        initial_source,
+                        movement: initial_source.movement(),
+                        measurements: PreparationMeasurements::default(),
+                        host_bytes_retained: match runtime
+                            .weights
+                            .host_store
+                            .group(selection.group())
+                        {
+                            Some(v) => v.byte_len(),
+                            None => 0,
+                        },
+                        device_ready: false,
+                        device: runtime.device_memory.device().id(),
+                        result: ResolutionResult::NotAttempted,
+                        cleanup: CleanupStatus::NotNeeded,
+                        quarantined_bytes: 0,
+                    };
+                    crate::observability::emit_resolution(router_operation, &observation);
+                    return Ok(());
+                }
+                let outcome = runtime.resolve_selected_weights(
+                    operation_index,
+                    execution,
+                    layer,
+                    selection,
+                    work,
+                );
+                self.record_preparation(outcome.observation.measurements);
+                self.cleanup(outcome.observation.cleanup);
+                crate::observability::emit_resolution(router_operation, &outcome.observation);
+                outcome.result
+            }
+            SchedulerAction::ExecuteRouted { .. } => Ok(()),
+            other => {
+                if !attempt {
+                    return Ok(());
+                }
+                match runtime.execute_router_scheduler_action(other, &mut scope.measurements) {
+                    Ok(_) => Ok(()),
+                    Err(e) => Err(e),
+                }
+            }
         }
     }
 }

@@ -38,6 +38,20 @@ impl crate::TokenExecution {
                 Ok(v) => v,
                 Err(e) => return Err(e),
             };
+        self.execute_routed(runtime, routed_operation, input, decision)
+    }
+
+    /// Runs the experts of a decision whose weights are all resident.
+    fn execute_routed<B>(
+        &mut self,
+        runtime: &mut Runtime<B>,
+        routed_operation: usize,
+        input: ActivationId,
+        decision: RoutingDecision,
+    ) -> Result<(RoutingDecision, SchedulerActionOutcome), RuntimeError>
+    where
+        B: ModelBackend,
+    {
         let mut m = ExpertMeasurements::default();
         self.summary.expert_execution_attempted = true;
         let result = runtime.execute_expert_scheduler_action(
@@ -51,6 +65,17 @@ impl crate::TokenExecution {
             },
             &mut m,
         );
+        self.record_experts(&m);
+        match result {
+            Ok(v) => Ok((decision, v)),
+            Err(e) => {
+                self.summary.failed = true;
+                Err(e)
+            }
+        }
+    }
+
+    fn record_experts(&mut self, m: &ExpertMeasurements) {
         crate::observability::add_time(
             &mut self.summary.execution_nanoseconds,
             m.execution_nanoseconds,
@@ -74,13 +99,6 @@ impl crate::TokenExecution {
         self.summary.measurement_saturated |= m.measurement_saturated;
         self.cleanup(m.cleanup);
         self.quarantine(m.quarantined_bytes);
-        match result {
-            Ok(v) => Ok((decision, v)),
-            Err(e) => {
-                self.summary.failed = true;
-                Err(e)
-            }
-        }
     }
 }
 use super::quantization_execution::{
@@ -291,7 +309,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
     }
     fn drain_experts(
         &mut self,
-        slots: &mut [Option<ActivationId>; EXPERT_SLOTS],
+        slots: &mut [Option<ActivationId>],
         mut primary: Option<RuntimeError>,
     ) -> Option<RuntimeError> {
         for slot in slots {

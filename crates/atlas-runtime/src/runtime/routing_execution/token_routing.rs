@@ -6,6 +6,27 @@ enum RouterProgress {
     Computed,
 }
 
+/// What one routing prefix measures, from its start to its two log lines.
+pub(in crate::runtime) struct RoutingScope {
+    started: Instant,
+    before_activation: u64,
+    before_weights: u64,
+    pub(super) measurements: RoutingMeasurements,
+    progress: RouterProgress,
+}
+
+impl RoutingScope {
+    pub(in crate::runtime) fn open<B: DeviceMemoryBackend>(runtime: &Runtime<B>) -> Self {
+        Self {
+            started: Instant::now(),
+            before_activation: runtime.activation_store.quarantined_bytes(),
+            before_weights: runtime.weights.device_store.quarantined_bytes(),
+            measurements: RoutingMeasurements::default(),
+            progress: RouterProgress::Pending,
+        }
+    }
+}
+
 /// How much of a routed operation's prefix one call runs.
 #[derive(Clone, Debug)]
 pub(crate) enum RoutingStage {
@@ -40,26 +61,45 @@ impl crate::TokenExecution {
         input: ActivationId,
         stage: RoutingStage,
     ) -> Result<RoutingDecision, RuntimeError> {
-        let started = Instant::now();
-        let before_activation = runtime.activation_store.quarantined_bytes();
-        let before_weights = runtime.weights.device_store.quarantined_bytes();
-        let mut measurements = RoutingMeasurements::default();
-        let mut progress = RouterProgress::Pending;
+        let mut scope = RoutingScope::open(runtime);
         let result = self.route_prefix(
             runtime,
-            router_operation,
-            routed_operation,
+            (router_operation, routed_operation),
             input,
-            (&mut measurements, &mut progress),
+            &mut scope,
             stage,
         );
-        self.record_router(measurements);
-        self.quarantine(
-            runtime
-                .activation_store
-                .quarantined_bytes()
-                .saturating_sub(before_activation),
+        let activation_quarantined = runtime.activation_store.quarantined_bytes();
+        self.close_routing(
+            runtime,
+            (router_operation, routed_operation),
+            scope,
+            activation_quarantined,
+            (result.is_ok(), result.as_ref().err()),
         );
+        result
+    }
+
+    /// Ends the measured scope of a routing prefix: what it quarantined and
+    /// cleaned up, and its two log lines. `activation_quarantined` is what the
+    /// activation store had quarantined when the prefix's own work on it ended.
+    pub(in crate::runtime) fn close_routing<B: DeviceMemoryBackend>(
+        &mut self,
+        runtime: &Runtime<B>,
+        (router_operation, routed_operation): (usize, usize),
+        scope: RoutingScope,
+        activation_quarantined: u64,
+        (completed, failure): (bool, Option<&RuntimeError>),
+    ) {
+        let RoutingScope {
+            started,
+            before_activation,
+            before_weights,
+            measurements,
+            progress,
+        } = scope;
+        self.record_router(measurements);
+        self.quarantine(activation_quarantined.saturating_sub(before_activation));
         self.quarantine(
             runtime
                 .weights
@@ -70,7 +110,7 @@ impl crate::TokenExecution {
         if measurements.score_cleanup_attempted {
             self.cleanup(CleanupStatus::Released);
         }
-        if result.as_ref().err().is_some_and(cleanup_failed) {
+        if failure.is_some_and(cleanup_failed) {
             self.cleanup(CleanupStatus::Failed);
         }
         let execution = self.summary.execution;
@@ -86,7 +126,7 @@ impl crate::TokenExecution {
                 "routing operation summary"
             );
         }
-        if result.is_err() {
+        if !completed {
             self.summary.failed = true;
         }
         tracing::info!(
@@ -98,26 +138,63 @@ impl crate::TokenExecution {
             backend_kind = runtime.device_memory.device().backend().name(),
             device_ordinal = runtime.device_memory.device().ordinal(),
             elapsed_microseconds = elapsed_microseconds(started),
-            result = if result.is_ok() {
-                "completed"
-            } else {
-                "failed"
-            },
+            result = if completed { "completed" } else { "failed" },
             scope = "routing_and_preparation",
             expert_execution = false,
             "routing prefix finished"
         );
-        result
     }
+
     fn route_prefix<B: LinearExecutionBackend + RouterScoreReadbackBackend>(
         &mut self,
         runtime: &mut Runtime<B>,
-        router_operation: usize,
-        routed_operation: usize,
+        (router_operation, routed_operation): (usize, usize),
         input: ActivationId,
-        (measurements, progress): (&mut RoutingMeasurements, &mut RouterProgress),
+        scope: &mut RoutingScope,
         stage: RoutingStage,
     ) -> Result<RoutingDecision, RuntimeError> {
+        let decide_only = matches!(stage, RoutingStage::Decide);
+        let (decision, layer) = match self.decide_prefix(
+            runtime,
+            (router_operation, routed_operation),
+            input,
+            scope,
+            stage,
+        ) {
+            Ok(value) => value,
+            Err(e) => return Err(e),
+        };
+        if decide_only {
+            return Ok(decision);
+        }
+        let actions = match self.begin_resolution(
+            runtime,
+            (router_operation, routed_operation),
+            input,
+            &decision,
+            layer,
+        ) {
+            Ok(value) => value,
+            Err(e) => return Err(e),
+        };
+        match self.resolve_all(runtime, router_operation, actions, scope) {
+            Ok(()) => Ok(decision),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The router and its selection, unless it was decided earlier; returns it
+    /// with the layer of the two operations.
+    pub(in crate::runtime) fn decide_prefix<
+        B: LinearExecutionBackend + RouterScoreReadbackBackend,
+    >(
+        &mut self,
+        runtime: &mut Runtime<B>,
+        (router_operation, routed_operation): (usize, usize),
+        input: ActivationId,
+        scope: &mut RoutingScope,
+        stage: RoutingStage,
+    ) -> Result<(RoutingDecision, u32), RuntimeError> {
         let layer = match runtime.plan.operations().get(router_operation) {
             Some(op) if executable_routing(op.routing()) => match op.kind() {
                 OperationKind::Routing { layer } => *layer,
@@ -146,11 +223,15 @@ impl crate::TokenExecution {
             execution,
             activation: input,
         };
-        let decide_only = matches!(stage, RoutingStage::Decide);
         let decision = match stage {
             RoutingStage::Resolve(decision) => decision,
             RoutingStage::Whole | RoutingStage::Decide => {
-                match self.decide(runtime, router_operation, operation_input, measurements) {
+                match self.decide(
+                    runtime,
+                    router_operation,
+                    operation_input,
+                    &mut scope.measurements,
+                ) {
                     Ok(decision) => decision,
                     Err(e) => return Err(e),
                 }
@@ -164,16 +245,31 @@ impl crate::TokenExecution {
             routed_operation_index = routed_operation,
             layer,
             selected_expert_count = decision.selections().len(),
-            score_readback_bytes = measurements.score_readback_bytes,
+            score_readback_bytes = scope.measurements.score_readback_bytes,
             result = "computed",
             "routing operation summary"
         );
-        *progress = RouterProgress::Computed;
-        if decide_only {
-            return Ok(decision);
-        }
+        scope.progress = RouterProgress::Computed;
+        Ok((decision, layer))
+    }
+
+    /// Takes the one snapshot of a decision, counts and protects its groups and
+    /// starts reading the absent ones. Returns the actions in resolution order.
+    pub(in crate::runtime) fn begin_resolution<B: DeviceMemoryBackend>(
+        &mut self,
+        runtime: &mut Runtime<B>,
+        (router_operation, routed_operation): (usize, usize),
+        input: ActivationId,
+        decision: &RoutingDecision,
+        layer: u32,
+    ) -> Result<Vec<SchedulerAction>, RuntimeError> {
+        let execution = self.summary.execution;
+        let operation_input = OperationInput::Activation {
+            execution,
+            activation: input,
+        };
         let actions =
-            match runtime.next_actions(routed_operation, Some(operation_input), Some(&decision)) {
+            match runtime.next_actions(routed_operation, Some(operation_input), Some(decision)) {
                 Ok(v) => v,
                 Err(e) => return Err(e),
             };
@@ -233,76 +329,7 @@ impl crate::TokenExecution {
             })
             .collect::<Vec<_>>();
         runtime.prefetch_group_payloads(&load_groups);
-        let actions = resolution_order(actions);
-        let mut primary = None;
-        for action in actions {
-            match action {
-                SchedulerAction::PrepareSelectedGroup {
-                    operation_index,
-                    execution,
-                    layer,
-                    selection,
-                    initial_source,
-                    work,
-                } => {
-                    if primary.is_some() {
-                        let observation = WeightResolution {
-                            execution,
-                            operation_index,
-                            layer,
-                            selection,
-                            initial_source,
-                            movement: initial_source.movement(),
-                            measurements: PreparationMeasurements::default(),
-                            host_bytes_retained: match runtime
-                                .weights
-                                .host_store
-                                .group(selection.group())
-                            {
-                                Some(v) => v.byte_len(),
-                                None => 0,
-                            },
-                            device_ready: false,
-                            device: runtime.device_memory.device().id(),
-                            result: ResolutionResult::NotAttempted,
-                            cleanup: CleanupStatus::NotNeeded,
-                            quarantined_bytes: 0,
-                        };
-                        crate::observability::emit_resolution(router_operation, &observation);
-                        continue;
-                    }
-                    let outcome = runtime.resolve_selected_weights(
-                        operation_index,
-                        execution,
-                        layer,
-                        selection,
-                        work,
-                    );
-                    self.record_preparation(outcome.observation.measurements);
-                    self.cleanup(outcome.observation.cleanup);
-                    crate::observability::emit_resolution(router_operation, &outcome.observation);
-                    match outcome.result {
-                        Ok(()) => {}
-                        Err(e) => primary = Some(e),
-                    }
-                }
-                SchedulerAction::ExecuteRouted { .. } => {}
-                other => {
-                    if primary.is_none() {
-                        match runtime.execute_router_scheduler_action(other, measurements) {
-                            Ok(_) => {}
-                            Err(e) => primary = Some(e),
-                        }
-                    }
-                }
-            }
-        }
-        runtime.payloads.finish_prefetch();
-        runtime.weights.clear_weight_protection();
-        match primary {
-            Some(e) => Err(e),
-            None => Ok(decision),
-        }
+        Ok(resolution_order(actions))
     }
 }
 
