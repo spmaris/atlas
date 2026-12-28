@@ -58,7 +58,8 @@ Per prompt, run B:
   host memory and had to be read from NVMe. A token needs 258 experts.
 * The prompt's tokens go through each layer together, so a layer's experts are
   read once for the whole prompt. Time to first token still grows with prompt
-  length, because a longer prompt selects more experts.
+  length, because a longer prompt selects more experts. By default up to 512
+  prompt positions go through the layers together.
 
 ## Qwen4-35B-A3B, one stream
 

@@ -177,9 +177,9 @@ fn sampled_generation_after_prefill_equals_the_complete_forward() {
 }
 
 #[test]
-fn prompts_are_walked_64_positions_together_unless_told_otherwise() {
+fn prompts_are_walked_in_chunks_of_the_default_unless_told_otherwise() {
     let (_dir, runtime) = runtime(Model::DeepSeek, DEFERRED);
-    assert_eq!(runtime.prompt_lanes, 64);
+    assert_eq!(runtime.prompt_lanes, 512);
     assert_eq!(runtime.with_prompt_lanes(0).prompt_lanes, 1);
 }
 

@@ -15,7 +15,12 @@ use crate::{GenerationControl, GenerationObserver, GenerationRequest};
 use atlas_core::RoutingDecision;
 
 /// Prompt positions walked together unless the runtime is told otherwise.
-pub(in crate::runtime) const PREFILL_LANES: usize = 64;
+///
+/// Every expert is read once per walk, so a longer walk reads less from the
+/// drive. With DeepSeek V4.1 Flash, the first token of a 1,209-token prompt
+/// takes 103 s instead of the 171 s of walks of 64, for 0.28 GB more host
+/// memory (48 GiB host store, 2.5 GiB VRAM margin set by hand).
+pub(in crate::runtime) const PREFILL_LANES: usize = 512;
 
 /// Where a walk of the plan resumes, and what it does at a routed operation.
 pub(super) struct PlanCursor {
