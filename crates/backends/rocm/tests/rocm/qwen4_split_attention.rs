@@ -557,7 +557,7 @@ fn rocm_split_attention_refuses_a_cache_shorter_than_the_context() {
     // Enough for the short token's own 300 keys, one row less than the context, and too few values only.
     for (keys, values) in [(300, 300), (CONTEXT - 1, CONTEXT - 1), (CONTEXT, 300)] {
         let mut short = [keys, values].map(|rows| upload(b, &zeros(rows)));
-        let mut outs = [(); 2].map(|()| upload(b, &zeros(HEADS as u64 / KV as u64)));
+        let mut outs = [(); 2].map(|()| upload(b, &f32_bytes(&vec![0.0; HEADS * D])));
         let refused = |result: Result<(), BackendError>, entry: &str| match result {
             Err(BackendError::NumericalSpan {
                 operand: NumericalOperand::Cache,
