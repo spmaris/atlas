@@ -8,60 +8,7 @@ impl DeviceMemoryBackend for ReferenceDeviceMemory {
     }
 
     fn allocate_device_bytes(&mut self, byte_len: u64) -> Result<Self::Allocation, BackendError> {
-        let call = match Self::next_call(&mut self.allocate_calls, DeviceMemoryOperation::Allocate)
-        {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        if let Some(error) = self.fire_fault(
-            self.faults.allocate,
-            call,
-            DeviceMemoryOperation::Allocate,
-            None,
-            byte_len,
-        ) {
-            return Err(error);
-        }
-        let length = match device_length_to_usize(byte_len) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let mut bytes = Vec::new();
-        if let Err(source) = bytes.try_reserve_exact(length) {
-            return Err(BackendError::HostBufferAllocationFailed { byte_len, source });
-        }
-        bytes.resize(length, 0);
-        let serial = match self.next_serial.checked_add(1) {
-            Some(value) => value,
-            None => {
-                return Err(BackendError::ReferenceCallCounterOverflow {
-                    operation: DeviceMemoryOperation::Allocate,
-                });
-            }
-        };
-        self.next_serial = serial;
-        let serial = AllocationSerial(serial);
-        match record_memory(
-            &self.journal,
-            DeviceMemoryEvent {
-                operation: DeviceMemoryOperation::Allocate,
-                allocation: Some(serial),
-                offset: 0,
-                byte_len,
-                outcome: DeviceMemoryOutcome::Completed,
-                release_kind: None,
-            },
-        ) {
-            Ok(()) => {}
-            Err(error) => return Err(error),
-        }
-        Ok(ReferenceAllocation {
-            serial,
-            device: self.device.id(),
-            byte_len,
-            resource: Some(bytes.into_boxed_slice()),
-            journal: Rc::clone(&self.journal),
-        })
+        self.allocate(byte_len, AllocationPlacement::Device)
     }
 
     fn populate_device_allocation_from_host(
@@ -209,5 +156,70 @@ impl DeviceMemoryBackend for ReferenceDeviceMemory {
                 release_kind: Some(ReleaseKind::Explicit),
             },
         )
+    }
+}
+
+impl ReferenceDeviceMemory {
+    /// Both placements are allocated, counted and journalled alike.
+    pub(super) fn allocate(
+        &mut self,
+        byte_len: u64,
+        placement: AllocationPlacement,
+    ) -> Result<ReferenceAllocation, BackendError> {
+        let call = match Self::next_call(&mut self.allocate_calls, DeviceMemoryOperation::Allocate)
+        {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        if let Some(error) = self.fire_fault(
+            self.faults.allocate,
+            call,
+            DeviceMemoryOperation::Allocate,
+            None,
+            byte_len,
+        ) {
+            return Err(error);
+        }
+        let length = match device_length_to_usize(byte_len) {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        };
+        let mut bytes = Vec::new();
+        if let Err(source) = bytes.try_reserve_exact(length) {
+            return Err(BackendError::HostBufferAllocationFailed { byte_len, source });
+        }
+        bytes.resize(length, 0);
+        let serial = match self.next_serial.checked_add(1) {
+            Some(value) => value,
+            None => {
+                return Err(BackendError::ReferenceCallCounterOverflow {
+                    operation: DeviceMemoryOperation::Allocate,
+                });
+            }
+        };
+        self.next_serial = serial;
+        let serial = AllocationSerial(serial);
+        match record_memory(
+            &self.journal,
+            DeviceMemoryEvent {
+                operation: DeviceMemoryOperation::Allocate,
+                allocation: Some(serial),
+                offset: 0,
+                byte_len,
+                outcome: DeviceMemoryOutcome::Completed,
+                release_kind: None,
+            },
+        ) {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(ReferenceAllocation {
+            serial,
+            device: self.device.id(),
+            byte_len,
+            placement,
+            resource: Some(bytes.into_boxed_slice()),
+            journal: Rc::clone(&self.journal),
+        })
     }
 }

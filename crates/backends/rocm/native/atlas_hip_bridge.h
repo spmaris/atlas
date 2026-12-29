@@ -243,6 +243,17 @@ int32_t atlas_hip_copy_d2h_v1(void* destination, const void* source, uint64_t so
  * keep the pinned buffer alive until the event has been synchronized. */
 int32_t atlas_hip_host_allocate_v1(uint64_t byte_len, void** out_pointer);
 int32_t atlas_hip_host_release_v1(void* pointer);
+/*
+ * Rows in pinned host memory that kernels address. Allocation asks for
+ * non-coherent memory, verifies with HSA that it is coarse grained and not fine
+ * grained, zero-fills it and reports HSA's global flags; it is freed with
+ * atlas_hip_host_release_v1. Both copies synchronize the device first.
+ */
+int32_t atlas_hip_host_rows_allocate_v1(uint64_t byte_len, void** out_pointer, uint32_t* out_global_flags);
+int32_t atlas_hip_host_rows_copy_in_v1(void* destination, uint64_t destination_offset, const void* source,
+                                       uint64_t byte_len);
+int32_t atlas_hip_host_rows_copy_out_v1(void* destination, const void* source, uint64_t source_offset,
+                                        uint64_t byte_len);
 int32_t atlas_hip_event_create_v1(void** out_event);
 int32_t atlas_hip_event_destroy_v1(void* event);
 int32_t atlas_hip_copy_d2h_async_v1(void* destination, const void* source, uint64_t source_offset,

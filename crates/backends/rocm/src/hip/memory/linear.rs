@@ -39,27 +39,18 @@ impl LinearExecutionBackend for RocmDeviceMemory {
             Ok(()) => {}
             Err(error) => return Err(error),
         }
-        let i = match input.allocation().resource.as_ref() {
-            Some(value) => value,
-            None => {
-                return Err(BackendError::AllocationAlreadyReleased {
-                    device: input.device_id(),
-                });
-            }
+        let i = match input.allocation().device_resource() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
         };
-        let w = match weights.allocation().resource.as_ref() {
-            Some(value) => value,
-            None => {
-                return Err(BackendError::AllocationAlreadyReleased {
-                    device: weights.device_id(),
-                });
-            }
+        let w = match weights.allocation().device_resource() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
         };
         let offset = output.offset();
-        let device = output.device_id();
-        let o = match output.allocation_mut().resource.as_ref() {
-            Some(value) => value,
-            None => return Err(BackendError::AllocationAlreadyReleased { device }),
+        let o = match output.allocation_mut().device_resource() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
         };
         match bind_device(self.ordinal) {
             Ok(()) => {}
@@ -109,11 +100,9 @@ impl LinearExecutionBackend for RocmDeviceMemory {
 fn live(
     view: &DeviceAllocationView<'_, RocmAllocation>,
 ) -> Result<(*mut c_void, u64), BackendError> {
-    match view.allocation().resource.as_ref() {
-        Some(value) => Ok((value.pointer, view.offset())),
-        None => Err(BackendError::AllocationAlreadyReleased {
-            device: view.device_id(),
-        }),
+    match view.allocation().device_resource() {
+        Ok(value) => Ok((value.pointer, view.offset())),
+        Err(error) => Err(error),
     }
 }
 

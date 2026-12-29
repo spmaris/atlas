@@ -3,8 +3,11 @@
 #include "atlas_hip_profile.h"
 
 #include <hip/hip_runtime_api.h>
+#include <hsa/hsa_ext_amd.h>
 
+#include <atomic>
 #include <cstring>
+#include <emmintrin.h>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -20,6 +23,15 @@ FlowRegion& atlas_flow_region() {
 }
 
 namespace {
+// The pinned rows are not of the kind asked for, or HSA could not say. Outside HIP's range.
+constexpr int32_t kAtlasHostRowsKindStatus = 0x41524F57;
+
+// Drains the CPU's stores, write-combined ones included, before a later launch reads them.
+void publish_host_writes() {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    _mm_sfence();
+}
+
 // Reads and clears the fault word; true when a device wait or chain counter reported a fault.
 bool take_flow_fault() {
     FlowState& state = atlas_flow_state();
@@ -377,6 +389,76 @@ extern "C" int32_t atlas_hip_host_release_v1(void* pointer) {
     return static_cast<int32_t>(hipHostFree(pointer));
 }
 
+// Zero-filled pinned rows that kernels address. NonCoherent alone overrides HIP_HOST_COHERENT
+// (hip_runtime_api.h); what was really given is asked of HSA, and anything else is freed again.
+extern "C" int32_t atlas_hip_host_rows_allocate_v1(uint64_t byte_len, void** out_pointer,
+                                                   uint32_t* out_global_flags) {
+    if (out_pointer == nullptr || out_global_flags == nullptr || byte_len == 0 || !fits_size_t(byte_len)) {
+        return static_cast<int32_t>(hipErrorInvalidValue);
+    }
+    *out_pointer = nullptr;
+    *out_global_flags = 0;
+    AtlasHipProfileScope profile("hipHostMalloc");
+    void* pointer = nullptr;
+    const hipError_t status = hipHostMalloc(&pointer, static_cast<size_t>(byte_len), hipHostMallocNonCoherent);
+    if (status != hipSuccess) {
+        return static_cast<int32_t>(status);
+    }
+    if (pointer == nullptr) {
+        return static_cast<int32_t>(hipErrorOutOfMemory);
+    }
+    hsa_amd_pointer_info_t info = {};
+    info.size = sizeof(info);
+    const hsa_status_t found = hsa_amd_pointer_info(pointer, &info, nullptr, nullptr, nullptr);
+    if (found != HSA_STATUS_SUCCESS || info.type == HSA_EXT_POINTER_TYPE_UNKNOWN ||
+        (info.global_flags & HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_COARSE_GRAINED) == 0u ||
+        (info.global_flags & HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_FINE_GRAINED) != 0u) {
+        static_cast<void>(hipHostFree(pointer));
+        return kAtlasHostRowsKindStatus;
+    }
+    std::memset(pointer, 0, static_cast<size_t>(byte_len));
+    publish_host_writes();
+    *out_pointer = pointer;
+    *out_global_flags = info.global_flags;
+    return static_cast<int32_t>(hipSuccess);
+}
+
+// The CPU writes only when no launched work is left that could hold or load the old bytes.
+extern "C" int32_t atlas_hip_host_rows_copy_in_v1(void* destination, uint64_t destination_offset,
+                                                  const void* source, uint64_t byte_len) {
+    if (destination == nullptr || source == nullptr || byte_len == 0 || !fits_size_t(byte_len) ||
+        !fits_size_t(destination_offset)) {
+        return static_cast<int32_t>(hipErrorInvalidValue);
+    }
+    AtlasHipProfileScope profile("copy_rows_in");
+    const hipError_t status = hipDeviceSynchronize();
+    if (status != hipSuccess) {
+        return static_cast<int32_t>(status);
+    }
+    std::memcpy(static_cast<unsigned char*>(destination) + destination_offset, source,
+                static_cast<size_t>(byte_len));
+    publish_host_writes();
+    return static_cast<int32_t>(hipSuccess);
+}
+
+// A device synchronize releases at system scope, so the kernels' writes are there for the CPU. It is a
+// device-to-host completion like the copies of device memory and reports a raised fault.
+extern "C" int32_t atlas_hip_host_rows_copy_out_v1(void* destination, const void* source,
+                                                   uint64_t source_offset, uint64_t byte_len) {
+    if (destination == nullptr || source == nullptr || byte_len == 0 || !fits_size_t(byte_len) ||
+        !fits_size_t(source_offset)) {
+        return static_cast<int32_t>(hipErrorInvalidValue);
+    }
+    AtlasHipProfileScope profile("copy_rows_out");
+    const int32_t status = with_flow_fault(hipDeviceSynchronize());
+    if (status != static_cast<int32_t>(hipSuccess)) {
+        return status;
+    }
+    std::memcpy(destination, static_cast<const unsigned char*>(source) + source_offset,
+                static_cast<size_t>(byte_len));
+    return static_cast<int32_t>(hipSuccess);
+}
+
 extern "C" int32_t atlas_hip_event_create_v1(void** out_event) {
     if (out_event == nullptr) {
         return static_cast<int32_t>(hipErrorInvalidValue);
@@ -441,6 +523,12 @@ extern "C" int32_t atlas_hip_error_details_v1(int32_t status, char* name,
         copy_text(message, message_capacity,
                   "a device ordering wait exceeded its bound, an in-kernel chain counter overran or "
                   "a group selection met a NaN score");
+        return static_cast<int32_t>(hipSuccess);
+    }
+    if (status == kAtlasHostRowsKindStatus) {
+        copy_text(name, name_capacity, "AtlasHostRowsKind");
+        copy_text(message, message_capacity,
+                  "the pinned host memory given for rows is not coarse grained alone, so it was freed");
         return static_cast<int32_t>(hipSuccess);
     }
     const hipError_t error = static_cast<hipError_t>(status);

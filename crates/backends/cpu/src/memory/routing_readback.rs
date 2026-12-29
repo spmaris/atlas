@@ -46,6 +46,10 @@ impl RouterScoreReadbackBackend for ReferenceDeviceMemory {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
+        match scores.allocation().require_device() {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
         let data = match scores.allocation().resource.as_ref() {
             Some(v) => v,
             None => {
@@ -101,6 +105,10 @@ impl BoundedF32ReadbackBackend for ReferenceDeviceMemory {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
+        match source.allocation().require_device() {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
         let data = match source.allocation().resource.as_ref() {
             Some(v) => v,
             None => {

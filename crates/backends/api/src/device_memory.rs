@@ -1,5 +1,15 @@
 use crate::{BackendError, DeviceId, DeviceInfo};
 
+/// Where the bytes of an allocation live.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AllocationPlacement {
+    /// Device memory, from `DeviceMemoryBackend::allocate_device_bytes`.
+    Device,
+    /// Pinned host memory that kernels address, from
+    /// `HostRowsBackend::allocate_host_rows`.
+    PinnedHost,
+}
+
 /// An implementation must own at most one live native resource and must provide
 /// an idempotent `Drop` fallback. This trait is deliberately not permission to
 /// share native ownership: cloning a live allocation would make double release
@@ -8,6 +18,10 @@ pub trait DeviceAllocation {
     fn device_id(&self) -> DeviceId;
     fn byte_len(&self) -> u64;
     fn is_released(&self) -> bool;
+    /// Stays the same after release.
+    fn placement(&self) -> AllocationPlacement {
+        AllocationPlacement::Device
+    }
 }
 
 pub trait DeviceMemoryBackend {
@@ -19,7 +33,8 @@ pub trait DeviceMemoryBackend {
 
     /// Device memory that one allocation of `byte_len` bytes takes, on average
     /// over many of that length. A backend whose allocator hands out more than
-    /// was asked for says so here, so that a memory budget can count it.
+    /// was asked for says so here, so that a memory budget can count it. Pinned
+    /// host rows (`HostRowsBackend`) take no device memory and none of this.
     #[must_use]
     fn allocation_footprint(byte_len: u64) -> u64
     where
@@ -39,7 +54,8 @@ pub trait DeviceMemoryBackend {
     /// launched work. The caller guarantees that no launched, unfinished work
     /// reads or writes the allocation, and that no launch uses it before
     /// `order_launches_after_copies` returned `Ok`. Returns when `source` is no
-    /// longer read.
+    /// longer read. Into pinned host rows it is the same copy as
+    /// `populate_device_allocation_from_host`.
     fn populate_idle_allocation_from_host(
         &mut self,
         allocation: &mut Self::Allocation,

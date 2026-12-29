@@ -27,13 +27,9 @@ impl RocmDeviceMemory {
             Ok(_) => {}
             Err(e) => return Err(e),
         }
-        let resource = match logits.allocation().resource.as_ref() {
-            Some(v) => v,
-            None => {
-                return Err(BackendError::AllocationAlreadyReleased {
-                    device: logits.device_id(),
-                });
-            }
+        let resource = match logits.allocation().device_resource() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
         };
         let (origin, offset) = (resource.pointer, logits.offset());
         match bind_device(self.ordinal) {

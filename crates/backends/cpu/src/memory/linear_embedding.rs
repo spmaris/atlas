@@ -33,6 +33,10 @@ impl ReferenceDeviceMemory {
                     Ok(value) => value,
                     Err(error) => return Err(error),
                 };
+                match scales.allocation().require_device() {
+                    Ok(()) => {}
+                    Err(error) => return Err(error),
+                }
                 match scales.allocation().resource.as_ref() {
                     Some(value) => Some(&value[start..]),
                     None => {
@@ -75,6 +79,18 @@ impl ReferenceDeviceMemory {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
+        match input.allocation().require_device() {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        match weights.allocation().require_device() {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        match output.allocation_mut().require_device() {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
         let input_data = match input.allocation().resource.as_ref() {
             Some(value) => value,
             None => {
@@ -256,6 +272,14 @@ impl EmbeddingExecutionBackend for ReferenceDeviceMemory {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
+        match weights.allocation().require_device() {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
+        match output.allocation_mut().require_device() {
+            Ok(()) => {}
+            Err(error) => return Err(error),
+        }
         let input_resource = match weights.allocation().resource.as_ref() {
             Some(value) => value,
             None => {

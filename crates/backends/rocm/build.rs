@@ -91,6 +91,7 @@ fn main() {
             rocm_path.join("lib").display()
         ),
         "cargo:rustc-link-lib=dylib=amdhip64".to_owned(),
+        "cargo:rustc-link-lib=dylib=hsa-runtime64".to_owned(),
     ] {
         match emit_directive(&directive) {
             Ok(()) => {}

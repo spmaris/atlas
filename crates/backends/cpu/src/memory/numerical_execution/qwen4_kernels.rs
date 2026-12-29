@@ -149,6 +149,31 @@ fn read_mut_stored(
     }
 }
 
+/// `read_mut_stored` of attention keys or values, in either placement.
+fn read_cache_rows(
+    view: &mut DeviceAllocationViewMut<'_, ReferenceAllocation>,
+    precision: atlas_core::ActivationPrecision,
+) -> Result<Vec<f32>, BackendError> {
+    match rows_destination(view) {
+        Ok(bytes) => Ok(stored_vec(bytes, precision)),
+        Err(e) => Err(e),
+    }
+}
+
+/// `write_bytes` of attention keys or values, in either placement.
+fn write_cache_rows(
+    view: &mut DeviceAllocationViewMut<'_, ReferenceAllocation>,
+    bytes: &[u8],
+) -> Result<(), BackendError> {
+    match rows_destination(view) {
+        Ok(target) => {
+            target.copy_from_slice(bytes);
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Writes bytes that `stored_bytes_of` made from a span of the view's own length.
 fn write_bytes(
     view: &mut DeviceAllocationViewMut<'_, ReferenceAllocation>,

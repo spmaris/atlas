@@ -68,6 +68,15 @@ pub(super) fn attend<B: Dev + GroupedAttentionExecutionBackend>(
     b: &mut B,
     case: Case,
 ) -> (Vec<f32>, Vec<f32>) {
+    attend_in(b, case, upload)
+}
+
+/// `attend` with the caches made by `cache`, from their first bytes.
+pub(super) fn attend_in<B: Dev + GroupedAttentionExecutionBackend>(
+    b: &mut B,
+    case: Case,
+    cache: fn(&mut B, &[u8]) -> B::Allocation,
+) -> (Vec<f32>, Vec<f32>) {
     let Case {
         length,
         tokens,
@@ -94,8 +103,8 @@ pub(super) fn attend<B: Dev + GroupedAttentionExecutionBackend>(
         cache_of(precision, &cache)
     };
     let cache_bytes = length * ROW * width(precision);
-    let mut keys = upload(b, &earlier(7));
-    let mut values = upload(b, &earlier(8));
+    let mut keys = cache(b, &earlier(7));
+    let mut values = cache(b, &earlier(8));
     let mut inputs = Vec::new();
     let mut outs = Vec::new();
     let mut lists = Vec::new();

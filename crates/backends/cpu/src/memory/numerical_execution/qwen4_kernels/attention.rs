@@ -107,6 +107,10 @@ impl ReferenceDeviceMemory {
         mut cache: GroupedAttentionCache<'_, ReferenceAllocation>,
         mut output: DeviceAllocationViewMut<'_, ReferenceAllocation>,
     ) -> Result<(), BackendError> {
+        match output.allocation_mut().require_device() {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
         let dtype = g.weight_dtype();
         let activations = match (
             read_f32(&inputs.gated_query),
@@ -124,8 +128,8 @@ impl ReferenceDeviceMemory {
             (Err(e), _) | (_, Err(e)) => return Err(e),
         };
         let (mut keys, mut values) = match (
-            read_mut_stored(&mut cache.keys, g.precision()),
-            read_mut_stored(&mut cache.values, g.precision()),
+            read_cache_rows(&mut cache.keys, g.precision()),
+            read_cache_rows(&mut cache.values, g.precision()),
         ) {
             (Ok(k), Ok(v)) => (k, v),
             (Err(e), _) | (_, Err(e)) => return Err(e),
@@ -183,7 +187,7 @@ impl ReferenceDeviceMemory {
             (Err(e), _) | (_, Err(e)) => return Err(e),
         };
         for (view, bytes) in [(&mut cache.keys, &keys), (&mut cache.values, &values)] {
-            match write_bytes(view, bytes) {
+            match write_cache_rows(view, bytes) {
                 Ok(()) => {}
                 Err(e) => return Err(e),
             }

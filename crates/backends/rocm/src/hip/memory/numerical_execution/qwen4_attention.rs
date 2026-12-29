@@ -13,6 +13,23 @@ pub(in crate::hip::memory) use split::SplitAttentionScratch;
 
 type GroupList = (*const c_void, u64, u64, u64, u64);
 
+/// `source` for the indexer append key, which may be pinned host rows.
+fn rows_source(
+    view: &DeviceAllocationView<'_, RocmAllocation>,
+) -> Result<*const c_void, BackendError> {
+    match view.allocation().address() {
+        Ok(v) => Ok(v.cast_const()),
+        Err(e) => Err(e),
+    }
+}
+
+/// `destination` for attention keys and values, which may be pinned host rows.
+fn rows_destination(
+    view: &mut DeviceAllocationViewMut<'_, RocmAllocation>,
+) -> Result<*mut c_void, BackendError> {
+    view.allocation_mut().address()
+}
+
 impl GroupedAttentionExecutionBackend for RocmDeviceMemory {
     fn execute_grouped_attention(
         &mut self,
@@ -213,8 +230,8 @@ impl RocmDeviceMemory {
         let (keys_offset, values_offset, output_offset) =
             (cache.keys.offset(), cache.values.offset(), output.offset());
         let targets = match (
-            destination(&mut cache.keys),
-            destination(&mut cache.values),
+            rows_destination(&mut cache.keys),
+            rows_destination(&mut cache.values),
             destination(&mut output),
         ) {
             (Ok(a), Ok(b), Ok(c)) => (a, b, c),
@@ -269,7 +286,8 @@ impl RocmDeviceMemory {
             2
         };
         // SAFETY: validated geometry proves every activation, norm, cache and output
-        // span on the bound device and `position < max_context`; the caches (the row of
+        // span of an allocation of the bound device, the caches possibly pinned host
+        // rows that it addresses, and `position < max_context`; the caches (the row of
         // `position` is written in place) and the output are unique exclusive borrows.
         // Owners survive launch and sync.
         let value = match list {

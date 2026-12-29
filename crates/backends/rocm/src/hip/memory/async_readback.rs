@@ -212,13 +212,9 @@ impl AsyncF32ReadbackBackend for RocmDeviceMemory {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
-        let resource = match source.allocation().resource.as_ref() {
-            Some(v) => v,
-            None => {
-                return Err(BackendError::AllocationAlreadyReleased {
-                    device: source.device_id(),
-                });
-            }
+        let resource = match source.allocation().device_resource() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
         };
         match bind_device(self.ordinal) {
             Ok(()) => {}

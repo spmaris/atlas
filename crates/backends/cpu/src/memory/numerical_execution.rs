@@ -188,7 +188,18 @@ mod tail_kernels;
 use atlas_backend::implementer::expert;
 use atlas_backend::{NumericalExecutionOperation as Stage, NumericalPrimitive as Primitive};
 
+/// The bytes of a view of device memory; pinned host rows are refused.
 fn source<'a>(
+    view: &'a DeviceAllocationView<'_, ReferenceAllocation>,
+) -> Result<&'a [u8], BackendError> {
+    match view.allocation().require_device() {
+        Ok(()) => rows_source(view),
+        Err(e) => Err(e),
+    }
+}
+/// The bytes of a view in either placement, for the operands that may be pinned
+/// host rows.
+fn rows_source<'a>(
     view: &'a DeviceAllocationView<'_, ReferenceAllocation>,
 ) -> Result<&'a [u8], BackendError> {
     let resource = match view.allocation().resource.as_ref() {
@@ -210,6 +221,15 @@ fn source<'a>(
     Ok(&resource[start..end])
 }
 fn destination<'a>(
+    view: &'a mut DeviceAllocationViewMut<'_, ReferenceAllocation>,
+) -> Result<&'a mut [u8], BackendError> {
+    match view.allocation_mut().require_device() {
+        Ok(()) => rows_destination(view),
+        Err(e) => Err(e),
+    }
+}
+/// `rows_source` for a written operand.
+fn rows_destination<'a>(
     view: &'a mut DeviceAllocationViewMut<'_, ReferenceAllocation>,
 ) -> Result<&'a mut [u8], BackendError> {
     let start = match device_length_to_usize(view.offset()) {

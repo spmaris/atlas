@@ -149,8 +149,8 @@ pub(super) fn attention_rows(
             ),
             key: at(source(&row.inputs.key)?, row.inputs.key.offset()),
             value: at(source(&row.inputs.value)?, row.inputs.value.offset()),
-            keys: at_mut(destination(&mut row.cache.keys)?, offsets.0),
-            values: at_mut(destination(&mut row.cache.values)?, offsets.1),
+            keys: at_mut(rows_destination(&mut row.cache.keys)?, offsets.0),
+            values: at_mut(rows_destination(&mut row.cache.values)?, offsets.1),
             output: at_mut(destination(&mut row.output)?, offsets.2),
             position: row.position,
         });
@@ -209,7 +209,8 @@ fn exact_rows(
         2
     };
     // SAFETY: every row is validated as the one-token call validates it, so each activation,
-    // cache and output span is on the bound device with `position < max_context`; caches and
+    // cache and output span is addressable by the bound device (caches possibly in pinned host
+    // rows) with `position < max_context`; caches and
     // outputs are distinct exclusive borrows and the table outlives the call.
     let value = unsafe {
         atlas_hip_grouped_attention_rows_v1(
@@ -253,7 +254,7 @@ pub(super) fn append_rows(
         )?;
         let offsets = (row.state.tail.offset(), row.state.pooled.offset());
         table.push(AppendRowArgument {
-            key: at(source(&row.key)?, row.key.offset()),
+            key: at(rows_source(&row.key)?, row.key.offset()),
             tail: at_mut(destination(&mut row.state.tail)?, offsets.0),
             pooled: at_mut(destination(&mut row.state.pooled)?, offsets.1),
             position: row.position,
@@ -296,8 +297,8 @@ pub(super) fn attention_sequence(
     mut cache: GroupedAttentionCache<'_, RocmAllocation>,
 ) -> Result<(), BackendError> {
     let offsets = (cache.keys.offset(), cache.values.offset());
-    let keys = at_mut(destination(&mut cache.keys)?, offsets.0);
-    let values = at_mut(destination(&mut cache.values)?, offsets.1);
+    let keys = at_mut(rows_destination(&mut cache.keys)?, offsets.0);
+    let values = at_mut(rows_destination(&mut cache.values)?, offsets.1);
     let mut table = Vec::with_capacity(rows.len());
     for (r, row) in rows.iter_mut().enumerate() {
         let position = sequence_position(first, r)?;
@@ -360,8 +361,8 @@ fn exact_sequence(
         2
     };
     // SAFETY: every row is validated as the one-token call validates it at its own position
-    // against the one cache, so each activation, cache and output span is on the bound device
-    // with `position < max_context`; the cache and outputs are exclusive borrows, the rows'
+    // against the one cache, so each activation, cache and output span is addressable by the
+    // bound device, the cache possibly in pinned host rows, with `position < max_context`; the cache and outputs are exclusive borrows, the rows'
     // positions are consecutive as the native call requires, and the table outlives the call.
     let value = unsafe {
         atlas_hip_grouped_attention_sequence_v1(
@@ -403,7 +404,7 @@ pub(super) fn append_sequence(
         let position = sequence_position(first, r)?;
         validate_indexer_append(memory.device.id(), key, norm, &g, position, &state)?;
         table.push(AppendRowArgument {
-            key: at(source(key)?, key.offset()),
+            key: at(rows_source(key)?, key.offset()),
             tail,
             pooled,
             position,

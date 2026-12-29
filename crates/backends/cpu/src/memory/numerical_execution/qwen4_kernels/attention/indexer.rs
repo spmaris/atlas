@@ -71,7 +71,11 @@ pub(super) fn append(
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let inputs = (read_f32(&key), read_f32_weights(&norm, g.weight_dtype()));
+    // The key may be pinned host rows.
+    let inputs = (
+        rows_source(&key).map(f32_vec),
+        read_f32_weights(&norm, g.weight_dtype()),
+    );
     let (key, norm) = match inputs {
         (Ok(a), Ok(b)) => (a, b),
         (Err(e), _) | (_, Err(e)) => return Err(e),

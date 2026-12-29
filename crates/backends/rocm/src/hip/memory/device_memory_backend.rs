@@ -1,3 +1,4 @@
+use super::host_rows::atlas_hip_host_rows_copy_in_v1;
 use super::*;
 use crate::hip::ffi::{
     atlas_hip_allocate_v1, atlas_hip_copy_h2d_idle_v1, atlas_hip_copy_h2d_v1,
@@ -9,6 +10,7 @@ use atlas_backend::DeviceMemoryBackend;
 struct CheckedUpload {
     pointer: *mut c_void,
     byte_len: u64,
+    placement: AllocationPlacement,
 }
 
 impl RocmDeviceMemory {
@@ -33,13 +35,9 @@ impl RocmDeviceMemory {
         if source_len == 0 {
             return Ok(None);
         }
-        let resource = match allocation.resource.as_ref() {
-            Some(value) => value,
-            None => {
-                return Err(BackendError::AllocationAlreadyReleased {
-                    device: allocation.device,
-                });
-            }
+        let pointer = match allocation.address() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
         };
         match checked_span_end(destination_offset, source_len, allocation.byte_len) {
             Ok(_) => {}
@@ -50,9 +48,38 @@ impl RocmDeviceMemory {
             Err(error) => return Err(error),
         }
         Ok(Some(CheckedUpload {
-            pointer: resource.pointer,
+            pointer,
             byte_len: source_len,
+            placement: allocation.placement,
         }))
+    }
+
+    /// The one copy into pinned host rows, whether or not launched work runs:
+    /// it waits for all of it.
+    fn copy_into_host_rows(
+        upload: &CheckedUpload,
+        destination_offset: u64,
+        source: &[u8],
+    ) -> Result<(), BackendError> {
+        // SAFETY: `source` is borrowed for the whole call and is readable for
+        // exactly `upload.byte_len` bytes. `checked_upload` proved the
+        // destination span inside the allocation, which still owns the pinned
+        // rows at `upload.pointer`. The call keeps neither pointer.
+        let status = unsafe {
+            atlas_hip_host_rows_copy_in_v1(
+                upload.pointer,
+                destination_offset,
+                source.as_ptr(),
+                upload.byte_len,
+            )
+        };
+        if status != 0 {
+            return Err(hip_memory_status(
+                DeviceMemoryOperation::PopulateFromHost,
+                status,
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -102,10 +129,12 @@ impl DeviceMemoryBackend for RocmDeviceMemory {
         Ok(RocmAllocation {
             device: self.device.id(),
             byte_len,
+            placement: AllocationPlacement::Device,
             resource: Some(RocmResource {
                 pointer,
                 ordinal: self.ordinal,
             }),
+            host_rows: None,
         })
     }
 
@@ -120,6 +149,9 @@ impl DeviceMemoryBackend for RocmDeviceMemory {
             Ok(None) => return Ok(()),
             Err(error) => return Err(error),
         };
+        if upload.placement == AllocationPlacement::PinnedHost {
+            return Self::copy_into_host_rows(&upload, destination_offset, source);
+        }
         // SAFETY: `source` is borrowed for the whole call and is readable for
         // exactly `upload.byte_len` bytes. `checked_upload` proved the
         // destination span inside the allocation, which still owns
@@ -153,6 +185,9 @@ impl DeviceMemoryBackend for RocmDeviceMemory {
             Ok(None) => return Ok(()),
             Err(error) => return Err(error),
         };
+        if upload.placement == AllocationPlacement::PinnedHost {
+            return Self::copy_into_host_rows(&upload, destination_offset, source);
+        }
         // SAFETY: `source` is borrowed for the whole call, is readable for
         // exactly `upload.byte_len` bytes, and the call blocks until the copy
         // no longer reads it. `checked_upload` proved the destination span
@@ -218,6 +253,17 @@ impl DeviceMemoryBackend for RocmDeviceMemory {
         match self.validate_allocation_device(allocation) {
             Ok(()) => {}
             Err(error) => return Err(error),
+        }
+        if let Some(rows) = allocation.host_rows.take() {
+            return match release_host_rows(rows) {
+                Ok(()) => Ok(()),
+                // As below: `hipHostFree` never ran.
+                Err(ReleaseFailure::NotAttempted(rows, error)) => {
+                    allocation.host_rows = Some(rows);
+                    Err(error)
+                }
+                Err(ReleaseFailure::Leaked(error)) => Err(error),
+            };
         }
         let resource = match allocation.resource.take() {
             Some(value) => value,

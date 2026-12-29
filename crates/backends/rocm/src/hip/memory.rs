@@ -5,8 +5,9 @@ use crate::{
     hip_error_text,
 };
 use atlas_backend::{
-    BackendError, DeviceAllocation, DeviceAllocationView, DeviceAllocationViewMut, DeviceId,
-    DeviceInfo, DeviceMemoryOperation, EmbeddingExecutionBackend, EmbeddingExecutionOperation,
+    AllocationPlacement, BackendError, DeviceAllocation, DeviceAllocationView,
+    DeviceAllocationViewMut, DeviceId, DeviceInfo, DeviceMemoryOperation,
+    EmbeddingExecutionBackend, EmbeddingExecutionOperation,
     implementer::{
         device_memory::{checked_span_end, device_length_to_usize},
         embedding::validate_embedding_geometry,
@@ -17,13 +18,15 @@ mod async_readback;
 mod device_memory_backend;
 mod greedy_rows;
 mod host_copy;
+mod host_rows;
 mod linear;
 mod numerical_execution;
 mod release;
 mod routing_readback;
 mod top1_rows;
 
-use release::{ReleaseFailure, release_resource};
+use host_rows::HostRows;
+use release::{ReleaseFailure, release_host_rows, release_resource};
 
 fn hip_memory_status(operation: DeviceMemoryOperation, status: i32) -> BackendError {
     let (name, message) = hip_error_text(status);
@@ -69,11 +72,47 @@ struct RocmResource {
 pub struct RocmAllocation {
     device: DeviceId,
     byte_len: u64,
-    /// `None` means the allocation owns nothing: it was released, or a failed
-    /// `hipFree` leaked it (see [`ReleaseFailure::Leaked`]). It is `Some` only
-    /// while `hipFree` has never been attempted on the pointer, which is the
-    /// one state in which explicit release or the `Drop` fallback may free it.
+    placement: AllocationPlacement,
+    /// Device memory, and only that: an allocation of pinned host rows has
+    /// `None` here, so that a kernel that reads this alone cannot take it.
+    ///
+    /// `None` on a device allocation means it owns nothing: it was released, or
+    /// a failed `hipFree` leaked it (see [`ReleaseFailure::Leaked`]). It is
+    /// `Some` only while `hipFree` has never been attempted on the pointer,
+    /// which is the one state in which explicit release or the `Drop` fallback
+    /// may free it.
     resource: Option<RocmResource>,
+    /// The same for pinned host rows and `hipHostFree`. At most one of the two
+    /// is ever `Some`.
+    host_rows: Option<HostRows>,
+}
+
+impl RocmAllocation {
+    /// The device memory, for every kernel and copy that takes nothing else.
+    fn device_resource(&self) -> Result<&RocmResource, BackendError> {
+        match (&self.resource, self.placement) {
+            (Some(resource), _) => Ok(resource),
+            (None, AllocationPlacement::PinnedHost) => Err(BackendError::HostRowsNotAccepted {
+                device: self.device,
+            }),
+            (None, AllocationPlacement::Device) => Err(BackendError::AllocationAlreadyReleased {
+                device: self.device,
+            }),
+        }
+    }
+
+    /// The address of the bytes in either placement, for the operands and
+    /// copies that take pinned host rows. A kernel addresses host rows at the
+    /// host pointer.
+    fn address(&self) -> Result<*mut c_void, BackendError> {
+        match (&self.resource, &self.host_rows) {
+            (Some(resource), _) => Ok(resource.pointer),
+            (None, Some(rows)) => Ok(rows.pointer),
+            (None, None) => Err(BackendError::AllocationAlreadyReleased {
+                device: self.device,
+            }),
+        }
+    }
 }
 
 impl DeviceAllocation for RocmAllocation {
@@ -86,7 +125,11 @@ impl DeviceAllocation for RocmAllocation {
     }
 
     fn is_released(&self) -> bool {
-        self.resource.is_none()
+        self.resource.is_none() && self.host_rows.is_none()
+    }
+
+    fn placement(&self) -> AllocationPlacement {
+        self.placement
     }
 }
 
@@ -94,6 +137,21 @@ impl Drop for RocmAllocation {
     fn drop(&mut self) {
         // `take` runs before any release attempt, so a fallback can neither
         // repeat nor recurse: after this the allocation owns nothing.
+        if let Some(rows) = self.host_rows.take() {
+            let ordinal = rows.ordinal;
+            let error = match release_host_rows(rows) {
+                Ok(()) => return,
+                Err(ReleaseFailure::NotAttempted(_, error)) => error,
+                Err(ReleaseFailure::Leaked(error)) => error,
+            };
+            tracing::error!(
+                device_ordinal = ordinal,
+                byte_len = self.byte_len,
+                error = %error,
+                "ROCm host rows drop fallback failed and leaked pinned host memory"
+            );
+            return;
+        }
         let resource = match self.resource.take() {
             None => return,
             Some(value) => value,
@@ -178,13 +236,9 @@ impl RocmDeviceMemory {
             Ok(()) => {}
             Err(error) => return Err(error),
         }
-        let resource = match allocation.resource.as_ref() {
-            Some(value) => value,
-            None => {
-                return Err(BackendError::AllocationAlreadyReleased {
-                    device: allocation.device,
-                });
-            }
+        let pointer = match allocation.address() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
         };
         match checked_span_end(offset, length, allocation.byte_len) {
             Ok(_) => {}
@@ -209,10 +263,21 @@ impl RocmDeviceMemory {
         // SAFETY: `bytes` is uniquely borrowed and holds exactly `host_length`
         // initialised bytes, which equals `length`. The source span
         // `offset..offset + length` was proven to lie inside the allocation by
-        // `checked_span_end`, and `resource.pointer` is live because the
-        // allocation still owns it.
-        let status =
-            unsafe { atlas_hip_copy_d2h_v1(bytes.as_mut_ptr(), resource.pointer, offset, length) };
+        // `checked_span_end`, and `pointer` is live because the allocation
+        // still owns it, in the placement the call is chosen by.
+        let status = unsafe {
+            match allocation.placement {
+                AllocationPlacement::Device => {
+                    atlas_hip_copy_d2h_v1(bytes.as_mut_ptr(), pointer, offset, length)
+                }
+                AllocationPlacement::PinnedHost => host_rows::atlas_hip_host_rows_copy_out_v1(
+                    bytes.as_mut_ptr(),
+                    pointer,
+                    offset,
+                    length,
+                ),
+            }
+        };
         if status != 0 {
             return Err(hip_memory_status(
                 DeviceMemoryOperation::VerificationReadback,
@@ -253,23 +318,14 @@ impl EmbeddingExecutionBackend for RocmDeviceMemory {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-        let input_resource = match weights.allocation().resource.as_ref() {
-            Some(value) => value,
-            None => {
-                return Err(BackendError::AllocationAlreadyReleased {
-                    device: weights.device_id(),
-                });
-            }
+        let input_resource = match weights.allocation().device_resource() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
         };
         let output_offset = output.offset();
-        let output_device = output.device_id();
-        let output_resource = match output.allocation_mut().resource.as_ref() {
-            Some(value) => value,
-            None => {
-                return Err(BackendError::AllocationAlreadyReleased {
-                    device: output_device,
-                });
-            }
+        let output_resource = match output.allocation_mut().device_resource() {
+            Ok(value) => value,
+            Err(error) => return Err(error),
         };
         let row_offset = match weights.offset().checked_add(geometry.row_offset) {
             Some(value) => value,

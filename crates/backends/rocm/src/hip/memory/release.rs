@@ -1,11 +1,15 @@
-use super::{BackendError, DeviceMemoryOperation, RocmResource, bind_device};
-use crate::{hip::ffi::atlas_hip_release_v1, hip_error_text};
+use super::{BackendError, DeviceMemoryOperation, HostRows, RocmResource, bind_device};
+use crate::{
+    hip::ffi::{atlas_hip_host_release_v1, atlas_hip_release_v1, atlas_hip_synchronize_v1},
+    hip_error_text,
+};
 
-pub(super) enum ReleaseFailure {
-    /// Binding the device failed, so `hipFree` never ran. The resource is
-    /// handed back still live and still owned, and may be released later.
-    NotAttempted(RocmResource, BackendError),
-    /// `hipFree` ran and failed. HIP documents no pointer state after a failed
+pub(super) enum ReleaseFailure<Owner = RocmResource> {
+    /// Binding the device failed, or for host rows the wait before the free, so
+    /// no free ran. The owner is handed back still live and still owned, and may
+    /// be released later.
+    NotAttempted(Owner, BackendError),
+    /// `hipFree` or `hipHostFree` ran and failed. HIP documents no pointer state after a failed
     /// `hipFree`: depending on where it failed, nothing, part or all of the
     /// allocation may already be gone. Freeing it again could free memory HIP
     /// has since handed to another allocation, so the resource was consumed
@@ -41,6 +45,45 @@ pub(super) fn release_resource(resource: RocmResource) -> Result<(), ReleaseFail
             status,
             name,
             message: format!("{message}; {RELEASE_LEAK_NOTE}"),
+        }));
+    }
+    Ok(())
+}
+
+/// `release_resource` for pinned host rows.
+pub(super) fn release_host_rows(rows: HostRows) -> Result<(), ReleaseFailure<HostRows>> {
+    match bind_device(rows.ordinal) {
+        Ok(()) => {}
+        Err(error) => return Err(ReleaseFailure::NotAttempted(rows, error)),
+    }
+    // SAFETY: takes no arguments and only waits for all work of the bound device.
+    let status = unsafe { atlas_hip_synchronize_v1() };
+    if status != 0 {
+        // Launched kernels may still use the rows, so they stay allocated.
+        let (name, message) = hip_error_text(status);
+        return Err(ReleaseFailure::NotAttempted(
+            rows,
+            BackendError::HipMemoryStatus {
+                operation: DeviceMemoryOperation::Release,
+                status,
+                name,
+                message,
+            },
+        ));
+    }
+    // SAFETY: `rows.pointer` came from `atlas_hip_host_rows_allocate_v1`, which
+    // returns only non-null `hipHostMalloc` pointers. `HostRows` is neither
+    // cloneable nor copyable and was moved into this call, so this is the only
+    // time the pointer reaches `hipHostFree`. The synchronize above proved that
+    // no launched work still uses it.
+    let status = unsafe { atlas_hip_host_release_v1(rows.pointer) };
+    if status != 0 {
+        let (name, message) = hip_error_text(status);
+        return Err(ReleaseFailure::Leaked(BackendError::HipMemoryStatus {
+            operation: DeviceMemoryOperation::Release,
+            status,
+            name,
+            message: format!("{message}; the pinned host rows were leaked"),
         }));
     }
     Ok(())

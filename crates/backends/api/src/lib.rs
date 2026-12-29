@@ -26,6 +26,7 @@ mod greedy;
 mod grouped_attention;
 mod hadamard_fp4;
 mod host_copy;
+mod host_rows;
 mod hyper_connection;
 mod indexer_score;
 mod latent_attention;
@@ -69,7 +70,9 @@ pub use block_scaled_fp8::{BlockScaledFp8Geometry, BlockScaledFp8LinearBackend};
 pub use compressor_pool::{CompressorPoolExecutionBackend, CompressorPoolGeometry};
 pub use device::{BackendKind, DeviceId, DeviceInfo, DeviceKind, DeviceSelection, MemoryModel};
 pub use device_copy::DeviceCopyExecutionBackend;
-pub use device_memory::{DeviceAllocation, DeviceMemoryBackend, DeviceMemoryOperation};
+pub use device_memory::{
+    AllocationPlacement, DeviceAllocation, DeviceMemoryBackend, DeviceMemoryOperation,
+};
 pub use elementwise::ResidualExecutionBackend;
 pub use embedding::{
     DeviceAllocationView, DeviceAllocationViewMut, EmbeddingExecutionBackend,
@@ -102,6 +105,7 @@ pub use hadamard_fp4::{
     MAX_HADAMARD_ROW,
 };
 pub use host_copy::HostCopyBackend;
+pub use host_rows::HostRowsBackend;
 pub use hyper_connection::{
     HyperConnectionExecutionBackend, HyperConnectionGeometry, StreamCollapseGeometry,
 };

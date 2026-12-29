@@ -45,20 +45,17 @@ fn status(primitive: Primitive, operation: Stage, value: i32) -> Result<(), Back
     })
 }
 fn source(view: &DeviceAllocationView<'_, RocmAllocation>) -> Result<*const c_void, BackendError> {
-    match view.allocation().resource.as_ref() {
-        Some(v) => Ok(v.pointer),
-        None => Err(BackendError::AllocationAlreadyReleased {
-            device: view.device_id(),
-        }),
+    match view.allocation().device_resource() {
+        Ok(v) => Ok(v.pointer),
+        Err(e) => Err(e),
     }
 }
 fn destination(
     view: &mut DeviceAllocationViewMut<'_, RocmAllocation>,
 ) -> Result<*mut c_void, BackendError> {
-    let device = view.device_id();
-    match view.allocation_mut().resource.as_ref() {
-        Some(v) => Ok(v.pointer),
-        None => Err(BackendError::AllocationAlreadyReleased { device }),
+    match view.allocation_mut().device_resource() {
+        Ok(v) => Ok(v.pointer),
+        Err(e) => Err(e),
     }
 }
 impl RocmDeviceMemory {

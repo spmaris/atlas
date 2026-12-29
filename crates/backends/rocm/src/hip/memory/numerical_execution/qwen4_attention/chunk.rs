@@ -131,8 +131,8 @@ pub(super) fn selected_sequence(
         }
     };
     let offsets = (cache.keys.offset(), cache.values.offset());
-    let keys = at_mut(destination(&mut cache.keys)?, offsets.0);
-    let values = at_mut(destination(&mut cache.values)?, offsets.1);
+    let keys = at_mut(rows_destination(&mut cache.keys)?, offsets.0);
+    let values = at_mut(rows_destination(&mut cache.values)?, offsets.1);
     let mut table = Vec::with_capacity(rows.len());
     let mut lists = Vec::with_capacity(rows.len());
     for (r, (row, s)) in rows.iter_mut().zip(selections).enumerate() {

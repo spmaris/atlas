@@ -15,6 +15,7 @@ const LINEAR_ACCUMULATION_BLOCK: usize = 128;
 mod async_readback;
 mod device_memory_backend;
 mod host_copy;
+mod host_rows;
 mod journal;
 mod linear_embedding;
 mod numerical_execution;
@@ -31,6 +32,9 @@ pub struct ReferenceAllocation {
     serial: AllocationSerial,
     device: DeviceId,
     byte_len: u64,
+    /// Ordinary memory in either case; the placement decides which operations
+    /// take it.
+    placement: AllocationPlacement,
     /// `None` means released. Both the explicit release path and the `Drop`
     /// fallback consume it with `take()`, which structurally prevents a double
     /// release rather than relying on a discipline flag.
@@ -42,6 +46,16 @@ impl ReferenceAllocation {
     #[must_use]
     pub const fn serial(&self) -> AllocationSerial {
         self.serial
+    }
+
+    /// Refuses pinned host rows, for operations that take device allocations alone.
+    fn require_device(&self) -> Result<(), BackendError> {
+        match self.placement {
+            AllocationPlacement::Device => Ok(()),
+            AllocationPlacement::PinnedHost => Err(BackendError::HostRowsNotAccepted {
+                device: self.device,
+            }),
+        }
     }
 }
 
@@ -56,6 +70,10 @@ impl DeviceAllocation for ReferenceAllocation {
 
     fn is_released(&self) -> bool {
         self.resource.is_none()
+    }
+
+    fn placement(&self) -> AllocationPlacement {
+        self.placement
     }
 }
 

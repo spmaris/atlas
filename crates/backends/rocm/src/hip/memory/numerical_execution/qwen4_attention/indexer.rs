@@ -24,7 +24,7 @@ pub(super) fn append(
         Ok(()) => {}
         Err(e) => return Err(e),
     }
-    let inputs = match (source(&key), source(&norm)) {
+    let inputs = match (rows_source(&key), source(&norm)) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(e), _) | (_, Err(e)) => return Err(e),
     };
@@ -37,7 +37,8 @@ pub(super) fn append(
         Ok(()) => {}
         Err(e) => return Err(e),
     }
-    // SAFETY: validation proves the spans on the bound device; tail, pooled are exclusive.
+    // SAFETY: validation proves the spans of allocations of the bound device, the key possibly
+    // in pinned host rows that it addresses; tail, pooled are exclusive.
     let value = unsafe {
         ffi::atlas_hip_qwen4_indexer_append_v1(
             inputs.0,

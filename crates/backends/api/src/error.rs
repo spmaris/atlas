@@ -169,6 +169,11 @@ pub enum BackendError {
     DeviceLengthConversion { byte_len: u64 },
     #[error("device allocation on {device:?} has already been released")]
     AllocationAlreadyReleased { device: DeviceId },
+    #[error(
+        "the allocation on {device:?} is pinned host rows, which only grouped attention keys and \
+         values, the indexer append key, population, copy to host and release accept"
+    )]
+    HostRowsNotAccepted { device: DeviceId },
     #[error("device allocation belongs to {actual:?}, not the bound device {expected:?}")]
     AllocationDeviceMismatch {
         expected: DeviceId,

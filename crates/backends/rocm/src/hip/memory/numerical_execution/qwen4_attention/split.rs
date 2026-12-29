@@ -213,8 +213,8 @@ impl RocmDeviceMemory {
             2
         };
         // SAFETY: the caller validated every row and group list as the exact
-        // entry does, so each span is on the bound device with
-        // `position < max_context`; caches and outputs are exclusive borrows,
+        // entry does, so each span is addressable by the bound device (caches
+        // possibly in pinned host rows) with `position < max_context`; caches and outputs are exclusive borrows,
         // the scratch is the backend's own allocation of the stated size, used
         // by no other kernel, and both tables outlive the call.
         let value = unsafe {

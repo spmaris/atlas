@@ -19,6 +19,7 @@ mod expert_rows;
 mod gated_product;
 mod hadamard_fp4;
 mod host_copy;
+mod host_rows;
 mod hyper_connection;
 mod indexer_score;
 mod latent_attention;
