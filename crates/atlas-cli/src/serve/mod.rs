@@ -192,6 +192,7 @@ fn service(args: &ServeArgs) -> Result<Service, CliError> {
             reuse: streams == 1,
             parking_bytes,
             draft: None,
+            host_layers: None,
         };
         if streams > 1 {
             return build::run_streams_target(&target, streams, &mut |set, device| {

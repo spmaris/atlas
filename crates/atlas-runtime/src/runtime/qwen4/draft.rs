@@ -18,7 +18,9 @@ use super::row::{Lane, Row};
 use super::state::{Qwen4State, Scratch};
 use super::streams::{Qwen4Streams, StreamWants, picked_tokens};
 use crate::runtime::required_preload::PreloadItem;
-use crate::{RequiredPreloadSummary, Runtime, RuntimeError, TierState, TokenExecution};
+use crate::{
+    HostAttentionError, RequiredPreloadSummary, Runtime, RuntimeError, TierState, TokenExecution,
+};
 
 /// One row's trunk streams entering the trunk's final stream collapse (every
 /// stream's F32 values in turn), on the device. Consumed by a draft call, or
@@ -88,6 +90,10 @@ impl<B: ModelBackend> Runtime<B> {
         let started = Instant::now();
         if self.draft.is_some() {
             return Err(RuntimeError::ForwardContract);
+        }
+        if self.host_attention_layers > 0 {
+            let layers = self.host_attention_layers;
+            return Err(HostAttentionError::DraftHead { layers }.into());
         }
         let plan = Arc::clone(&self.plan);
         let input = need(

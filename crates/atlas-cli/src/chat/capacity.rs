@@ -5,12 +5,15 @@
 use atlas_backend::MemoryModel;
 use atlas_core::{LinearArithmetic, ModelPlan};
 use atlas_runtime::{
-    LARGE_PROMPT_CHUNK_ROWS, PAYLOAD_BUFFER_BYTES, PROMPT_CHUNK_ROWS, device_weight_bytes_within,
-    generation_state_bytes, host_staging_bytes, qwen4_draft_bytes, qwen4_fast_attention_bytes,
+    GenerationError, LARGE_PROMPT_CHUNK_ROWS, PAYLOAD_BUFFER_BYTES, PROMPT_CHUNK_ROWS,
+    device_weight_bytes_within, generation_state_bytes, host_staging_bytes, qwen4_draft_bytes,
+    qwen4_fast_attention_bytes, qwen4_host_attention_layers, qwen4_host_rows_bytes,
     qwen4_streams_bytes_with, resident_weight_bytes, routed_weight_bytes, sequence_reuse_bytes,
 };
 
-use crate::error::CliError;
+use crate::error::{
+    CliError, DEVICE_MEMORY, DEVICE_MEMORY_FOR_DRAFTING, DEVICE_MEMORY_FOR_FAST_ATTENTION,
+};
 
 pub const CONTEXT_ROWS: u64 = 4096;
 /// Live activations of one token stay within a few megabytes; this is a generous bound.
@@ -36,7 +39,7 @@ pub struct Budget {
 /// buffers kept for the next reads, lie beside the store for as long as the
 /// model runs, so a plan that pages them leaves `PAYLOAD_BUFFER_BYTES` for them
 /// as well.
-fn host_margin_bytes(plan: &ModelPlan) -> u64 {
+pub(super) fn host_margin_bytes(plan: &ModelPlan) -> u64 {
     match plan.pages_experts() {
         true => HOST_MARGIN_BYTES + PAYLOAD_BUFFER_BYTES,
         false => HOST_MARGIN_BYTES,
@@ -98,10 +101,23 @@ pub fn budget(
 /// [`budget`], with `reuse` adding the bytes a retained sequence's mark holds.
 pub fn budget_with(
     plan: &ModelPlan,
+    sequence: (u64, bool),
+    device_free: u64,
+    host_available: u64,
+    memory: MemoryModel,
+) -> Result<Budget, CliError> {
+    budget_with_host_layers(plan, sequence, device_free, host_available, memory, 0)
+}
+
+/// [`budget_with`] when the last `host_layers` attention layers keep their keys
+/// and values in host memory, which the device then does not reserve.
+pub(super) fn budget_with_host_layers(
+    plan: &ModelPlan,
     (context_rows, reuse): (u64, bool),
     device_free: u64,
     host_available: u64,
     memory: MemoryModel,
+    host_layers: u64,
 ) -> Result<Budget, CliError> {
     let host_margin = host_margin_bytes(plan);
     let host_usable = match host_available.checked_sub(host_margin) {
@@ -144,7 +160,16 @@ pub fn budget_with(
     } else {
         Ok(0)
     };
-    let kv_cache_bytes = match generation_state_bytes(plan, context_rows)
+    let device_state_bytes = generation_state_bytes(plan, context_rows).and_then(|state| {
+        let host = qwen4_host_rows_bytes(plan, context_rows, host_layers)?;
+        // The state counts the rows of every layer, the host's among them.
+        state
+            .checked_sub(host)
+            .ok_or(GenerationError::AccountingOverflow {
+                quantity: "Qwen4 state bytes",
+            })
+    });
+    let kv_cache_bytes = match device_state_bytes
         .and_then(|state| Ok((state, mark_bytes?)))
         .map(|(state, mark)| state.checked_add(mark))
     {
@@ -183,7 +208,7 @@ pub fn budget_with(
         }
         None => {
             return Err(CliError::NotEnoughMemory {
-                what: "device memory",
+                what: DEVICE_MEMORY,
                 available: device_bytes,
                 margin: reserved,
             });
@@ -225,6 +250,23 @@ pub fn beside_parking(
     available: u64,
     parking: Option<u64>,
 ) -> Result<u64, CliError> {
+    let left = parking_share(plan, available, parking)?;
+    if let Some(wanted) = parking {
+        tracing::info!(
+            parking_bytes = wanted,
+            host_available = available,
+            "idle conversations are kept in host memory"
+        );
+    }
+    Ok(left)
+}
+
+/// [`beside_parking`] without its log line, for a second sizing of one run.
+pub(super) fn parking_share(
+    plan: &ModelPlan,
+    available: u64,
+    parking: Option<u64>,
+) -> Result<u64, CliError> {
     let Some(wanted) = parking else {
         return Ok(available);
     };
@@ -246,17 +288,13 @@ pub fn beside_parking(
             reserved,
         });
     }
-    tracing::info!(
-        parking_bytes = wanted,
-        host_available = available,
-        "idle conversations are kept in host memory"
-    );
     Ok(available - wanted)
 }
 
-/// Reports the budgets a runtime is built with, and what one routed expert
-/// takes of the weight stores.
-pub fn log_budget(plan: &ModelPlan, context_rows: u64, budget: Budget) {
+/// Reports the budgets a runtime is built with, the attention layers whose rows
+/// are in pinned host memory, and what one routed expert takes of the weight
+/// stores.
+pub fn log_budget(plan: &ModelPlan, context_rows: u64, budget: Budget, host_layers: u64) {
     let experts: usize = plan
         .operations()
         .iter()
@@ -274,6 +312,10 @@ pub fn log_budget(plan: &ModelPlan, context_rows: u64, budget: Budget) {
         prompt_chunk_rows = budget.prompt_chunk_rows,
         routed_experts = experts,
         routed_bytes = routed_weight_bytes(plan).ok(),
+        host_attention_layers = host_layers,
+        host_attention_layer_numbers = ?qwen4_host_attention_layers(plan, host_layers)
+            .unwrap_or_default(),
+        host_attention_bytes = qwen4_host_rows_bytes(plan, context_rows, host_layers).ok(),
         "memory budget"
     );
 }
@@ -320,7 +362,7 @@ pub fn with_draft(
     })?;
     let Some(device_weight_bytes) = budget.device_weight_bytes.checked_sub(extra) else {
         return Err(CliError::NotEnoughMemory {
-            what: "device memory for drafting",
+            what: DEVICE_MEMORY_FOR_DRAFTING,
             available: budget.device_weight_bytes,
             margin: extra,
         });
@@ -360,7 +402,7 @@ pub fn with_fast_attention(
         .map_err(|_| overflow("fast attention scratch bytes"))?;
     let Some(device_weight_bytes) = budget.device_weight_bytes.checked_sub(bytes) else {
         return Err(CliError::NotEnoughMemory {
-            what: "device memory for fast attention",
+            what: DEVICE_MEMORY_FOR_FAST_ATTENTION,
             available: budget.device_weight_bytes,
             margin: bytes,
         });

@@ -139,6 +139,7 @@ fn chat(
         reuse: true,
         parking_bytes: None,
         draft: None,
+        host_layers: None,
     };
     let mut turns = Vec::new();
     ok(build::run_target(&target, &mut |generate, _, _, _| {

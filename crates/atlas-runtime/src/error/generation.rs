@@ -50,6 +50,8 @@ pub enum GenerationError {
     ContextLimit { rows: u64, limit: u64 },
     #[error("generation accounting overflowed while summing {quantity}")]
     AccountingOverflow { quantity: &'static str },
+    #[error(transparent)]
+    HostAttention(#[from] HostAttentionError),
     #[error("creating the KV cache of layer {layer} failed")]
     CacheCreation {
         layer: u32,

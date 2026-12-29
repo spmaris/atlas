@@ -5,6 +5,7 @@ use atlas_core::{AttentionPlan, TensorRole, WeightGroupId};
 
 use super::kernels::{Kernels, Site, step};
 use super::state::{LayerState, Qwen4State, Scratch};
+use crate::runtime::forward::rows_place;
 use crate::{Runtime, RuntimeError};
 
 pub(super) fn need<T>(value: Option<T>) -> Result<T, RuntimeError> {
@@ -25,7 +26,9 @@ fn le_i64(bytes: &[u8]) -> Vec<i64> {
 impl<B: ModelBackend> Runtime<B> {
     /// Zero-filled per-sequence state of the plan for up to `context_capacity`
     /// tokens. Allocates device memory (recurrent states, KV caches, n-gram
-    /// histories) and reads the n-gram hash tables from the checkpoint.
+    /// histories), pinned host memory for the KV caches of the layers that
+    /// `with_host_attention_layers` names, and reads the n-gram hash tables
+    /// from the checkpoint.
     pub fn new_qwen4_state(
         &mut self,
         context_capacity: u64,
@@ -94,35 +97,8 @@ impl<B: ModelBackend> Runtime<B> {
                 };
                 LayerState::TokenMix { conv, recurrent }
             } else if let Some(AttentionPlan::Grouped(plan)) = operation.attention() {
-                let bytes = need(
-                    plan.cache_row_bytes(precision)
-                        .and_then(|row| row.checked_mul(context_capacity)),
-                )?;
-                let keys = step!(kernels.zeros(Site::Attention, bytes));
-                let mut held = vec![keys];
-                let sizes = match plan.indexer() {
-                    Some(indexer) => {
-                        need(indexer.state_bytes(context_capacity, precision))?.to_vec()
-                    }
-                    None => Vec::new(),
-                };
-                // The values, then the indexer's pieces.
-                for length in std::iter::once(bytes).chain(sizes) {
-                    match kernels.zeros(Site::Attention, length) {
-                        Ok(value) => held.push(value),
-                        Err(error) => {
-                            kernels.recycle(&mut held);
-                            return Err(error);
-                        }
-                    }
-                }
-                let mut parts = held.into_iter();
-                let (keys, values) = (need(parts.next())?, need(parts.next())?);
-                LayerState::Attention {
-                    keys,
-                    values,
-                    index: parts.collect(),
-                }
+                let place = rows_place(&self.plan, index, self.host_attention_layers);
+                step!(kernels.attention_state(plan, place, context_capacity, precision))
             } else if let (Some(plan), Some((multipliers, head_sizes, head_offsets))) =
                 (operation.ngram_embedding(), tables)
             {

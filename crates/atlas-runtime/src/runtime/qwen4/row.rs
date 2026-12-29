@@ -220,6 +220,7 @@ impl<B: ModelBackend> Runtime<B> {
                     keys,
                     values,
                     index: indexer,
+                    ..
                 } = &mut layers[index]
                 else {
                     return Err(RuntimeError::ForwardContract);

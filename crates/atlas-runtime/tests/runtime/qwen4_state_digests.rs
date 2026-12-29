@@ -9,7 +9,9 @@
 
 use atlas_backend_cpu::ReferenceFaultPlan;
 use atlas_core::{ExecutionTraceId, LinearArithmetic, TokenId};
-use atlas_runtime::{GenerationOutcome, GenerationRequest, select_next_token};
+use atlas_runtime::{
+    GenerationOutcome, GenerationRequest, qwen4_attention_layer_count, select_next_token,
+};
 use atlas_testkit::ok;
 use atlas_testkit::qwen4_fixture::tiny_config_json;
 
@@ -71,11 +73,13 @@ fn generate(rt: &mut Rt, ids: &[u64], tau: Option<f32>) -> GenerationOutcome {
     ok(rt.generate(request))
 }
 
-fn make(root: &std::path::Path, arithmetic: LinearArithmetic, chunk: u64) -> Rt {
-    runtime(root, BIG, ReferenceFaultPlan::new())
+/// `layers` attention layers keep their rows in host memory.
+fn make(root: &std::path::Path, arithmetic: LinearArithmetic, chunk: u64, layers: u64) -> Rt {
+    let rt = runtime(root, BIG, ReferenceFaultPlan::new())
         .0
         .with_linear_arithmetic(arithmetic)
-        .with_prompt_chunk(chunk)
+        .with_prompt_chunk(chunk);
+    ok(rt.with_host_attention_layers(layers))
 }
 
 /// A conversation that goes on, one that is parked for another and returns at
@@ -169,33 +173,44 @@ fn fixtures() -> Fixtures {
     }
 }
 
+/// The runs without a draft head of one fixture, in a fixed order: the lone
+/// prompts, `streams` sequences decoded together, then the turns.
+fn plain_runs(
+    (name, f): &(&'static str, Fixture),
+    (arithmetic, chunk, layers): (LinearArithmetic, u64, u64),
+    streams: &[usize],
+    all: &mut Vec<(String, u64)>,
+) {
+    let mut rt = make(&f.root, arithmetic, chunk, layers);
+    for length in LENGTHS {
+        let mut digest = Digest::new();
+        digest.outcome(&generate(&mut rt, &prompt(1, length), None));
+        all.push((format!("{name} prompt {length}"), digest.0));
+    }
+    for &streams in streams {
+        for length in TURN_LENGTHS {
+            let digest = together(&mut rt, streams, length);
+            all.push((format!("{name} streams {streams} from {length}"), digest));
+        }
+    }
+    let mut rt = make(&f.root, arithmetic, chunk, layers)
+        .with_sequence_reuse(ROWS)
+        .with_conversation_parking(Some(1 << 30));
+    for length in TURN_LENGTHS {
+        let digest = turns(&mut rt, length, None);
+        all.push((format!("{name} turns {length}"), digest));
+    }
+}
+
 /// The name and digest of every run under one arithmetic and prompt chunk, in a
 /// fixed order.
 fn runs(fixtures: &Fixtures, arithmetic: LinearArithmetic, chunk: u64) -> Vec<(String, u64)> {
     let mut all = Vec::new();
-    for (name, f) in &fixtures.plain {
-        let mut rt = make(&f.root, arithmetic, chunk);
-        for length in LENGTHS {
-            let mut digest = Digest::new();
-            digest.outcome(&generate(&mut rt, &prompt(1, length), None));
-            all.push((format!("{name} prompt {length}"), digest.0));
-        }
-        for streams in [1, 3] {
-            for length in TURN_LENGTHS {
-                let digest = together(&mut rt, streams, length);
-                all.push((format!("{name} streams {streams} from {length}"), digest));
-            }
-        }
-        let mut rt = make(&f.root, arithmetic, chunk)
-            .with_sequence_reuse(ROWS)
-            .with_conversation_parking(Some(1 << 30));
-        for length in TURN_LENGTHS {
-            let digest = turns(&mut rt, length, None);
-            all.push((format!("{name} turns {length}"), digest));
-        }
+    for f in &fixtures.plain {
+        plain_runs(f, (arithmetic, chunk, 0), &[1, 3], &mut all);
     }
     for tau in [None, Some(0.0), Some(0.5)] {
-        let mut rt = make(&fixtures.draft.root, arithmetic, chunk)
+        let mut rt = make(&fixtures.draft.root, arithmetic, chunk, 0)
             .with_sequence_reuse(ROWS)
             .with_conversation_parking(Some(1 << 30));
         if tau.is_some() {
@@ -230,6 +245,57 @@ fn tokens_and_logits_are_those_of_the_f32_state() {
                     .filter(|((_, got), want)| got != *want)
                     .map(|((name, _), _)| format!("{name}, {arithmetic:?} chunk {chunk}")),
             );
+        }
+    }
+    assert!(differing.is_empty(), "cases that differ: {differing:#?}");
+}
+
+/// Entries of `EXPECTED` each plain fixture has: the lone prompts, one and three
+/// streams, then the turns.
+const PER_FIXTURE: usize = LENGTHS.len() + 3 * TURN_LENGTHS.len();
+
+/// The pinned digests of fixture `at` without the runs of several streams, which
+/// take no rows in host memory.
+fn expected_alone(at: usize) -> Vec<u64> {
+    let start = at * PER_FIXTURE;
+    let one_stream = LENGTHS.len() + TURN_LENGTHS.len();
+    let turns = start + PER_FIXTURE - TURN_LENGTHS.len();
+    [
+        &EXPECTED[start..start + one_stream],
+        &EXPECTED[turns..start + PER_FIXTURE],
+    ]
+    .concat()
+}
+
+/// Keys and values in pinned host memory, of one attention layer and of all of
+/// them, leave every digest of a run without several streams or the draft head.
+#[test]
+fn rows_in_host_memory_give_the_digests_of_rows_on_the_device() {
+    let fixtures = fixtures();
+    let mut differing = Vec::new();
+    for (at, f) in fixtures.plain.iter().enumerate() {
+        let rt = make(&f.1.root, LinearArithmetic::Precise, 1, 0);
+        let all = qwen4_attention_layer_count(rt.plan());
+        assert!(all >= 1, "{}: no attention layer", f.0);
+        let mut counts = vec![1, all];
+        counts.dedup();
+        for layers in counts {
+            for arithmetic in ARITHMETIC {
+                for chunk in CHUNKS {
+                    let mut got = Vec::new();
+                    plain_runs(f, (arithmetic, chunk, layers), &[1], &mut got);
+                    let want = expected_alone(at);
+                    assert_eq!(got.len(), want.len());
+                    differing.extend(
+                        got.iter()
+                            .zip(&want)
+                            .filter(|((_, got), want)| got != *want)
+                            .map(|((name, _), _)| {
+                                format!("{name}, {layers} in host, {arithmetic:?} chunk {chunk}")
+                            }),
+                    );
+                }
+            }
         }
     }
     assert!(differing.is_empty(), "cases that differ: {differing:#?}");

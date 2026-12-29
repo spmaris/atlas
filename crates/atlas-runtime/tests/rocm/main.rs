@@ -23,6 +23,7 @@ mod qwen4_e2m1_bench;
 mod qwen4_experts;
 mod qwen4_fast_calls;
 mod qwen4_fast_quality;
+mod qwen4_host_rows;
 mod qwen4_indexed;
 mod qwen4_linear_bench;
 mod qwen4_long;

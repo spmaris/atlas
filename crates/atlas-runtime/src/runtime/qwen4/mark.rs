@@ -45,6 +45,7 @@ pub(super) fn row_addressed<A>(layers: &mut [LayerState<A>]) -> Vec<&mut A> {
             keys,
             values,
             index,
+            ..
         } = layer
         {
             pieces.push(keys);

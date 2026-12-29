@@ -128,6 +128,8 @@ pub struct Runtime<B: DeviceMemoryBackend> {
     engram: engram::EngramState,
     retained: qwen4::RetainedSequence<B::Allocation>,
     prompt_chunk: u64,
+    /// Attention layers whose keys and values are in pinned host memory.
+    host_attention_layers: u64,
     prompt_lanes: usize,
     grouped_prompt_rows: usize,
     linear_arithmetic: atlas_core::LinearArithmetic,
@@ -233,6 +235,7 @@ impl<B: DeviceMemoryBackend> Runtime<B> {
             draft_stats: None,
             draft_walks: Vec::new(),
             prompt_chunk: forward::PROMPT_CHUNK_ROWS,
+            host_attention_layers: 0,
             prompt_lanes: forward::PREFILL_LANES,
             grouped_prompt_rows: forward::GROUPED_PROMPT_ROWS,
             linear_arithmetic: atlas_core::LinearArithmetic::Precise,

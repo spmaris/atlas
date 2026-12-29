@@ -42,6 +42,7 @@ fn args() -> BenchArgs {
         draft_policy: None,
         no_logits_digest: false,
         transient_check: false,
+        host_attention_layers: None,
     }
 }
 

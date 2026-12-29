@@ -17,6 +17,9 @@ use atlas_runtime::{
 
 use atlas_tokenizer::Tokenizer;
 
+#[cfg(feature = "rocm")]
+use crate::chat::host_layers::{self, Layers, Machine, Wanted};
+
 use super::{
     args::BenchArgs, draft_vocab, emit, mtp, pair, prompts::PromptSet, streams_alone, streams_run,
 };
@@ -26,7 +29,7 @@ use crate::{
         capacity::{self, Budget},
         conversation::Conversation,
     },
-    error::CliError,
+    error::{CliError, DEVICE_MEMORY_FOR_STREAM_STATES},
     model_family::ModelFamily,
 };
 
@@ -111,7 +114,7 @@ pub(crate) fn budget(
     let freed = base.activation_bytes - activation_bytes;
     let Some(device_weight_bytes) = (base.device_weight_bytes + freed).checked_sub(extra) else {
         return Err(CliError::NotEnoughMemory {
-            what: "device memory for the stream states",
+            what: DEVICE_MEMORY_FOR_STREAM_STATES,
             available: base.device_weight_bytes + freed,
             margin: extra,
         });
@@ -322,28 +325,42 @@ fn run_rocm(
     let device_free = device
         .total_memory()
         .saturating_sub(device.used_memory().unwrap_or(0));
-    let base = capacity::budget_with(
-        &loaded.1,
-        (context_rows, false),
+    // These runs keep every attention layer on the device; a refusal says so.
+    let option = match (args.streams, args.mtp_draft) {
+        (2.., _) => "--streams above 1",
+        (_, true) => "--mtp-draft",
+        _ => "--pair-rows",
+    };
+    let wanted = Wanted {
+        context_rows,
+        reuse: false,
+        parking: None,
+        arithmetic: arithmetic_of(args.precise),
+        draft: draft.is_some(),
+        layers: Layers::Without(option),
+    };
+    let machine = Machine {
         device_free,
         host_available,
-        device.kind().memory_model(),
-    )?;
-    let base =
-        capacity::with_fast_attention(&loaded.1, context_rows, base, arithmetic_of(args.precise))?;
-    let base = capacity::with_allocation_footprint(
+        memory: device.kind().memory_model(),
+    };
+    let base = host_layers::device_budget(
         &loaded.1,
-        base,
-        draft.is_some(),
+        wanted,
+        machine,
         <RocmDeviceMemory as atlas_backend::DeviceMemoryBackend>::allocation_footprint,
-    )?;
-    let budget = budget(&loaded.1, context_rows, args.streams, base)?;
+    )?
+    .budget;
+    let could_hold = host_layers::could_hold_rows(&loaded.1, machine.memory);
+    let refused = |error| host_layers::unavailable(could_hold, option, error);
+    let budget = budget(&loaded.1, context_rows, args.streams, base).map_err(refused)?;
     let budget = capacity::with_draft(
         &loaded.1,
         context_rows,
         budget,
         draft.map(|d| d.policy.depth),
-    )?;
+    )
+    .map_err(refused)?;
     let budget = capacity::with_prompt_chunk(
         &loaded.1,
         (context_rows, args.streams),
@@ -361,7 +378,8 @@ fn run_rocm(
         device_memory_bytes,
         used_memory: &used_now,
     };
-    drive(loaded, budget, memory, &inputs)
+    // The load may still refuse what the budget let through.
+    drive(loaded, budget, memory, &inputs).map_err(refused)
 }
 
 #[cfg(not(feature = "rocm"))]

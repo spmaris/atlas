@@ -5,8 +5,6 @@ use atlas_backend::{
     SummationOrderBackend, select_device,
 };
 use atlas_backend_cpu::{CPU_BACKEND, CpuBackend, ReferenceDeviceMemory};
-#[cfg(feature = "rocm")]
-use atlas_backend_rocm::{ROCM_BACKEND, RocmBackend, RocmDeviceMemory};
 use atlas_checkpoint::CheckpointIndex;
 use atlas_core::{LinearArithmetic, ModelPlan, Summation};
 use atlas_runtime::{
@@ -23,12 +21,16 @@ use super::{
         summation_of,
     },
     capacity::{self, Budget},
+    host_layers::Sized,
     session::{GenerateFn, Settings, StepRecord, TurnStats},
     stream::{SinkObserver, TokenSink},
     stream_set::{RuntimeStreams, StreamSet},
     token_classes,
 };
 use crate::{error::CliError, gguf_model::ModelFiles, model_family::ModelFamily};
+
+mod rocm;
+use self::rocm::run_rocm;
 
 /// Chat defers the device waits of a token to one barrier; the output equals per-launch waits.
 const CHAT_SYNCHRONIZATION: StageSynchronization = StageSynchronization::Deferred {
@@ -77,6 +79,13 @@ pub struct Target<'a> {
     pub parking_bytes: Option<u64>,
     /// Draft with the multi-token-prediction head this way.
     pub draft: Option<Drafting>,
+    /// Keep exactly this many attention layers in host memory (`bench`); `None`
+    /// leaves it to the budget. The CPU reference takes neither.
+    #[cfg_attr(
+        not(feature = "rocm"),
+        allow(dead_code, reason = "only a ROCm run has layers in host memory")
+    )]
+    pub host_layers: Option<u64>,
 }
 
 pub struct DeviceReport {
@@ -172,7 +181,10 @@ fn select(
 fn run_on<B: ModelBackend + SummationOrderBackend>(
     plan: ModelPlan,
     checkpoint: CheckpointIndex,
-    budget: Budget,
+    Sized {
+        budget,
+        host_layers,
+    }: Sized,
     memory: B,
     target: &Target<'_>,
     mut device: DeviceReport,
@@ -189,6 +201,9 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
             .with_stage_synchronization(CHAT_SYNCHRONIZATION),
         Err(source) => return Err(CliError::Runtime(source)),
     };
+    let runtime = runtime
+        .with_host_attention_layers(host_layers)
+        .map_err(CliError::Runtime)?;
     let runtime = token_classes::with_token_classes(runtime, target.tokenizer)?;
     let runtime = if target.reuse {
         runtime.with_sequence_reuse(rows)
@@ -315,6 +330,7 @@ pub fn run(args: &ChatArgs) -> Result<(), CliError> {
         reuse: true,
         parking_bytes: None,
         draft,
+        host_layers: None,
     };
     run_target(&target, &mut |generate, device, _preload, _resident| {
         super::drive(&settings, &tokenizer, generate, device.backend)
@@ -343,12 +359,7 @@ fn run_mode(target: &Target<'_>, mode: Mode<'_, '_>) -> Result<(), CliError> {
     if target.draft.is_some() {
         capacity::check_draft(&plan)?;
     }
-    let host_available = match capacity::available_host_bytes()
-        .and_then(|free| capacity::beside_parking(&plan, free, target.parking_bytes))
-    {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+    let free = capacity::available_host_bytes()?;
     match target.backend {
         ChatBackend::Cpu => {
             let devices = match CpuBackend::new().enumerate_devices() {
@@ -360,6 +371,7 @@ fn run_mode(target: &Target<'_>, mode: Mode<'_, '_>) -> Result<(), CliError> {
                 Err(error) => return Err(error),
             };
             // The CPU reference reports no device memory: it draws on host memory.
+            let host_available = capacity::beside_parking(&plan, free, target.parking_bytes)?;
             let budget = match capacity::budget_with(
                 &plan,
                 (target.context_rows, target.reuse),
@@ -380,110 +392,23 @@ fn run_mode(target: &Target<'_>, mode: Mode<'_, '_>) -> Result<(), CliError> {
                 budget,
                 target.draft.map(|d| d.policy.depth),
             )?;
-            capacity::log_budget(&plan, target.context_rows, budget);
+            capacity::log_budget(&plan, target.context_rows, budget, 0);
             let memory = ReferenceDeviceMemory::with_reported_capacity(
                 budget.device_weight_bytes + budget.activation_bytes + budget.kv_cache_bytes,
             );
             run_on(
                 plan,
                 checkpoint,
-                budget,
+                Sized {
+                    budget,
+                    host_layers: 0,
+                },
                 memory,
                 target,
                 DeviceReport::of("cpu", &device),
                 mode,
             )
         }
-        ChatBackend::Rocm => run_rocm(target, plan, checkpoint, host_available, mode),
+        ChatBackend::Rocm => run_rocm(target, plan, checkpoint, free, mode),
     }
-}
-
-#[cfg(feature = "rocm")]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each argument is a distinct input of the run"
-)]
-fn run_rocm(
-    target: &Target<'_>,
-    plan: ModelPlan,
-    checkpoint: CheckpointIndex,
-    host_available: u64,
-    mode: Mode<'_, '_>,
-) -> Result<(), CliError> {
-    let devices = match RocmBackend::new().enumerate_devices() {
-        Ok(value) => value,
-        Err(source) => return Err(CliError::Backend(source)),
-    };
-    let device = match select(&devices, ROCM_BACKEND, target.select) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    // Memory other processes held at start (the desktop) is not ours to size the store from.
-    let used = match device.used_memory() {
-        Some(value) => value,
-        None => {
-            tracing::warn!(
-                "device memory in use is unavailable; sizing the device budget as if nothing were in use"
-            );
-            0
-        }
-    };
-    let device_free = device.total_memory().saturating_sub(used);
-    let budget = match capacity::budget_with(
-        &plan,
-        (target.context_rows, target.reuse),
-        device_free,
-        host_available,
-        device.kind().memory_model(),
-    ) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let budget =
-        capacity::with_fast_attention(&plan, target.context_rows, budget, target.arithmetic)?;
-    let budget = capacity::with_allocation_footprint(
-        &plan,
-        budget,
-        target.draft.is_some(),
-        <RocmDeviceMemory as atlas_backend::DeviceMemoryBackend>::allocation_footprint,
-    )?;
-    let budget = match mode.budget(&plan, target.context_rows, budget) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let budget = capacity::with_draft(
-        &plan,
-        target.context_rows,
-        budget,
-        target.draft.map(|d| d.policy.depth),
-    )?;
-    let budget = capacity::with_prompt_chunk(
-        &plan,
-        (target.context_rows, mode.streams()),
-        budget,
-        target.arithmetic,
-        target.draft.is_some(),
-    )?;
-    capacity::log_budget(&plan, target.context_rows, budget);
-    let report = DeviceReport::of("rocm", &device);
-    let memory = match RocmDeviceMemory::open(device) {
-        Ok(value) => value,
-        Err(source) => return Err(CliError::Backend(source)),
-    };
-    run_on(plan, checkpoint, budget, memory, target, report, mode)
-}
-
-#[cfg(not(feature = "rocm"))]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "mirrors the ROCm build's signature"
-)]
-fn run_rocm(
-    _target: &Target<'_>,
-    _plan: ModelPlan,
-    _checkpoint: CheckpointIndex,
-    _host_available: u64,
-    _mode: Mode<'_, '_>,
-) -> Result<(), CliError> {
-    Err(CliError::RocmFeatureDisabled)
 }

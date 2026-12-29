@@ -108,9 +108,30 @@ pub struct BenchArgs {
     /// one stream (plain generation or `--mtp-draft`).
     #[arg(long)]
     pub transient_check: bool,
+    /// Keep the keys and values of exactly this many attention layers in pinned
+    /// host memory, even where everything fits the device. For measurements.
+    #[arg(long, value_name = "N", hide = true)]
+    pub host_attention_layers: Option<u64>,
 }
 
 impl BenchArgs {
+    /// Refuses `--host-attention-layers` with what runs without such layers.
+    pub(crate) fn check_host_attention_layers(&self) -> Result<(), CliError> {
+        if self.host_attention_layers.is_none() {
+            return Ok(());
+        }
+        let refused = [
+            (self.backend == ChatBackend::Cpu, "--backend rocm"),
+            (self.streams > 1, "--streams 1"),
+            (self.mtp_draft, "a run without --mtp-draft"),
+            (self.pair_rows, "a run without --pair-rows"),
+        ];
+        match refused.into_iter().find(|(applies, _)| *applies) {
+            Some((_, needed)) => Err(CliError::HostLayersOption(needed)),
+            None => Ok(()),
+        }
+    }
+
     pub(crate) fn files(&self) -> ModelFiles<'_> {
         ModelFiles::new(&self.checkpoint, self.ple.as_ref())
     }

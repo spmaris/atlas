@@ -9,7 +9,9 @@ use super::gather::{Pick, Picked};
 use super::kernels::Site;
 use super::row::{Lane, Row};
 use super::state::{Qwen4State, Scratch};
-use crate::{GenerationError, Runtime, RuntimeError, TokenExecution, select_next_token};
+use crate::{
+    GenerationError, HostAttentionError, Runtime, RuntimeError, TokenExecution, select_next_token,
+};
 
 /// What a batched step returns for one sequence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +126,10 @@ impl<B: ModelBackend> Runtime<B> {
     ) -> Result<Qwen4Streams<B::Allocation>, RuntimeError> {
         if streams == 0 || rows == 0 {
             return Err(RuntimeError::ForwardContract);
+        }
+        if streams > 1 && self.host_attention_layers > 0 {
+            let layers = self.host_attention_layers;
+            return Err(HostAttentionError::SeveralStreams { streams, layers }.into());
         }
         let requested = self
             .qwen4_streams_bytes(streams, rows)

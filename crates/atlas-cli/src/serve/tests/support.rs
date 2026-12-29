@@ -238,6 +238,7 @@ fn tiny_service_with(
             reuse: streams == 1,
             parking_bytes,
             draft: None,
+            host_layers: None,
         };
         if streams > 1 {
             return crate::chat::build::run_streams_target(&target, streams, &mut |set, _| {

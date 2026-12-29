@@ -158,3 +158,59 @@ fn every_combination_of_drafting_options_selects_its_policy_and_depth() {
         }
     }
 }
+
+/// The arguments of a ROCm run with three layers in host memory.
+const HOST_LAYERS: [&str; 8] = [
+    "--checkpoint",
+    "/unused",
+    "--backend",
+    "rocm",
+    "--output",
+    "/unused.json",
+    "--host-attention-layers",
+    "3",
+];
+
+#[test]
+fn host_attention_layers_are_taken_by_a_plain_rocm_run_only() {
+    let plain = match parse(&HOST_LAYERS) {
+        Ok(value) => value,
+        Err(error) => panic!("{error}"),
+    };
+    assert_eq!(plain.host_attention_layers, Some(3));
+    assert!(plain.check_host_attention_layers().is_ok());
+    for (extra, needed) in [
+        (&["--streams", "2"][..], "--streams 1"),
+        (&["--mtp-draft"][..], "a run without --mtp-draft"),
+        (&["--pair-rows"][..], "a run without --pair-rows"),
+    ] {
+        let arguments = [&HOST_LAYERS[..], extra].concat();
+        let args = match parse(&arguments) {
+            Ok(value) => value,
+            Err(error) => panic!("{error}"),
+        };
+        // The run refuses before it reads anything.
+        match crate::bench::run(&args) {
+            Err(CliError::HostLayersOption(got)) => assert_eq!(got, needed),
+            other => panic!("{extra:?}: expected the refusal, got {other:?}"),
+        }
+    }
+    let mut cpu = HOST_LAYERS;
+    cpu[3] = "cpu";
+    let args = match parse(&cpu) {
+        Ok(value) => value,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(matches!(
+        crate::bench::run(&args),
+        Err(CliError::HostLayersOption("--backend rocm"))
+    ));
+}
+
+#[test]
+fn the_help_does_not_show_host_attention_layers() {
+    use clap::CommandFactory;
+    let help = Wrapper::command().render_long_help().to_string();
+    assert!(help.contains("--transient-check"));
+    assert!(!help.contains("--host-attention-layers"));
+}

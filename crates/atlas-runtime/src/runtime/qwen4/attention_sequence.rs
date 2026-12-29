@@ -118,6 +118,7 @@ fn attention_sequence<B: ModelBackend>(
                 keys,
                 values,
                 index,
+                ..
             }) => (
                 StreamCache {
                     keys,

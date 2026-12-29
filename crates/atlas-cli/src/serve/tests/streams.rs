@@ -667,6 +667,7 @@ fn recording_service(root: &std::path::Path, streams: u64, calls: Calls) -> Serv
             reuse: false,
             parking_bytes: None,
             draft: None,
+            host_layers: None,
         };
         crate::chat::build::run_streams_target(&target, streams, &mut |set, _| {
             let mut recording = Recording {

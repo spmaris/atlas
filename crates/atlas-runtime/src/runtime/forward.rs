@@ -51,9 +51,11 @@ pub(crate) use self::generation::HeldCaches;
 use self::generation::LayerCaches;
 pub use self::generation::{
     LARGE_PROMPT_CHUNK_ROWS, PROMPT_CHUNK_ROWS, generation_kv_bytes, generation_kv_geometries,
-    generation_state_bytes, qwen4_draft_bytes, qwen4_fast_attention_bytes, qwen4_streams_bytes,
-    qwen4_streams_bytes_with, sequence_reuse_bytes,
+    generation_state_bytes, qwen4_attention_layer_count, qwen4_draft_bytes,
+    qwen4_fast_attention_bytes, qwen4_host_attention_layers, qwen4_host_rows_bytes,
+    qwen4_streams_bytes, qwen4_streams_bytes_with, sequence_reuse_bytes,
 };
+pub(crate) use self::generation::{RowsPlace, check_host_layers, rows_place};
 mod prefill_batch;
 pub(super) use prefill_batch::{GROUPED_PROMPT_ROWS, PREFILL_LANES};
 mod residual;

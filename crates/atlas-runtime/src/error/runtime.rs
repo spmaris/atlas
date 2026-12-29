@@ -495,4 +495,6 @@ pub enum RuntimeError {
     DraftVocabulary(#[from] DraftVocabularyError),
     #[error(transparent)]
     Engram(#[from] EngramError),
+    #[error(transparent)]
+    HostAttention(#[from] HostAttentionError),
 }

@@ -112,6 +112,7 @@ fn write_report(path: &Path, report: &Report) -> Result<(), CliError> {
 }
 
 pub fn run(args: &BenchArgs) -> Result<(), CliError> {
+    args.check_host_attention_layers()?;
     if let Err(error) = transient::validate(
         args.transient_check,
         args.no_logits_digest,
@@ -168,6 +169,7 @@ pub fn run(args: &BenchArgs) -> Result<(), CliError> {
         reuse: false,
         parking_bytes: None,
         draft: None,
+        host_layers: args.host_attention_layers,
     };
     let mut finished: Option<Report> = None;
     let driven = build::run_target(&target, &mut |generate, device, preload, resident| {

@@ -2,6 +2,19 @@ use std::{io, num::ParseIntError, path::PathBuf};
 
 use thiserror::Error;
 
+/// What `CliError::NotEnoughMemory` is short of where that is device memory.
+pub const DEVICE_MEMORY: &str = "device memory";
+pub const DEVICE_MEMORY_FOR_FAST_ATTENTION: &str = "device memory for fast attention";
+pub const DEVICE_MEMORY_FOR_DRAFTING: &str = "device memory for drafting";
+pub const DEVICE_MEMORY_FOR_STREAM_STATES: &str = "device memory for the stream states";
+/// Every one of them.
+pub const DEVICE_SHORTAGES: [&str; 4] = [
+    DEVICE_MEMORY,
+    DEVICE_MEMORY_FOR_FAST_ATTENTION,
+    DEVICE_MEMORY_FOR_DRAFTING,
+    DEVICE_MEMORY_FOR_STREAM_STATES,
+];
+
 #[derive(Debug, Error)]
 pub enum CliError {
     #[error("invalid command arguments")]
@@ -117,6 +130,22 @@ pub enum CliError {
         state_bytes: u64,
         available: u64,
     },
+    #[error(
+        "the attention layers kept in host memory need {rows_bytes} bytes and --park-ram asks for {parking_bytes} bytes, but {available} bytes of host memory are available and {reserved} of them must be kept back (pass a smaller --context or a smaller --park-ram)"
+    )]
+    HostLayersDoNotFit {
+        rows_bytes: u64,
+        parking_bytes: u64,
+        available: u64,
+        reserved: u64,
+    },
+    #[error("{refusal}; attention layers in host memory are not available with {option}")]
+    HostLayersUnavailable {
+        option: &'static str,
+        refusal: Box<CliError>,
+    },
+    #[error("--host-attention-layers needs {0}")]
+    HostLayersOption(&'static str),
     #[error("--context {requested} exceeds the {limit} positions the model supports")]
     ContextBeyondModel { requested: u64, limit: u64 },
     #[error("available host memory could not be read from /proc/meminfo")]

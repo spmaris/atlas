@@ -2,6 +2,7 @@ pub(crate) mod args;
 pub(crate) mod build;
 pub(crate) mod capacity;
 pub(crate) mod conversation;
+pub(crate) mod host_layers;
 pub(crate) mod session;
 pub(crate) mod stream;
 pub(crate) mod stream_set;

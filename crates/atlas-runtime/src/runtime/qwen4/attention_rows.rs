@@ -74,6 +74,7 @@ pub(super) fn attention_streams<B: ModelBackend>(
                 keys,
                 values,
                 index,
+                ..
             }) => caches.push(StreamCache {
                 keys,
                 values,

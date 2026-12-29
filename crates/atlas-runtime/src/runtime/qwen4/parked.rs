@@ -50,6 +50,7 @@ fn filled<'a, A: DeviceAllocation>(
             keys,
             values,
             index,
+            ..
         } = layer
         else {
             continue;

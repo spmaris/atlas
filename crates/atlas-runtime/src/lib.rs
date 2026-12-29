@@ -41,9 +41,10 @@ pub use device_store::{
 pub use error::{
     ActivationRowsViewError, ActivationStoreError, DeferredSynchronizeFailure,
     DeviceCleanupFailure, DeviceStoreError, DraftVocabularyError, EngramError, GenerationError,
-    HostStoreError, InvalidGroupMember, KvAttentionError, KvCacheFailure, KvCacheStoreError,
-    KvCacheViewError, LinearContract, ParallelSummationRequiresPack, ParkingError,
-    Qwen4StateMismatch, ResidencyError, RuntimeDeviceCapacityError, RuntimeError, SchedulerError,
+    HostAttentionError, HostStoreError, InvalidGroupMember, KvAttentionError, KvCacheFailure,
+    KvCacheStoreError, KvCacheViewError, LinearContract, ParallelSummationRequiresPack,
+    ParkingError, Qwen4StateMismatch, ResidencyError, RuntimeDeviceCapacityError, RuntimeError,
+    SchedulerError,
 };
 pub use generation::{
     DraftHook, DraftPolicy, DraftStats, GenerationControl, GenerationObserver, GenerationOutcome,
@@ -66,8 +67,9 @@ pub use runtime::StageSynchronization;
 pub use runtime::WeightEvictionPolicy;
 pub use runtime::forward::{
     ForwardOutcome, LARGE_PROMPT_CHUNK_ROWS, PROMPT_CHUNK_ROWS, generation_kv_bytes,
-    generation_kv_geometries, generation_state_bytes, qwen4_draft_bytes,
-    qwen4_fast_attention_bytes, qwen4_streams_bytes, qwen4_streams_bytes_with, select_next_token,
+    generation_kv_geometries, generation_state_bytes, qwen4_attention_layer_count,
+    qwen4_draft_bytes, qwen4_fast_attention_bytes, qwen4_host_attention_layers,
+    qwen4_host_rows_bytes, qwen4_streams_bytes, qwen4_streams_bytes_with, select_next_token,
     sequence_reuse_bytes,
 };
 pub use runtime::{

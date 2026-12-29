@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use atlas_backend::{DeviceAllocation, PackedExpertTable};
 
+use crate::runtime::forward::RowsPlace;
+
 /// Free device buffers by byte length, reused across operations and tokens.
 pub(super) struct Scratch<A> {
     pub(super) free: BTreeMap<u64, Vec<A>>,
@@ -86,6 +88,8 @@ pub(super) enum LayerState<A> {
     Attention {
         keys: A,
         values: A,
+        /// Where `keys` and `values` are; `index` is always on the device.
+        place: RowsPlace,
         index: Vec<A>,
     },
     Ngram {
@@ -138,15 +142,36 @@ impl<A: DeviceAllocation> Qwen4State<A> {
                 LayerState::Attention {
                     keys,
                     values,
+                    place,
                     index,
                 } => {
                     let indexer: u64 = index.iter().map(DeviceAllocation::byte_len).sum();
-                    keys.byte_len() + values.byte_len() + indexer
+                    let rows = match place {
+                        RowsPlace::Device => keys.byte_len() + values.byte_len(),
+                        RowsPlace::HostMemory => 0,
+                    };
+                    rows + indexer
                 }
                 LayerState::Ngram { history, .. } => history.byte_len(),
             };
         }
         total + self.scratch.bytes()
+    }
+
+    /// Pinned host bytes the sequence state holds: the keys and values of the
+    /// attention layers that keep them there.
+    #[must_use]
+    pub fn host_row_bytes(&self) -> u64 {
+        let rows = self.layers.iter().map(|layer| match layer {
+            LayerState::Attention {
+                keys,
+                values,
+                place: RowsPlace::HostMemory,
+                ..
+            } => keys.byte_len() + values.byte_len(),
+            _ => 0,
+        });
+        rows.sum()
     }
 
     pub(crate) fn into_allocations(self) -> Vec<A> {
@@ -159,6 +184,7 @@ impl<A: DeviceAllocation> Qwen4State<A> {
                     keys,
                     values,
                     index,
+                    ..
                 } => {
                     all.extend([keys, values]);
                     all.extend(index);

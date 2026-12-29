@@ -18,7 +18,7 @@ use atlas_testkit::ok;
 use super::qwen4_profile::{cli_sizing, device};
 use super::qwen4_reuse::{checkpoint, runtime};
 #[path = "../runtime/qwen4_parking_cases.rs"]
-mod cases;
+pub(super) mod cases;
 use cases::{FIRST_LENGTHS, assert_same, check_turns, request, standard_orders};
 
 #[test]

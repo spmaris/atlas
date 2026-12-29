@@ -228,7 +228,7 @@ fn runtime_logits_equal_the_oracle(f: &Fixture) {
 }
 
 /// Serials allocated since `from` that were not explicitly released.
-fn unreleased_since(probe: &ReferenceMemoryProbe, from: usize) -> BTreeSet<String> {
+pub(super) fn unreleased_since(probe: &ReferenceMemoryProbe, from: usize) -> BTreeSet<String> {
     let events = ok(probe.events());
     let mut live = BTreeSet::new();
     for event in &events[from..] {

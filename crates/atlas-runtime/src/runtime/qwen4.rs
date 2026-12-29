@@ -14,6 +14,7 @@ mod experts_draft;
 mod experts_rows;
 mod forward;
 mod gather;
+mod host_rows;
 mod indexer;
 mod kernels;
 mod lifecycle;
@@ -55,6 +56,8 @@ pub use split::Qwen4Split;
 pub use state::Qwen4State;
 pub use streams::{Qwen4Streams, StreamOutput, StreamToken, StreamWants};
 
+#[cfg(test)]
+mod host_rows_tests;
 #[cfg(test)]
 mod parking_tests;
 #[cfg(test)]

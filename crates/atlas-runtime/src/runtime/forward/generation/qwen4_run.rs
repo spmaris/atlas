@@ -1,3 +1,4 @@
+use super::qwen4_host_rows::qwen4_host_rows_bytes;
 use super::qwen4_sizing::{
     qwen4_context_limit, qwen4_state_bytes_with, qwen4_streams_bytes_over,
     sequence_reuse_bytes_over,
@@ -54,7 +55,9 @@ impl<B: ModelBackend> Runtime<B> {
                         quantity: "Qwen4 state bytes",
                     }),
                 false => Ok(state),
-            }) {
+            })
+            .and_then(|state| self.without_host_rows(state, capacity))
+        {
             Ok(value) => value,
             Err(error) => return Err(failure(error)),
         };
@@ -113,7 +116,20 @@ impl<B: ModelBackend> Runtime<B> {
             return Err(GenerationError::ContextLimit { rows, limit });
         }
         let draft = self.qwen4_draft_enabled();
-        qwen4_streams_bytes_over(&self.plan, streams, rows, self.prompt_chunk, draft)
+        let bytes = qwen4_streams_bytes_over(&self.plan, streams, rows, self.prompt_chunk, draft)?;
+        // With rows in host memory there is one stream; more are refused.
+        self.without_host_rows(bytes, rows)
+    }
+
+    /// The device bytes of a state of `rows` rows whose `bytes` count every
+    /// layer's keys and values: less those that are in host memory.
+    fn without_host_rows(&self, bytes: u64, rows: u64) -> Result<u64, GenerationError> {
+        let host = qwen4_host_rows_bytes(&self.plan, rows, self.host_attention_layers)?;
+        bytes
+            .checked_sub(host)
+            .ok_or(GenerationError::AccountingOverflow {
+                quantity: "Qwen4 state bytes",
+            })
     }
 
     /// Holds `bytes` of the KV store as one reservation so the weight stores
