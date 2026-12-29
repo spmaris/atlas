@@ -1,7 +1,7 @@
 //! The scratch figures of fast attention, written out from the layout of
 //! `atlas_qwen4_attention_fast.hip`.
 
-use atlas_backend::fast_attention_scratch_bytes;
+use atlas_backend::{BackendError, DeviceMemoryOperation, fast_attention_scratch_bytes};
 
 /// 16 query heads and 2 kv heads of 256, the Qwen4 shape.
 fn qwen4(rows: u64) -> Option<u64> {
@@ -62,4 +62,26 @@ fn a_shape_the_kernels_do_not_serve_needs_none() {
 fn a_context_that_cannot_be_rounded_up_overflows() {
     assert_eq!(qwen4(u64::MAX), None);
     assert_eq!(qwen4(u64::MAX - 4095), Some(0));
+}
+
+#[test]
+fn a_missing_scratch_says_which_step_failed() {
+    let text = |operation| {
+        BackendError::PromptAttentionCopy {
+            byte_len: 4096,
+            operation,
+            source: Box::new(BackendError::ZeroByteDeviceAllocation),
+        }
+        .to_string()
+    };
+    assert_eq!(
+        text(DeviceMemoryOperation::Allocate),
+        "the card had no memory for this prompt: the working copy of the prompt attention \
+         needs 4096 bytes"
+    );
+    assert_eq!(
+        text(DeviceMemoryOperation::Release),
+        "the card did not take back the old working copy of the prompt attention (4096 bytes), \
+         so no new one was made"
+    );
 }

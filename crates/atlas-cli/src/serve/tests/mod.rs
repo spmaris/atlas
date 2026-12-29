@@ -3,6 +3,7 @@ mod parking;
 mod prompt_plan;
 mod queue;
 mod request;
+mod scratch;
 mod shaping;
 mod streams;
 mod support;

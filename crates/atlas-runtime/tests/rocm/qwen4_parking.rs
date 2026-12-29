@@ -2,6 +2,8 @@
 //! released pack. Ignored: they need the device; the real one also
 //! `ATLAS_QWEN4_Q4_ROOT`, in release with --nocapture.
 
+mod scratch_refusal;
+
 use std::path::PathBuf;
 
 use atlas_backend_rocm::RocmDeviceMemory;

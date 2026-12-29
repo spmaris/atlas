@@ -139,6 +139,15 @@ pub enum BackendError {
     LinearCallCounterOverflow,
     #[error("backend {backend:?} does not provide device memory")]
     UnsupportedMemoryBackend { backend: BackendKind },
+    /// The scratch of the fast prompt attention could not be allocated, or the
+    /// smaller one not released. `byte_len` is the size of that scratch.
+    #[error("{}", working_copy_text(.operation, .byte_len))]
+    PromptAttentionCopy {
+        byte_len: u64,
+        operation: DeviceMemoryOperation,
+        #[source]
+        source: Box<BackendError>,
+    },
     #[error("a device allocation of zero bytes is not meaningful")]
     ZeroByteDeviceAllocation,
     #[error("the device reported success but returned no allocation for {byte_len} bytes")]
@@ -245,4 +254,17 @@ pub enum BackendError {
     EmbeddingInputByteLengthMismatch { expected: u64, actual: u64 },
     #[error("embedding output span has {actual} bytes instead of exactly {expected}")]
     EmbeddingOutputByteLengthMismatch { expected: u64, actual: u64 },
+}
+
+fn working_copy_text(operation: &DeviceMemoryOperation, byte_len: &u64) -> String {
+    match operation {
+        DeviceMemoryOperation::Release => format!(
+            "the card did not take back the old working copy of the prompt attention \
+             ({byte_len} bytes), so no new one was made"
+        ),
+        _ => format!(
+            "the card had no memory for this prompt: the working copy of the prompt attention \
+             needs {byte_len} bytes"
+        ),
+    }
 }

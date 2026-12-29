@@ -61,6 +61,15 @@ fn attend<B: Dev + GroupedAttentionExecutionBackend>(
     case: Case,
     cuts: &[u64],
 ) -> [Vec<f32>; 3] {
+    ok(try_attend(b, case, cuts))
+}
+
+/// `attend`, ending at the first call that fails.
+fn try_attend<B: Dev + GroupedAttentionExecutionBackend>(
+    b: &mut B,
+    case: Case,
+    cuts: &[u64],
+) -> Result<[Vec<f32>; 3], BackendError> {
     assert_eq!(cuts.iter().sum::<u64>(), case.n);
     let context = case.first + case.n;
     let capacity = case.capacity.unwrap_or(context);
@@ -138,25 +147,25 @@ fn attend<B: Dev + GroupedAttentionExecutionBackend>(
             keys: view_mut(&mut keys, capacity * ROW * width),
             values: view_mut(&mut values, capacity * ROW * width),
         };
-        match (cut, case.groups) {
+        let called = match (cut, case.groups) {
             (1, None) => {
                 let Some(row) = rows.pop() else {
                     unreachable!()
                 };
-                ok(b.execute_grouped_attention(
+                b.execute_grouped_attention(
                     row.inputs,
                     norms.reborrow(),
                     g,
                     first,
                     cache,
                     row.output,
-                ));
+                )
             }
             (1, Some(_)) => {
                 let (Some(row), Some(selection)) = (rows.pop(), selections.pop()) else {
                     unreachable!()
                 };
-                ok(b.execute_grouped_attention_selected(
+                b.execute_grouped_attention_selected(
                     row.inputs,
                     norms.reborrow(),
                     g,
@@ -164,19 +173,21 @@ fn attend<B: Dev + GroupedAttentionExecutionBackend>(
                     selection,
                     cache,
                     row.output,
-                ));
+                )
             }
-            (_, None) => {
-                ok(b.execute_grouped_attention_sequence(&norms, g, first, &mut rows, cache))
-            }
-            (_, Some(_)) => ok(b.execute_grouped_attention_selected_sequence(
+            (_, None) => b.execute_grouped_attention_sequence(&norms, g, first, &mut rows, cache),
+            (_, Some(_)) => b.execute_grouped_attention_selected_sequence(
                 &norms,
                 g,
                 first,
                 &mut rows,
                 &selections,
                 cache,
-            )),
+            ),
+        };
+        match called {
+            Ok(()) => {}
+            Err(error) => return Err(error),
         }
         at = end;
     }
@@ -185,11 +196,11 @@ fn attend<B: Dev + GroupedAttentionExecutionBackend>(
         output.extend(read_f32(b, out, (OUTPUT + GUARD) as usize));
     }
     let cached = ((capacity + GUARD) * ROW) as usize;
-    [
+    Ok([
         output,
         read_stored(b, &keys, cached, case.precision),
         read_stored(b, &values, cached, case.precision),
-    ]
+    ])
 }
 
 fn bits(values: &[f32]) -> Vec<u32> {
@@ -409,5 +420,68 @@ fn rocm_fast_attention_scratch_is_sized_for_the_capacity() {
         for (a, e) in actual.iter().zip(&expected) {
             assert!(a.starts_with(e), "first {first}");
         }
+    }
+}
+
+/// A call without its scratch: it returns the error, runs no fast kernel, and
+/// the next one gives the bits of a backend that never failed.
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_fast_attention_without_its_scratch_fails_and_tries_again() {
+    let _launches = sequence_launches();
+    let mut gpu = open_gpu();
+    gpu.set_linear_arithmetic(LinearArithmetic::Fast);
+    let spacious = |steps: u64| Case {
+        capacity: Some(steps * FAST_ATTENTION_SCRATCH_STEP_ROWS),
+        ..dense(4100, 20)
+    };
+    let bytes_for = |case: Case| {
+        let rows = case.capacity.unwrap_or(case.first + case.n);
+        fast_attention_scratch_bytes(rows, HEADS, KV, HD, RATIO)
+    };
+    // The first use, a larger capacity that cannot be had, and one whose
+    // smaller predecessor cannot be given back.
+    for (case, fails) in [
+        (dense(0, 20), DeviceMemoryOperation::Allocate),
+        (spacious(3), DeviceMemoryOperation::Allocate),
+        (spacious(5), DeviceMemoryOperation::Release),
+    ] {
+        let held = gpu.held_fast_attention_scratch_bytes();
+        let before = gpu.fast_attention_engaged();
+        gpu.fail_next_fast_attention_scratch(fails);
+        match try_attend(&mut gpu, case, &[case.n]) {
+            Err(BackendError::PromptAttentionCopy {
+                byte_len,
+                operation,
+                ..
+            }) => {
+                assert_eq!(operation, fails, "{case:?}");
+                let expected = match fails {
+                    DeviceMemoryOperation::Release => Some(held),
+                    _ => bytes_for(case),
+                };
+                assert_eq!(Some(byte_len), expected, "{case:?}");
+            }
+            Err(error) => panic!("{case:?}: {error}"),
+            Ok(_) => panic!("{case:?}: computed without its scratch"),
+        }
+        assert_eq!(gpu.fast_attention_engaged(), before, "{case:?}");
+        // Only a copy that was not given back is still held.
+        let left = match fails {
+            DeviceMemoryOperation::Release => held,
+            _ => 0,
+        };
+        assert_eq!(gpu.held_fast_attention_scratch_bytes(), left, "{case:?}");
+        let again = attend(&mut gpu, case, &[case.n]).map(|v| bits(&v));
+        assert_eq!(gpu.fast_attention_engaged(), before + 1, "{case:?}");
+        assert_eq!(
+            Some(gpu.held_fast_attention_scratch_bytes()),
+            bytes_for(case),
+            "{case:?}"
+        );
+        let mut fresh = open_gpu();
+        fresh.set_linear_arithmetic(LinearArithmetic::Fast);
+        let expected = attend(&mut fresh, case, &[case.n]).map(|v| bits(&v));
+        assert!(again == expected, "{case:?}");
     }
 }

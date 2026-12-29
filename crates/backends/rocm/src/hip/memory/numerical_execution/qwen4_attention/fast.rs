@@ -45,8 +45,9 @@ unsafe extern "C" {
 }
 
 /// Computes tokens of one sequence with the fast kernels. `Ok(false)` when they
-/// do not serve the call (exact arithmetic, another shape, no scratch); nothing
-/// has run then and the caller computes exactly.
+/// do not serve the call (exact arithmetic, another shape or card); nothing
+/// has run then and the caller computes exactly. An error without their
+/// scratch, so that a lack of memory never changes the arithmetic.
 ///
 /// # Safety
 ///
@@ -117,9 +118,11 @@ impl RocmDeviceMemory {
     /// rows, which every validated position lies below. The first call
     /// allocates it for that whole capacity; it is replaced only for a larger
     /// one and freed with the backend.
-    /// `None` when the kernels do not serve the shape or the device cannot hold
-    /// the scratch. An error when the kernels want another size than
-    /// `fast_attention_scratch_bytes`, which the device budget is made from.
+    /// `None` only when the kernels do not serve the shape or the card. An
+    /// error when the scratch cannot be allocated or the smaller one not
+    /// released, and the next call tries again; and when the kernels want
+    /// another size than `fast_attention_scratch_bytes`, which the device
+    /// budget is made from.
     fn fast_attention_scratch(
         &mut self,
         g: &GroupedAttentionGeometry,
@@ -155,16 +158,32 @@ impl RocmDeviceMemory {
         if !fits {
             if let Some(mut old) = self.fast_attention_scratch.take()
                 && old.resource.is_some()
-                && let Err(error) = self.release_device_allocation(&mut old)
+                && let Err(source) = self
+                    .injected_scratch_fault(DeviceMemoryOperation::Release)
+                    .and_then(|()| self.release_device_allocation(&mut old))
             {
-                tracing::warn!(%error, "fast attention scratch not released; computing precisely");
-                return Ok(None);
+                let byte_len = old.byte_len;
+                // A free that never ran leaves the copy ours, for a later call.
+                if old.resource.is_some() {
+                    self.fast_attention_scratch = Some(old);
+                }
+                return Err(BackendError::PromptAttentionCopy {
+                    byte_len,
+                    operation: DeviceMemoryOperation::Release,
+                    source: Box::new(source),
+                });
             }
-            match self.allocate_device_bytes(bytes) {
+            match self
+                .injected_scratch_fault(DeviceMemoryOperation::Allocate)
+                .and_then(|()| self.allocate_device_bytes(bytes))
+            {
                 Ok(allocation) => self.fast_attention_scratch = Some(allocation),
-                Err(error) => {
-                    tracing::warn!(%error, "no fast attention scratch; computing precisely");
-                    return Ok(None);
+                Err(source) => {
+                    return Err(BackendError::PromptAttentionCopy {
+                        byte_len: bytes,
+                        operation: DeviceMemoryOperation::Allocate,
+                        source: Box::new(source),
+                    });
                 }
             }
         }
@@ -174,8 +193,30 @@ impl RocmDeviceMemory {
                 resource: Some(resource),
                 ..
             }) => Ok(Some((resource.pointer, *byte_len))),
-            _ => Ok(None),
+            _ => Err(BackendError::AllocationAlreadyReleased {
+                device: self.device.id(),
+            }),
         }
+    }
+
+    /// Makes the next allocation or release of the scratch fail once, as
+    /// `operation` says, for tests of that error.
+    #[doc(hidden)]
+    pub fn fail_next_fast_attention_scratch(&self, operation: DeviceMemoryOperation) {
+        self.fast_attention_scratch_fault.set(Some(operation));
+    }
+
+    fn injected_scratch_fault(&self, operation: DeviceMemoryOperation) -> Result<(), BackendError> {
+        if self.fast_attention_scratch_fault.get() != Some(operation) {
+            return Ok(());
+        }
+        self.fast_attention_scratch_fault.set(None);
+        Err(BackendError::HipMemoryStatus {
+            operation,
+            status: -1,
+            name: "InjectedFault".to_owned(),
+            message: "a test asked for this failure".to_owned(),
+        })
     }
 
     /// The scratch the native kernels want for sequences of up to `rows` cache

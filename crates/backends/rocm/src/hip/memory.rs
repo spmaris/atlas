@@ -193,6 +193,8 @@ pub struct RocmDeviceMemory {
     split_attention_scratch: numerical_execution::SplitAttentionScratch,
     /// The fast attention's scratch, likewise within that reserve.
     fast_attention_scratch: Option<RocmAllocation>,
+    /// The step of that scratch a test made fail next.
+    fast_attention_scratch_fault: std::cell::Cell<Option<DeviceMemoryOperation>>,
     async_readback: async_readback::AsyncReadbackState,
 }
 
@@ -219,6 +221,7 @@ impl RocmDeviceMemory {
             fast_mix_scratch: None,
             split_attention_scratch: numerical_execution::SplitAttentionScratch::Unrequested,
             fast_attention_scratch: None,
+            fast_attention_scratch_fault: std::cell::Cell::new(None),
             async_readback: async_readback::AsyncReadbackState::new(ordinal),
         })
     }
