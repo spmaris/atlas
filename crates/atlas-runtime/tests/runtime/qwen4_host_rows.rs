@@ -18,7 +18,7 @@ use super::qwen4_parking_cases::{CAPACITY, assert_same, request};
 use super::qwen4_synthetic::{BIG, Fixture, Rt, fixture, runtime, unreleased_since};
 
 /// The tiny model with two attention layers, layers 2 and 3.
-fn two_layers() -> Fixture {
+pub(super) fn two_layers() -> Fixture {
     let mut json = tiny_config_json();
     json["text_config"]["layer_types"] = serde_json::json!([
         "linear_attention",
@@ -30,7 +30,11 @@ fn two_layers() -> Fixture {
 }
 
 /// A runtime that reuses and parks, with `layers` layers in host memory.
-fn serving(f: &Fixture, layers: u64, faults: ReferenceFaultPlan) -> (Rt, ReferenceMemoryProbe) {
+pub(super) fn serving(
+    f: &Fixture,
+    layers: u64,
+    faults: ReferenceFaultPlan,
+) -> (Rt, ReferenceMemoryProbe) {
     let (rt, probe) = runtime(&f.root, BIG, faults);
     let rt = rt
         .with_sequence_reuse(CAPACITY)
@@ -38,20 +42,20 @@ fn serving(f: &Fixture, layers: u64, faults: ReferenceFaultPlan) -> (Rt, Referen
     (ok(rt.with_host_attention_layers(layers)), probe)
 }
 
-fn prompt(seed: u64, length: usize) -> Vec<u64> {
+pub(super) fn prompt(seed: u64, length: usize) -> Vec<u64> {
     (0..length as u64)
         .map(|at| (seed * 7 + at * 5 + 3) % 15)
         .collect()
 }
 
 /// A long conversation, another one, the first gone on with, then a third.
-fn prompts() -> [Vec<u64>; 4] {
+pub(super) fn prompts() -> [Vec<u64>; 4] {
     let first = prompt(1, 33);
     let longer = [&first[..], &[2, 9]].concat();
     [first, prompt(2, 18), longer, prompt(3, 7)]
 }
 
-fn generate(rt: &mut Rt, ids: &[u64]) -> GenerationOutcome {
+pub(super) fn generate(rt: &mut Rt, ids: &[u64]) -> GenerationOutcome {
     ok(rt.generate(request(ids, 4)))
 }
 
@@ -135,20 +139,20 @@ fn the_reservation_of_a_retained_state_and_of_a_stream_is_the_device_figure() {
 
 /// What a clean runtime with every row on the device gives for `ids` after the
 /// same turns.
-fn expected(f: &Fixture, turns: &[Vec<u64>]) -> Vec<GenerationOutcome> {
+pub(super) fn expected(f: &Fixture, turns: &[Vec<u64>]) -> Vec<GenerationOutcome> {
     let (mut rt, _) = serving(f, 0, ReferenceFaultPlan::new());
     turns.iter().map(|ids| generate(&mut rt, ids)).collect()
 }
 
 /// The bytes one layer's keys, or values, take for the retained capacity.
-fn rows_length(f: &Fixture) -> u64 {
+pub(super) fn rows_length(f: &Fixture) -> u64 {
     let (rt, _) = runtime(&f.root, BIG, ReferenceFaultPlan::new());
     ok(qwen4_host_rows_bytes(rt.plan(), CAPACITY, 1)) / 2
 }
 
 /// Among the events `operation` of the whole journal, the calls (from 1) from
 /// journal entry `from` on that touch keys or values.
-fn row_calls(
+pub(super) fn row_calls(
     probe: &ReferenceMemoryProbe,
     operation: DeviceMemoryOperation,
     from: usize,
@@ -180,7 +184,7 @@ fn row_calls(
 }
 
 /// Makes every weight resident, so that no later allocation is a weight's.
-fn load_weights(rt: &mut Rt) {
+pub(super) fn load_weights(rt: &mut Rt) {
     ok(rt.preload_required_weights());
     ok(rt.preload_routed_weights());
 }
@@ -327,7 +331,7 @@ fn the_conversation_is_reused_without_a_fault() {
     assert_released(&mut rt, &probe, from);
 }
 
-fn refusal<T>(result: Result<T, RuntimeError>) -> HostAttentionError {
+pub(super) fn refusal<T>(result: Result<T, RuntimeError>) -> HostAttentionError {
     match result {
         Err(RuntimeError::HostAttention(error)) => error,
         Err(other) => panic!("expected a host attention refusal, got {other:?}"),
@@ -335,7 +339,7 @@ fn refusal<T>(result: Result<T, RuntimeError>) -> HostAttentionError {
     }
 }
 
-fn plain(f: &Fixture) -> Rt {
+pub(super) fn plain(f: &Fixture) -> Rt {
     runtime(&f.root, BIG, ReferenceFaultPlan::new()).0
 }
 

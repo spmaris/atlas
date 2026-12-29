@@ -144,6 +144,15 @@ pub enum CliError {
         option: &'static str,
         refusal: Box<CliError>,
     },
+    #[error(
+        "{bytes} bytes of pinned host memory for attention layers could not be reserved, with {available} bytes of host memory available at the start (pass a smaller --context)"
+    )]
+    HostRowsNotReserved {
+        bytes: u64,
+        available: u64,
+        #[source]
+        source: Box<atlas_runtime::RuntimeError>,
+    },
     #[error("--host-attention-layers needs {0}")]
     HostLayersOption(&'static str),
     #[error("--context {requested} exceeds the {limit} positions the model supports")]

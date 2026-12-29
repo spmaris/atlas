@@ -3,6 +3,7 @@ use std::sync::Arc;
 use atlas_backend::ModelBackend;
 use atlas_core::{AttentionPlan, TensorRole, WeightGroupId};
 
+use super::host_reservation::{ReturnedRows, RowsSource};
 use super::kernels::{Kernels, Site, step};
 use super::state::{LayerState, Qwen4State, Scratch};
 use crate::runtime::forward::rows_place;
@@ -36,7 +37,16 @@ impl<B: ModelBackend> Runtime<B> {
         if context_capacity == 0 {
             return Err(RuntimeError::ForwardContract);
         }
+        let rows_source = match &mut self.host_rows {
+            Some(reserved) => {
+                reserved.check(context_capacity)?;
+                reserved.settle(&mut self.device_memory)?;
+                RowsSource::Reservation
+            }
+            None => RowsSource::Own,
+        };
         let mut state = Qwen4State {
+            rows_source,
             capacity: context_capacity,
             position: 0,
             draft_position: self.draft.as_ref().map(|_| 0),
@@ -98,7 +108,8 @@ impl<B: ModelBackend> Runtime<B> {
                 LayerState::TokenMix { conv, recurrent }
             } else if let Some(AttentionPlan::Grouped(plan)) = operation.attention() {
                 let place = rows_place(&self.plan, index, self.host_attention_layers);
-                step!(kernels.attention_state(plan, place, context_capacity, precision))
+                let reserved = self.host_rows.as_mut();
+                step!(kernels.attention_state(plan, place, context_capacity, precision, reserved))
             } else if let (Some(plan), Some((multipliers, head_sizes, head_offsets))) =
                 (operation.ngram_embedding(), tables)
             {
@@ -140,13 +151,26 @@ impl<B: ModelBackend> Runtime<B> {
         }
     }
 
-    /// Releases every device allocation of the state. The first release failure
-    /// is returned after all releases were attempted.
+    /// Releases every allocation of the state; rows lent by the reservation go
+    /// back to it. The first failure is returned after all releases were
+    /// attempted.
     pub fn release_qwen4_state(
         &mut self,
-        state: Qwen4State<B::Allocation>,
+        mut state: Qwen4State<B::Allocation>,
     ) -> Result<(), RuntimeError> {
         let mut first = None;
+        if state.holds_reserved_rows()
+            && let Some(reserved) = self.host_rows.as_mut()
+        {
+            // The next state writes these rows, as a release of its own rows
+            // would, only after all launched work. Where this wait fails, the
+            // next state waits before it takes them.
+            if let Err(error) = self.device_memory.wait() {
+                first = Some(Site::Stream.err(0, error));
+                reserved.returned = ReturnedRows::MayBeInUse;
+            }
+            state.give_back_reserved(reserved);
+        }
         for mut allocation in state.into_allocations() {
             if let Err(error) = self
                 .device_memory

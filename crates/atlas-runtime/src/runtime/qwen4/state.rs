@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use atlas_backend::{DeviceAllocation, PackedExpertTable};
 
+use super::host_reservation::RowsSource;
 use crate::runtime::forward::RowsPlace;
 
 /// Free device buffers by byte length, reused across operations and tokens.
@@ -105,6 +106,7 @@ pub(super) enum LayerState<A> {
 /// histories, indexed by operation. After an error the state is undefined and
 /// must be discarded.
 pub struct Qwen4State<A> {
+    pub(super) rows_source: RowsSource,
     pub(super) capacity: u64,
     pub(super) position: u64,
     /// The rows the draft head has read, when the state carries its layer.
@@ -158,8 +160,9 @@ impl<A: DeviceAllocation> Qwen4State<A> {
         total + self.scratch.bytes()
     }
 
-    /// Pinned host bytes the sequence state holds: the keys and values of the
-    /// attention layers that keep them there.
+    /// Pinned host bytes of the allocations the sequence state holds: the keys
+    /// and values of the attention layers that keep them there. Rows lent by a
+    /// reservation are counted whole, however few the state's capacity is.
     #[must_use]
     pub fn host_row_bytes(&self) -> u64 {
         let rows = self.layers.iter().map(|layer| match layer {

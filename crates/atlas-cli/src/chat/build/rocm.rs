@@ -110,7 +110,17 @@ pub(super) fn run_rocm(
         host_layers,
     };
     // The load may still refuse what the budget let through.
-    run_on(plan, checkpoint, sized, memory, target, report, mode).map_err(refused)
+    run_on(
+        plan,
+        checkpoint,
+        sized,
+        memory,
+        target,
+        report,
+        mode,
+        host_available,
+    )
+    .map_err(refused)
 }
 
 #[cfg(not(feature = "rocm"))]

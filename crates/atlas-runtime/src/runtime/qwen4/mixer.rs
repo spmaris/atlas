@@ -5,6 +5,7 @@ use atlas_backend::{
 };
 use atlas_core::{GroupedAttentionPlan, TensorRole, TokenMixPlan, WeightGroupId};
 
+use super::host_rows::cache_view;
 use super::kernels::{Kernels, Site, bk, step, undo, undo_bk, view, view_mut};
 use super::linear_group::{Members, members};
 use crate::RuntimeError;
@@ -282,8 +283,8 @@ impl<B: ModelBackend> Kernels<'_, B> {
             key: key_norm.view,
         };
         let cache = GroupedAttentionCache {
-            keys: undo!(self, held + out, view_mut(Site::Attention, self.op, keys)),
-            values: undo!(self, held + out, view_mut(Site::Attention, self.op, values)),
+            keys: undo!(self, held + out, cache_view(self.op, keys, &geometry)),
+            values: undo!(self, held + out, cache_view(self.op, values, &geometry)),
         };
         let output: DeviceAllocationViewMut<'_, B::Allocation> = undo!(
             self,

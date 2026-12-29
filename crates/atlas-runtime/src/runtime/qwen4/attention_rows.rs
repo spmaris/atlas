@@ -8,6 +8,7 @@ use atlas_backend::{
 };
 use atlas_core::{GroupedAttentionPlan, StoredDType, TensorRole, WeightGroupId};
 
+use super::host_rows::cache_view;
 use super::kernels::{Kernels, Site, Weight, bk, view, view_mut};
 use super::lifecycle::need;
 use super::row::{Lane, Row};
@@ -175,8 +176,8 @@ impl<'a, B: ModelBackend> Kernels<'a, B> {
                 },
                 position: cache.position,
                 cache: GroupedAttentionCache {
-                    keys: view_mut(Site::Attention, op, cache.keys)?,
-                    values: view_mut(Site::Attention, op, cache.values)?,
+                    keys: cache_view(op, cache.keys, &geometry)?,
+                    values: cache_view(op, cache.values, &geometry)?,
                 },
                 output: view_mut(Site::Attention, op, out)?,
             });

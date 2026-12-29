@@ -2,6 +2,7 @@
 //! fits the device, the fewest that make it fit, and the refusals.
 
 use atlas_backend::MemoryModel;
+use atlas_backend_cpu::{ReferenceDeviceMemory, ReferenceFaultPlan};
 use atlas_checkpoint::{CheckpointIndex, CheckpointSource};
 use atlas_core::{LinearArithmetic, ModelPlan};
 use atlas_models::{
@@ -9,7 +10,8 @@ use atlas_models::{
     qwen4::{Qwen4Adapter, Qwen4Config},
 };
 use atlas_runtime::{
-    generation_state_bytes, host_staging_bytes, qwen4_attention_layer_count,
+    ActivationStoreCapacity, DeviceStoreCapacity, HostStoreCapacity, Runtime,
+    RuntimeDeviceCapacity, generation_state_bytes, host_staging_bytes, qwen4_attention_layer_count,
     qwen4_fast_attention_bytes, qwen4_host_rows_bytes, resident_weight_bytes, routed_weight_bytes,
     sequence_reuse_bytes,
 };
@@ -18,7 +20,7 @@ use atlas_testkit::qwen4_fixture::{tiny_config_json, write_packed_qwen4_checkpoi
 use super::support::ok;
 use crate::chat::capacity::{Budget, budget_with, with_allocation_footprint, with_fast_attention};
 use crate::chat::host_layers::{
-    Layers, Machine, Sized, Wanted, could_hold_rows, device_budget, unavailable,
+    Layers, Machine, Sized, Wanted, could_hold_rows, device_budget, reserve_rows, unavailable,
 };
 use crate::error::CliError;
 
@@ -31,6 +33,10 @@ const PLENTY: u64 = 1 << 40;
 
 /// The tiny model with packed experts and three attention layers.
 fn plan() -> ModelPlan {
+    checkpoint().2
+}
+
+fn checkpoint() -> (tempfile::TempDir, CheckpointIndex, ModelPlan) {
     let mut json = tiny_config_json();
     json["text_config"]["hidden_size"] = serde_json::json!(32);
     json["text_config"]["moe_intermediate_size"] = serde_json::json!(16);
@@ -47,7 +53,26 @@ fn plan() -> ModelPlan {
     let index = ok(CheckpointIndex::open(CheckpointSource::Manifest(
         directory.path().join("model.safetensors.index.json"),
     )));
-    ok(Qwen4Adapter.build_plan(&config, &index))
+    let plan = ok(Qwen4Adapter.build_plan(&config, &index));
+    (directory, index, plan)
+}
+
+/// A runtime of that model with one layer in host memory, on the CPU reference.
+fn runtime(faults: ReferenceFaultPlan) -> (tempfile::TempDir, Runtime<ReferenceDeviceMemory>) {
+    let (directory, index, plan) = checkpoint();
+    let capacity = ok(RuntimeDeviceCapacity::new(
+        DeviceStoreCapacity::new(1 << 24),
+        ActivationStoreCapacity::new(0),
+    ));
+    let memory = ReferenceDeviceMemory::with_reported_capacity_and_fault_plan(1 << 30, faults);
+    let runtime = ok(Runtime::new(
+        plan,
+        index,
+        HostStoreCapacity::new(1 << 24),
+        capacity,
+        memory,
+    ));
+    (directory, ok(runtime.with_host_attention_layers(1)))
 }
 
 fn wanted(layers: Layers) -> Wanted {
@@ -345,4 +370,29 @@ fn a_refusal_of_the_load_says_that_the_option_has_no_such_layers() {
         unavailable(could_hold, "--mtp-draft", CliError::HostMemoryUnknown),
         CliError::HostMemoryUnknown
     ));
+}
+
+#[test]
+fn rows_that_cannot_be_reserved_end_the_start_with_the_figures() {
+    let (_directory, rt) = runtime(ReferenceFaultPlan::new());
+    let bytes = ok(qwen4_host_rows_bytes(rt.plan(), ROWS, 1));
+    ok(reserve_rows(rt, 1, ROWS, 123));
+    let (_directory, rt) = runtime(ReferenceFaultPlan::new().fail_allocate_on_call(2));
+    match reserve_rows(rt, 1, ROWS, 123) {
+        Err(error @ CliError::HostRowsNotReserved { .. }) => {
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "{bytes} bytes of pinned host memory for attention layers could not be reserved, with 123 bytes of host memory available at the start (pass a smaller --context)"
+                )
+            );
+            assert!(std::error::Error::source(&error).is_some());
+        }
+        Err(other) => panic!("expected the reservation refusal, got {other:?}"),
+        Ok(_) => panic!("reserved"),
+    }
+    // Without layers nothing is allocated, so nothing can fail.
+    let (_directory, rt) = runtime(ReferenceFaultPlan::new().fail_allocate_on_call(1));
+    let rt = ok(rt.with_host_attention_layers(0));
+    ok(reserve_rows(rt, 0, ROWS, 123));
 }

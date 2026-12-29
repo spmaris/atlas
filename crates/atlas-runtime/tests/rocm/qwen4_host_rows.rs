@@ -85,18 +85,23 @@ fn rocm_rows_in_host_memory_equal_rows_on_the_device() {
                     vec![2, 9],
                     vec![7, 1, 4, 12, 3],
                 ];
-                let run = |layers| {
+                let run = |layers, reserved: bool| {
                     let runtime = runtime(directory.path(), Summation::Sequential)
                         .with_linear_arithmetic(arithmetic)
                         .with_sequence_reuse(128)
                         .with_conversation_parking(Some(1 << 30));
                     let mut runtime = ok(runtime.with_host_attention_layers(layers));
+                    if reserved {
+                        runtime = ok(runtime.reserve_host_rows(128));
+                    }
                     assert_eq!(qwen4_attention_layer_count(runtime.plan()), 2);
                     conversations(&mut runtime, &turns, 6)
                 };
-                let device = run(0);
+                let device = run(0, false);
                 for layers in [1, 2] {
-                    assert_turns(&run(layers), &device);
+                    for reserved in [false, true] {
+                        assert_turns(&run(layers, reserved), &device);
+                    }
                 }
             }
         }
@@ -115,7 +120,8 @@ fn rocm_real_rows_in_host_memory_equal_rows_on_the_device() {
         let run = |layers| {
             let runtime =
                 real_runtime(8192, 512, arithmetic).with_conversation_parking(Some(4 << 30));
-            let mut runtime = ok(runtime.with_host_attention_layers(layers));
+            let runtime = ok(runtime.with_host_attention_layers(layers));
+            let mut runtime = ok(runtime.reserve_host_rows(8192));
             conversations(&mut runtime, &turns, NEW_TOKENS)
         };
         let device = run(0);

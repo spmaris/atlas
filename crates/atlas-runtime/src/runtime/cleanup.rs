@@ -282,7 +282,13 @@ impl<B: DeviceMemoryBackend> Drop for Runtime<B> {
     /// once. Nothing here can be propagated, so only genuinely unrecoverable
     /// shutdown cleanup is reported.
     fn drop(&mut self) {
-        if let Some(held) = self.retained.held.take() {
+        let mut reserved = self.host_rows.take();
+        if let Some(mut held) = self.retained.held.take() {
+            // Rows of the reservation are released below, where a failure is
+            // reported.
+            if let Some(reserved) = reserved.as_mut() {
+                held.state.give_back_reserved(reserved);
+            }
             let marks = held.mark.map(|mark| mark.into_allocations());
             for mut allocation in held
                 .state
@@ -293,6 +299,20 @@ impl<B: DeviceMemoryBackend> Drop for Runtime<B> {
                 let _ = self
                     .device_memory
                     .release_device_allocation(&mut allocation);
+            }
+        }
+        for mut rows in reserved
+            .into_iter()
+            .flat_map(|reserved| reserved.into_allocations())
+        {
+            if let Err(error) = self.device_memory.release_device_allocation(&mut rows) {
+                tracing::error!(
+                    bytes = rows.byte_len(),
+                    release = "uncertain",
+                    phase = "shutdown",
+                    error = %error,
+                    "runtime shutdown could not confirm the release of attention rows"
+                );
             }
         }
         for activation in self.activation_store.resident_ids() {

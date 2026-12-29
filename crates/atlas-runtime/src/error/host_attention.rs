@@ -17,4 +17,12 @@ pub enum HostAttentionError {
         "the number of attention layers in host memory cannot change to {layers} while a sequence state exists"
     )]
     StatesExist { layers: u64 },
+    #[error(
+        "attention rows are reserved: they are not reserved again, and the number of layers in host memory cannot change to {layers}"
+    )]
+    RowsReserved { layers: u64 },
+    #[error("a sequence state of {rows} rows does not fit the {reserved} rows reserved")]
+    RowsTooSmall { rows: u64, reserved: u64 },
+    #[error("the reserved attention rows are in use by another sequence state")]
+    RowsInUse,
 }

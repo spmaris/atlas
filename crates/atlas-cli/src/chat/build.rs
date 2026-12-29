@@ -21,7 +21,7 @@ use super::{
         summation_of,
     },
     capacity::{self, Budget},
-    host_layers::Sized,
+    host_layers::{self, Sized},
     session::{GenerateFn, Settings, StepRecord, TurnStats},
     stream::{SinkObserver, TokenSink},
     stream_set::{RuntimeStreams, StreamSet},
@@ -189,6 +189,7 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
     target: &Target<'_>,
     mut device: DeviceReport,
     mode: Mode<'_, '_>,
+    host_available: u64,
 ) -> Result<(), CliError> {
     let (arithmetic, rows, draft) = (target.arithmetic, target.context_rows, target.draft);
     let host = HostStoreCapacity::new(budget.host_bytes);
@@ -204,6 +205,8 @@ fn run_on<B: ModelBackend + SummationOrderBackend>(
     let runtime = runtime
         .with_host_attention_layers(host_layers)
         .map_err(CliError::Runtime)?;
+    // Before any weight is loaded and before parking is set up.
+    let runtime = host_layers::reserve_rows(runtime, host_layers, rows, host_available)?;
     let runtime = token_classes::with_token_classes(runtime, target.tokenizer)?;
     let runtime = if target.reuse {
         runtime.with_sequence_reuse(rows)
@@ -407,6 +410,7 @@ fn run_mode(target: &Target<'_>, mode: Mode<'_, '_>) -> Result<(), CliError> {
                 target,
                 DeviceReport::of("cpu", &device),
                 mode,
+                free,
             )
         }
         ChatBackend::Rocm => run_rocm(target, plan, checkpoint, free, mode),

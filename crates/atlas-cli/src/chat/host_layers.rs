@@ -2,10 +2,12 @@
 //! so that a context which does not fit the card starts, and the device budget
 //! that goes with it.
 
-use atlas_backend::MemoryModel;
+use std::time::Instant;
+
+use atlas_backend::{MemoryModel, ModelBackend};
 use atlas_core::{LinearArithmetic, ModelPlan};
 use atlas_runtime::{
-    RuntimeError, host_staging_bytes, qwen4_attention_layer_count, qwen4_host_rows_bytes,
+    Runtime, RuntimeError, host_staging_bytes, qwen4_attention_layer_count, qwen4_host_rows_bytes,
     resident_weight_bytes,
 };
 
@@ -153,6 +155,38 @@ fn chain(
 fn pinned_bytes(plan: &ModelPlan, rows: u64, layers: u64) -> Result<u64, CliError> {
     qwen4_host_rows_bytes(plan, rows, layers)
         .map_err(|error| CliError::Runtime(RuntimeError::Generation(Box::new(error))))
+}
+
+/// Reserves the pinned rows of the `layers` attention layers the runtime keeps
+/// in host memory, for `rows` rows, so that a run whose host cannot give them
+/// ends at the start. `available` is the RAM found then. Nothing without layers.
+pub fn reserve_rows<B: ModelBackend>(
+    runtime: Runtime<B>,
+    layers: u64,
+    rows: u64,
+    available: u64,
+) -> Result<Runtime<B>, CliError> {
+    if layers == 0 {
+        return Ok(runtime);
+    }
+    let bytes = pinned_bytes(runtime.plan(), rows, layers)?;
+    let started = Instant::now();
+    match runtime.reserve_host_rows(rows) {
+        Ok(runtime) => {
+            tracing::info!(
+                bytes,
+                layers,
+                microseconds = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                "pinned host memory for attention layers reserved"
+            );
+            Ok(runtime)
+        }
+        Err(source) => Err(CliError::HostRowsNotReserved {
+            bytes,
+            available,
+            source: Box::new(source),
+        }),
+    }
 }
 
 /// The device budget of a run, and the attention layers it keeps in host

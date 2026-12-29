@@ -10,6 +10,7 @@ use atlas_backend::{
 use atlas_core::{GroupedAttentionPlan, TensorRole, WeightGroupId};
 
 use super::attention_rows::{StreamCache, attends_all};
+use super::host_rows::cache_view;
 use super::indexer::SelectedSequence;
 use super::kernels::{Kernels, Site, bk, view, view_mut};
 use super::row::{Lane, Row};
@@ -267,8 +268,8 @@ impl<B: ModelBackend> Kernels<'_, B> {
             key: key_norm.view,
         };
         let shared = GroupedAttentionCache {
-            keys: view_mut(Site::Attention, op, cache.keys)?,
-            values: view_mut(Site::Attention, op, cache.values)?,
+            keys: cache_view(op, cache.keys, &geometry)?,
+            values: cache_view(op, cache.values, &geometry)?,
         };
         let Some(selected) = selected else {
             bk!(

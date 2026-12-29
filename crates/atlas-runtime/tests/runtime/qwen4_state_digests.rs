@@ -73,13 +73,30 @@ fn generate(rt: &mut Rt, ids: &[u64], tau: Option<f32>) -> GenerationOutcome {
     ok(rt.generate(request))
 }
 
-/// `layers` attention layers keep their rows in host memory.
-fn make(root: &std::path::Path, arithmetic: LinearArithmetic, chunk: u64, layers: u64) -> Rt {
+/// Where the pinned rows of a run's states come from: `layers` attention layers
+/// keep theirs in host memory, reserved for `ROWS` rows at the start when
+/// `reserved`.
+#[derive(Clone, Copy)]
+struct Host {
+    layers: u64,
+    reserved: bool,
+}
+
+const ON_DEVICE: Host = Host {
+    layers: 0,
+    reserved: false,
+};
+
+fn make(root: &std::path::Path, arithmetic: LinearArithmetic, chunk: u64, host: Host) -> Rt {
     let rt = runtime(root, BIG, ReferenceFaultPlan::new())
         .0
         .with_linear_arithmetic(arithmetic)
         .with_prompt_chunk(chunk);
-    ok(rt.with_host_attention_layers(layers))
+    let rt = ok(rt.with_host_attention_layers(host.layers));
+    match host.reserved {
+        true => ok(rt.reserve_host_rows(ROWS)),
+        false => rt,
+    }
 }
 
 /// A conversation that goes on, one that is parked for another and returns at
@@ -177,11 +194,11 @@ fn fixtures() -> Fixtures {
 /// prompts, `streams` sequences decoded together, then the turns.
 fn plain_runs(
     (name, f): &(&'static str, Fixture),
-    (arithmetic, chunk, layers): (LinearArithmetic, u64, u64),
+    (arithmetic, chunk, host): (LinearArithmetic, u64, Host),
     streams: &[usize],
     all: &mut Vec<(String, u64)>,
 ) {
-    let mut rt = make(&f.root, arithmetic, chunk, layers);
+    let mut rt = make(&f.root, arithmetic, chunk, host);
     for length in LENGTHS {
         let mut digest = Digest::new();
         digest.outcome(&generate(&mut rt, &prompt(1, length), None));
@@ -193,7 +210,7 @@ fn plain_runs(
             all.push((format!("{name} streams {streams} from {length}"), digest));
         }
     }
-    let mut rt = make(&f.root, arithmetic, chunk, layers)
+    let mut rt = make(&f.root, arithmetic, chunk, host)
         .with_sequence_reuse(ROWS)
         .with_conversation_parking(Some(1 << 30));
     for length in TURN_LENGTHS {
@@ -207,10 +224,10 @@ fn plain_runs(
 fn runs(fixtures: &Fixtures, arithmetic: LinearArithmetic, chunk: u64) -> Vec<(String, u64)> {
     let mut all = Vec::new();
     for f in &fixtures.plain {
-        plain_runs(f, (arithmetic, chunk, 0), &[1, 3], &mut all);
+        plain_runs(f, (arithmetic, chunk, ON_DEVICE), &[1, 3], &mut all);
     }
     for tau in [None, Some(0.0), Some(0.5)] {
-        let mut rt = make(&fixtures.draft.root, arithmetic, chunk, 0)
+        let mut rt = make(&fixtures.draft.root, arithmetic, chunk, ON_DEVICE)
             .with_sequence_reuse(ROWS)
             .with_conversation_parking(Some(1 << 30));
         if tau.is_some() {
@@ -274,16 +291,19 @@ fn rows_in_host_memory_give_the_digests_of_rows_on_the_device() {
     let fixtures = fixtures();
     let mut differing = Vec::new();
     for (at, f) in fixtures.plain.iter().enumerate() {
-        let rt = make(&f.1.root, LinearArithmetic::Precise, 1, 0);
+        let rt = make(&f.1.root, LinearArithmetic::Precise, 1, ON_DEVICE);
         let all = qwen4_attention_layer_count(rt.plan());
         assert!(all >= 1, "{}: no attention layer", f.0);
         let mut counts = vec![1, all];
         counts.dedup();
-        for layers in counts {
+        let hosts = counts
+            .iter()
+            .flat_map(|&layers| [false, true].map(|reserved| Host { layers, reserved }));
+        for host in hosts {
             for arithmetic in ARITHMETIC {
                 for chunk in CHUNKS {
                     let mut got = Vec::new();
-                    plain_runs(f, (arithmetic, chunk, layers), &[1], &mut got);
+                    plain_runs(f, (arithmetic, chunk, host), &[1], &mut got);
                     let want = expected_alone(at);
                     assert_eq!(got.len(), want.len());
                     differing.extend(
@@ -291,7 +311,11 @@ fn rows_in_host_memory_give_the_digests_of_rows_on_the_device() {
                             .zip(&want)
                             .filter(|((_, got), want)| got != *want)
                             .map(|((name, _), _)| {
-                                format!("{name}, {layers} in host, {arithmetic:?} chunk {chunk}")
+                                let Host { layers, reserved } = host;
+                                format!(
+                                    "{name}, {layers} in host (reserved {reserved}), \
+                                     {arithmetic:?} chunk {chunk}"
+                                )
                             }),
                     );
                 }
