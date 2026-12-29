@@ -439,6 +439,8 @@ fn run_rocm(
         Ok(value) => value,
         Err(error) => return Err(error),
     };
+    let budget =
+        capacity::with_fast_attention(&plan, target.context_rows, budget, target.arithmetic)?;
     let budget = capacity::with_allocation_footprint(
         &plan,
         budget,

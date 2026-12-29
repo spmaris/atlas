@@ -18,6 +18,7 @@ mod embedding;
 mod engram_gate;
 mod error;
 mod expert;
+mod fast_attention_scratch;
 mod gated_delta_net;
 mod gated_product_rows;
 mod glu_linear_gated_add;
@@ -79,6 +80,10 @@ pub use error::BackendError;
 pub use expert::{
     GatedProductExecutionBackend, MultiplyExecutionBackend, ScaleExecutionBackend,
     SiluExecutionBackend,
+};
+pub use fast_attention_scratch::{
+    FAST_ATTENTION_GROUP_ROWS, FAST_ATTENTION_PASS_ROWS, FAST_ATTENTION_SCRATCH_STEP_ROWS,
+    fast_attention_scratch_bytes,
 };
 pub use gated_delta_net::{
     GatedDeltaNetExecutionBackend, GatedDeltaNetGeometry, GatedDeltaNetInputs, GatedDeltaNetState,

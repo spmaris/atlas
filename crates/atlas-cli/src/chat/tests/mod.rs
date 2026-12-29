@@ -1,6 +1,7 @@
 mod args;
 mod capacity;
 mod conversation;
+mod fast_attention;
 mod session;
 mod stream;
 pub(crate) mod support;

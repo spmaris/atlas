@@ -341,3 +341,32 @@ fn rocm_precise_attention_does_not_use_the_fast_kernels() {
         "the fast kernels round differently"
     );
 }
+
+/// The device budget is made from the API's figure, so it has to be the
+/// kernels' own.
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_fast_attention_scratch_is_the_budgeted_one() {
+    let gpu = open_gpu();
+    let shapes = [
+        (HEADS, KV, HD, RATIO),
+        (8, 1, HD, RATIO),
+        // Not served: the head size, the group ratio, too many heads.
+        (HEADS, KV, 128, RATIO),
+        (HEADS, KV, HD, 8),
+        (18, KV, HD, RATIO),
+    ];
+    for (heads, kv_heads, head_dim, ratio) in shapes {
+        for rows in [0, 1, 4096, 4097, 81_920, 200_000, 1 << 24] {
+            let budgeted =
+                atlas_backend::fast_attention_scratch_bytes(rows, heads, kv_heads, head_dim, ratio);
+            let native =
+                gpu.native_fast_attention_scratch_bytes(rows, heads, kv_heads, head_dim, ratio);
+            assert_eq!(
+                budgeted,
+                Some(native),
+                "{rows} rows, {heads}/{kv_heads}x{head_dim} ratio {ratio}"
+            );
+        }
+    }
+}

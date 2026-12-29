@@ -3,18 +3,11 @@
 use super::chunk::SelectionArgument;
 use super::rows::{AttentionRowArgument, count};
 use super::*;
+use atlas_backend::{
+    FAST_ATTENTION_GROUP_ROWS, FAST_ATTENTION_PASS_ROWS, FAST_ATTENTION_SCRATCH_STEP_ROWS,
+    fast_attention_scratch_bytes,
+};
 use atlas_core::LinearArithmetic;
-
-/// Cache rows per selected group; the native kernel serves no other ratio, and
-/// unselected attention does not depend on it.
-const GROUP_ROWS: u64 = 4;
-
-/// The scratch holds a copy of the cache rows in use and grows in steps of this
-/// many rows.
-const SCRATCH_STEP_ROWS: u64 = 4096;
-
-/// Most tokens of one native pass; the native kernel cuts longer calls.
-const PASS_ROWS: u64 = 512;
 
 // Native contract as in `super::rows`.
 unsafe extern "C" {
@@ -73,13 +66,13 @@ pub(super) unsafe fn attention(
     let (lists, ratio) = match selections {
         Some((lists, ratio)) if lists.len() == rows.len() => (lists.as_ptr(), ratio),
         Some(_) => return Ok(false),
-        None => (std::ptr::null(), GROUP_ROWS),
+        None => (std::ptr::null(), FAST_ATTENTION_GROUP_ROWS),
     };
     let Some(last) = rows.last() else {
         return Ok(false);
     };
     let used = count(rows.len(), NumericalPrimitive::GroupedAttention)?;
-    let Some((scratch, scratch_bytes)) = memory.fast_attention_scratch(g, last.position, ratio)
+    let Some((scratch, scratch_bytes)) = memory.fast_attention_scratch(g, last.position, ratio)?
     else {
         return Ok(false);
     };
@@ -124,29 +117,39 @@ impl RocmDeviceMemory {
     /// The scratch and its size for calls up to cache row `last`, allocated on
     /// the first call, grown when the context does, and freed with the backend.
     /// `None` when the kernels do not serve the shape or the device cannot hold
-    /// the scratch.
+    /// the scratch. An error when the kernels want another size than
+    /// `fast_attention_scratch_bytes`, which the device budget is made from.
     fn fast_attention_scratch(
         &mut self,
         g: &GroupedAttentionGeometry,
         last: u64,
         ratio: u64,
-    ) -> Option<(*mut c_void, u64)> {
-        let end = last
-            .checked_add(1)?
-            .checked_next_multiple_of(SCRATCH_STEP_ROWS)?;
-        // SAFETY: arithmetic on plain numbers and a query of the device's type.
-        let bytes = unsafe {
-            atlas_hip_fast_attention_scratch_v1(
-                PASS_ROWS,
-                end,
-                g.heads(),
-                g.kv_heads(),
-                g.head_dim(),
-                ratio,
-            )
+    ) -> Result<Option<(*mut c_void, u64)>, BackendError> {
+        let overflow = || BackendError::NumericalGeometry {
+            primitive: NumericalPrimitive::GroupedAttention,
+            reason: NumericalGeometryFailure::Overflow,
         };
+        let rows = last.checked_add(1).ok_or_else(overflow)?;
+        let budgeted =
+            fast_attention_scratch_bytes(rows, g.heads(), g.kv_heads(), g.head_dim(), ratio)
+                .ok_or_else(overflow)?;
+        let bytes = self.native_fast_attention_scratch_bytes(
+            rows,
+            g.heads(),
+            g.kv_heads(),
+            g.head_dim(),
+            ratio,
+        );
+        // The kernels also answer 0 on a device without the matrix instructions.
         if bytes == 0 {
-            return None;
+            return Ok(None);
+        }
+        if bytes != budgeted {
+            return Err(BackendError::NumericalSpan {
+                operand: NumericalOperand::State,
+                expected: budgeted,
+                actual: bytes,
+            });
         }
         let fits = matches!(&self.fast_attention_scratch, Some(a) if a.byte_len >= bytes && a.resource.is_some());
         if !fits {
@@ -155,13 +158,13 @@ impl RocmDeviceMemory {
                 && let Err(error) = self.release_device_allocation(&mut old)
             {
                 tracing::warn!(%error, "fast attention scratch not released; computing precisely");
-                return None;
+                return Ok(None);
             }
             match self.allocate_device_bytes(bytes) {
                 Ok(allocation) => self.fast_attention_scratch = Some(allocation),
                 Err(error) => {
                     tracing::warn!(%error, "no fast attention scratch; computing precisely");
-                    return None;
+                    return Ok(None);
                 }
             }
         }
@@ -170,8 +173,37 @@ impl RocmDeviceMemory {
                 byte_len,
                 resource: Some(resource),
                 ..
-            }) => Some((resource.pointer, *byte_len)),
-            _ => None,
+            }) => Ok(Some((resource.pointer, *byte_len))),
+            _ => Ok(None),
+        }
+    }
+
+    /// The scratch the native kernels want for sequences of up to `rows` cache
+    /// positions; 0 when they do not serve the shape on this device. Public for
+    /// the test that holds `fast_attention_scratch_bytes` equal to it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn native_fast_attention_scratch_bytes(
+        &self,
+        rows: u64,
+        heads: u64,
+        kv_heads: u64,
+        head_dim: u64,
+        ratio: u64,
+    ) -> u64 {
+        let Some(end) = rows.checked_next_multiple_of(FAST_ATTENTION_SCRATCH_STEP_ROWS) else {
+            return 0;
+        };
+        // SAFETY: arithmetic on plain numbers and a query of the device's type.
+        unsafe {
+            atlas_hip_fast_attention_scratch_v1(
+                FAST_ATTENTION_PASS_ROWS,
+                end,
+                heads,
+                kv_heads,
+                head_dim,
+                ratio,
+            )
         }
     }
 

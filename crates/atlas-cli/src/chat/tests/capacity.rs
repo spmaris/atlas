@@ -209,6 +209,7 @@ fn large_prompt_chunks_take_their_memory_from_the_weight_store_only_when_it_has_
         device_weight_bytes,
         activation_bytes: 2,
         kv_cache_bytes: 3,
+        fast_attention_bytes: 0,
         prompt_chunk_rows: PROMPT_CHUNK_ROWS,
     };
     let sized = |budget, arithmetic| {
@@ -334,6 +335,7 @@ fn a_paging_plan_is_budgeted_by_what_its_allocations_take() {
         device_weight_bytes,
         activation_bytes: 2,
         kv_cache_bytes: 3,
+        fast_attention_bytes: 0,
         prompt_chunk_rows: PROMPT_CHUNK_ROWS,
     };
     let sized = |bytes, footprint| {
@@ -428,6 +430,7 @@ const fn packed_budget(host_bytes: u64) -> Budget {
         device_weight_bytes: 24_423_823_432,
         activation_bytes: 268_435_456,
         kv_cache_bytes: 3_803_064,
+        fast_attention_bytes: 0,
         prompt_chunk_rows: 512,
     }
 }

@@ -6,8 +6,8 @@ use atlas_backend::MemoryModel;
 use atlas_core::{LinearArithmetic, ModelPlan};
 use atlas_runtime::{
     LARGE_PROMPT_CHUNK_ROWS, PAYLOAD_BUFFER_BYTES, PROMPT_CHUNK_ROWS, device_weight_bytes_within,
-    generation_state_bytes, host_staging_bytes, qwen4_draft_bytes, qwen4_streams_bytes_with,
-    resident_weight_bytes, routed_weight_bytes, sequence_reuse_bytes,
+    generation_state_bytes, host_staging_bytes, qwen4_draft_bytes, qwen4_fast_attention_bytes,
+    qwen4_streams_bytes_with, resident_weight_bytes, routed_weight_bytes, sequence_reuse_bytes,
 };
 
 use crate::error::CliError;
@@ -26,6 +26,8 @@ pub struct Budget {
     pub device_weight_bytes: u64,
     pub activation_bytes: u64,
     pub kv_cache_bytes: u64,
+    /// The backend's scratch for fast attention, beside the stores.
+    pub fast_attention_bytes: u64,
     /// Prompt rows walked together, which the KV store has room for.
     pub prompt_chunk_rows: u64,
 }
@@ -210,6 +212,7 @@ pub fn budget_with(
         device_weight_bytes,
         activation_bytes: ACTIVATION_BYTES,
         kv_cache_bytes,
+        fast_attention_bytes: 0,
         prompt_chunk_rows: PROMPT_CHUNK_ROWS,
     })
 }
@@ -267,6 +270,7 @@ pub fn log_budget(plan: &ModelPlan, context_rows: u64, budget: Budget) {
         device_weight_bytes = budget.device_weight_bytes,
         activation_bytes = budget.activation_bytes,
         state_bytes = budget.kv_cache_bytes,
+        fast_attention_bytes = budget.fast_attention_bytes,
         prompt_chunk_rows = budget.prompt_chunk_rows,
         routed_experts = experts,
         routed_bytes = routed_weight_bytes(plan).ok(),
@@ -331,6 +335,48 @@ pub fn with_draft(
     Ok(Budget {
         device_weight_bytes,
         kv_cache_bytes,
+        ..budget
+    })
+}
+
+/// `budget` with the scratch the ROCm backend's fast attention keeps for
+/// sequences of `rows` rows taken from the weight store; unchanged in precise
+/// arithmetic and for plans without such attention. A CPU run keeps none.
+#[cfg_attr(
+    not(feature = "rocm"),
+    allow(dead_code, reason = "the CPU reference has no such scratch")
+)]
+pub fn with_fast_attention(
+    plan: &ModelPlan,
+    rows: u64,
+    budget: Budget,
+    arithmetic: LinearArithmetic,
+) -> Result<Budget, CliError> {
+    if arithmetic != LinearArithmetic::Fast {
+        return Ok(budget);
+    }
+    let overflow = |quantity| CliError::BudgetOverflow { quantity };
+    let bytes = qwen4_fast_attention_bytes(plan, rows)
+        .map_err(|_| overflow("fast attention scratch bytes"))?;
+    let Some(device_weight_bytes) = budget.device_weight_bytes.checked_sub(bytes) else {
+        return Err(CliError::NotEnoughMemory {
+            what: "device memory for fast attention",
+            available: budget.device_weight_bytes,
+            margin: bytes,
+        });
+    };
+    if plan.holds_packed_experts() {
+        let required = routed_weight_bytes(plan).map_err(|_| overflow("routed weight bytes"))?;
+        if device_weight_bytes < required {
+            return Err(CliError::ResidentExpertsDoNotFit {
+                required,
+                available: device_weight_bytes,
+            });
+        }
+    }
+    Ok(Budget {
+        device_weight_bytes,
+        fast_attention_bytes: bytes,
         ..budget
     })
 }

@@ -329,6 +329,8 @@ fn run_rocm(
         host_available,
         device.kind().memory_model(),
     )?;
+    let base =
+        capacity::with_fast_attention(&loaded.1, context_rows, base, arithmetic_of(args.precise))?;
     let base = capacity::with_allocation_footprint(
         &loaded.1,
         base,
