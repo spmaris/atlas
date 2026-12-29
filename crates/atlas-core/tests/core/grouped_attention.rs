@@ -132,3 +132,32 @@ fn rejects_a_wrong_group_kind() {
         Err(PlanError::Attention { .. })
     ));
 }
+
+#[test]
+fn stored_rows_take_two_bytes_an_element_in_bf16_and_four_in_f32() {
+    let indexer = GroupedIndexer {
+        heads: 2,
+        head_dim: 4,
+        ratio: 4,
+        budget: 8,
+    };
+    let plan = grouped();
+    assert_eq!(ActivationPrecision::F32.stored_bytes(), 4);
+    assert_eq!(ActivationPrecision::Bf16.stored_bytes(), 2);
+    // kv_heads 2, head_dim 4.
+    assert_eq!(plan.cache_row_bytes(ActivationPrecision::F32), Some(32));
+    assert_eq!(plan.cache_row_bytes(ActivationPrecision::Bf16), Some(16));
+    // Tail and scores stay F32; 9 rows are 3 groups.
+    assert_eq!(
+        indexer.state_bytes(9, ActivationPrecision::F32),
+        Some([64, 48, 12])
+    );
+    assert_eq!(
+        indexer.state_bytes(9, ActivationPrecision::Bf16),
+        Some([64, 24, 12])
+    );
+    assert_eq!(
+        indexer.state_bytes(u64::MAX, ActivationPrecision::Bf16),
+        None
+    );
+}

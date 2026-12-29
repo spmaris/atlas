@@ -94,16 +94,21 @@ impl<B: ModelBackend> Runtime<B> {
                 };
                 LayerState::TokenMix { conv, recurrent }
             } else if let Some(AttentionPlan::Grouped(plan)) = operation.attention() {
-                let bytes =
-                    context_capacity * u64::from(plan.kv_heads()) * u64::from(plan.head_dim()) * 4;
+                let bytes = need(
+                    plan.cache_row_bytes(precision)
+                        .and_then(|row| row.checked_mul(context_capacity)),
+                )?;
                 let keys = step!(kernels.zeros(Site::Attention, bytes));
                 let mut held = vec![keys];
                 let sizes = match plan.indexer() {
-                    Some(indexer) => need(indexer.state_elements(context_capacity))?.to_vec(),
+                    Some(indexer) => {
+                        need(indexer.state_bytes(context_capacity, precision))?.to_vec()
+                    }
                     None => Vec::new(),
                 };
-                for elements in std::iter::once(bytes / 4).chain(sizes) {
-                    match kernels.zeros(Site::Attention, elements * 4) {
+                // The values, then the indexer's pieces.
+                for length in std::iter::once(bytes).chain(sizes) {
+                    match kernels.zeros(Site::Attention, length) {
                         Ok(value) => held.push(value),
                         Err(error) => {
                             kernels.recycle(&mut held);

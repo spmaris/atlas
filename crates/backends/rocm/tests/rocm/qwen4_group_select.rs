@@ -123,7 +123,9 @@ fn rocm_indexer_scores_match_the_reference_bits() {
                     _ => f32_bytes(&lcg(1, hd as usize, 0.5)),
                 };
                 let query = f32_bytes(&lcg(2, (heads * hd) as usize, 3.0));
-                let pooled = f32_bytes(&lcg(3, (offset / 4 + (groups + 1) * hd) as usize, 1.0));
+                let width = precision.stored_bytes();
+                let count = (offset / width + (groups + 1) * hd) as usize;
+                let pooled = stored(precision, &lcg(3, count, 1.0));
                 let position = groups * 4 - 1 + extra;
                 macro_rules! score {
                     ($b:ident) => {{
@@ -139,7 +141,7 @@ fn rocm_indexer_scores_match_the_reference_bits() {
                             ok(DeviceAllocationView::new(
                                 &pooled,
                                 offset,
-                                (groups + 1) * hd * 4,
+                                (groups + 1) * hd * width,
                             )),
                             view_mut(&mut scores, (groups + 1) * 4),
                         ));

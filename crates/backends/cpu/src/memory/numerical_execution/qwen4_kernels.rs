@@ -90,6 +90,79 @@ fn read_mut_f32(
     }
 }
 
+/// The elements of a stored attention row, widened to F32: a BF16 element is the
+/// upper half of the F32 bits.
+fn stored_vec(bytes: &[u8], precision: atlas_core::ActivationPrecision) -> Vec<f32> {
+    match precision {
+        atlas_core::ActivationPrecision::F32 => f32_vec(bytes),
+        atlas_core::ActivationPrecision::Bf16 => {
+            let (chunks, _) = bytes.as_chunks::<2>();
+            chunks
+                .iter()
+                .map(|c| f32::from_bits(u32::from(u16::from_le_bytes(*c)) << 16))
+                .collect()
+        }
+    }
+}
+
+/// The bytes of `values` as `precision` stores them. Nothing is rounded: under
+/// BF16 a value with any of its low 16 bits set is refused.
+fn stored_bytes_of(
+    values: &[f32],
+    precision: atlas_core::ActivationPrecision,
+) -> Result<Vec<u8>, BackendError> {
+    match precision {
+        atlas_core::ActivationPrecision::F32 => {
+            Ok(values.iter().flat_map(|v| v.to_le_bytes()).collect())
+        }
+        atlas_core::ActivationPrecision::Bf16 => {
+            let mut bytes = Vec::with_capacity(values.len() * 2);
+            for value in values {
+                let bits = value.to_bits();
+                if bits & 0xFFFF != 0 {
+                    return Err(BackendError::NotExactBf16);
+                }
+                bytes.extend_from_slice(&((bits >> 16) as u16).to_le_bytes());
+            }
+            Ok(bytes)
+        }
+    }
+}
+
+fn read_stored(
+    view: &DeviceAllocationView<'_, ReferenceAllocation>,
+    precision: atlas_core::ActivationPrecision,
+) -> Result<Vec<f32>, BackendError> {
+    match source(view) {
+        Ok(bytes) => Ok(stored_vec(bytes, precision)),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_mut_stored(
+    view: &mut DeviceAllocationViewMut<'_, ReferenceAllocation>,
+    precision: atlas_core::ActivationPrecision,
+) -> Result<Vec<f32>, BackendError> {
+    match destination(view) {
+        Ok(bytes) => Ok(stored_vec(bytes, precision)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes bytes that `stored_bytes_of` made from a span of the view's own length.
+fn write_bytes(
+    view: &mut DeviceAllocationViewMut<'_, ReferenceAllocation>,
+    bytes: &[u8],
+) -> Result<(), BackendError> {
+    match destination(view) {
+        Ok(target) => {
+            target.copy_from_slice(bytes);
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn usize_of(value: u64) -> Result<usize, BackendError> {
     device_length_to_usize(value)
 }

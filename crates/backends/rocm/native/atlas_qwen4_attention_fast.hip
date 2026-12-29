@@ -3,6 +3,7 @@
 #include "atlas_qwen4_common.h"
 #include "atlas_qwen4_fast_int8.h"
 #include "atlas_qwen4_head.h"
+#include "atlas_qwen4_stored.h"
 
 #include <atomic>
 
@@ -10,7 +11,7 @@
 
 // The fast (inexact) attention of tokens of one sequence: one wave computes one query head of up to 16 tokens with the
 // matrix instructions, on F16 copies of the queries, keys and values. The keys and values written to the cache are the
-// exact kernels' floats. A BF16 value is exact in F16 between about 6.1e-5 and 65504 in magnitude.
+// exact kernels' elements. A BF16 value is exact in F16 between about 6.1e-5 and 65504 in magnitude.
 //
 // Keys are read in spans of 64 at absolute cache positions, and a key a token does not attend gets weight zero, so with
 // finite values a token's bits depend neither on how a prompt is cut into calls nor on the tokens it shares a wave with.
@@ -41,8 +42,8 @@ struct FastArgs {
     Piece* queries;    // [tile][head][piece][token]
     TokenRow* tokens;  // [token]
     uint32_t* masks;   // [tile][span][token], 16 bits each: the selected groups; null = every group
-    float* key_cache;
-    float* value_cache;
+    void* key_cache;  // stored rows: each kernel casts them to its element type
+    void* value_cache;
     uint32_t heads, kv_heads, first, count, spans, bf16;
 };
 
@@ -54,6 +55,7 @@ struct SliceRows {
 };
 
 // Norms and rotates one token's queries and keys as `attend_body` does, writes its cache row and its F16 queries.
+template <class T>
 __global__ void fast_attention_prepare(FlowGate gate, FastArgs a, SliceRows rows, uint32_t start,
                                        const unsigned char* norm_query, const unsigned char* norm_key, uint32_t rotary,
                                        float epsilon, float base, uint32_t dtype) {
@@ -109,8 +111,9 @@ __global__ void fast_attention_prepare(FlowGate gate, FastArgs a, SliceRows rows
     __syncthreads();
     for (uint32_t k = 0; k < a.kv_heads; ++k) {
         const uint64_t at = (position * a.kv_heads + k) * kDim + t;
-        a.key_cache[at] = x[a.heads + k][t];
-        a.value_cache[at] = rows.value[r][k * kDim + t];
+        // The key is rounded above, so it is exact in either element type.
+        atlas_q4_store(static_cast<T*>(a.key_cache) + at, x[a.heads + k][t]);
+        atlas_q4_store_exact(static_cast<T*>(a.value_cache) + at, rows.value[r][k * kDim + t], gate.fault);
     }
     for (uint32_t i = t; i < a.heads * kPieces; i += blockDim.x) {
         const uint32_t head = i / kPieces, piece = i % kPieces;
@@ -125,17 +128,18 @@ __global__ void fast_attention_prepare(FlowGate gate, FastArgs a, SliceRows rows
 }
 
 // F16 copies of the cached keys and values of span blockIdx.x of kv head blockIdx.y; zero past the last token.
+template <class T>
 __global__ void fast_attention_pack(FlowGate gate, FastArgs a) {
     __shared__ _Float16 v[kSpan][kDim];
     atlas_flow_wait(gate);
     const uint32_t t = threadIdx.x;
     const uint32_t end = a.first + a.count;
     const uint64_t base = (static_cast<uint64_t>(blockIdx.y) * a.spans + blockIdx.x) * (kSpan * kPieces);
-    const auto quarter = [&](const float* cache, uint32_t i, uint32_t q) {
+    const auto quarter = [&](const void* cache, uint32_t i, uint32_t q) {
         const uint64_t row = static_cast<uint64_t>(blockIdx.x) * kSpan + i / kPieces;
         if (row >= end) return make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-        const float* p = cache + (row * a.kv_heads + blockIdx.y) * kDim + (i % kPieces) * 16u;
-        return reinterpret_cast<const float4*>(p)[q];
+        const T* p = static_cast<const T*>(cache) + (row * a.kv_heads + blockIdx.y) * kDim + (i % kPieces) * 16u;
+        return atlas_q4_load4(p + 4u * q);
     };
 #pragma unroll
     for (uint32_t i = t; i < kSpan * kPieces; i += 256u) {
@@ -217,6 +221,7 @@ __device__ __forceinline__ float other_half(float v) { return __uint_as_float(ot
 
 // One query head of one tile per wave. The softmax runs along the spans: weights are taken against the largest score so
 // far, and the sums are scaled down when a larger one comes. Scaling by one changes nothing, so it may be skipped.
+template <class T>
 __global__ __launch_bounds__(64) void fast_attention(FlowGate gate, FastArgs a, float scale) {
     atlas_flow_wait(gate);
     const uint32_t lane = threadIdx.x % 32u, l16 = lane % 16u, half = lane / 16u;
@@ -314,7 +319,8 @@ __global__ __launch_bounds__(64) void fast_attention(FlowGate gate, FastArgs a, 
         if (used) {
             const TokenRow row = a.tokens[token];
             own_weight += other_half(own_weight);
-            const float* own_value = a.value_cache + (static_cast<uint64_t>(position) * a.kv_heads + kv) * kDim;
+            const T* own_value =
+                static_cast<const T*>(a.value_cache) + (static_cast<uint64_t>(position) * a.kv_heads + kv) * kDim;
             const float* gates = row.gated_query + (head * 2u + 1u) * kDim;
             float* to = row.output + head * kDim;
 #pragma unroll
@@ -323,7 +329,8 @@ __global__ __launch_bounds__(64) void fast_attention(FlowGate gate, FastArgs a, 
                 for (uint32_t c = 0; c < 8u; ++c) {
                     const uint32_t at = p * 16u + 2u * c + half;
                     to[at] = atlas_q4_round(
-                        __fmul_rn(atlas_q4_round(__fdiv_rn(out[p][c] + own_weight * own_value[at], total), a.bf16),
+                        __fmul_rn(atlas_q4_round(
+                                      __fdiv_rn(out[p][c] + own_weight * atlas_q4_load(own_value + at), total), a.bf16),
                                   atlas_q4_round(1.0f / (1.0f + __builtin_exp2f(gates[at] * -1.44269504f)), a.bf16)),
                         a.bf16);
                 }
@@ -401,8 +408,8 @@ extern "C" int32_t atlas_hip_fast_attention_sequence_v1(
         a.first = static_cast<uint32_t>(rows[start].position);
         a.count = used - start < kFastRows ? used - start : kFastRows;
         a.bf16 = bf16_rounding;
-        a.key_cache = static_cast<float*>(rows[0].keys);
-        a.value_cache = static_cast<float*>(rows[0].values);
+        a.key_cache = rows[0].keys;
+        a.value_cache = rows[0].values;
         fast_layout(a.count, a.first + a.count, heads, kv_heads, static_cast<unsigned char*>(scratch), &a);
         for (uint32_t at = 0; at < a.count; at += kSlice) {
             const uint32_t count = a.count - at < kSlice ? a.count - at : kSlice;
@@ -414,12 +421,17 @@ extern "C" int32_t atlas_hip_fast_attention_sequence_v1(
                 slice.value[r] = static_cast<const float*>(row.value);
                 slice.output[r] = static_cast<float*>(row.output);
             }
-            const int32_t status =
-                ATLAS_HIP_FLOW(fast_attention_prepare, dim3(count), dim3(kDim), 0, nullptr, a, slice, at, nq, nk,
-                               static_cast<uint32_t>(rotary_dim), epsilon, rope_base, dtype);
+            const int32_t status = atlas_q4_with_stored(bf16_rounding, [&](auto zero) -> int32_t {
+                using T = decltype(zero);
+                return ATLAS_HIP_FLOW(fast_attention_prepare<T>, dim3(count), dim3(kDim), 0, nullptr, a, slice, at, nq,
+                                      nk, static_cast<uint32_t>(rotary_dim), epsilon, rope_base, dtype);
+            });
             if (status != 0) return status;
         }
-        int32_t status = ATLAS_HIP_FLOW(fast_attention_pack, dim3(a.spans, a.kv_heads), dim3(256), 0, nullptr, a);
+        int32_t status = atlas_q4_with_stored(bf16_rounding, [&](auto zero) -> int32_t {
+            using T = decltype(zero);
+            return ATLAS_HIP_FLOW(fast_attention_pack<T>, dim3(a.spans, a.kv_heads), dim3(256), 0, nullptr, a);
+        });
         if (status != 0) return status;
         if (selections == nullptr) {
             a.masks = nullptr;
@@ -439,7 +451,10 @@ extern "C" int32_t atlas_hip_fast_attention_sequence_v1(
             }
         }
         const uint32_t waves = static_cast<uint32_t>(atlas_ceil_div(a.count, kTile)) * a.heads;
-        status = ATLAS_HIP_FLOW(fast_attention, dim3((waves + 1u) / 2u), dim3(64), 0, nullptr, a, scale);
+        status = atlas_q4_with_stored(bf16_rounding, [&](auto zero) -> int32_t {
+            using T = decltype(zero);
+            return ATLAS_HIP_FLOW(fast_attention<T>, dim3((waves + 1u) / 2u), dim3(64), 0, nullptr, a, scale);
+        });
         if (status != 0) return status;
     }
     fast_attention_engaged.fetch_add(1u, std::memory_order_relaxed);

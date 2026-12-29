@@ -92,6 +92,8 @@ pub enum BackendError {
     },
     #[error("group selection met a NaN score")]
     NanGroupScore,
+    #[error("a value to be stored in BF16 is not exactly a BF16 number")]
+    NotExactBf16,
     #[error("reference numerical call counter overflowed")]
     NumericalCallCounterOverflow,
     #[error("HIP linear operation {operation:?} failed with {name} ({status}): {message}")]

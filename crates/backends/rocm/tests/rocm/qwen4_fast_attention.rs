@@ -74,10 +74,11 @@ fn attend<B: Dev + GroupedAttentionExecutionBackend>(
     ));
     let norm_q = upload(b, &f32_bytes(&lcg(1, HD as usize, 0.5)));
     let norm_k = upload(b, &f32_bytes(&lcg(2, HD as usize, 0.5)));
+    let width = case.precision.stored_bytes();
     let earlier = |seed: u64| {
         let mut cache = lcg(seed, (case.first * ROW) as usize, 1.0);
         cache.resize(((context + GUARD) * ROW) as usize, MARK);
-        f32_bytes(&cache)
+        stored(case.precision, &cache)
     };
     let mut keys = upload(b, &earlier(7));
     let mut values = upload(b, &earlier(8));
@@ -131,8 +132,8 @@ fn attend<B: Dev + GroupedAttentionExecutionBackend>(
             })
             .collect();
         let cache = GroupedAttentionCache {
-            keys: view_mut(&mut keys, context * ROW * 4),
-            values: view_mut(&mut values, context * ROW * 4),
+            keys: view_mut(&mut keys, context * ROW * width),
+            values: view_mut(&mut values, context * ROW * width),
         };
         match (cut, case.groups) {
             (1, None) => {
@@ -183,8 +184,8 @@ fn attend<B: Dev + GroupedAttentionExecutionBackend>(
     let cached = ((context + GUARD) * ROW) as usize;
     [
         output,
-        read_f32(b, &keys, cached),
-        read_f32(b, &values, cached),
+        read_stored(b, &keys, cached, case.precision),
+        read_stored(b, &values, cached, case.precision),
     ]
 }
 

@@ -31,9 +31,10 @@ fn run<B: Dev + GroupedAttentionExecutionBackend>(b: &mut B, c: &Case) -> Vec<Ve
         StoredDType::F32,
     ));
     let cache_count = (max_context * kv * hd) as usize;
-    let cache_bytes = cache_count as u64 * 4;
-    let mut keys = upload(b, &f32_bytes(&lcg(1, cache_count, 3.0)));
-    let mut values = upload(b, &f32_bytes(&lcg(2, cache_count, 3.0)));
+    let precision = g.precision();
+    let cache_bytes = cache_count as u64 * precision.stored_bytes();
+    let mut keys = upload(b, &stored(precision, &lcg(1, cache_count, 3.0)));
+    let mut values = upload(b, &stored(precision, &lcg(2, cache_count, 3.0)));
     let norm_q = upload(b, &f32_bytes(&lcg(3, hd as usize, 0.5)));
     let norm_k = upload(b, &f32_bytes(&lcg(4, hd as usize, 0.5)));
     let q = upload(b, &f32_bytes(&lcg(5, (heads * 2 * hd) as usize, 3.0)));
@@ -72,8 +73,8 @@ fn run<B: Dev + GroupedAttentionExecutionBackend>(b: &mut B, c: &Case) -> Vec<Ve
     ));
     vec![
         read_f32(b, &out, (heads * hd) as usize),
-        read_f32(b, &keys, cache_count),
-        read_f32(b, &values, cache_count),
+        read_stored(b, &keys, cache_count, precision),
+        read_stored(b, &values, cache_count, precision),
     ]
 }
 

@@ -42,6 +42,7 @@ fn main() {
         "cargo:rerun-if-changed=native/atlas_top1_rows.hip".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_common.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_tiled.h".to_owned(),
+        "cargo:rerun-if-changed=native/atlas_qwen4_stored.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_parallel.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_linear_group.h".to_owned(),
         "cargo:rerun-if-changed=native/atlas_qwen4_linear.hip".to_owned(),

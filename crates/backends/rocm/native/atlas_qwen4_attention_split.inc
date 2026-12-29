@@ -4,7 +4,8 @@
 // The parts follow from the token's own key count alone, and every entry (one token, rows of streams, a sequence,
 // with or without the indexer limit) runs this one kernel. A token's bits therefore depend neither on the tokens it
 // shares a launch with nor on how its prompt was cut. Intermediate values are not rounded to BF16, only the output
-// is. The cache row is written by the exact arithmetic (`sequence_key`), so later reads see the same floats.
+// is. The cache row is written by the exact arithmetic (`sequence_key`), so later reads see the same floats. Only
+// BF16 rounding is served, so the cached rows are 2-byte.
 
 constexpr uint32_t kSplitDim = 256u;     // head dimension served, one thread per element
 constexpr uint32_t kSplitRotary = 64u;   // rotary dimension served
@@ -78,8 +79,8 @@ __device__ __forceinline__ void split_part(const SplitRows& a, uint32_t r, uint3
     const uint32_t t = threadIdx.x;
     const float* gated_query = a.rows.gated_query[r];
     const float* own_value = a.rows.value[r] + kh * kSplitDim;
-    const float* keys = a.rows.keys[r] + kh * kSplitDim;
-    const float* values = a.rows.values[r] + kh * kSplitDim;
+    const uint16_t* keys = static_cast<const uint16_t*>(a.rows.keys[r]) + kh * kSplitDim;
+    const uint16_t* values = static_cast<const uint16_t*>(a.rows.values[r]) + kh * kSplitDim;
     const uint64_t stride = kv_heads * kSplitDim;
     float x[Q + 1u];
     float square[Q + 1u];
@@ -138,7 +139,7 @@ __device__ __forceinline__ void split_part(const SplitRows& a, uint32_t r, uint3
         const uint32_t first = lane * (kSplitDim / 4u / kSplitLanes);
         const uint32_t row = static_cast<uint32_t>(key_row<kSelected>(map, from + i));
         if (lane == 0u) resolved[i] = row;
-        const float4* quads = reinterpret_cast<const float4*>(keys + row * stride) + first;
+        const uint16_t* quads = keys + row * stride + first * 4u;
         float s[Q];
 #pragma unroll
         for (uint32_t h = 0; h < Q; ++h) s[h] = 0.0f;
@@ -146,7 +147,7 @@ __device__ __forceinline__ void split_part(const SplitRows& a, uint32_t r, uint3
         for (uint32_t c = 0; c < kSplitDim / 4u / kSplitLanes; c += kSplitQuads) {
             float4 v[kSplitQuads];
 #pragma unroll
-            for (uint32_t j = 0; j < kSplitQuads; ++j) v[j] = quads[c + j];
+            for (uint32_t j = 0; j < kSplitQuads; ++j) v[j] = atlas_q4_load4(quads + (c + j) * 4u);
 #pragma unroll
             for (uint32_t j = 0; j < kSplitQuads; ++j) {
 #pragma unroll
@@ -206,7 +207,7 @@ __device__ __forceinline__ void split_part(const SplitRows& a, uint32_t r, uint3
     for (; i + kSplitValues <= cached; i += kSplitValues) {
         float v[kSplitValues];
 #pragma unroll
-        for (uint32_t j = 0; j < kSplitValues; ++j) v[j] = values[resolved[i + j] * stride + t];
+        for (uint32_t j = 0; j < kSplitValues; ++j) v[j] = atlas_q4_load(values + resolved[i + j] * stride + t);
 #pragma unroll
         for (uint32_t j = 0; j < kSplitValues; ++j) take(i + j, v[j]);
     }
@@ -214,12 +215,12 @@ __device__ __forceinline__ void split_part(const SplitRows& a, uint32_t r, uint3
     for (; i + kSplitTail <= cached; i += kSplitTail) {
         float v[kSplitTail];
 #pragma unroll
-        for (uint32_t j = 0; j < kSplitTail; ++j) v[j] = values[resolved[i + j] * stride + t];
+        for (uint32_t j = 0; j < kSplitTail; ++j) v[j] = atlas_q4_load(values + resolved[i + j] * stride + t);
 #pragma unroll
         for (uint32_t j = 0; j < kSplitTail; ++j) take(i + j, v[j]);
     }
 #pragma nounroll
-    for (; i < cached; ++i) take(i, values[resolved[i] * stride + t]);
+    for (; i < cached; ++i) take(i, atlas_q4_load(values + resolved[i] * stride + t));
     if (own) take(cached, own_value[t]);
 #pragma unroll
     for (uint32_t h = 0; h < Q; ++h) {
@@ -243,7 +244,8 @@ __global__ __launch_bounds__(256) void split_attention(FlowGate gate, SplitRows 
     atlas_flow_wait(gate);
     const uint32_t r = blockIdx.z;
     if (writes != 0u && blockIdx.y == columns) {
-        sequence_key(a.rows, r, blockIdx.x, norm_key, kv_heads, kSplitDim, kSplitRotary, epsilon, base, dtype, 1u);
+        sequence_key<uint16_t>(a.rows, r, blockIdx.x, norm_key, kv_heads, kSplitDim, kSplitRotary, epsilon, base, dtype,
+                               1u, gate.fault);
     } else if (blockIdx.y < a.parts[r]) {
         split_part<kSelected>(a, r, blockIdx.x, blockIdx.y, norm_query, norm_key, kv_heads, ratio, epsilon, scale,
                               dtype, records);
@@ -316,5 +318,5 @@ bool split_serves(uint64_t length, uint64_t heads, uint64_t kv_heads, uint64_t h
                   uint32_t bf16_rounding, const void* keys) {
     return length >= kSplitFirst && length <= kSplitLast && kv_heads <= kSplitKvHeads &&
            heads == kv_heads * kSplitQueries && head_dim == kSplitDim && rotary_dim == kSplitRotary &&
-           bf16_rounding == 1u && reinterpret_cast<uintptr_t>(keys) % 16u == 0u;
+           bf16_rounding == 1u && reinterpret_cast<uintptr_t>(keys) % (4u * sizeof(uint16_t)) == 0u;
 }

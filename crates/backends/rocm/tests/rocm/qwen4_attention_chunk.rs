@@ -54,7 +54,8 @@ fn run<B: Dev + GroupedAttentionExecutionBackend>(
         heads, KV, HD, 64, 1e-6, 1e7, CAPACITY, precision, dtype,
     ));
     let norm = upload(b, &pack(dtype, &lcg(1, HD as usize, 0.5)));
-    let pooled = upload(b, &f32_bytes(&lcg(2, (GROUPS * HD) as usize, 1.0)));
+    let width = precision.stored_bytes();
+    let pooled = upload(b, &stored(precision, &lcg(2, (GROUPS * HD) as usize, 1.0)));
     let mut activation =
         |seed: u64, count: u64| upload(b, &f32_bytes(&lcg(seed, count as usize, 3.0)));
     let inputs: Vec<_> = (0..n)
@@ -67,10 +68,11 @@ fn run<B: Dev + GroupedAttentionExecutionBackend>(
             )
         })
         .collect();
-    let cache_bytes = CAPACITY * KV * HD * 4;
-    let earlier = |seed| lcg(seed, (cache_bytes / 4) as usize, 1.0);
-    let mut keys = upload(b, &f32_bytes(&earlier(3)));
-    let mut values = upload(b, &f32_bytes(&earlier(4)));
+    let cached = (CAPACITY * KV * HD) as usize;
+    let cache_bytes = CAPACITY * KV * HD * width;
+    let earlier = |seed| lcg(seed, cached, 1.0);
+    let mut keys = upload(b, &stored(precision, &earlier(3)));
+    let mut values = upload(b, &stored(precision, &earlier(4)));
     let lists: Vec<_> = (0..n)
         .map(|r| {
             let groups = groups_of(first + r);
@@ -119,7 +121,7 @@ fn run<B: Dev + GroupedAttentionExecutionBackend>(
             &norm_view,
             indexer,
             first,
-            &view(&pooled, GROUPS * HD * 4),
+            &view(&pooled, GROUPS * HD * width),
             view_mut(&mut scores, n * row_bytes),
         ));
         ok(b.execute_grouped_attention_selected_sequence(
@@ -141,7 +143,7 @@ fn run<B: Dev + GroupedAttentionExecutionBackend>(
                 norm_view.reborrow(),
                 indexer,
                 position,
-                view(&pooled, GROUPS * HD * 4),
+                view(&pooled, GROUPS * HD * width),
                 ok(DeviceAllocationViewMut::new(
                     &mut scores,
                     r as u64 * row_bytes,
@@ -167,8 +169,8 @@ fn run<B: Dev + GroupedAttentionExecutionBackend>(
         outs.iter()
             .map(|out| read_f32(b, out, (heads * HD) as usize)),
     );
-    results.push(read_f32(b, &keys, (cache_bytes / 4) as usize));
-    results.push(read_f32(b, &values, (cache_bytes / 4) as usize));
+    results.push(read_stored(b, &keys, cached, precision));
+    results.push(read_stored(b, &values, cached, precision));
     results
 }
 

@@ -130,10 +130,11 @@ impl<B: ModelBackend> Kernels<'_, B> {
                 DeviceAllocationView::new(projected, 0, width)
             ));
         }
+        let length = bk!(self, Site::Attention, geometry.pooled_bytes());
         let pooled = bk!(
             self,
             Site::Attention,
-            DeviceAllocationView::new(&*pooled, 0, geometry.groups() * geometry.head_dim() * 4)
+            DeviceAllocationView::new(&*pooled, 0, length)
         );
         let bytes = pres.len() as u64 * geometry.groups() * 4;
         let target = bk!(

@@ -3,6 +3,7 @@
 use atlas_backend::*;
 use atlas_backend_cpu::*;
 use atlas_backend_rocm::*;
+use atlas_core::ActivationPrecision;
 use atlas_testkit::ok;
 
 pub trait Dev: DeviceMemoryBackend {
@@ -122,6 +123,36 @@ pub fn bf16_bytes(values: &[f32]) -> Vec<u8> {
         .iter()
         .flat_map(|v| ((v.to_bits() >> 16) as u16).to_le_bytes())
         .collect()
+}
+
+/// Cached rows as the backends store them under `precision`; under BF16 every
+/// value must be exact in BF16, as those of `lcg` are.
+pub fn stored(precision: ActivationPrecision, values: &[f32]) -> Vec<u8> {
+    match precision {
+        ActivationPrecision::F32 => f32_bytes(values),
+        ActivationPrecision::Bf16 => bf16_bytes(values),
+    }
+}
+
+/// `count` cached elements stored under `precision`, widened to F32.
+pub fn read_stored<B: Dev>(
+    b: &mut B,
+    a: &B::Allocation,
+    count: usize,
+    precision: ActivationPrecision,
+) -> Vec<f32> {
+    match precision {
+        ActivationPrecision::F32 => read_f32(b, a, count),
+        ActivationPrecision::Bf16 => {
+            ok(b.wait());
+            b.read(a, count as u64 * 2)
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| f32::from_bits(u32::from(u16::from_le_bytes(*c)) << 16))
+                .collect()
+        }
+    }
 }
 
 /// Values that are exactly representable in BF16, so F32 and BF16 storage agree.

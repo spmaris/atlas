@@ -124,8 +124,8 @@ impl ReferenceDeviceMemory {
             (Err(e), _) | (_, Err(e)) => return Err(e),
         };
         let (mut keys, mut values) = match (
-            read_mut_f32(&mut cache.keys),
-            read_mut_f32(&mut cache.values),
+            read_mut_stored(&mut cache.keys, g.precision()),
+            read_mut_stored(&mut cache.values, g.precision()),
         ) {
             (Ok(k), Ok(v)) => (k, v),
             (Err(e), _) | (_, Err(e)) => return Err(e),
@@ -172,8 +172,18 @@ impl ReferenceDeviceMemory {
             &mut values,
             rounding(g.precision()),
         );
-        for (view, rows) in [(&mut cache.keys, &keys), (&mut cache.values, &values)] {
-            match write_f32(view, rows) {
+        // Both caches are narrowed before either is written, so that a refused
+        // value leaves caches and output as they were.
+        let stored = (
+            stored_bytes_of(&keys, g.precision()),
+            stored_bytes_of(&values, g.precision()),
+        );
+        let (keys, values) = match stored {
+            (Ok(k), Ok(v)) => (k, v),
+            (Err(e), _) | (_, Err(e)) => return Err(e),
+        };
+        for (view, bytes) in [(&mut cache.keys, &keys), (&mut cache.values, &values)] {
+            match write_bytes(view, bytes) {
                 Ok(()) => {}
                 Err(e) => return Err(e),
             }

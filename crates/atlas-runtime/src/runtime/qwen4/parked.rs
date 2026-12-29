@@ -40,6 +40,7 @@ fn filled<'a, A: DeviceAllocation>(
     layers: &'a mut [LayerState<A>],
     rows: u64,
 ) -> Result<Vec<(&'a mut A, u64)>, ParkingError> {
+    let precision = plan.activation_precision();
     if plan.operations().len() != layers.len() {
         return Err(ParkingError::Shape);
     }
@@ -56,13 +57,20 @@ fn filled<'a, A: DeviceAllocation>(
         let Some(AttentionPlan::Grouped(attention)) = operation.attention() else {
             return Err(ParkingError::Shape);
         };
-        let row = u64::from(attention.kv_heads()) * u64::from(attention.head_dim()) * 4;
-        pieces.push((keys, rows * row));
-        pieces.push((values, rows * row));
+        let used = attention
+            .cache_row_bytes(precision)
+            .and_then(|row| row.checked_mul(rows))
+            .ok_or(ParkingError::Shape)?;
+        pieces.push((keys, used));
+        pieces.push((values, used));
         if let Some(indexer) = attention.indexer() {
-            let complete = rows / u64::from(indexer.ratio.max(1));
+            // The pooled keys of the complete groups only.
+            let ratio = u64::from(indexer.ratio.max(1));
+            let [_, used, _] = indexer
+                .state_bytes(rows / ratio * ratio, precision)
+                .ok_or(ParkingError::Shape)?;
             let pooled = index.get_mut(1).ok_or(ParkingError::Shape)?;
-            pieces.push((pooled, complete * u64::from(indexer.head_dim) * 4));
+            pieces.push((pooled, used));
         }
     }
     match pieces.iter().all(|(piece, used)| *used <= piece.byte_len()) {

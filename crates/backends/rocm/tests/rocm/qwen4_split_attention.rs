@@ -180,7 +180,7 @@ fn device(b: &mut RocmDeviceMemory, hosts: &[Host], rows: usize) -> Device {
                 [&x.keys, &x.values].map(|v| {
                     let mut cache = v.clone();
                     cache.resize(v.len().max(rows * KV * D), 0.0);
-                    upload(b, &f32_bytes(&cache))
+                    upload(b, &stored(FORMATS.1, &cache))
                 })
             })
             .collect(),
@@ -206,6 +206,7 @@ fn run(
         key: view(&norm_k, D as u64 * 2),
     };
     let row_bytes = (KV * D * 4) as u64;
+    let cached_row = (KV * D) as u64 * FORMATS.1.stored_bytes();
     let out_bytes = (HEADS * D * 4) as u64;
     let geometry = |max_context| {
         ok(GroupedAttentionGeometry::new(
@@ -227,7 +228,7 @@ fn run(
         .zip(&mut d.caches)
         .zip(&mut d.outs)
     {
-        let bytes = row_bytes
+        let bytes = cached_row
             * match together {
                 true => longest,
                 false => t.position + 2,
@@ -298,8 +299,8 @@ fn run(
         );
         results.push([
             output.to_vec(),
-            read_f32(b, keys, x.keys.len()),
-            read_f32(b, values, x.values.len()),
+            read_stored(b, keys, x.keys.len(), FORMATS.1),
+            read_stored(b, values, x.values.len(), FORMATS.1),
         ]);
     }
     results
@@ -526,6 +527,7 @@ fn rocm_split_attention_refuses_a_cache_shorter_than_the_context() {
     let b = &mut gpu;
     b.set_attention_sums(AttentionSums::Split);
     let row_bytes = (KV * D * 4) as u64;
+    let cached_row = (KV * D) as u64 * FORMATS.1.stored_bytes();
     let out_bytes = (HEADS * D * 4) as u64;
     let norm = upload(b, &bf16_bytes(&lcg(1, D, 0.5)));
     let norms = GroupedAttentionNorms {
@@ -550,7 +552,7 @@ fn rocm_split_attention_refuses_a_cache_shorter_than_the_context() {
         key: view(&kv, row_bytes),
         value: view(&kv, row_bytes),
     };
-    let zeros = |rows: u64| f32_bytes(&vec![0.0; rows as usize * KV * D]);
+    let zeros = |rows: u64| stored(FORMATS.1, &vec![0.0; rows as usize * KV * D]);
     let mut full = [(); 2].map(|()| upload(b, &zeros(CONTEXT)));
     // Enough for the short token's own 300 keys, one row less than the context, and too few values only.
     for (keys, values) in [(300, 300), (CONTEXT - 1, CONTEXT - 1), (CONTEXT, 300)] {
@@ -562,8 +564,8 @@ fn rocm_split_attention_refuses_a_cache_shorter_than_the_context() {
                 expected,
                 actual,
             }) => {
-                assert_eq!(expected, CONTEXT * row_bytes, "{entry}");
-                assert_eq!(actual, keys.min(values) * row_bytes, "{entry}");
+                assert_eq!(expected, CONTEXT * cached_row, "{entry}");
+                assert_eq!(actual, keys.min(values) * cached_row, "{entry}");
             }
             other => panic!("{entry} with {keys} and {values} rows: {other:?}"),
         };
@@ -571,8 +573,8 @@ fn rocm_split_attention_refuses_a_cache_shorter_than_the_context() {
             let [k, v] = &mut short;
             let [out, other] = &mut outs;
             let cache = GroupedAttentionCache {
-                keys: view_mut(k, keys * row_bytes),
-                values: view_mut(v, values * row_bytes),
+                keys: view_mut(k, keys * cached_row),
+                values: view_mut(v, values * cached_row),
             };
             let one = b.execute_grouped_attention(
                 inputs(),
@@ -589,8 +591,8 @@ fn rocm_split_attention_refuses_a_cache_shorter_than_the_context() {
                     inputs: inputs(),
                     position: 600,
                     cache: GroupedAttentionCache {
-                        keys: view_mut(full_keys, CONTEXT * row_bytes),
-                        values: view_mut(full_values, CONTEXT * row_bytes),
+                        keys: view_mut(full_keys, CONTEXT * cached_row),
+                        values: view_mut(full_values, CONTEXT * cached_row),
                     },
                     output: view_mut(other, out_bytes),
                 },
@@ -598,8 +600,8 @@ fn rocm_split_attention_refuses_a_cache_shorter_than_the_context() {
                     inputs: inputs(),
                     position: 299,
                     cache: GroupedAttentionCache {
-                        keys: view_mut(k, keys * row_bytes),
-                        values: view_mut(v, values * row_bytes),
+                        keys: view_mut(k, keys * cached_row),
+                        values: view_mut(v, values * cached_row),
                     },
                     output: view_mut(out, out_bytes),
                 },
@@ -611,8 +613,8 @@ fn rocm_split_attention_refuses_a_cache_shorter_than_the_context() {
                 output: view_mut(out, out_bytes),
             });
             let cache = GroupedAttentionCache {
-                keys: view_mut(k, keys * row_bytes),
-                values: view_mut(v, values * row_bytes),
+                keys: view_mut(k, keys * cached_row),
+                values: view_mut(v, values * cached_row),
             };
             let sequence =
                 b.execute_grouped_attention_sequence(&norms, geometry, 298, &mut rows, cache);

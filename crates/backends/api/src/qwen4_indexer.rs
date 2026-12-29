@@ -125,8 +125,11 @@ impl Qwen4IndexerGeometry {
     pub fn tail_bytes(&self) -> Result<u64, BackendError> {
         span_bytes(&[self.ratio, self.head_dim], 4, PRIMITIVE)
     }
+    /// Bytes of the pooled keys `[groups][head_dim]`, each element
+    /// `ActivationPrecision::stored_bytes` long.
     pub fn pooled_bytes(&self) -> Result<u64, BackendError> {
-        span_bytes(&[self.groups, self.head_dim], 4, PRIMITIVE)
+        let element = self.precision.stored_bytes();
+        span_bytes(&[self.groups, self.head_dim], element, PRIMITIVE)
     }
     pub fn scores_bytes(&self) -> Result<u64, BackendError> {
         span_bytes(&[self.groups], 4, PRIMITIVE)
@@ -249,7 +252,12 @@ pub fn validate_indexer_score<A: DeviceAllocation>(
                 element,
                 NumericalOperand::NormWeight,
             ),
-            (pooled, pooled_bytes, 4, NumericalOperand::Cache),
+            (
+                pooled,
+                pooled_bytes,
+                g.precision.stored_bytes(),
+                NumericalOperand::Cache,
+            ),
         ],
     ) {
         Ok(()) => {}

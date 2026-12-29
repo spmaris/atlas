@@ -137,12 +137,13 @@ pub(super) fn attend(
     let norm_q = upload(b, &pack(dtype, &lcg(1, hd as usize, 0.5)));
     let norm_k = upload(b, &pack(dtype, &lcg(2, hd as usize, 0.5)));
     let row = kv * hd;
-    let cache_bytes = max_context * row * 4;
+    let width = precision.stored_bytes();
+    let cache_bytes = max_context * row * width;
     let earlier = |seed: u64| {
-        let mut cache = vec![0.0; (offset / 4) as usize];
+        let mut cache = vec![0.0; (offset / width) as usize];
         cache.extend(lcg(seed, (first * row) as usize, 1.0));
-        cache.resize((offset / 4 + max_context * row) as usize, 0.0);
-        f32_bytes(&cache)
+        cache.resize((offset / width + max_context * row) as usize, 0.0);
+        stored(precision, &cache)
     };
     let mut keys = upload(b, &earlier(7));
     let mut values = upload(b, &earlier(8));
@@ -244,9 +245,9 @@ pub(super) fn attend(
         .iter()
         .map(|out| read_f32(b, out, (heads * hd) as usize))
         .collect();
-    let cached = ((offset + cache_bytes) / 4) as usize;
-    result.push(read_f32(b, &keys, cached));
-    result.push(read_f32(b, &values, cached));
+    let cached = ((offset + cache_bytes) / width) as usize;
+    result.push(read_stored(b, &keys, cached, precision));
+    result.push(read_stored(b, &values, cached, precision));
     result
 }
 
@@ -306,8 +307,14 @@ fn rocm_shared_head_attention_matches_one_token_calls() {
             // Two heads per kv head, and a head size that is not a multiple of four.
             check(&mut gpu, &shape(6, 3, 128), case, 0);
             check(&mut gpu, &shape(16, 2, 42), case, 0);
-            // Caches that are not 16-byte aligned.
+            // Caches that are not aligned to four elements.
             check(&mut gpu, &SHARED, Case { offset: 4, ..case }, 0);
+            // Eight bytes are four elements of a 2-byte cache only.
+            let eight = match formats.1 {
+                ActivationPrecision::Bf16 => n.div_ceil(16),
+                ActivationPrecision::F32 => 0,
+            };
+            check(&mut gpu, &SHARED, Case { offset: 8, ..case }, eight);
         }
         // `(first, n, shared launches)`: the last token's context is `first + n` positions.
         for (first, n, shared) in [

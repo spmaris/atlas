@@ -39,7 +39,8 @@ fn run<B: Dev + GroupedAttentionExecutionBackend>(b: &mut B, c: &Case) -> Vec<Ve
     };
     let norm_q = upload(b, &pack(&lcg(1, hd as usize, 0.5)));
     let norm_k = upload(b, &pack(&lcg(2, hd as usize, 0.5)));
-    let cache_bytes = c.tokens * kv * hd * 4;
+    let cached = (c.tokens * kv * hd) as usize;
+    let cache_bytes = c.tokens * kv * hd * c.precision.stored_bytes();
     let mut keys = zeros(b, cache_bytes);
     let mut values = zeros(b, cache_bytes);
     let mut outputs = Vec::new();
@@ -73,8 +74,8 @@ fn run<B: Dev + GroupedAttentionExecutionBackend>(b: &mut B, c: &Case) -> Vec<Ve
             outputs.push(read_f32(b, &out, (heads * hd) as usize));
         }
     }
-    outputs.push(read_f32(b, &keys, (cache_bytes / 4) as usize));
-    outputs.push(read_f32(b, &values, (cache_bytes / 4) as usize));
+    outputs.push(read_stored(b, &keys, cached, c.precision));
+    outputs.push(read_stored(b, &values, cached, c.precision));
     outputs
 }
 

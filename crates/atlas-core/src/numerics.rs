@@ -50,6 +50,18 @@ pub enum ActivationPrecision {
     Bf16,
 }
 
+impl ActivationPrecision {
+    /// Bytes of one element of a stored attention row (cached keys, values and
+    /// pooled indexer keys). A BF16 element is the upper half of the F32 bits.
+    #[must_use]
+    pub const fn stored_bytes(self) -> u64 {
+        match self {
+            Self::F32 => 4,
+            Self::Bf16 => 2,
+        }
+    }
+}
+
 /// Which values of a window key/value row are quantized.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KvQuantizationSpan {

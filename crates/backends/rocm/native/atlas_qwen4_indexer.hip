@@ -1,6 +1,7 @@
 #include "atlas_hip_bridge.h"
 #include "atlas_qwen4_common.h"
 #include "atlas_qwen4_head.h"
+#include "atlas_qwen4_stored.h"
 
 #pragma clang fp contract(off)
 
@@ -10,9 +11,10 @@ namespace {
 constexpr uint64_t kMaxIndexerDim = 256u;
 constexpr uint64_t kMaxIndexerQuery = 1024u;
 
+template <class T>
 __device__ inline void append_body(const float* key, const unsigned char* norm, uint64_t head_dim, uint64_t ratio,
                                    uint64_t slot, uint32_t complete, uint64_t rotary, float epsilon, float base,
-                                   float start, uint32_t dtype, uint32_t bf16, float* tail, float* pooled_row) {
+                                   float start, uint32_t dtype, uint32_t bf16, float* tail, T* pooled_row) {
     __shared__ float x[kMaxIndexerDim];
     __shared__ float inverse;
     const uint64_t j = threadIdx.x;
@@ -25,12 +27,14 @@ __device__ inline void append_body(const float* key, const unsigned char* norm, 
     }
     head_norm(x, &inverse, norm, head_dim, epsilon, dtype, bf16);
     rotate(x, rotary, base, start, bf16);
-    if (j < head_dim) pooled_row[j] = x[j];
+    // The pooled key is rounded by `head_norm` and `rotate`, so it is exact in either element type.
+    if (j < head_dim) atlas_q4_store(pooled_row + j, x[j]);
 }
 
+template <class T>
 __global__ void append_key(FlowGate gate, const float* key, const unsigned char* norm, uint64_t head_dim,
                            uint64_t ratio, uint64_t slot, uint32_t complete, uint64_t rotary, float epsilon,
-                           float base, float start, uint32_t dtype, uint32_t bf16, float* tail, float* pooled_row) {
+                           float base, float start, uint32_t dtype, uint32_t bf16, float* tail, T* pooled_row) {
     atlas_flow_wait(gate);
     append_body(key, norm, head_dim, ratio, slot, complete, rotary, epsilon, base, start, dtype, bf16, tail,
                 pooled_row);
@@ -43,10 +47,11 @@ constexpr uint32_t kAppendRowsMax = 16u;
 struct AppendRows {
     const float* key[kAppendRowsMax];
     float* tail[kAppendRowsMax];
-    float* pooled[kAppendRowsMax];
+    void* pooled[kAppendRowsMax];  // stored rows: each kernel casts them to its element type
     uint64_t position[kAppendRowsMax];
 };
 
+template <class T>
 __global__ void append_keys(FlowGate gate, AppendRows rows, const unsigned char* norm, uint64_t head_dim,
                             uint64_t ratio, uint64_t rotary, float epsilon, float base, uint32_t dtype,
                             uint32_t bf16) {
@@ -55,12 +60,14 @@ __global__ void append_keys(FlowGate gate, AppendRows rows, const unsigned char*
     const uint64_t slot = rows.position[r] % ratio;
     const uint64_t group = rows.position[r] / ratio;
     append_body(rows.key[r], norm, head_dim, ratio, slot, static_cast<uint32_t>(slot + 1u == ratio), rotary, epsilon,
-                base, static_cast<float>(group * ratio), dtype, bf16, rows.tail[r], rows.pooled[r] + group * head_dim);
+                base, static_cast<float>(group * ratio), dtype, bf16, rows.tail[r],
+                static_cast<T*>(rows.pooled[r]) + group * head_dim);
     atlas_flow_done(gate);
 }
 
 // Keys of one sequence at consecutive positions, which share its tail and pooled rows: one block appends rows
 // `0..count` in order exactly as `append_keys` appends each.
+template <class T>
 __global__ void append_sequence(FlowGate gate, AppendRows rows, uint32_t count, const unsigned char* norm,
                                 uint64_t head_dim, uint64_t ratio, uint64_t rotary, float epsilon, float base,
                                 uint32_t dtype, uint32_t bf16) {
@@ -70,7 +77,7 @@ __global__ void append_sequence(FlowGate gate, AppendRows rows, uint32_t count, 
         const uint64_t group = rows.position[r] / ratio;
         append_body(rows.key[r], norm, head_dim, ratio, slot, static_cast<uint32_t>(slot + 1u == ratio), rotary,
                     epsilon, base, static_cast<float>(group * ratio), dtype, bf16, rows.tail[r],
-                    rows.pooled[r] + group * head_dim);
+                    static_cast<T*>(rows.pooled[r]) + group * head_dim);
         __syncthreads();
     }
     atlas_flow_done(gate);
@@ -78,10 +85,11 @@ __global__ void append_sequence(FlowGate gate, AppendRows rows, uint32_t count, 
 
 // Every query head is normed and rotated exactly as `head_norm` and `rotate` do one, side by side: one thread sums
 // each head and one set of angles serves them all. Threads then take one group each; a dot product adds in element
-// order, with 16-byte loads of the key that all start before their adds.
+// order, with loads of four key elements that all start before their adds.
+template <class T>
 __device__ inline void score_body(const float* query, const unsigned char* norm, uint64_t heads, uint64_t head_dim,
                                   uint64_t rotary, float epsilon, float base, float position, uint32_t dtype,
-                                  uint32_t bf16, float scale, const float* pooled, uint64_t groups, float* scores) {
+                                  uint32_t bf16, float scale, const T* pooled, uint64_t groups, float* scores) {
     __shared__ float x[kMaxIndexerQuery];
     __shared__ alignas(16) float q[kMaxIndexerQuery];
     __shared__ float inverse[kMaxIndexerQuery];
@@ -122,34 +130,36 @@ __device__ inline void score_body(const float* query, const unsigned char* norm,
     __syncthreads();
     const uint64_t g = static_cast<uint64_t>(blockIdx.x) * blockDim.x + t;
     if (g >= groups) return;
-    const float* key = pooled + g * head_dim;
-    const bool wide = head_dim % 4u == 0u && (reinterpret_cast<uintptr_t>(pooled) & 15u) == 0u;
+    const T* key = pooled + g * head_dim;
+    const bool wide = head_dim % 4u == 0u && (reinterpret_cast<uintptr_t>(pooled) & (4u * sizeof(T) - 1u)) == 0u;
     float total = 0.0f;
     for (uint64_t h = 0; h < heads; ++h) {
         float dot = 0.0f;
         if (wide) {
             const float4* q4 = reinterpret_cast<const float4*>(q + h * head_dim);
-            const float4* k4 = reinterpret_cast<const float4*>(key);
 #pragma unroll 32
             for (uint64_t j = 0; j < head_dim / 4u; ++j) {
                 const float4 a = q4[j];
-                const float4 b = k4[j];
+                const float4 b = atlas_q4_load4(key + 4u * j);
                 dot = __fadd_rn(dot, __fmul_rn(a.x, b.x));
                 dot = __fadd_rn(dot, __fmul_rn(a.y, b.y));
                 dot = __fadd_rn(dot, __fmul_rn(a.z, b.z));
                 dot = __fadd_rn(dot, __fmul_rn(a.w, b.w));
             }
         } else {
-            for (uint64_t j = 0; j < head_dim; ++j) dot = __fadd_rn(dot, __fmul_rn(q[h * head_dim + j], key[j]));
+            for (uint64_t j = 0; j < head_dim; ++j) {
+                dot = __fadd_rn(dot, __fmul_rn(q[h * head_dim + j], atlas_q4_load(key + j)));
+            }
         }
         total = __fadd_rn(total, dot > 0.0f ? dot : 0.0f);
     }
     scores[g] = __fdiv_rn(total, scale);
 }
 
+template <class T>
 __global__ void score_groups(FlowGate gate, const float* query, const unsigned char* norm, uint64_t heads, uint64_t head_dim,
                              uint64_t rotary, float epsilon, float base, float position, uint32_t dtype, uint32_t bf16,
-                             float scale, const float* pooled, uint64_t groups, float* scores) {
+                             float scale, const T* pooled, uint64_t groups, float* scores) {
     atlas_flow_wait(gate);
     score_body(query, norm, heads, head_dim, rotary, epsilon, base, position, dtype, bf16, scale, pooled, groups,
                scores);
@@ -164,9 +174,10 @@ struct ScoreRows {
 
 // `score_groups` of up to kScoreRowsMax queries of one sequence at positions `first + y`: block row y scores the
 // groups complete at its own position, into row y of `scores`, `stride` floats apart.
+template <class T>
 __global__ void score_group_rows(FlowGate gate, ScoreRows rows, const unsigned char* norm, uint64_t heads,
                                  uint64_t head_dim, uint64_t rotary, float epsilon, float base, uint64_t first, uint64_t ratio,
-                                 uint32_t dtype, uint32_t bf16, float scale, const float* pooled, uint64_t stride,
+                                 uint32_t dtype, uint32_t bf16, float scale, const T* pooled, uint64_t stride,
                                  float* scores) {
     atlas_flow_wait(gate);
     const uint32_t r = blockIdx.y;
@@ -309,16 +320,20 @@ extern "C" int32_t atlas_hip_qwen4_indexer_append_v1(const void* key, uint64_t k
     if (!atlas_q4_valid_span(key, key_offset, head_dim, 4u) ||
         !atlas_q4_valid_span(norm, norm_offset, head_dim, element) ||
         !atlas_q4_valid_span(tail, tail_offset, ratio * head_dim, 4u) ||
-        !atlas_q4_valid_span(pooled, pooled_offset, groups * head_dim, 4u)) {
+        !atlas_q4_valid_span(pooled, pooled_offset, groups * head_dim, atlas_q4_stored_bytes(bf16_rounding))) {
         return atlas_q4_invalid();
     }
     const uint64_t slot = position % ratio;
     const uint64_t group = position / ratio;
-    return ATLAS_HIP_FLOW(append_key, dim3(1u), dim3(atlas_q4_threads), 0, nullptr, atlas_input_at(key, key_offset),
-                            atlas_bytes_at(norm, norm_offset), head_dim, ratio, slot,
-                            static_cast<uint32_t>(slot + 1u == ratio), rotary_dim, epsilon, rope_base,
-                            static_cast<float>(group * ratio), dtype, bf16_rounding, atlas_output_at(tail, tail_offset),
-                            atlas_output_at(pooled, pooled_offset) + group * head_dim);
+    return atlas_q4_with_stored(bf16_rounding, [&](auto zero) -> int32_t {
+        using T = decltype(zero);
+        return ATLAS_HIP_FLOW(append_key<T>, dim3(1u), dim3(atlas_q4_threads), 0, nullptr,
+                              atlas_input_at(key, key_offset), atlas_bytes_at(norm, norm_offset), head_dim, ratio,
+                              slot, static_cast<uint32_t>(slot + 1u == ratio), rotary_dim, epsilon, rope_base,
+                              static_cast<float>(group * ratio), dtype, bf16_rounding,
+                              atlas_output_at(tail, tail_offset),
+                              reinterpret_cast<T*>(atlas_output_at(pooled, pooled_offset)) + group * head_dim);
+    });
 }
 
 extern "C" int32_t atlas_hip_qwen4_indexer_score_v1(const void* query, uint64_t query_offset, const void* norm,
@@ -334,16 +349,20 @@ extern "C" int32_t atlas_hip_qwen4_indexer_score_v1(const void* query, uint64_t 
     const uint64_t element = dtype == 1u ? 4u : 2u;
     if (complete == 0u || !atlas_q4_valid_span(query, query_offset, heads * head_dim, 4u) ||
         !atlas_q4_valid_span(norm, norm_offset, head_dim, element) ||
-        !atlas_q4_valid_span(pooled, pooled_offset, groups * head_dim, 4u) ||
+        !atlas_q4_valid_span(pooled, pooled_offset, groups * head_dim, atlas_q4_stored_bytes(bf16_rounding)) ||
         !atlas_q4_valid_span(scores, scores_offset, groups, 4u)) {
         return atlas_q4_invalid();
     }
     const float scale = static_cast<float>(sqrt(static_cast<double>(head_dim)));
     const uint64_t blocks = (complete + atlas_q4_threads - 1u) / atlas_q4_threads;
-    return ATLAS_HIP_FLOW(score_groups, dim3(static_cast<uint32_t>(blocks)), dim3(atlas_q4_threads), 0, nullptr,
-                            atlas_input_at(query, query_offset), atlas_bytes_at(norm, norm_offset), heads, head_dim,
-                            rotary_dim, epsilon, rope_base, static_cast<float>(position), dtype, bf16_rounding, scale,
-                            atlas_input_at(pooled, pooled_offset), complete, atlas_output_at(scores, scores_offset));
+    return atlas_q4_with_stored(bf16_rounding, [&](auto zero) -> int32_t {
+        using T = decltype(zero);
+        return ATLAS_HIP_FLOW(score_groups<T>, dim3(static_cast<uint32_t>(blocks)), dim3(atlas_q4_threads), 0, nullptr,
+                              atlas_input_at(query, query_offset), atlas_bytes_at(norm, norm_offset), heads, head_dim,
+                              rotary_dim, epsilon, rope_base, static_cast<float>(position), dtype, bf16_rounding, scale,
+                              reinterpret_cast<const T*>(atlas_input_at(pooled, pooled_offset)), complete,
+                              atlas_output_at(scores, scores_offset));
+    });
 }
 
 extern "C" int32_t atlas_hip_qwen4_indexer_select_v1(const void* scores, uint64_t scores_offset, uint64_t groups,
@@ -370,7 +389,7 @@ extern "C" int32_t atlas_hip_qwen4_indexer_score_sequence_v1(
     if (queries == nullptr || used == 0u || first >= (1ull << 24) || ratio == 0u || (first + 1u) / ratio == 0u ||
         !indexer_shape(heads, head_dim, ratio, rotary_dim, epsilon, rope_base, groups, first + used - 1u, dtype) ||
         !atlas_q4_valid_span(norm, norm_offset, head_dim, element) ||
-        !atlas_q4_valid_span(pooled, pooled_offset, groups * head_dim, 4u) ||
+        !atlas_q4_valid_span(pooled, pooled_offset, groups * head_dim, atlas_q4_stored_bytes(bf16_rounding)) ||
         !atlas_q4_valid_span(scores, scores_offset, used * groups, 4u)) {
         return atlas_q4_invalid();
     }
@@ -384,11 +403,14 @@ extern "C" int32_t atlas_hip_qwen4_indexer_score_sequence_v1(
         for (uint32_t r = 0; r < count; ++r) table.query[r] = static_cast<const float*>(queries[start + r]);
         const uint64_t most = (first + start + count) / ratio;
         const uint64_t blocks = (most + atlas_q4_threads - 1u) / atlas_q4_threads;
-        const int32_t status = ATLAS_HIP_FLOW(
-            score_group_rows, dim3(static_cast<uint32_t>(blocks), count), dim3(atlas_q4_threads), 0, nullptr, table,
-            atlas_bytes_at(norm, norm_offset), heads, head_dim, rotary_dim, epsilon, rope_base, first + start, ratio,
-            dtype, bf16_rounding, scale, atlas_input_at(pooled, pooled_offset), groups,
-            atlas_output_at(scores, scores_offset) + start * groups);
+        const int32_t status = atlas_q4_with_stored(bf16_rounding, [&](auto zero) -> int32_t {
+            using T = decltype(zero);
+            return ATLAS_HIP_FLOW(score_group_rows<T>, dim3(static_cast<uint32_t>(blocks), count),
+                                  dim3(atlas_q4_threads), 0, nullptr, table, atlas_bytes_at(norm, norm_offset), heads,
+                                  head_dim, rotary_dim, epsilon, rope_base, first + start, ratio, dtype, bf16_rounding,
+                                  scale, reinterpret_cast<const T*>(atlas_input_at(pooled, pooled_offset)), groups,
+                                  atlas_output_at(scores, scores_offset) + start * groups);
+        });
         if (status != 0) return status;
     }
     return 0;
@@ -446,7 +468,7 @@ AppendRows append_table(const AtlasIndexerAppendRow* rows, uint32_t start, uint3
         const AtlasIndexerAppendRow& row = rows[start + r];
         table.key[r] = static_cast<const float*>(row.key);
         table.tail[r] = static_cast<float*>(row.tail);
-        table.pooled[r] = static_cast<float*>(row.pooled);
+        table.pooled[r] = row.pooled;
         table.position[r] = row.position;
     }
     return table;
@@ -465,10 +487,12 @@ extern "C" int32_t atlas_hip_qwen4_indexer_append_rows_v1(const AtlasIndexerAppe
     for (uint32_t start = 0; start < used; start += kAppendRowsMax) {
         const uint32_t count = used - start < kAppendRowsMax ? used - start : kAppendRowsMax;
         const AppendRows table = append_table(rows, start, count);
-        const int32_t status =
-            ATLAS_HIP_FLOW(append_keys, dim3(count), dim3(atlas_q4_threads), 0, nullptr, table,
-                             atlas_bytes_at(norm, norm_offset), head_dim, ratio, rotary_dim, epsilon, rope_base,
-                             dtype, bf16_rounding);
+        const int32_t status = atlas_q4_with_stored(bf16_rounding, [&](auto zero) -> int32_t {
+            using T = decltype(zero);
+            return ATLAS_HIP_FLOW(append_keys<T>, dim3(count), dim3(atlas_q4_threads), 0, nullptr, table,
+                                  atlas_bytes_at(norm, norm_offset), head_dim, ratio, rotary_dim, epsilon, rope_base,
+                                  dtype, bf16_rounding);
+        });
         if (status != 0) return status;
     }
     return 0;
@@ -494,10 +518,12 @@ extern "C" int32_t atlas_hip_qwen4_indexer_append_sequence_v1(const AtlasIndexer
     for (uint32_t start = 0; start < used; start += kAppendRowsMax) {
         const uint32_t count = used - start < kAppendRowsMax ? used - start : kAppendRowsMax;
         const AppendRows table = append_table(rows, start, count);
-        const int32_t status =
-            ATLAS_HIP_FLOW(append_sequence, dim3(1u), dim3(atlas_q4_threads), 0, nullptr, table, count,
-                             atlas_bytes_at(norm, norm_offset), head_dim, ratio, rotary_dim, epsilon, rope_base,
-                             dtype, bf16_rounding);
+        const int32_t status = atlas_q4_with_stored(bf16_rounding, [&](auto zero) -> int32_t {
+            using T = decltype(zero);
+            return ATLAS_HIP_FLOW(append_sequence<T>, dim3(1u), dim3(atlas_q4_threads), 0, nullptr, table, count,
+                                  atlas_bytes_at(norm, norm_offset), head_dim, ratio, rotary_dim, epsilon, rope_base,
+                                  dtype, bf16_rounding);
+        });
         if (status != 0) return status;
     }
     return 0;

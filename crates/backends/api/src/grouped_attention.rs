@@ -112,11 +112,12 @@ impl GroupedAttentionGeometry {
     pub const fn weight_dtype(&self) -> StoredDType {
         self.weight_dtype
     }
-    /// Bytes of one of the two F32 caches, `[max_context][kv_heads][head_dim]`.
+    /// Bytes of one of the two caches, `[max_context][kv_heads][head_dim]`, each
+    /// element `ActivationPrecision::stored_bytes` long.
     pub fn cache_bytes(&self) -> Result<u64, BackendError> {
         span_bytes(
             &[self.max_context, self.kv_heads, self.head_dim],
-            4,
+            self.precision.stored_bytes(),
             PRIMITIVE,
         )
     }
@@ -139,7 +140,8 @@ pub struct GroupedAttentionNorms<'a, A: DeviceAllocation> {
 }
 
 /// Key and value caches of one layer and sequence, each
-/// `[max_context][kv_heads][head_dim]` F32 holding already-rounded values.
+/// `[max_context][kv_heads][head_dim]` holding already-rounded values: BF16 under
+/// `ActivationPrecision::Bf16`, F32 under `F32`.
 pub struct GroupedAttentionCache<'a, A: DeviceAllocation> {
     pub keys: DeviceAllocationViewMut<'a, A>,
     pub values: DeviceAllocationViewMut<'a, A>,

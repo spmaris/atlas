@@ -401,3 +401,13 @@ fn dropping_the_retained_sequence_drops_the_parked_ones() {
     a.follow(Turn::Extend(1));
     assert_eq!(a.check(&mut shared).0, 0);
 }
+
+#[test]
+fn a_parked_row_holds_its_keys_and_values_in_two_bytes_an_element() {
+    let f = fixture(&tiny_config_json());
+    // Sixteen rows more: keys and values of 2 kv heads of 8, the token id and
+    // its copy in the n-gram layer; four groups more of pooled keys 8 wide.
+    let rows = 16 * (2 * (2 * 8 * 2) + 8 + 4);
+    let groups = 4 * (8 * 2);
+    assert_eq!(parked_size(&f, 36) - parked_size(&f, 20), rows + groups);
+}

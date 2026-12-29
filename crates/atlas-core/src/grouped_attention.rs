@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    AttentionPlanError, TensorId, TensorRole, TensorSpec, WeightGroup,
+    ActivationPrecision, AttentionPlanError, TensorId, TensorRole, TensorSpec, WeightGroup,
     role_check::{FLOAT_DTYPES, FLOAT_OR_ROW_INT8, check_roles},
 };
 
@@ -39,16 +39,21 @@ impl GroupedIndexer {
         }
     }
 
-    /// F32 state elements for `rows`: tail `[ratio][head_dim]`, pooled keys, then group scores.
+    /// Bytes of the state for `rows`: the tail `[ratio][head_dim]` F32, the pooled
+    /// keys `[groups][head_dim]` as `precision` stores them, then one F32 score
+    /// per group. `None` on overflow.
     #[must_use]
-    pub fn state_elements(self, rows: u64) -> Option<[u64; 3]> {
+    pub fn state_bytes(self, rows: u64, precision: ActivationPrecision) -> Option<[u64; 3]> {
         let head_dim = u64::from(self.head_dim);
         let groups = self.groups(rows);
-        match (
-            u64::from(self.ratio).checked_mul(head_dim),
-            groups.checked_mul(head_dim),
-        ) {
-            (Some(tail), Some(pooled)) => Some([tail, pooled, groups]),
+        let tail = u64::from(self.ratio)
+            .checked_mul(head_dim)
+            .and_then(|elements| elements.checked_mul(4));
+        let pooled = groups
+            .checked_mul(head_dim)
+            .and_then(|elements| elements.checked_mul(precision.stored_bytes()));
+        match (tail, pooled, groups.checked_mul(4)) {
+            (Some(tail), Some(pooled), Some(scores)) => Some([tail, pooled, scores]),
             _ => None,
         }
     }
@@ -135,6 +140,15 @@ impl GroupedAttentionPlan {
     #[must_use]
     pub const fn indexer(self) -> Option<GroupedIndexer> {
         self.indexer
+    }
+
+    /// Bytes of one cached row, keys or values, `[kv_heads][head_dim]` as
+    /// `precision` stores them. `None` on overflow.
+    #[must_use]
+    pub fn cache_row_bytes(self, precision: ActivationPrecision) -> Option<u64> {
+        u64::from(self.kv_heads)
+            .checked_mul(u64::from(self.head_dim))
+            .and_then(|elements| elements.checked_mul(precision.stored_bytes()))
     }
 
     #[must_use]

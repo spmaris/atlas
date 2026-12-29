@@ -1,4 +1,4 @@
-use crate::support::{allocation, assert_bits, bytes, data, floats};
+use crate::support::{allocation, assert_bits, bytes, data, floats, widened};
 use atlas_backend::*;
 use atlas_backend_cpu::*;
 use atlas_core::{ActivationPrecision, StoredDType};
@@ -92,6 +92,20 @@ impl Rig {
     fn read(&mut self, a: &ReferenceAllocation, n: usize) -> Vec<f32> {
         ok(self.b.wait());
         floats(&ok(self.b.read_allocation_bytes(a, 0, n as u64 * 4)))
+    }
+
+    /// The first `n` elements of a stored attention row span, widened to F32.
+    fn read_stored(
+        &mut self,
+        a: &ReferenceAllocation,
+        n: usize,
+        p: ActivationPrecision,
+    ) -> Vec<f32> {
+        ok(self.b.wait());
+        let raw = ok(self
+            .b
+            .read_allocation_bytes(a, 0, n as u64 * p.stored_bytes()));
+        widened(&raw, p)
     }
 }
 
@@ -335,7 +349,9 @@ fn grouped_attention_matches_oracle_over_steps() {
             StoredDType::Bf16,
         ));
         let (qn, kn) = (r.up(&qn_b), r.up(&kn_b));
-        let (mut keys, mut values) = (r.zeros(32 * 16), r.zeros(32 * 16));
+        let cache_bytes = ok(g.cache_bytes()) as usize;
+        assert_eq!(cache_bytes, 32 * 16 * p.stored_bytes() as usize);
+        let (mut keys, mut values) = (r.up(&vec![0; cache_bytes]), r.up(&vec![0; cache_bytes]));
         for step in 0..STEPS {
             let x: Vec<f32> = data(50 + step as u32, 8)
                 .iter()
@@ -370,7 +386,7 @@ fn grouped_attention_matches_oracle_over_steps() {
             let got = linear(&mut r, &heads, &w.o_proj, p);
             assert_bits(&got, &expected, &format!("attention step {step}"));
         }
-        let (stored, want) = (r.read(&keys, 8 * 16), &cache.k);
+        let (stored, want) = (r.read_stored(&keys, 8 * 16, p), &cache.k);
         assert_bits(&stored, want, "key cache");
     }
 }

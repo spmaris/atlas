@@ -78,7 +78,7 @@ pub(super) fn append(
     };
     let cached = (
         read_mut_f32(&mut state.tail),
-        read_mut_f32(&mut state.pooled),
+        read_mut_stored(&mut state.pooled, g.precision()),
     );
     let (mut tail, mut pooled) = match cached {
         (Ok(a), Ok(b)) => (a, b),
@@ -97,11 +97,19 @@ pub(super) fn append(
     }
     let r = rounding(g.precision());
     indexer_append(d, &key, &norm, at, &mut tail, &mut pooled, r);
-    for (view, rows) in [(&mut state.tail, &tail), (&mut state.pooled, &pooled)] {
-        match write_f32(view, rows) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
+    // The pooled keys are narrowed before the tail is written: a refused value
+    // leaves both as they were.
+    let pooled = match stored_bytes_of(&pooled, g.precision()) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match write_f32(&mut state.tail, &tail) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_bytes(&mut state.pooled, &pooled) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
     }
     m.numerical_finish(primitive, Stage::Execute, Some(serial), offset, bytes)
 }
@@ -127,7 +135,7 @@ pub(super) fn score(
     let inputs = (
         read_f32(&query),
         read_f32_weights(&norm, g.weight_dtype()),
-        read_f32(&pooled),
+        read_stored(&pooled, g.precision()),
         usize_of(position),
         usize_of(g.complete_groups(position)),
     );

@@ -425,9 +425,9 @@ const PACKED_SPLIT: [(Option<u64>, u64, Budget); 3] = [
 const fn packed_budget(host_bytes: u64) -> Budget {
     Budget {
         host_bytes,
-        device_weight_bytes: 24_423_544_904,
+        device_weight_bytes: 24_423_823_432,
         activation_bytes: 268_435_456,
-        kv_cache_bytes: 4_081_592,
+        kv_cache_bytes: 3_803_064,
         prompt_chunk_rows: 512,
     }
 }
@@ -462,7 +462,7 @@ fn packed_experts_with_parking_have_these_budgets() {
         ok(packed_sized(&plan, host, MemoryModel::Unified)),
         Budget {
             host_bytes: 11_536,
-            device_weight_bytes: 11_538_631_480,
+            device_weight_bytes: 11_538_910_008,
             ..packed_budget(0)
         }
     );
@@ -476,7 +476,7 @@ fn packed_experts_with_parking_have_these_budgets() {
             what: "device memory",
             available,
             margin,
-        }) => assert_eq!((available, margin), (0, 1_346_258_872)),
+        }) => assert_eq!((available, margin), (0, 1_345_980_344)),
         other => panic!("expected the device refusal, got {other:?}"),
     }
     match beside_parking(&plan, PACKED_AVAILABLE, Some(PACKED_PARKING_LIMIT + 1)) {

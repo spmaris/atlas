@@ -11,16 +11,15 @@ constexpr uint32_t kHeadsCapacity = 2304u;
 constexpr uint32_t kHeadsBatch = 16u;
 
 // `score_row4` against N queries, each key element loaded once.
-template <uint32_t N>
-__device__ inline void score_heads(const float* key_row, const float (*q)[kMaxHeadDim], uint64_t head_dim,
+template <uint32_t N, class T>
+__device__ inline void score_heads(const T* key_row, const float (*q)[kMaxHeadDim], uint64_t head_dim,
                                    float scale, uint32_t bf16, float (&score)[N]) {
-    const float4* row = reinterpret_cast<const float4*>(key_row);
     float dot[N];
 #pragma unroll
     for (uint32_t n = 0; n < N; ++n) dot[n] = 0.0f;
 #pragma unroll 4
     for (uint64_t i = 0; i < head_dim / 4u; ++i) {
-        const float4 k = row[i];
+        const float4 k = atlas_q4_load4(key_row + 4u * i);
 #pragma unroll
         for (uint32_t n = 0; n < N; ++n) {
             const float4 x = reinterpret_cast<const float4*>(q[n])[i];
@@ -37,11 +36,11 @@ __device__ inline void score_heads(const float* key_row, const float (*q)[kMaxHe
 }
 
 // Heads `first..first + N`, all of one kv head, for the token at cache row `row`. `head_dim` must be a multiple of
-// four, `keys` 16-byte aligned and `length` at most `kHeadsCapacity`.
-template <uint32_t N, bool kSelected>
+// four, `keys` aligned to four elements and `length` at most `kHeadsCapacity`.
+template <class T, uint32_t N, bool kSelected>
 __device__ inline void attend_heads_body(const float* gated_query, const float* key, const float* value,
                                          const unsigned char* norm_query, const unsigned char* norm_key,
-                                         const float* keys, const float* values, uint64_t heads, uint64_t kv_heads,
+                                         const T* keys, const T* values, uint64_t heads, uint64_t kv_heads,
                                          uint64_t head_dim, uint64_t rotary, float epsilon, float base, float position,
                                          uint64_t row, float scale, uint64_t length, uint32_t dtype, uint32_t bf16,
                                          KeyMap map, float* output, uint64_t first) {
@@ -171,9 +170,9 @@ __device__ inline void attend_heads_body(const float* gated_query, const float* 
     if (t >= head_dim) return;
     const auto value_of = [&](uint64_t i) {
         if constexpr (kSelected) {
-            return values[static_cast<uint64_t>(resolved[i]) + kh * head_dim + t];
+            return atlas_q4_load(values + static_cast<uint64_t>(resolved[i]) + kh * head_dim + t);
         } else {
-            return i == row ? value[kh * head_dim + t] : values[i * stride + kh * head_dim + t];
+            return i == row ? value[kh * head_dim + t] : atlas_q4_load(values + i * stride + kh * head_dim + t);
         }
     };
     float accumulator[N];
@@ -207,23 +206,24 @@ __device__ inline void attend_heads_body(const float* gated_query, const float* 
 }
 
 // `attend_sequence` with block column b serving query heads `b N .. (b + 1) N`.
-template <uint32_t N>
+template <class T, uint32_t N>
 __global__ void attend_sequence_heads(FlowGate gate, AttentionRows rows, const unsigned char* norm_query,
                                       const unsigned char* norm_key, uint64_t heads, uint64_t kv_heads,
                                       uint64_t head_dim, uint64_t rotary, float epsilon, float base, float scale,
                                       uint32_t dtype, uint32_t bf16) {
     atlas_flow_wait(gate);
     const uint32_t r = blockIdx.y;
-    attend_heads_body<N, false>(rows.gated_query[r], rows.key[r], rows.value[r], norm_query, norm_key, rows.keys[r],
-                                rows.values[r], heads, kv_heads, head_dim, rotary, epsilon, base,
-                                static_cast<float>(rows.position[r]), rows.position[r], scale, rows.position[r] + 1u,
-                                dtype, bf16, KeyMap{nullptr, 0u, 1u, 0u}, rows.output[r],
-                                static_cast<uint64_t>(blockIdx.x) * N);
+    attend_heads_body<T, N, false>(rows.gated_query[r], rows.key[r], rows.value[r], norm_query, norm_key,
+                                   static_cast<const T*>(rows.keys[r]), static_cast<const T*>(rows.values[r]), heads,
+                                   kv_heads, head_dim, rotary, epsilon, base, static_cast<float>(rows.position[r]),
+                                   rows.position[r], scale, rows.position[r] + 1u, dtype, bf16,
+                                   KeyMap{nullptr, 0u, 1u, 0u}, rows.output[r],
+                                   static_cast<uint64_t>(blockIdx.x) * N);
     atlas_flow_done(gate);
 }
 
 // `attend_sequence_selected` with block column b serving query heads `b N .. (b + 1) N`.
-template <uint32_t N>
+template <class T, uint32_t N>
 __global__ void attend_sequence_selected_heads(FlowGate gate, AttentionRows rows, SelectedKeys keys, uint64_t ratio,
                                                const unsigned char* norm_query, const unsigned char* norm_key,
                                                uint64_t heads, uint64_t kv_heads, uint64_t head_dim, uint64_t rotary,
@@ -232,15 +232,17 @@ __global__ void attend_sequence_selected_heads(FlowGate gate, AttentionRows rows
     const uint32_t r = blockIdx.y;
     const KeyMap map{keys.groups[r], keys.selected[r], ratio, keys.tail_start[r]};
     const uint64_t length = map.selected + (rows.position[r] + 1u - map.tail_start);
-    attend_heads_body<N, true>(rows.gated_query[r], rows.key[r], rows.value[r], norm_query, norm_key, rows.keys[r],
-                               rows.values[r], heads, kv_heads, head_dim, rotary, epsilon, base,
-                               static_cast<float>(rows.position[r]), rows.position[r], scale, length, dtype, bf16, map,
-                               rows.output[r], static_cast<uint64_t>(blockIdx.x) * N);
+    attend_heads_body<T, N, true>(rows.gated_query[r], rows.key[r], rows.value[r], norm_query, norm_key,
+                                  static_cast<const T*>(rows.keys[r]), static_cast<const T*>(rows.values[r]), heads,
+                                  kv_heads, head_dim, rotary, epsilon, base, static_cast<float>(rows.position[r]),
+                                  rows.position[r], scale, length, dtype, bf16, map, rows.output[r],
+                                  static_cast<uint64_t>(blockIdx.x) * N);
     atlas_flow_done(gate);
 }
 
 // Whether a launch over contexts of up to `longest` positions can take kHeadsPerBlock heads per block.
-bool shares_heads(const float* keys, uint64_t heads, uint64_t kv_heads, uint64_t head_dim, uint64_t longest) {
+template <class T>
+bool shares_heads(const void* keys, uint64_t heads, uint64_t kv_heads, uint64_t head_dim, uint64_t longest) {
     return (heads / kv_heads) % kHeadsPerBlock == 0u && head_dim % 4u == 0u &&
-           reinterpret_cast<uintptr_t>(keys) % 16u == 0u && longest <= kHeadsCapacity;
+           reinterpret_cast<uintptr_t>(keys) % (4u * sizeof(T)) == 0u && longest <= kHeadsCapacity;
 }

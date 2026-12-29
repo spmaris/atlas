@@ -41,6 +41,8 @@ mod qwen4_pool_cases;
 mod qwen4_resident;
 mod qwen4_reuse;
 mod qwen4_reuse_cases;
+mod qwen4_state_digests;
+mod qwen4_state_sizes;
 mod qwen4_streams;
 mod qwen4_streams_cases;
 mod qwen4_synthetic;

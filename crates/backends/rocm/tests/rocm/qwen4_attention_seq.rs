@@ -74,9 +74,10 @@ fn append(
     ));
     let norm = upload(b, &pack(dtype, &lcg(3, head_dim as usize, 0.5)));
     let tail_bytes = ratio * head_dim * 4;
-    let pooled_bytes = groups * head_dim * 4;
+    let pooled_bytes = groups * head_dim * precision.stored_bytes();
     let mut tail = upload(b, &f32_bytes(&lcg(9, (ratio * head_dim) as usize, 2.0)));
-    let mut pooled = upload(b, &f32_bytes(&lcg(10, (groups * head_dim) as usize, 2.0)));
+    let earlier = lcg(10, (groups * head_dim) as usize, 2.0);
+    let mut pooled = upload(b, &stored(precision, &earlier));
     let keys: Vec<_> = (0..n)
         .map(|r| upload(b, &f32_bytes(&lcg(400 + first + r, head_dim as usize, 3.0))))
         .collect();
@@ -101,7 +102,7 @@ fn append(
     }
     vec![
         read_f32(b, &tail, (ratio * head_dim) as usize),
-        read_f32(b, &pooled, (groups * head_dim) as usize),
+        read_stored(b, &pooled, (groups * head_dim) as usize, precision),
     ]
 }
 
@@ -168,14 +169,25 @@ fn chain(b: &mut RocmDeviceMemory, sequence: bool, calls: Calls) -> Vec<Vec<f32>
         .map(|_| widths.iter().map(|w| zeros(b, w * 4)).collect())
         .collect();
     let mut outs: Vec<_> = (0..ROWS).map(|_| zeros(b, heads * hd * 4)).collect();
-    let cache_bytes = capacity * kv * hd * 4;
-    let state_bytes = [cache_bytes, cache_bytes, ratio * hd * 4, groups * hd * 4];
+    let width = precision.stored_bytes();
+    let cache_bytes = capacity * kv * hd * width;
+    let state_bytes = [
+        cache_bytes,
+        cache_bytes,
+        ratio * hd * 4,
+        groups * hd * width,
+    ];
+    // Keys, values and pooled keys are stored rows; the tail stays F32.
+    let element = [precision, precision, ActivationPrecision::F32, precision];
     let streams = if sequence { 1 } else { ROWS };
     let mut states: Vec<Vec<_>> = (0..streams as u64)
         .map(|s| {
             (50 + 10 * s..)
-                .zip(state_bytes)
-                .map(|(seed, bytes)| upload(b, &f32_bytes(&lcg(seed, bytes as usize / 4, 1.0))))
+                .zip(state_bytes.into_iter().zip(element))
+                .map(|(seed, (bytes, e))| {
+                    let count = (bytes / e.stored_bytes()) as usize;
+                    upload(b, &stored(e, &lcg(seed, count, 1.0)))
+                })
                 .collect()
         })
         .collect();
@@ -303,8 +315,8 @@ fn chain(b: &mut RocmDeviceMemory, sequence: bool, calls: Calls) -> Vec<Vec<f32>
         .map(|out| read_f32(b, out, (heads * hd) as usize))
         .collect();
     for state in &states {
-        for (a, bytes) in state.iter().zip(state_bytes) {
-            result.push(read_f32(b, a, bytes as usize / 4));
+        for (a, (bytes, e)) in state.iter().zip(state_bytes.into_iter().zip(element)) {
+            result.push(read_stored(b, a, (bytes / e.stored_bytes()) as usize, e));
         }
     }
     result

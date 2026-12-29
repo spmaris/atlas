@@ -80,6 +80,9 @@ impl Ctx {
     fn zeros(&mut self, n: usize) -> Alloc {
         allocation(&mut self.b, &vec![0; n * 4])
     }
+    fn zero_bytes(&mut self, n: usize) -> Alloc {
+        allocation(&mut self.b, &vec![0; n])
+    }
     fn read(&mut self, a: &Alloc, n: usize) -> Vec<f32> {
         ok(self.b.wait());
         floats(&ok(self.b.read_allocation_bytes(a, 0, n as u64 * 4)))
@@ -478,8 +481,8 @@ fn run_layer(layer: usize) {
             st.gdn = Some((conv, rec));
         }
         LayerKind::FullAttention => {
-            let n = 64 * cfg.kv_heads * cfg.head_dim;
-            st.kv = Some((c.zeros(n), c.zeros(n)));
+            let n = 64 * cfg.kv_heads * cfg.head_dim * P.stored_bytes() as usize;
+            st.kv = Some((c.zero_bytes(n), c.zero_bytes(n)));
         }
     }
     if cfg.ple_layers.contains(&layer) {

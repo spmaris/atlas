@@ -1,5 +1,6 @@
 use atlas_backend::DeviceMemoryBackend;
 use atlas_backend_cpu::{ReferenceAllocation, ReferenceDeviceMemory};
+use atlas_core::ActivationPrecision;
 pub use atlas_testkit::ok;
 pub fn bytes(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|v| v.to_le_bytes()).collect()
@@ -25,6 +26,19 @@ pub fn floats(raw: &[u8]) -> Vec<f32> {
         .iter()
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect()
+}
+/// Stored attention row elements widened to F32: a BF16 element is the upper half
+/// of the F32 bits.
+pub fn widened(raw: &[u8], precision: ActivationPrecision) -> Vec<f32> {
+    match precision {
+        ActivationPrecision::F32 => floats(raw),
+        ActivationPrecision::Bf16 => raw
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| f32::from_bits(u32::from(u16::from_le_bytes(*c)) << 16))
+            .collect(),
+    }
 }
 #[track_caller]
 pub fn assert_bits(actual: &[f32], expected: &[f32], context: &str) {

@@ -82,7 +82,7 @@ pub(super) enum LayerState<A> {
         conv: A,
         recurrent: A,
     },
-    /// `index` is empty without an indexer (layout: `GroupedIndexer::state_elements`).
+    /// `index` is empty without an indexer (layout: `GroupedIndexer::state_bytes`).
     Attention {
         keys: A,
         values: A,

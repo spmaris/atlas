@@ -62,25 +62,24 @@ pub(super) fn sequence_reuse_bytes_over(
     if !plan_is_qwen4_kind(plan) {
         return Ok(0);
     }
+    let precision = plan.activation_precision();
     let mut total = 0_u64;
     for operation in covered(plan, draft) {
-        let elements = if let Some(mix) = operation.token_mix() {
+        let bytes = if let Some(mix) = operation.token_mix() {
             mix.conv_history_elements()
                 .checked_add(mix.state_elements())
+                .and_then(|elements| elements.checked_mul(4))
         } else if let Some(AttentionPlan::Grouped(grouped)) = operation.attention() {
             match grouped.indexer() {
-                Some(indexer) => indexer.state_elements(1).map(|[tail, _, _]| tail),
+                Some(indexer) => indexer.state_bytes(1, precision).map(|[tail, _, _]| tail),
                 None => Some(0),
             }
         } else if let Some(ngram) = operation.ngram_embedding() {
-            Some(ngram.conv_history_elements())
+            ngram.conv_history_elements().checked_mul(4)
         } else {
             Some(0)
         };
-        total = match elements
-            .and_then(|elements| elements.checked_mul(4))
-            .and_then(|bytes| total.checked_add(bytes))
-        {
+        total = match bytes.and_then(|bytes| total.checked_add(bytes)) {
             Some(value) => value,
             None => {
                 return Err(GenerationError::AccountingOverflow {
@@ -278,6 +277,7 @@ pub(super) fn qwen4_state_bytes_with(
         .checked_add(large_experts_bytes(plan, chunk)?)
         .and_then(|bytes| bytes.checked_add(ngram))
         .ok_or_else(overflow)?;
+    let precision = plan.activation_precision();
     for operation in covered(plan, draft) {
         let bytes = if let Some(mix) = operation.token_mix() {
             mix.conv_history_elements()
@@ -286,13 +286,14 @@ pub(super) fn qwen4_state_bytes_with(
         } else if let Some(AttentionPlan::Grouped(grouped)) = operation.attention() {
             let indexer = match grouped.indexer() {
                 Some(indexer) => indexer
-                    .state_elements(rows)
-                    .and_then(|[a, b, c]| a.checked_add(b)?.checked_add(c)?.checked_mul(4)),
+                    .state_bytes(rows, precision)
+                    .and_then(|[a, b, c]| a.checked_add(b)?.checked_add(c)),
                 None => Some(0),
             };
-            rows.checked_mul(u64::from(grouped.kv_heads()))
-                .and_then(|value| value.checked_mul(u64::from(grouped.head_dim())))
-                .and_then(|value| value.checked_mul(8))
+            // Keys and values.
+            grouped
+                .cache_row_bytes(precision)
+                .and_then(|row| row.checked_mul(2)?.checked_mul(rows))
                 .and_then(|value| value.checked_add(indexer?))
         } else if let Some(ngram) = operation.ngram_embedding() {
             ngram.conv_history_elements().checked_mul(4)
