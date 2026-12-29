@@ -68,12 +68,11 @@ pub(super) unsafe fn attention(
         Some(_) => return Ok(false),
         None => (std::ptr::null(), FAST_ATTENTION_GROUP_ROWS),
     };
-    let Some(last) = rows.last() else {
+    if rows.is_empty() {
         return Ok(false);
-    };
+    }
     let used = count(rows.len(), NumericalPrimitive::GroupedAttention)?;
-    let Some((scratch, scratch_bytes)) = memory.fast_attention_scratch(g, last.position, ratio)?
-    else {
+    let Some((scratch, scratch_bytes)) = memory.fast_attention_scratch(g, ratio)? else {
         return Ok(false);
     };
     let (query_norm, key_norm) = (source(&norms.query)?, source(&norms.key)?);
@@ -114,22 +113,23 @@ pub(super) unsafe fn attention(
 }
 
 impl RocmDeviceMemory {
-    /// The scratch and its size for calls up to cache row `last`, allocated on
-    /// the first call, grown when the context does, and freed with the backend.
+    /// The scratch and its size for calls over a cache of `g.max_context()`
+    /// rows, which every validated position lies below. The first call
+    /// allocates it for that whole capacity; it is replaced only for a larger
+    /// one and freed with the backend.
     /// `None` when the kernels do not serve the shape or the device cannot hold
     /// the scratch. An error when the kernels want another size than
     /// `fast_attention_scratch_bytes`, which the device budget is made from.
     fn fast_attention_scratch(
         &mut self,
         g: &GroupedAttentionGeometry,
-        last: u64,
         ratio: u64,
     ) -> Result<Option<(*mut c_void, u64)>, BackendError> {
         let overflow = || BackendError::NumericalGeometry {
             primitive: NumericalPrimitive::GroupedAttention,
             reason: NumericalGeometryFailure::Overflow,
         };
-        let rows = last.checked_add(1).ok_or_else(overflow)?;
+        let rows = g.max_context();
         let budgeted =
             fast_attention_scratch_bytes(rows, g.heads(), g.kv_heads(), g.head_dim(), ratio)
                 .ok_or_else(overflow)?;
@@ -204,6 +204,21 @@ impl RocmDeviceMemory {
                 head_dim,
                 ratio,
             )
+        }
+    }
+
+    /// Bytes of the fast attention scratch now held, 0 for none. Public for
+    /// tests.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn held_fast_attention_scratch_bytes(&self) -> u64 {
+        match &self.fast_attention_scratch {
+            Some(RocmAllocation {
+                byte_len,
+                resource: Some(_),
+                ..
+            }) => *byte_len,
+            _ => 0,
         }
     }
 

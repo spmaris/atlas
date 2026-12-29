@@ -25,6 +25,8 @@ struct Case {
     /// Each token attends this many finished groups and its tail, not every position.
     groups: Option<u64>,
     precision: ActivationPrecision,
+    /// Positions the caches are made for; `None` for the case's own context.
+    capacity: Option<u64>,
 }
 
 /// `count` finished groups spread over the context of `position`, different per position.
@@ -61,6 +63,7 @@ fn attend<B: Dev + GroupedAttentionExecutionBackend>(
 ) -> [Vec<f32>; 3] {
     assert_eq!(cuts.iter().sum::<u64>(), case.n);
     let context = case.first + case.n;
+    let capacity = case.capacity.unwrap_or(context);
     let g = ok(GroupedAttentionGeometry::new(
         HEADS,
         KV,
@@ -68,7 +71,7 @@ fn attend<B: Dev + GroupedAttentionExecutionBackend>(
         64,
         1e-6,
         1e7,
-        context,
+        capacity,
         case.precision,
         StoredDType::F32,
     ));
@@ -77,7 +80,7 @@ fn attend<B: Dev + GroupedAttentionExecutionBackend>(
     let width = case.precision.stored_bytes();
     let earlier = |seed: u64| {
         let mut cache = lcg(seed, (case.first * ROW) as usize, 1.0);
-        cache.resize(((context + GUARD) * ROW) as usize, MARK);
+        cache.resize(((capacity + GUARD) * ROW) as usize, MARK);
         stored(case.precision, &cache)
     };
     let mut keys = upload(b, &earlier(7));
@@ -132,8 +135,8 @@ fn attend<B: Dev + GroupedAttentionExecutionBackend>(
             })
             .collect();
         let cache = GroupedAttentionCache {
-            keys: view_mut(&mut keys, context * ROW * width),
-            values: view_mut(&mut values, context * ROW * width),
+            keys: view_mut(&mut keys, capacity * ROW * width),
+            values: view_mut(&mut values, capacity * ROW * width),
         };
         match (cut, case.groups) {
             (1, None) => {
@@ -181,7 +184,7 @@ fn attend<B: Dev + GroupedAttentionExecutionBackend>(
     for out in &outs {
         output.extend(read_f32(b, out, (OUTPUT + GUARD) as usize));
     }
-    let cached = ((context + GUARD) * ROW) as usize;
+    let cached = ((capacity + GUARD) * ROW) as usize;
     [
         output,
         read_stored(b, &keys, cached, case.precision),
@@ -199,6 +202,7 @@ fn dense(first: u64, n: u64) -> Case {
         n,
         groups: None,
         precision: ActivationPrecision::Bf16,
+        capacity: None,
     }
 }
 
@@ -367,6 +371,43 @@ fn rocm_fast_attention_scratch_is_the_budgeted_one() {
                 Some(native),
                 "{rows} rows, {heads}/{kv_heads}x{head_dim} ratio {ratio}"
             );
+        }
+    }
+}
+
+/// The first call takes the scratch of the whole capacity, so that a filling
+/// context never replaces it; its size changes no bit.
+#[test]
+#[ignore = "requires an accessible ROCm device and /dev/kfd"]
+fn rocm_fast_attention_scratch_is_sized_for_the_capacity() {
+    let _launches = sequence_launches();
+    let capacity = 4 * FAST_ATTENTION_SCRATCH_STEP_ROWS;
+    let whole = fast_attention_scratch_bytes(capacity, HEADS, KV, HD, RATIO);
+    let mut roomy = open_gpu();
+    roomy.set_linear_arithmetic(LinearArithmetic::Fast);
+    // Its caches end with each call's context, so it holds less.
+    let mut tight = open_gpu();
+    tight.set_linear_arithmetic(LinearArithmetic::Fast);
+    assert_eq!(roomy.held_fast_attention_scratch_bytes(), 0);
+    for first in [0, 4100, 8200] {
+        let case = dense(first, 20);
+        let spacious = Case {
+            capacity: Some(capacity),
+            ..case
+        };
+        let before = roomy.fast_attention_engaged();
+        let actual = attend(&mut roomy, spacious, &[case.n]).map(|v| bits(&v));
+        assert_eq!(roomy.fast_attention_engaged(), before + 1, "first {first}");
+        assert_eq!(
+            Some(roomy.held_fast_attention_scratch_bytes()),
+            whole,
+            "first {first}"
+        );
+        let expected = attend(&mut tight, case, &[case.n]).map(|v| bits(&v));
+        assert!(Some(tight.held_fast_attention_scratch_bytes()) < whole);
+        // The roomy caches are longer; they agree as far as the tight ones go.
+        for (a, e) in actual.iter().zip(&expected) {
+            assert!(a.starts_with(e), "first {first}");
         }
     }
 }

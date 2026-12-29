@@ -8,8 +8,7 @@
 pub const FAST_ATTENTION_GROUP_ROWS: u64 = 4;
 /// Most tokens of one pass over the scratch; longer calls are cut.
 pub const FAST_ATTENTION_PASS_ROWS: u64 = 512;
-/// The scratch holds a copy of the cache rows in use and grows in steps of this
-/// many rows.
+/// The scratch's size counts its cache rows in whole steps of this many.
 pub const FAST_ATTENTION_SCRATCH_STEP_ROWS: u64 = 4096;
 
 /// The one head dimension served.
